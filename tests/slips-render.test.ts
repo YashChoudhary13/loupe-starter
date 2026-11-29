@@ -47,6 +47,10 @@ describe('the slip document', () => {
     const html = doc([row(1)], [order(1)])
     expect(html).toContain('@page{size:A4;margin:0}'); expect(html).toContain('@media print{.toolbar{display:none}.slip{padding:10mm 30mm 14mm;box-sizing:border-box}}')
   })
+  it('ends at the items and the note: no thank-you line or shop address to spill onto a second page', () => {
+    const html = doc([row(1)], [order(1)])
+    expect(html).not.toContain('<footer'); expect(html).not.toContain('Thank you'); expect(html).not.toContain('info@qimati.in')
+  })
   it('carries no script: the Print slips page opens the dialog from a hidden frame (D152)', () => {
     expect(doc([row(1)], [order(1)])).not.toContain('<script')
     expect(doc([row(1)], [order(1)])).toContain('onclick="window.print()"')

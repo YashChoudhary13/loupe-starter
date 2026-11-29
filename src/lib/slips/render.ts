@@ -7,7 +7,6 @@ import { NEED_ADDRESS, type SlipAddress, type SlipCarrier, type SlipDocumentRow,
  * opened on its own it has a Print button. No file is written anywhere.
  * `@page { margin: 0 }` with the margins as padding on each slip: Chrome draws its date/title/URL/page-number lines inside
  * the page margin, so a zero margin is the only way to keep them off the paper whatever the dialog says (seen 2026-10-10). */
-const SHOP_FOOT = ['Qimati', 'Acharya Kriplani Marg, Adarsh Nagar, Jaipur., 302, A-6, SV Tower, 302004 Jaipur RJ, India', 'info@qimati.in', 'www.qimati.in']
 const CLS: Record<string, string> = { PACK: 'PACK', HOLD: 'HOLD', CLUB: 'CLUB', 'CLUB + HOLD': 'CLUBHOLD' }
 /** The courier line in the middle of the strip (D162), as the packer reads it. DTDC is the default and says nothing;
  * only a parcel leaving DTDC is named (owner, 2026-10-29: Delhivery orders are kept on a list). */
@@ -50,7 +49,7 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
 <header><div class=shop>QIMATI</div><div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
 <div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>
 <table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}
-<footer><p>Thank you for shopping with us!</p>${SHOP_FOOT.map(text => `<div>${esc(text)}</div>`).join('')}</footer></section>`
+</section>`
 }
 
 export const SLIP_DOCUMENT_HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'no-referrer' } as const
@@ -85,7 +84,7 @@ header{display:flex;justify-content:space-between;align-items:flex-start;margin-
 table{width:100%;border-collapse:collapse;border-top:2px solid #000;border-bottom:2px solid #000}
 th{font-size:8.5px;text-transform:uppercase;letter-spacing:.03em;text-align:left;padding:14px 0 10px}th.q,td.q{text-align:right;white-space:nowrap}
 td{padding:6px 0;vertical-align:middle}td.pic{width:58px}td.pic img,td.pic i{display:block;width:48px;height:48px;object-fit:cover;background:#eee}
-tr{break-inside:avoid}.notes{margin-top:7mm;padding:8px 10px;border:2px solid #000;border-radius:3px;font-size:16px;font-weight:700;line-height:1.3;break-inside:avoid}.notes h6{font-size:11px}footer{text-align:center;margin-top:9mm}footer p{margin:0 0 10px}
+tr{break-inside:avoid}.notes{margin-top:7mm;padding:8px 10px;border:2px solid #000;border-radius:3px;font-size:16px;font-weight:700;line-height:1.3;break-inside:avoid}.notes h6{font-size:11px}
 @media screen{body{background:#e9e7e3}.slip{background:#fff;max-width:150mm;margin:16px auto;padding:10mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
 @media print{.toolbar{display:none}.slip{padding:10mm 30mm 14mm;box-sizing:border-box}}
 </style></head><body><div class="toolbar"><h1>Qimati packing slips</h1><p>${summary}</p>${warnings}<p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(doc.backHref)}">Back to Print slips</a></p></div>
