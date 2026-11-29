@@ -85,7 +85,7 @@ header{display:flex;justify-content:space-between;align-items:flex-start;margin-
 table{width:100%;border-collapse:collapse;border-top:2px solid #000;border-bottom:2px solid #000}
 th{font-size:8.5px;text-transform:uppercase;letter-spacing:.03em;text-align:left;padding:14px 0 10px}th.q,td.q{text-align:right;white-space:nowrap}
 td{padding:6px 0;vertical-align:middle}td.pic{width:58px}td.pic img,td.pic i{display:block;width:48px;height:48px;object-fit:cover;background:#eee}
-tr{break-inside:avoid}.notes{margin-top:7mm}footer{text-align:center;margin-top:9mm}footer p{margin:0 0 10px}
+tr{break-inside:avoid}.notes{margin-top:7mm;padding:8px 10px;border:2px solid #000;border-radius:3px;font-size:16px;font-weight:700;line-height:1.3;break-inside:avoid}.notes h6{font-size:11px}footer{text-align:center;margin-top:9mm}footer p{margin:0 0 10px}
 @media screen{body{background:#e9e7e3}.slip{background:#fff;max-width:150mm;margin:16px auto;padding:10mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
 @media print{.toolbar{display:none}.slip{padding:10mm 30mm 14mm;box-sizing:border-box}}
 </style></head><body><div class="toolbar"><h1>Qimati packing slips</h1><p>${summary}</p>${warnings}<p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(doc.backHref)}">Back to Print slips</a></p></div>
