@@ -8,12 +8,13 @@ import { summarizeQc } from '@/lib/qc/summary'
 import { playQcTone, vibrateQc, type QcTone } from '@/lib/qc/sound'
 import { CameraScan } from './CameraScan'
 import { orderScan, orderScanHref } from '@/lib/qc/order-scan'
-import { button, feedbackFor, ReasonAction, type Feedback } from './QcScreen'
+import { button, feedbackFor, ConfirmAction, type Feedback } from './QcScreen'
 
 /**
  * Club QC (D168): the same customer's open orders on one screen with one scan field. Each order keeps its own
  * checklist; a scan goes to /api/qc/club/<order> and the server counts it in the oldest order that still needs the
- * piece. An order that already passed is shown ticked and is not scanned again. Recount lives on the single-order screen.
+ * piece. An order that already passed is shown ticked and is not scanned again. Each unfinished order has its own
+ * Recount / undo (owner, 30 Nov 2026); an order that passed or changed is still recounted on the single-order screen.
  */
 const day = (value: string) => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
 const path = (gid: string) => gid.split('/').pop()!
@@ -184,7 +185,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         ? <img src={image} alt="" className={`h-16 w-16 shrink-0 rounded-tile bg-chip object-cover ${settled ? 'opacity-50' : ''}`} />
         : <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-tile bg-chip text-[13px] text-ink-soft">No image</div>}
       <div className="min-w-0 flex-1"><h4 className={`text-[15px] font-medium ${settled ? 'text-ink-soft' : ''}`}>{count === line.required && '✓ '}{line.title}</h4><p className="text-[15px] text-ink-soft">{line.variantTitle || 'One option'}</p><p className="mt-1 break-all font-mono text-[13px]">{line.barcode || line.sku || 'No saved code'}</p>
-        {!locked && !settled && <div className="mt-2"><ReasonAction label={`Don’t have it · mark ${line.required - count - short} missing`} confirm="Mark missing" disabled={blocked} onConfirm={reason => void send(`/api/qc/${path(member.view.order.id)}`, { action: 'short', requestId: crypto.randomUUID(), lineId: line.id, expectedVersion: member.view.session.version, reason })} /></div>}
+        {!locked && !settled && <div className="mt-2"><ConfirmAction label={`Don’t have it · mark ${line.required - count - short} missing`} confirm="Mark missing" disabled={blocked} onConfirm={() => void send(`/api/qc/${path(member.view.order.id)}`, { action: 'short', requestId: crypto.randomUUID(), lineId: line.id, expectedVersion: member.view.session.version })} /></div>}
       </div>
       <div className="shrink-0 text-right"><p className="text-[22px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft">{count === line.required ? 'Checked' : settled ? `${short} missing` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} missing` : ''}`}</p>
         {!locked && !settled && (line.barcode || line.sku) && <button type="button" disabled={blocked && !busy} onClick={() => submitCode(line.barcode || line.sku || '')} title="Use when the QR is cut or will not read; counts one unit exactly like a scan" className={`${button} mt-1 bg-chip`}>By hand</button>}
@@ -206,6 +207,9 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       <p className="mt-2 text-[15px]">{view.order.blockedReason ?? 'This order changed in Shopify after it was checked. Open it alone, start a fresh checklist and recount it.'}</p>
       <Link href={solo} className={`${button} mt-3 inline-flex items-center bg-ink text-white`}>Open {view.order.name} alone →</Link>
     </section>
+    const url = `/api/qc/${path(view.order.id)}`
+    const undone = new Set(view.events.filter(event => event.undo_of).map(event => event.undo_of))
+    const lastOwn = view.events.find(event => event.outcome === 'accepted' && event.actor_id === club.operatorId && event.generation === view.session.generation && !undone.has(event.id))
     const toScan = member.lines.filter(line => (view.session.counts[line.id] ?? 0) + (member.wrap.shortByLine[line.id] ?? 0) < line.required)
     return <section key={view.order.id} className="rounded-card bg-surface p-3 md:p-4" data-club-member="open">{head}
       {member.wrap.extras.length > 0 && <div className="mt-3 space-y-2">{member.wrap.extras.map(item => <article key={item.eventId} className={`flex flex-wrap items-center justify-between gap-2 rounded-panel p-3 ${item.removed ? 'bg-chip' : 'bg-amber text-black'}`}>
@@ -213,9 +217,13 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         {item.removed ? <p className="text-[15px] font-medium">✓ Removed</p> : <button disabled={blocked} onClick={() => void send(`/api/qc/${path(view.order.id)}`, { action: 'clear_extra', requestId: crypto.randomUUID(), extraEventId: item.eventId, expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Tick — removed</button>}
       </article>)}</div>}
       {view.shortages.length > 0 && <div className="mt-3 space-y-2">{view.shortages.map(item => <article key={item.id} className="rounded-panel border border-amber p-3">
-        <h4 className="text-[16px] font-medium">Missing · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} missing · {item.reason}</p><div className="mt-2"><ReasonAction label="Undo missing" confirm="Undo" disabled={blocked} onConfirm={reason => void send(`/api/qc/${path(view.order.id)}`, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version, reason })} /></div>
+        <h4 className="text-[16px] font-medium">Missing · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} missing</p><div className="mt-2"><ConfirmAction label="Undo missing" confirm="Undo" disabled={blocked} onConfirm={() => void send(`/api/qc/${path(view.order.id)}`, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
       </article>)}</div>}
       <div className="mt-3 space-y-2">{toScan.map(line => renderLine(member, line, false))}{member.lines.filter(line => !toScan.includes(line)).map(line => renderLine(member, line, false))}</div>
+      <div className="mt-3 flex flex-wrap gap-2" data-club-correct>
+        <ConfirmAction label="Undo my last scan" confirm={`Undo last scan · ${view.order.name}`} disabled={blocked || !lastOwn} onConfirm={() => lastOwn && void send(url, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: lastOwn.id, expectedVersion: view.session.version })} />
+        <ConfirmAction label={`Recount ${view.order.name}`} confirm={`Start fresh · recount all ${member.required} units`} disabled={blocked} onConfirm={() => void send(url, { action: 'reset', requestId: crypto.randomUUID(), expectedVersion: view.session.version })} />
+      </div>
     </section>
   }
 
@@ -247,7 +255,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       </div>}
       {!allPassed && <div className="mt-auto grid shrink-0 gap-2">
         <button disabled={!canConfirm} onClick={() => void confirm()} className={`${button} bg-ink text-white`}>{`Confirm QC · ${open.length} order${open.length === 1 ? '' : 's'}${openShort > 0 ? ` · ${openShort} missing` : ''}`}</button>
-        <p className="text-[13px] text-ink-soft">Scan every piece or mark it missing first. Missing pieces go to WhatsApp for the coupon. To recount an order, open it alone.</p>
+        <p className="text-[13px] text-ink-soft">Scan every piece or mark it missing first. Missing pieces go to WhatsApp for the coupon. Recount / undo is under each order.</p>
       </div>}
     </div>
     <div className="min-h-0 min-w-0 space-y-4 pt-4 pb-4 md:overflow-y-auto md:overscroll-contain md:pt-0">{members.map(renderMember)}</div>

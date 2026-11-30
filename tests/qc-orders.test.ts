@@ -102,7 +102,10 @@ describe('QC input and fingerprint', () => {
     expect(() => orderGid('1/../2')).toThrow(/valid/)
     expect(() => parseQcCommand({ action: 'scan', expectedGeneration: 1, requestId: 'bad', code: 'ABC' })).toThrow(/saved once/)
     expect(() => parseQcCommand({ action: 'scan', expectedGeneration: 1, requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', code: 'NK 4' })).toThrow(/Spaces/)
-    expect(() => parseQcCommand({ action: 'reset', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4 })).toThrow(/reason/)
+    // No reason is asked any more (owner, 30 Nov 2026): a fixed word is recorded, a typed one is kept.
+    expect(parseQcCommand({ action: 'reset', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4 }).reason).toBe('Recount')
+    expect(parseQcCommand({ action: 'undo', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, undoEventId: 'a1c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', reason: ' ' }).reason).toBe('Undo')
+    expect(() => parseQcCommand({ action: 'reset', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, reason: 'x'.repeat(241) })).toThrow(/240/)
     expect(() => parseQcCommand({ action: 'complete', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5' })).toThrow(/Refresh/)
     expect(parseQcCommand({ action: 'clear_extra', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, extraEventId: 'a1c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', reason: 'injected' })).toEqual({
       action: 'clear_extra', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, extraEventId: 'a1c6a240-bef7-4db4-9e09-0a8bc0f6fbe5',
@@ -112,6 +115,6 @@ describe('QC input and fingerprint', () => {
       action: 'short', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, lineId: 'gid://shopify/LineItem/77', reason: 'not in stock',
     })
     expect(() => parseQcCommand({ action: 'short', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, lineId: 'l1', reason: 'not in stock' })).toThrow(/order line/)
-    expect(() => parseQcCommand({ action: 'short', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, lineId: 'gid://shopify/LineItem/77' })).toThrow(/reason/)
+    expect(parseQcCommand({ action: 'short', requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', expectedVersion: 4, lineId: 'gid://shopify/LineItem/77' }).reason).toBe('Not available')
   })
 })

@@ -35,8 +35,11 @@ export function parseQcCommand(value: unknown): QcCommand {
     command.lineId = input.lineId
   }
   if (command.action === 'reset' || command.action === 'undo' || command.action === 'short') {
-    if (typeof input.reason !== 'string' || input.reason.trim().length < 3 || input.reason.trim().length > 240) throw new Error('Enter a short reason (3–240 characters) for the audit history.')
-    command.reason = input.reason.trim()
+    // The checkers are no longer asked for a reason (owner, 30 Nov 2026). The database still wants one on every
+    // count-changing correction, so a correction sent without one is recorded under a fixed word.
+    const given = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (given.length > 240) throw new Error('Keep the reason under 240 characters.')
+    command.reason = given.length >= 3 ? given : { reset: 'Recount', undo: 'Undo', short: 'Not available' }[command.action]
   }
   return command
 }

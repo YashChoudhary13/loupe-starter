@@ -12,7 +12,6 @@ import { orderScan, orderScanHref } from '@/lib/qc/order-scan'
 
 export const button = 'min-h-11 min-w-11 rounded-pill px-4 py-2.5 text-[15px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-40'
 // One identity for the whole module: an inline ref callback runs again on every render and would pull focus back from the scan field.
-const focusWithoutScroll = (node: HTMLInputElement | null) => { node?.focus({ preventScroll: true }) }
 const time = (value: string) => new Date(value).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })
 
 export interface Feedback { tone: QcTone; headline: string; message: string; image: string | null; title: string | null; variantTitle: string | null; progress: string | null; code: string | null }
@@ -35,16 +34,14 @@ export function feedbackFor(payload: QcView): Feedback | null {
   }
 }
 
-/** A small inline "reason, then confirm" control; every count-changing correction needs an audit reason. */
-export function ReasonAction({ label, confirm, disabled, onConfirm }: { label: string; confirm: string; disabled: boolean; onConfirm: (reason: string) => void }) {
+/** A small inline "tap, then confirm" control for a count-changing correction. No reason is asked (owner, 30 Nov 2026). */
+export function ConfirmAction({ label, confirm, disabled, onConfirm }: { label: string; confirm: string; disabled: boolean; onConfirm: () => void }) {
   const [open, setOpen] = useState(false)
-  const [reason, setReason] = useState('')
   if (!open) return <button type="button" disabled={disabled} onClick={() => setOpen(true)} className={`${button} bg-white border border-chip`}>{label}</button>
-  return <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); if (reason.trim().length >= 3) { onConfirm(reason.trim()); setOpen(false); setReason('') } }}>
-    <input aria-label="Reason for shortage correction" ref={focusWithoutScroll} value={reason} onChange={event => setReason(event.target.value)} maxLength={240} placeholder="Reason (for example: not in stock)" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2 text-[16px] focus:outline-2 focus:outline-ink" />
-    <button disabled={disabled || reason.trim().length < 3} className={`${button} bg-ink text-white`}>{confirm}</button>
-    <button type="button" onClick={() => { setOpen(false); setReason('') }} className={`${button} bg-white`}>Cancel</button>
-  </form>
+  return <div className="flex flex-wrap items-center gap-2">
+    <button type="button" disabled={disabled} onClick={() => { onConfirm(); setOpen(false) }} className={`${button} bg-ink text-white`}>{confirm}</button>
+    <button type="button" onClick={() => setOpen(false)} className={`${button} bg-white`}>Cancel</button>
+  </div>
 }
 
 export function QcScreen({ initialView }: { initialView: QcView }) {
@@ -60,7 +57,6 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
   const [feedback, setFeedback] = useState<Feedback | null>(() => feedbackFor(initialView))
   const [verified, setVerified] = useState(false)
   const [recoveryRequired, setRecoveryRequired] = useState(false)
-  const [reason, setReason] = useState('')
   const [resetOpen, setResetOpen] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const screen = useRef<HTMLElement>(null)
@@ -144,7 +140,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       const payload: QcView = await response.json()
       if (!response.ok) throw new Error((payload as unknown as { error?: string }).error || 'QC could not confirm this request. Retry it.')
       applyView(payload); setVerified(true)
-      sessionStorage.removeItem(pendingKey); setPending(null); setReason(''); setResetOpen(false); setRecoveryRequired(false)
+      sessionStorage.removeItem(pendingKey); setPending(null); setResetOpen(false); setRecoveryRequired(false)
       const outcome = payload.event?.outcome
       setNotice({ text: `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
       const next = command.action === 'reset' ? null : feedbackFor(payload)
@@ -263,7 +259,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       </div>}
       <div className="mt-auto grid shrink-0 gap-2">
         {!passed && <button disabled={blocked || !wrap.canPass} onClick={() => void send({ action: 'complete', requestId: crypto.randomUUID(), expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>{shortTotal > 0 ? `Complete QC · ${shortTotal} short` : 'Complete QC'}</button>}
-        <button disabled={busy || !!pending} onClick={() => { setResetOpen(!resetOpen); setReason('') }} className={`${button} bg-chip`}>Recount / undo</button>
+        <button disabled={busy || !!pending} onClick={() => setResetOpen(!resetOpen)} className={`${button} bg-chip`}>Recount / undo</button>
       </div>
     </div>
     <div ref={itemsPane} className="min-h-0 min-w-0 pt-4 [overflow-anchor:none] md:overflow-y-auto md:overscroll-contain md:pt-0" data-qc-items>
@@ -275,13 +271,13 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
             {item.removed ? <p className="text-[15px] font-medium">✓ Removed</p> : <button disabled={actionsBlocked} onClick={() => void send({ action: 'clear_extra', requestId: crypto.randomUUID(), extraEventId: item.eventId, expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Tick — removed</button>}
           </article>)}</div>}
           {wrap.missing.length > 0 && <details className="mt-3 rounded-panel bg-chip p-3"><summary className="min-h-11 cursor-pointer content-center rounded-pill text-[16px] font-medium">Missing items · {wrap.missing.reduce((sum, item) => sum + item.remaining, 0)} units · mark short</summary>
-            <p className="mt-2 text-[15px] text-ink-soft">Scan these below, or accept a shortage with a reason if the item is unavailable.</p>
+            <p className="mt-2 text-[15px] text-ink-soft">Scan these below, or mark a piece short if it is unavailable.</p>
             <div className="mt-3 space-y-3">{wrap.missing.map(item => <article key={item.lineId} className="rounded-panel bg-white p-3">
-              <h3 className="text-[16px] font-medium">{item.title} · {item.variantTitle || 'One option'}</h3><div className="mt-2"><ReasonAction label={`Don’t have it · mark ${item.remaining} short`} confirm="Mark short" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={reasonText => void send({ action: 'short', requestId: crypto.randomUUID(), lineId: item.lineId, expectedVersion: view.session.version, reason: reasonText })} /></div>
+              <h3 className="text-[16px] font-medium">{item.title} · {item.variantTitle || 'One option'}</h3><div className="mt-2"><ConfirmAction label={`Don’t have it · mark ${item.remaining} short`} confirm="Mark short" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={() => void send({ action: 'short', requestId: crypto.randomUUID(), lineId: item.lineId, expectedVersion: view.session.version })} /></div>
             </article>)}</div>
           </details>}
           {view.shortages.length > 0 && <div className="mt-3 space-y-2"><h3 className="text-[16px] font-medium">Accepted as short</h3>{view.shortages.map(item => <article key={item.id} className="rounded-panel border border-amber p-3">
-            <h4 className="text-[16px] font-medium">#{item.ref} · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} short · {item.reason}</p><div className="mt-2"><ReasonAction label="Undo shortage" confirm="Undo" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={reasonText => void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version, reason: reasonText })} /></div>
+            <h4 className="text-[16px] font-medium">#{item.ref} · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} short · {item.reason}</p><div className="mt-2"><ConfirmAction label="Undo shortage" confirm="Undo" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={() => void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
           </article>)}</div>}
         </section>}
         <section aria-labelledby="qc-to-scan-heading"><h2 id="qc-to-scan-heading" className="mb-3 text-[20px] font-medium">To scan · {toScan.length}</h2><div className="space-y-2">{toScan.map(renderLine)}</div>{toScan.length === 0 && <p className="rounded-panel bg-white p-4 text-[15px]">All items are checked or accepted as short.</p>}</section>
@@ -291,8 +287,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
     </div>
     {resetOpen && <dialog ref={node => { if (node && !node.open) node.showModal() }} onCancel={() => setResetOpen(false)} onClose={() => setResetOpen(false)} aria-labelledby="qc-correction-title" className="fixed inset-0 m-auto max-h-[90dvh] w-[min(92vw,480px)] overflow-auto rounded-card bg-surface p-5 text-ink backdrop:bg-black/40">
       <h2 id="qc-correction-title" className="text-[20px] font-medium">Correct the checklist</h2><p className="mt-2 text-[15px] text-ink-soft">Undo one of your counted units, or start fresh. A fresh checklist clears counts and accepted shortages; earlier work stays in history.</p>
-      <label className="mt-4 grid gap-2 text-[15px]">Reason<input ref={focusWithoutScroll} value={reason} onChange={event => setReason(event.target.value)} maxLength={240} placeholder="For example: repacking into a new box" className="min-h-11 rounded-pill bg-chip px-4 py-3 text-[16px] focus:outline-2 focus:outline-ink" /></label>
-      <div className="mt-4 grid gap-2"><button disabled={blocked || !lastOwn || reason.trim().length < 3} onClick={() => lastOwn && void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: lastOwn.id, expectedVersion: view.session.version, reason })} className={`${button} bg-chip`}>Undo my last counted unit</button><button disabled={busy || !!pending || !verified || !!view.order.blockedReason || reason.trim().length < 3} onClick={() => void send({ action: 'reset', requestId: crypto.randomUUID(), expectedVersion: view.session.version, reason })} className={`${button} bg-ink text-white`}>Start fresh · recount all {required} units</button><button onClick={() => setResetOpen(false)} className={`${button} bg-white`}>Cancel</button></div>
+      <div className="mt-4 grid gap-2"><button disabled={blocked || !lastOwn} onClick={() => lastOwn && void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: lastOwn.id, expectedVersion: view.session.version })} className={`${button} bg-chip`}>Undo my last counted unit</button><button disabled={busy || !!pending || !verified || !!view.order.blockedReason} onClick={() => void send({ action: 'reset', requestId: crypto.randomUUID(), expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Start fresh · recount all {required} units</button><button onClick={() => setResetOpen(false)} className={`${button} bg-white`}>Cancel</button></div>
     </dialog>}
   </section>
 }

@@ -30,24 +30,13 @@ async page => {
   await checkScroll('Tick removed from bottom (DOM click)', () => page.getByRole('button', { name: 'Tick — removed', exact: true }).evaluate(el => el.click()), 'Extra item confirmed removed.');
   await checkScroll('Refresh', () => page.getByRole('button', { name: 'Refresh', exact: true }).click());
   await checkScroll('Open recount dialog', () => page.getByRole('button', { name: 'Recount / undo', exact: true }).click());
-  await page.getByRole('textbox', { name: 'Reason', exact: true }).fill('Counted the wrong pouch');
   await checkScroll('Undo counted unit', () => page.getByRole('button', { name: 'Undo my last counted unit', exact: true }).click(), 'Correction saved.');
   await checkScroll('Open shortage correction', () => page.getByRole('button', { name: 'Undo shortage', exact: true }).evaluate(el => el.click()));
-  // DOM fill avoids scrollIntoView; React needs its native setter and input event.
-  await page.getByRole('textbox', { name: 'Reason for shortage correction' }).evaluate(el => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Found in stock');
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   await checkScroll('Undo shortage', () => page.getByRole('button', { name: 'Undo', exact: true }).evaluate(el => el.click()), 'Correction saved.');
   await page.locator('details').filter({ has: page.getByText(/Missing items ·/) }).locator('summary').evaluate(el => el.click());
   await page.getByRole('button', { name: /Don’t have it · mark/ }).last().evaluate(el => el.click());
-  await page.getByRole('textbox', { name: 'Reason for shortage correction' }).evaluate(el => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Not in stock');
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   await checkScroll('Mark short', () => page.getByRole('button', { name: 'Mark short', exact: true }).evaluate(el => el.click()), 'Missing units accepted as short.');
   await page.getByRole('button', { name: 'Recount / undo', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Reason', exact: true }).fill('Repacking into a new box');
   await checkScroll('Start fresh', () => page.getByRole('button', { name: /Start fresh · recount all/ }).click(), 'Fresh checklist started.');
   // Exercise a normal visible pointer click too.
   const hand = page.getByRole('button', { name: 'By hand', exact: true }).last();
