@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cleanSticker, editDistance, judgeRead, orderNumbersFrom, parseQuery, stickerDiffers, trackingUrl, viewOf } from '@/lib/find/query'
+import { cleanSticker, editDistance, judgeRead, orderNumbersFrom, parseQuery, shipState, stickerDiffers, trackingUrl, viewOf, windowReport, type ShipState } from '@/lib/find/query'
 import { parseRead, readParcelPhoto, READER_MODEL, UnreadableParcel } from '@/lib/find/reader'
 
 describe('parseQuery', () => {
@@ -144,5 +144,44 @@ describe('the reader', () => {
       const fetchImpl = (async () => reply({ stop_reason, content: [{ type: 'text', text: '{"orders":[8558],"pincode":"533005","sticker":null}' }] })) as typeof fetch
       await expect(readParcelPhoto({ apiKey: 'test-key', image: Buffer.from('photo'), mime: 'image/jpeg', fetchImpl }), stop_reason).rejects.toThrow(UnreadableParcel)
     }
+  })
+})
+
+describe('the WhatsApp tracking window report (D182)', () => {
+  const live = (over: object) => ({ number: 1, found: true, cancelled: false, tracking: [{ carrier: 'Delhivery', number: 'X1', url: null }], shippedAt: '2026-12-01T10:00:00Z', ...over })
+  it('calls an order fulfilled only when Shopify holds a fulfilment and a tracking number', () => {
+    expect(shipState(live({}))).toBe('fulfilled')
+    expect(shipState(live({ tracking: [] }))).toBe('no_tracking')
+    expect(shipState(live({ shippedAt: null, tracking: [] }))).toBe('unfulfilled')
+    expect(shipState(live({ cancelled: true }))).toBe('cancelled')
+    expect(shipState(live({ found: false }))).toBe('missing')
+    expect(shipState(null)).toBe('unknown')
+  })
+  it('names every order and photograph that needs a person, and never counts an unanswered order as fulfilled', () => {
+    const photos = [
+      { status: 'matched' as const, orders: [9401], problem: null },
+      { status: 'matched' as const, orders: [9402, 9403], problem: null },
+      { status: 'matched' as const, orders: [9402], problem: null },
+      { status: 'matched' as const, orders: [9404], problem: null },
+      { status: 'matched' as const, orders: [9405], problem: null },
+      { status: 'review' as const, orders: [], problem: 'Claude could not read this photo.' },
+      { status: 'review' as const, orders: [], problem: 'Claude could not read this photo.' },
+    ]
+    const states = new Map<number, ShipState>([[9401, 'fulfilled'], [9402, 'unfulfilled'], [9403, 'fulfilled'], [9404, 'cancelled']])
+    const text = windowReport(photos, states, 'https://loupe.example/find/parcels')
+    expect(text).toContain('7 parcel photos, 5 filed in Find')
+    expect(text).toContain('Fulfilled with tracking: 2 orders')
+    expect(text).toContain('*Not fulfilled in Shopify* (1): Qimati9402')
+    expect(text).toContain('*Cancelled order, but packed* (1): Qimati9404')
+    expect(text).toContain('Shopify did not answer for (1): Qimati9405')
+    expect(text).toContain('Photographed twice (1): Qimati9402')
+    expect(text).toContain('2 photos at https://loupe.example/find/parcels')
+    expect(text).toContain('• Claude could not read this photo. (2 photos)')
+    expect(text).not.toContain('Every photographed order is fulfilled')
+  })
+  it('says so plainly when all is well, and when nothing arrived', () => {
+    expect(windowReport([{ status: 'matched', orders: [9401], problem: null }], new Map([[9401, 'fulfilled' as const]]), 'u')).toContain('Every photographed order is fulfilled.')
+    expect(windowReport([], new Map(), 'u')).toContain('no parcel photo reached Loupe')
+    expect(windowReport(Array.from({ length: 400 }, (_, n) => ({ status: 'review' as const, orders: [], problem: `Problem number ${n} with a long explanation.` })), new Map(), 'u').length).toBeLessThanOrEqual(3901)
   })
 })

@@ -136,3 +136,49 @@ export function viewOf(result: FindResult): View {
   if (codes.size > 1) return { type: 'list', rows: [...codes].map(([code, photos]) => ({ go: code, thumbUrl: photos[0].thumbUrl, title: code, note: `${count(photos.length, 'raw photo')} · ${day(photos[0].at)}` })) }
   return { type: 'none', kind: 'product', key: result.key }
 }
+
+// --- the WhatsApp TRACKING window (D182) --------------------------------------------------------------------------
+
+/** What a window's photograph says under "To check" until Claude on the server has read it. Also how its row is told apart. */
+export const WAITING_FOR_CLAUDE = 'Waiting for Claude to read it.'
+/** "<sender's number>-<ms when TRACKING was typed>", made by the bot. */
+export const WINDOW_ID = /^[0-9]{8,15}-[0-9]{13}$/
+
+export interface WindowPhoto { status: ParcelStatus; orders: readonly number[]; problem: string | null }
+export type ShipState = 'fulfilled' | 'no_tracking' | 'unfulfilled' | 'cancelled' | 'missing' | 'unknown'
+
+/** Null is an order Shopify did not answer for: it is reported as not known, never as fulfilled. */
+export function shipState(live: OrderLive | null): ShipState {
+  if (!live) return 'unknown'
+  if (!live.found) return 'missing'
+  if (live.cancelled) return 'cancelled'
+  if (!live.shippedAt) return 'unfulfilled'
+  return live.tracking.length ? 'fulfilled' : 'no_tracking'
+}
+
+const REPORT_MAX = 3900 // one WhatsApp text holds 4,096 characters
+const names = (orders: readonly number[]) => orders.slice(0, 40).map(n => `Qimati${n}`).join(', ') + (orders.length > 40 ? ` and ${orders.length - 40} more` : '')
+
+/** The one message the sender gets after END: what was filed, and every order or photograph that needs a person. */
+export function windowReport(photos: readonly WindowPhoto[], states: ReadonlyMap<number, ShipState>, parcelsUrl: string): string {
+  if (!photos.length) return '📦 *Tracking window*: no parcel photo reached Loupe in this window.'
+  const matched = photos.filter(photo => photo.status === 'matched'), review = photos.filter(photo => photo.status === 'review')
+  const orders = [...new Set(matched.flatMap(photo => photo.orders))].sort((a, b) => a - b)
+  const inState = (state: ShipState) => orders.filter(number => (states.get(number) ?? 'unknown') === state)
+  const twice = orders.filter(number => matched.filter(photo => photo.orders[0] === number).length > 1)
+  const lines = [`📦 *Tracking window*: ${count(photos.length, 'parcel photo')}, ${matched.length} filed in Find.`, '']
+  const flag = (title: string, list: readonly number[]) => { if (list.length) lines.push(`${title} (${list.length}): ${names(list)}`) }
+  lines.push(`✅ Fulfilled with tracking: ${count(inState('fulfilled').length, 'order')}`)
+  flag('⚠️ *Not fulfilled in Shopify*', inState('unfulfilled'))
+  flag('⚠️ Fulfilled, but no tracking number', inState('no_tracking'))
+  flag('❌ *Cancelled order, but packed*', inState('cancelled'))
+  flag('❓ Shopify did not answer for', [...inState('unknown'), ...inState('missing')])
+  flag('📷 Photographed twice', twice)
+  if (review.length) {
+    lines.push(`👀 *To check by hand*: ${count(review.length, 'photo')} at ${parcelsUrl}`)
+    for (const [problem, same] of groupBy(review, photo => photo.problem ?? 'Not read.')) lines.push(`• ${problem}${same.length > 1 ? ` (${same.length} photos)` : ''}`)
+  }
+  if (lines.length === 3 && orders.length) lines.push('Every photographed order is fulfilled.')
+  const text = lines.join('\n')
+  return text.length > REPORT_MAX ? `${text.slice(0, REPORT_MAX)}…` : text
+}

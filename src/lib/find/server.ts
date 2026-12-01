@@ -6,11 +6,12 @@ import { thumbKeyFor } from '@/lib/agent-jobs/server'
 import { actorFor, type Operator } from '@/lib/auth/authorize'
 import { consoleObjectStore, signKeys } from '@/lib/console/images'
 import { ConsoleError } from '@/lib/console/mutations'
+import { makeThumbnail } from '@/lib/images/image'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 
-import { judgeRead, trackingUrl, type BeginParcel, type FindQuery, type FindResult, type OrderFacts, type OrderLive, type ParcelLists, type ParcelRow, type ParcelStatus, type PhotoKind, type SlipRead, type Tracking, type Verdict } from './query'
+import { judgeRead, shipState, trackingUrl, WAITING_FOR_CLAUDE, WINDOW_ID, windowReport, type BeginParcel, type FindQuery, type FindResult, type OrderFacts, type OrderLive, type ParcelLists, type ParcelRow, type ParcelStatus, type PhotoKind, type ShipState, type SlipRead, type Tracking, type Verdict, type WindowPhoto } from './query'
 import { READER_MIME, readParcelPhoto, type ReaderMime } from './reader'
 
 /** Find (D173): the server half. Search answers from the database alone; Shopify is asked only for one order's tracking. */
@@ -216,6 +217,148 @@ export async function listParcels(): Promise<ParcelLists> {
   if (review.error || recent.error) throw new ConsoleError('Parcel photos could not be listed.', (review.error ?? recent.error)?.message ?? null, true)
   const [reviewRows, recentRows] = await Promise.all([views((review.data ?? []) as ParcelDb[]), views((recent.data ?? []) as ParcelDb[])])
   return { review: reviewRows, recent: recentRows }
+}
+
+// --- the WhatsApp TRACKING window (D182) --------------------------------------------------------------------------
+// The bot hands in each photograph of a window and its END; the runner on the Canada server claims the window, has
+// Claude Code (Fable 5.2, medium effort) read the photographs, posts each reading, and says done. Every reading goes
+// through the same Shopify check as a photograph uploaded on /find/parcels; the report is built here, not by a model.
+
+const TRACKING_AGENT = 'agent:claude-tracking'
+const END_GRACE_MS = 150_000        // the bot still takes photographs for two minutes after END
+const OPEN_MAX_MS = 62 * 60_000     // a window nobody closed: the bot shuts it after an hour
+const LEASE_MS = 20 * 60_000
+const MAX_CLAIMS = 6                // two hours of tries (a session limit, a lost sign-in), then the sender is told
+const UNREAD = 'Claude could not read this photo.'
+
+export interface WindowKey { window: string; to: string; phoneNumberId: string }
+interface WindowDb { id: string; reply_to: string; phone_number_id: string; created_at: string; ended_at: string | null; claimed_at: string | null; claims: number; reported_at: string | null; report: string | null; report_sent: boolean | null }
+const WINDOW_COLUMNS = 'id, reply_to, phone_number_id, created_at, ended_at, claimed_at, claims, reported_at, report, report_sent'
+
+/** The window's row, made on first sight. A window id names its sender, so one number cannot write into another's window. */
+async function ensureWindow(key: WindowKey): Promise<WindowDb> {
+  if (!WINDOW_ID.test(key.window) || !/^[0-9]{8,15}$/.test(key.to) || !key.window.startsWith(`${key.to}-`) || !/^[0-9]{6,20}$/.test(key.phoneNumberId)) throw new ConsoleError('That tracking window is not valid.', null, false)
+  const db = supabaseServer()
+  const { error } = await db.from('parcel_windows').upsert({ id: key.window, reply_to: key.to, phone_number_id: key.phoneNumberId }, { onConflict: 'id', ignoreDuplicates: true })
+  if (error) throw new ConsoleError('The tracking window could not be recorded.', error.message, true)
+  const { data, error: readError } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('id', key.window).single<WindowDb>()
+  if (readError) throw new ConsoleError('The tracking window could not be read.', readError.message, true)
+  return data
+}
+
+/** One photograph from the bot. It waits under "To check" until Claude has read it, so a reader that never runs still leaves it for a person. */
+export async function storeWindowPhoto(key: WindowKey, input: { filename: string; by: string; mimeType: string; bytes: Buffer }): Promise<{ duplicate: boolean }> {
+  const filename = input.filename.trim()
+  if (!filename || filename.length > 255 || /[/\\\u0000-\u001f\u007f]/u.test(filename)) throw new ConsoleError('That filename cannot be used.', null, false)
+  if (!Object.hasOwn(READER_MIME, input.mimeType)) throw new ConsoleError('Only photos (JPEG, PNG or WebP) can be filed.', `Received ${input.mimeType || '(missing)'}`, false)
+  if (input.bytes.byteLength === 0 || input.bytes.byteLength > PARCEL_MAX_BYTES) throw new ConsoleError('That photo is empty or larger than 15 MB.', null, false)
+  const window = await ensureWindow(key), db = supabaseServer()
+  const { data: twin } = await db.from('parcel_photos').select('id').eq('window_id', key.window).eq('filename', filename).limit(1)
+  if (twin?.length) return { duplicate: true }
+  const id = randomUUID(), base = `parcels/${new Date().toISOString().slice(0, 10)}/${id}`, storageKey = `${base}.${EXTENSIONS[input.mimeType as ReaderMime]}`
+  const store = consoleObjectStore()
+  await store.putImmutable(storageKey, input.bytes, input.mimeType, { source: 'tracking-window' })
+  let thumbKey: string | null = `${base}.thumb.webp`
+  try { await store.putImmutable(thumbKey, await makeThumbnail(input.bytes), 'image/webp', { source: 'tracking-window-thumb' }) }
+  catch (cause) { thumbKey = null; console.error('find: a window photo has no thumbnail:', cause instanceof Error ? cause.message : String(cause)) }
+  const { error } = await db.from('parcel_photos').insert({
+    id, storage_key: storageKey, thumb_key: thumbKey, filename, bytes: input.bytes.byteLength, status: 'review', window_id: key.window,
+    problem: window.reported_at ? 'Arrived after its tracking window was read.' : WAITING_FOR_CLAUDE, uploaded_by: (input.by.trim() || 'WhatsApp').slice(0, 60),
+  })
+  if (error?.code === '23505') return { duplicate: true } // the same WhatsApp message delivered twice at once
+  if (error) throw new ConsoleError('The photo could not be recorded.', error.message, true)
+  return { duplicate: false }
+}
+
+/** END. Safe to call twice; the first END is the one that counts. */
+export async function endWindow(key: WindowKey): Promise<void> {
+  await ensureWindow(key)
+  const { error } = await supabaseServer().from('parcel_windows').update({ ended_at: new Date().toISOString() }).eq('id', key.window).is('ended_at', null)
+  if (error) throw new ConsoleError('The tracking window could not be closed.', error.message, true)
+}
+
+export interface ClaimedWindow { id: string; photos: { id: string; filename: string; url: string }[] }
+
+/** The oldest window that is over and not reported, with links to the photographs still waiting. Null when there is none. */
+export async function claimWindow(runner: string): Promise<ClaimedWindow | null> {
+  const db = supabaseServer(), now = Date.now()
+  const { data, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).is('reported_at', null).order('created_at', { ascending: true }).limit(50)
+  if (error) throw new ConsoleError('Tracking windows could not be listed.', error.message, true)
+  const due = ((data ?? []) as WindowDb[]).find(row =>
+    (row.ended_at ? Date.parse(row.ended_at) < now - END_GRACE_MS : Date.parse(row.created_at) < now - OPEN_MAX_MS)
+    && (!row.claimed_at || Date.parse(row.claimed_at) < now - LEASE_MS))
+  if (!due) return null
+  if (due.claims >= MAX_CLAIMS) {
+    await finishWindow(due.id, 'Claude on the server could not read this window after several tries, so its photos wait for a person.')
+    return null
+  }
+  const { data: mine, error: claimError } = await db.from('parcel_windows').update({ claimed_at: new Date(now).toISOString(), claims: due.claims + 1, runner }).eq('id', due.id).eq('claims', due.claims).is('reported_at', null).select('id')
+  if (claimError) throw new ConsoleError('The tracking window could not be claimed.', claimError.message, true)
+  if (!mine?.length) return null
+  const { data: photos, error: photosError } = await db.from('parcel_photos').select('id, filename, storage_key').eq('window_id', due.id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE).order('created_at', { ascending: true })
+  if (photosError) throw new ConsoleError('The window photos could not be listed.', photosError.message, true)
+  const store = consoleObjectStore()
+  return { id: due.id, photos: await Promise.all((photos ?? []).map(async photo => ({ id: photo.id as string, filename: photo.filename as string, url: await store.presignGet(photo.storage_key as string, PUT_TTL_SECONDS) }))) }
+}
+
+/** What Claude read from one window photograph. Filed only when Shopify confirms it, exactly as for an uploaded photograph. Safe to call twice. */
+export async function fileWindowReading(id: string, read: SlipRead): Promise<Verdict> {
+  const row = await parcel(id)
+  if (row.status !== 'review' || row.problem !== WAITING_FOR_CLAUDE) return { status: row.status === 'matched' ? 'matched' : 'review', orders: row.order_numbers, problem: row.problem }
+  const orders = read.orders.slice(0, MAX_ORDERS_PER_PARCEL)
+  let verdict: Verdict
+  try { verdict = judgeRead({ ...read, orders }, orders.length ? await orderFacts(orders) : []) }
+  catch (cause) {
+    console.error('find: Shopify did not confirm a window reading:', cause instanceof Error ? cause.message : String(cause))
+    verdict = { status: 'review', orders, problem: 'Shopify did not answer, so the order number is not confirmed.' }
+  }
+  const { data, error } = await supabaseServer().from('parcel_photos')
+    .update({ status: verdict.status, order_numbers: verdict.orders, sticker: read.sticker, problem: verdict.problem, confirmed_at: verdict.status === 'matched' ? new Date().toISOString() : null })
+    .eq('id', id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE).select(COLUMNS).maybeSingle<ParcelDb>()
+  if (error) throw new ConsoleError('The reading could not be recorded.', error.message, true)
+  if (data) await record('parcel.read', data, TRACKING_AGENT)
+  return verdict
+}
+
+type Post = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number }>
+
+/** The bot's door for the report: BOT_TRACKING_WEBHOOK_URL, or `tracking-report` beside the missing-pieces door (D168), with the same secret. */
+export async function sendWindowReport(to: string, phoneNumberId: string, text: string, env: Record<string, string | undefined> = process.env, post: Post = fetch): Promise<boolean> {
+  const beside = env.BOT_MISSING_WEBHOOK_URL?.trim(), secret = env.BOT_WEBHOOK_SECRET?.trim()
+  const url = env.BOT_TRACKING_WEBHOOK_URL?.trim() || (beside && /^https:\/\//.test(beside) ? new URL('tracking-report', beside).toString() : '')
+  if (!/^https:\/\//.test(url) || !secret) return false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await post(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` }, body: JSON.stringify({ to, phone_number_id: phoneNumberId, text }), signal: AbortSignal.timeout(10_000) })
+      if (response.ok) return true
+      console.warn('bot tracking webhook answered', response.status)
+    } catch (cause) { console.warn('bot tracking webhook failed:', cause instanceof Error ? cause.message : cause) }
+  }
+  return false
+}
+
+/** The window is read: whatever Claude left unread goes to a person, every filed order is asked of Shopify, and the sender gets one report. Safe to call twice. */
+export async function finishWindow(windowId: string, note: string | null = null): Promise<{ report: string; sent: boolean }> {
+  if (!WINDOW_ID.test(windowId)) throw new ConsoleError('That tracking window is not valid.', null, false)
+  const db = supabaseServer()
+  const { data: window, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('id', windowId).maybeSingle<WindowDb>()
+  if (error || !window) throw new ConsoleError('That tracking window was not found.', error?.message ?? null, false)
+  if (window.reported_at) return { report: window.report ?? '', sent: window.report_sent === true }
+  const { error: unreadError } = await db.from('parcel_photos').update({ problem: UNREAD }).eq('window_id', windowId).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
+  if (unreadError) throw new ConsoleError('The unread photos could not be marked.', unreadError.message, true)
+  const { data: rows, error: rowsError } = await db.from('parcel_photos').select('status, order_numbers, problem').eq('window_id', windowId).in('status', ['review', 'matched'])
+  if (rowsError) throw new ConsoleError('The window photos could not be listed.', rowsError.message, true)
+  const photos: WindowPhoto[] = (rows ?? []).map(row => ({ status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null }))
+  const orders = [...new Set(photos.filter(photo => photo.status === 'matched').flatMap(photo => photo.orders))]
+  const states = new Map<number, ShipState>()
+  for (let at = 0; at < orders.length; at += 5) { // five orders at a time: a day of parcels must not trip Shopify's rate limit
+    await Promise.all(orders.slice(at, at + 5).map(async number => states.set(number, shipState(await orderLive(number).catch(() => null)))))
+  }
+  const report = `${note ? `${note}\n\n` : ''}${windowReport(photos, states, `${serverEnv.authBaseUrl}/find/parcels`)}`
+  const sent = await sendWindowReport(window.reply_to, window.phone_number_id, report)
+  const { error: saveError } = await db.from('parcel_windows').update({ reported_at: new Date().toISOString(), report, report_sent: sent }).eq('id', windowId)
+  if (saveError) throw new ConsoleError('The report could not be saved.', saveError.message, true)
+  return { report, sent }
 }
 
 // --- one full photograph, by row id (never by storage key) --------------------------------------------------------

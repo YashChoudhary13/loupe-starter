@@ -29,6 +29,32 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-01 — Parcel photos over WhatsApp: the TRACKING window, read by Fable 5.2 on the Canada server (D182)
+
+**Goal this session:** the owner types TRACKING on the bot, sends parcel photos, types END; the photos are filed in Find and he is told which photographed orders are not fulfilled.
+
+**Built:**
+- `supabase/migrations/20261201090000_parcel_windows.sql` → `parcel_windows`, `parcel_photos.window_id`, one photo per (window, filename)
+- `src/lib/find/query.ts` → `shipState`, `windowReport` (the WhatsApp report, pure)
+- `src/lib/find/server.ts` → `storeWindowPhoto`, `endWindow`, `claimWindow`, `fileWindowReading`, `finishWindow`, `sendWindowReport`
+- `src/app/api/find/window/route.ts` (the bot's door) and `src/app/api/agent/parcels/route.ts` (the runner's door)
+- `deploy/agent-runner/parcel-runner.py` + `qimati-parcel-runner.{service,timer}` → the reader on the Canada server
+- Bot side, outside this repo: `~/Desktop/WhatsApp Bot` `src/tracking-window/`, `scripts/deploy_tracking_window.py`, `tests/tracking_window.test.js`
+
+**Verified:**
+- `npx vitest run tests/find.test.ts`: 22 passed (3 new for the report); `tsc --noEmit` and eslint clean.
+- The reader, on the Canada server, 2026-12-01 06:12 UTC: six parcel photos of 16 Nov shrunk to WhatsApp size (1600 px), `parcel-runner.py --local`, one session in 9 s, `modelUsage` = `claude-fable-5-2` only; five order numbers with PIN code and sticker, one order number left empty (goes to a person). Not compared digit by digit with the slips.
+- Bot: node tests ok, deploy self-test ok, dry run against live version e48a78ab (102 to 116 nodes, only the link out of Print handled? changes).
+
+**Not finished / known broken:**
+- Nothing is deployed. No request has gone through the two new routes against a real database: the first real window is the first end-to-end run.
+- The server's Claude Code (2.1.296) warns `unrecognized_model` for claude-fable-5-2 but runs it; an update of the CLI there removes the warning.
+- A report the bot refuses twice is not sent again (kept in `parcel_windows.report`, `report_sent = false`).
+
+**Surprises:** none in Loupe. The Canada disk is at 96% (3.4 GB free), so the runner deletes each photo once it is read.
+
+**Next session should start with:** after the owner's deploy steps, send one TRACKING window of three photos and read `~/parcel-windows/runner.log` on the Canada server.
+
 ## 2026-11-26 — One order's slip can be reprinted; a Need Address slip picks up its address and courier (D181)
 
 Branch `claude/slip-reprint-one`, one commit on main `9911de9`. Print slips gets "Reprint one order"; `reprintOne` + `setCouriers` in `src/lib/slips/print.ts`, `loadRowByNumber` + `saveStrip` in the store, route `src/app/api/slips/order/[number]`. Tests: three cases in `tests/slips-print.test.ts`. Not deployed until the owner's push; first real reprint (Qimati9058) not yet seen.

@@ -1,0 +1,18 @@
+[Unit]
+Description=Qimati parcel runner: reads one WhatsApp TRACKING window with Claude Code, Fable 5.2 medium (D182)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/qimati-agent/runner.env
+WorkingDirectory=/home/ubuntu
+ExecStart=/opt/qimati-agent/parcel-runner.py
+StandardOutput=append:/home/ubuntu/parcel-windows/runner.log
+StandardError=append:/home/ubuntu/parcel-windows/runner.log
+TimeoutStartSec=5400
+Nice=5

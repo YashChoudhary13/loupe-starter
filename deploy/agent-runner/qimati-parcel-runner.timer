@@ -1,0 +1,11 @@
+[Unit]
+Description=Ask Loupe for a finished TRACKING window once a minute (D182)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=qimati-parcel-runner.service
+
+[Install]
+WantedBy=timers.target

@@ -67,3 +67,23 @@ python3 /opt/qimati-agent/agent-control.py --limits   # the limits, once, as JSO
 
 Install the runner only after Loupe has the D170 migration and release: it sends `max_photos` and the `pass` action.
 
+## D182: the parcel runner (WhatsApp TRACKING window, 2026-12-01)
+
+`parcel-runner.py` is a second, separate runner. Once a minute it asks Loupe for a finished TRACKING window, has
+Claude Code read the parcel photos (`claude -p --model claude-fable-5-2 --effort medium`, the server's own sign-in,
+one tool: Read on the window folder), posts each reading, and says done; Loupe then sends the report to WhatsApp.
+It uses the same `/etc/qimati-agent/runner.env` (`LOUPE_BASE_URL`, `AGENT_SECRET`); optional `PARCEL_MODEL`,
+`PARCEL_EFFORT`, `PARCEL_CHUNK`. It does not look at the Enhance runner's pause, hold or Codex limits.
+
+```bash
+mkdir -p ~/parcel-windows
+sudo install -m 755 parcel-runner.py /opt/qimati-agent/
+sudo install -m 644 qimati-parcel-runner.service qimati-parcel-runner.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now qimati-parcel-runner.timer
+tail -f ~/parcel-windows/runner.log          # one line per photo: id, matched or review, orders, problem
+/opt/qimati-agent/parcel-runner.py --local <folder of photos>   # read a folder, print the readings, Loupe not called
+```
+
+Install it only after Loupe has the D182 migration and release. Stop: `sudo systemctl disable --now qimati-parcel-runner.timer`
+(photos then wait under To check on /find/parcels).
+
