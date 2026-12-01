@@ -1,14 +1,15 @@
 import { JOB_HEADERS as headers, bad, failure } from '@/lib/agent-jobs/http'
 import { isCronAuthorized } from '@/lib/cron/auth'
 import { serverEnv } from '@/lib/env'
-import { endWindow, storeWindowPhoto, type WindowKey } from '@/lib/find/server'
+import { gateWindow, storeWindowPhoto, type WindowKey } from '@/lib/find/server'
 
 /**
  * D182: the WhatsApp bot's door for the TRACKING window. Bearer QC_BOT_SECRET only (the secret the bot already holds
  * for /api/qc/shortages). Everything is in the query string, as n8n sends a file:
- *   POST ?window=&to=&pnid=&filename=&by=   body = the photograph, Content-Type image/jpeg|png|webp
- *   POST ?window=&to=&pnid=&action=end      no body: END was typed
- * Answers {ok:true, duplicate?} or {ok:false, error} with a sentence the bot can show the sender.
+ *   POST ?action=gate&to=&pnid=&word=&media=   asked for every staff message: word is tracking, end or empty, media is 1 for a
+ *                                              photo. Answers {ok, handled, say?, take?, window?}: the window's state lives here.
+ *   POST ?window=&to=&pnid=&filename=&by=      body = the photograph, Content-Type image/jpeg|png|webp
+ * Answers {ok:true, ...} or {ok:false, error} with a sentence the bot can show the sender.
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -23,9 +24,9 @@ export async function POST(request: Request) {
   try {
     const query = new URL(request.url).searchParams
     const key: WindowKey = { window: query.get('window') ?? '', to: query.get('to') ?? '', phoneNumberId: query.get('pnid') ?? '' }
-    if (query.get('action') === 'end') {
-      await endWindow(key)
-      return Response.json({ ok: true }, { headers })
+    if (query.get('action') === 'gate') {
+      const word = (query.get('word') ?? '').trim().toLowerCase()
+      return Response.json({ ok: true, ...(await gateWindow({ to: key.to, phoneNumberId: key.phoneNumberId, word: word === 'tracking' || word === 'end' ? word : '', media: query.get('media') === '1' })) }, { headers })
     }
     if (Number(request.headers.get('content-length') ?? '0') > MAX_BYTES) return bad('That photo is larger than 15 MB.', 413)
     const bytes = Buffer.from(await request.arrayBuffer())

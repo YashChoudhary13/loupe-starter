@@ -270,11 +270,35 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   return { duplicate: false }
 }
 
-/** END. Safe to call twice; the first END is the one that counts. */
-export async function endWindow(key: WindowKey): Promise<void> {
-  await ensureWindow(key)
-  const { error } = await supabaseServer().from('parcel_windows').update({ ended_at: new Date().toISOString() }).eq('id', key.window).is('ended_at', null)
-  if (error) throw new ConsoleError('The tracking window could not be closed.', error.message, true)
+export interface WindowGate { handled: boolean; say?: string; window?: string; take?: boolean }
+const OPEN_MS = 60 * 60_000, LATE_MS = 120_000
+
+/**
+ * Every message a staff number sends the bot is asked here first: is a tracking window open for this number, and what
+ * should happen to this message? The window lives in this table, not in the bot: on 1 Dec 2026 the bot's own memory
+ * (n8n static data, last writer wins) lost an open window after 21 of 98 photos and the rest reached the chat agent.
+ * `word` is the whole text when it is TRACKING or END, else empty; `media` says the message is a photo.
+ */
+export async function gateWindow(input: { to: string; phoneNumberId: string; word: string; media: boolean }): Promise<WindowGate> {
+  if (!/^[0-9]{8,15}$/.test(input.to) || !/^[0-9]{6,20}$/.test(input.phoneNumberId)) throw new ConsoleError('That sender is not valid.', null, false)
+  const db = supabaseServer(), now = Date.now()
+  const { data, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('reply_to', input.to).is('reported_at', null).order('created_at', { ascending: false }).limit(1)
+  if (error) throw new ConsoleError('The tracking window could not be read.', error.message, true)
+  const last = (data?.[0] ?? null) as WindowDb | null
+  const open = !!last && !last.ended_at && now - Date.parse(last.created_at) < OPEN_MS
+  const late = !!last && !!last.ended_at && now - Date.parse(last.ended_at) < LATE_MS
+  if (input.word === 'tracking') {
+    if (open) return { handled: true, say: 'The tracking window is already open. Send the parcel photos, then type END.' }
+    const { error: openError } = await db.from('parcel_windows').insert({ id: `${input.to}-${now}`, reply_to: input.to, phone_number_id: input.phoneNumberId })
+    if (openError) throw new ConsoleError('The tracking window could not be opened.', openError.message, true)
+    return { handled: true, say: '📦 Tracking window open. Send or forward the parcel photos now, then type END. You get one report after END; a photo that could not be saved gets a reply at once.' }
+  }
+  if (last && (open || late) && input.media) return { handled: true, take: true, window: last.id }
+  if (!last || !open) return { handled: false }
+  if (input.word !== 'end') return { handled: true, say: 'The tracking window is open: only parcel photos are filed. Type END to close it.' }
+  const { error: endError } = await db.from('parcel_windows').update({ ended_at: new Date(now).toISOString() }).eq('id', last.id).is('ended_at', null)
+  if (endError) throw new ConsoleError('The tracking window could not be closed.', endError.message, true)
+  return { handled: true, say: 'Tracking window closed. Claude is reading the photos now; the report comes here in a few minutes and says how many photos arrived. Photos still arriving in the next 2 minutes are included.' }
 }
 
 export interface ClaimedWindow { id: string; photos: { id: string; filename: string; url: string }[] }
