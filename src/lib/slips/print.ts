@@ -27,6 +27,8 @@ export interface PrintDeps {
   loadRows?(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
   /** Keeps a slip's strip as it now stands (its tracking number, or a number cancelled on it). */
   saveOrderStrip?(orderId: string, strip: SlipStrip): Promise<void>
+  /** Whether Delhivery serves a pincode; null when it could not be asked. For a parcel DTDC refused to book (D184). */
+  delhiveryServes?(pin: string): Promise<boolean | null>
 }
 export interface Selection { rows: SlipRow[]; baseline: SlipOrder[]; leftOut: string[]; truncated: boolean; unprinted: number }
 /** `rows` and `orders` are what the click printed, so the document is rendered from them without reading Shopify again. */
@@ -88,12 +90,22 @@ const why = (cause: unknown): string => (cause instanceof Error ? cause.message 
  * never a slip still asking for its address, never another courier's parcel. */
 const bookable = (row: { mark: Mark | 'BASELINE'; strip: SlipStrip }): boolean => row.mark !== 'BASELINE' && !isHeld(row.mark) && row.strip.carrier === 'DTDC' && !row.strip.flags.includes(NEED_ADDRESS)
 
+/** DTDC refused the booking, so the parcel is not DTDC's after all (owner, 2026-12-02): Delhivery when it serves the
+ * pincode, India Post when it does not, CHECK COURIER when Delhivery could not be asked. A booking that failed for
+ * any other reason (DTDC down, a timeout) keeps DTDC: Reprint one order tries again. */
+async function courierAfterRefusal(row: SlipRow, error: string, deps: Pick<PrintDeps, 'delhiveryServes'>): Promise<void> {
+  if (!error.startsWith('DTDC did not book')) return
+  const pin = pinOf(row.order)
+  const serves = pin && deps.delhiveryServes ? await deps.delhiveryServes(pin).catch(() => null) : null
+  row.strip.carrier = serves === null ? null : serves ? 'Delhivery' : 'Speed Post'
+}
+
 /** Books DTDC for the rows just stored and writes each number on its strip (D184). Runs after the rows exist, so a
  * second click that lost the race books nothing. The same customer's newest order carries the parcel (owner,
  * 2026-12-02): among club orders printed together only the newest is booked, and a number an older order of the
  * customer already carries is cancelled at DTDC first. A cancel DTDC refuses is reported and the new order is booked
  * all the same; a booking DTDC refuses leaves the slip without a number, named on the document. Never throws. */
-export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDeps, 'dtdc' | 'loadRows' | 'saveOrderStrip'>): Promise<TrackingOutcome> {
+export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDeps, 'dtdc' | 'loadRows' | 'saveOrderStrip' | 'delhiveryServes'>): Promise<TrackingOutcome> {
   const outcome: TrackingOutcome = { booked: 0, numbers: {}, cancelled: [], failed: [] }
   const dtdc = deps.dtdc
   if (!dtdc) return outcome
@@ -119,7 +131,7 @@ export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDep
     }
     const tracking = { number: '', addressKey: addressKey(row.order), ...(row.strip.tracking?.cancelled ? { cancelled: row.strip.tracking.cancelled } : {}) } as NonNullable<SlipStrip['tracking']>
     try { tracking.number = await dtdc.book(row.order); outcome.booked++; outcome.numbers[row.order.name] = tracking.number }
-    catch (cause) { tracking.error = why(cause); outcome.failed.push({ name: row.order.name, error: tracking.error }) }
+    catch (cause) { tracking.error = why(cause); outcome.failed.push({ name: row.order.name, error: tracking.error }); await courierAfterRefusal(row, tracking.error, deps) }
     row.strip.tracking = tracking
     await save(row.order.id, row.strip)
   }
@@ -127,7 +139,7 @@ export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDep
   return outcome
 }
 
-export interface ReprintDeps extends Pick<PrintDeps, 'readOrders' | 'carrierFor' | 'delhiveryPhones' | 'dtdc'> {
+export interface ReprintDeps extends Pick<PrintDeps, 'readOrders' | 'carrierFor' | 'delhiveryPhones' | 'dtdc' | 'delhiveryServes'> {
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
   saveStrip(rowId: string, strip: SlipStrip): Promise<void>
 }
@@ -144,7 +156,7 @@ export async function reprintOne(orderNumber: number, deps: ReprintDeps): Promis
   const open = order.fulfillmentStatus !== 'FULFILLED'
   // The number was booked for another address than the order has now: the customer changed it (D184).
   const moved = !!deps.dtdc && open && !!before?.number && before.addressKey !== addressKey(order)
-  const retry = !!deps.dtdc && open && !!before?.error && !before.number
+  const retry = !!deps.dtdc && open && !!before?.error && !before.number && stored.strip.carrier === 'DTDC'
   if (!gotAddress && !moved && !retry) return { row: stored, order, refreshed: false }
   const row: SlipRow = { order, mark: stored.mark, strip: { ...stored.strip, flags: stored.strip.flags.filter(flag => flag !== NEED_ADDRESS) } }
   if (gotAddress || moved) await setCouriers([row], deps) // the courier follows the pincode as it stands
@@ -156,7 +168,7 @@ export async function reprintOne(orderNumber: number, deps: ReprintDeps): Promis
     }
     if (bookable(row) && !tracking?.number) {
       const next: NonNullable<SlipStrip['tracking']> = { number: '', addressKey: addressKey(order), ...(tracking?.cancelled ? { cancelled: tracking.cancelled } : {}) }
-      try { next.number = await deps.dtdc.book(order) } catch (cause) { next.error = why(cause) }
+      try { next.number = await deps.dtdc.book(order) } catch (cause) { next.error = why(cause); await courierAfterRefusal(row, next.error, deps) }
       tracking = next
     }
     if (tracking) row.strip.tracking = tracking

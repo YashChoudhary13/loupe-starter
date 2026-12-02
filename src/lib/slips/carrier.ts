@@ -4,9 +4,9 @@ import type { SlipCarrier } from './types'
 
 /**
  * Which courier a parcel goes by, from the destination (D162). The owner's rules (2026-10-29): every Gujarat parcel
- * goes by Tirupati Courier; elsewhere whatever DTDC serves plainly goes by DTDC; a pin DTDC flags (special destination,
- * remote area) goes by Delhivery when Delhivery serves it, since Delhivery serves those better, and stays DTDC when it
- * does not; a pin DTDC does not serve goes by Delhivery when Delhivery serves it; a pin neither serves (Manipur) goes
+ * goes by Tirupati Courier, even where DTDC serves; elsewhere whatever DTDC serves goes by DTDC, flagged pins (special
+ * destination, remote area) included since 2026-12-02; a pin DTDC does not serve, or a parcel DTDC refuses to book
+ * (D184), goes by Delhivery when Delhivery serves it; a pin neither serves (Manipur) goes
  * by India Post Speed Post from the office. Nothing is guessed: a check that fails prints CHECK COURIER. Pure rules and
  * parsers here; the two lookups below are the only I/O.
  */
@@ -22,8 +22,9 @@ const CACHE_MS = 24 * 60 * 60 * 1000
 
 export function chooseCarrier(dtdc: DtdcVerdict | null, delhivery: boolean | null): SlipCarrier | null {
   if (!dtdc) return null // DTDC could not be asked: nothing to decide on
-  if (dtdc.serviceable && !dtdc.flag) return 'DTDC'
-  if (dtdc.serviceable) return delhivery ? 'Delhivery' : 'DTDC' // flagged: Delhivery when it serves, otherwise DTDC still carries it
+  // Whatever DTDC serves goes by DTDC, special destinations and remote areas included (owner, 2026-12-02, with the
+  // tracking number on the slip, D184; before that a flagged pin went by Delhivery). The flag is still recorded.
+  if (dtdc.serviceable) return 'DTDC'
   if (delhivery === null) return null // Delhivery not asked (no key) or no answer
   return delhivery ? 'Delhivery' : 'Speed Post'
 }
@@ -105,7 +106,7 @@ export async function delhiveryCheck(pin: string, key: string): Promise<boolean 
 // ponytail: in-process cache, gone on restart; a pincode table if the first print after a deploy feels slow.
 const cache = new Map<string, { check: CarrierCheck; until: number }>()
 const fail = (error: unknown) => { console.error('courier check:', error instanceof Error ? error.message : error) }
-/** One pin's courier: DTDC first, Delhivery only when DTDC does not serve or flags the pin. Only a DTDC verdict is
+/** One pin's courier: DTDC first, Delhivery only when DTDC does not serve the pin. Only a DTDC verdict is
  * remembered, for a day; anything that moves a parcel off DTDC is asked afresh on every print. Never throws: a failed check is a null
  * carrier, which prints as CHECK COURIER, and the reason goes to the server log. */
 export function carrierLookup(delhiveryKey: string, now: () => number = Date.now): (pin: string) => Promise<CarrierCheck> {
@@ -115,7 +116,7 @@ export function carrierLookup(delhiveryKey: string, now: () => number = Date.now
     const check: CarrierCheck = { carrier: null, dtdc: 'no answer', delhivery: 'not asked' }
     let dtdc: DtdcVerdict | null = null, delhivery: boolean | null = null
     try { dtdc = await dtdcCheck(pin); check.dtdc = dtdc.serviceable ? (dtdc.flag ? `served, ${dtdc.flag}` : 'served') : 'not served' } catch (error) { fail(error) }
-    if (dtdc && (!dtdc.serviceable || dtdc.flag)) {
+    if (dtdc && !dtdc.serviceable) {
       if (!delhiveryKey) check.delhivery = 'no key'
       else try { delhivery = await delhiveryCheck(pin, delhiveryKey); check.delhivery = delhivery ? 'served' : 'not served' } catch (error) { check.delhivery = 'no answer'; fail(error) }
     }

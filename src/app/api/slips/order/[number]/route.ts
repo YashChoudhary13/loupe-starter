@@ -2,7 +2,7 @@ import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/au
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
-import { carrierLookup } from '@/lib/slips/carrier'
+import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
 import { dtdcClient, dtdcConfigured } from '@/lib/slips/dtdc'
 import { phoneDigits } from '@/lib/slips/plan'
 import { NoSuchSlip, reprintOne } from '@/lib/slips/print'
@@ -25,7 +25,7 @@ export async function GET(_request: Request, context: Context) {
     const client = new ShopifyClient()
     const { row, order, refreshed } = await reprintOne(orderNumber, {
       loadRow: loadRowByNumber, saveStrip, readOrders: ids => readOrders(client, ids), carrierFor: carrierLookup(serverEnv.delhiveryApiKey),
-      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined,
+      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined, delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey),
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),
     })
     await record(row.batch_id, 'slips.reprinted_one', { order: row.order_name, refreshed, courier: row.strip.carrier ?? null, tracking: row.strip.tracking ? { number: row.strip.tracking.number, cancelled: row.strip.tracking.cancelled ?? [], error: row.strip.tracking.error ?? null } : null }, by)

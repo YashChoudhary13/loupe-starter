@@ -34,11 +34,11 @@ describe('reading the checkers', () => {
   })
 })
 describe("the owner's rules (2026-10-29)", () => {
-  it('DTDC when it serves plainly; a flagged pin goes Delhivery when Delhivery serves, else stays DTDC; an unserved pin goes Delhivery or Speed Post', () => {
+  it('DTDC whenever it serves, flagged pins included (owner, 2026-12-02); an unserved pin goes Delhivery or Speed Post', () => {
     expect(chooseCarrier({ serviceable: true, flag: null }, null)).toBe('DTDC')
     expect(chooseCarrier({ serviceable: true, flag: null }, true)).toBe('DTDC')
-    expect(chooseCarrier({ serviceable: true, flag: 'special destination' }, true)).toBe('Delhivery')
-    expect(chooseCarrier({ serviceable: true, flag: 'remote area' }, true)).toBe('Delhivery')
+    expect(chooseCarrier({ serviceable: true, flag: 'special destination' }, true)).toBe('DTDC')
+    expect(chooseCarrier({ serviceable: true, flag: 'remote area' }, true)).toBe('DTDC')
     expect(chooseCarrier({ serviceable: true, flag: 'special destination' }, false)).toBe('DTDC')
     expect(chooseCarrier({ serviceable: true, flag: 'special destination' }, null)).toBe('DTDC')
     expect(chooseCarrier({ serviceable: false, flag: null }, true)).toBe('Delhivery')
@@ -63,16 +63,16 @@ describe('the lookup', () => {
     })
     return calls
   }
-  it('asks DTDC first; "not served" or a flag is asked twice before Delhivery is asked; only a DTDC verdict is remembered', async () => {
+  it('asks DTDC first; "not served" or a flag is asked twice; Delhivery is asked only for a pin DTDC does not serve; only a DTDC verdict is remembered', async () => {
     const calls = stubFetch()
     const lookup = carrierLookup('secret-token')
     expect(await lookup('560068')).toEqual({ carrier: 'DTDC', dtdc: 'served', delhivery: 'not asked' })
-    expect(await lookup('679340')).toEqual({ carrier: 'Delhivery', dtdc: 'served, special destination', delhivery: 'served' })
+    expect(await lookup('679340')).toEqual({ carrier: 'DTDC', dtdc: 'served, special destination', delhivery: 'not asked' })
     expect(await lookup('795010')).toEqual({ carrier: 'Speed Post', dtdc: 'not served', delhivery: 'not served' })
     expect(await lookup('796012')).toEqual({ carrier: 'Delhivery', dtdc: 'not served', delhivery: 'served' })
-    expect(calls).toEqual(['dtdc:560068', 'dtdc:679340', 'dtdc:679340', 'delhivery:679340', 'dtdc:795010', 'dtdc:795010', 'delhivery:795010', 'dtdc:796012', 'dtdc:796012', 'delhivery:796012'])
+    expect(calls).toEqual(['dtdc:560068', 'dtdc:679340', 'dtdc:679340', 'dtdc:795010', 'dtdc:795010', 'delhivery:795010', 'dtdc:796012', 'dtdc:796012', 'delhivery:796012'])
     await lookup('560068'); await lookup('679340')
-    expect(calls).toHaveLength(13) // 560068 from memory; 679340 asked all over again
+    expect(calls).toHaveLength(9) // both from memory: a flagged pin is DTDC's too
   })
   it('two different DTDC answers settle nothing', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -85,7 +85,7 @@ describe('the lookup', () => {
     const calls = stubFetch()
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const lookup = carrierLookup('')
-    expect(await lookup('679340')).toEqual({ carrier: 'DTDC', dtdc: 'served, special destination', delhivery: 'no key' })
+    expect(await lookup('679340')).toEqual({ carrier: 'DTDC', dtdc: 'served, special destination', delhivery: 'not asked' })
     expect(await lookup('795010')).toEqual({ carrier: null, dtdc: 'not served', delhivery: 'no key' })
     expect(await lookup('999999')).toEqual({ carrier: null, dtdc: 'no answer', delhivery: 'not asked' })
     expect(await lookup('999999')).toEqual({ carrier: null, dtdc: 'no answer', delhivery: 'not asked' })

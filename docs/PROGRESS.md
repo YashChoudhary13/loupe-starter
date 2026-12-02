@@ -41,8 +41,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Verified:** `tsc --noEmit` and eslint (slips, routes, the new test) clean. `npx vitest run tests/slips-*.test.ts`: 8 files, 78 tests pass, 17 of them new in `tests/slips-dtdc.test.ts` (which slips are booked, club newest-only with the older number cancelled, refused cancel, refused booking, failed save, address change, change to a non-DTDC pincode, fulfilled / held / pre-D184 slips left alone, the header block). A three-slip document was rendered and printed to PDF with headless Chrome: number and barcode sit between QIMATI and the order barcode; a Delhivery slip has none. The same request shape booked 17 real parcels on 2 Dec from the Mac (`Qimati SHIPPING/dtdc_book.py`, X1011849275 to X1011849291) and fetched their labels.
 
+**Later the same evening:** the first commit went to main as `b42603e` (owner's push; server `DTDC_*` lines set by `Qimati SHIPPING/dtdc_server_env.sh`). Then the owner changed the courier rule (D184 point 8): DTDC whenever it serves, flagged pins included; Delhivery only for a pin DTDC does not serve or a booking DTDC refuses, then India Post; Gujarat always Tirupati. `chooseCarrier`, `carrierLookup`, `courierAfterRefusal`; slip tests now 80.
+
 **Not finished / known broken:**
-- **Not deployed.** Needs the four `DTDC_*` lines in `~/loupe/shared/.env`, a restart, and the push to main.
+- The courier-rule commit needs its own push to main; the deploy of `b42603e` was not confirmed from the server.
 - **DTDC's cancel call has never been made for real.** `readCancel` follows Shipsy's documented answer; a dummy book-and-cancel was refused by the session's safety check. The first club or address change is its live test: read the `slips.printed` / `slips.reprinted_one` event if it fails.
 - The barcode has not been read by a DTDC gun or the QC gun from paper.
 - A slip printed HOLD and released later gets no number from Loupe (sticker from the roll). The Print slips page shows no booking count; the document's warning line is the only sign of a failed booking.

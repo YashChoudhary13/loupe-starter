@@ -99,6 +99,24 @@ describe('bookTracking: which slips get a number (D184)', () => {
   })
 })
 
+describe('a parcel DTDC refuses to book goes to the next courier (owner, 2026-12-02)', () => {
+  const refused = async (serves: boolean | null | 'throws') => {
+    const { dtdc } = fakeDtdc({ refuseBook: [1] }); const rows = [row(1)]
+    await bookTracking(rows, { dtdc, saveOrderStrip: async () => {}, delhiveryServes: async () => { if (serves === 'throws') throw new Error('down'); return serves } })
+    return rows[0].strip
+  }
+  it('Delhivery when it serves the pincode, India Post when it does not, CHECK COURIER when it could not be asked', async () => {
+    expect((await refused(true)).carrier).toBe('Delhivery'); expect((await refused(false)).carrier).toBe('Speed Post')
+    expect((await refused(null)).carrier).toBeNull(); expect((await refused('throws')).carrier).toBeNull()
+    expect((await refused(true)).tracking).toMatchObject({ number: '', error: 'DTDC did not book: pincode' })
+  })
+  it('a booking that failed because DTDC did not answer stays DTDC, to be tried again', async () => {
+    const rows = [row(1)]
+    await bookTracking(rows, { dtdc: { book: async () => { throw new Error('The operation was aborted due to timeout') }, cancel: async () => {} }, delhiveryServes: async () => true })
+    expect(rows[0].strip).toMatchObject({ carrier: 'DTDC', tracking: { number: '', error: 'The operation was aborted due to timeout' } })
+  })
+})
+
 describe('reprintOne: the number follows the address (D184)', () => {
   const carrierFor = async () => ({ carrier: 'DTDC' as const, dtdc: 'served' as const, delhivery: 'not asked' as const })
   const run = (row0: SlipPrintRow, current: SlipOrder, dtdc?: DtdcClient) => {

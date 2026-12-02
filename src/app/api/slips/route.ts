@@ -3,7 +3,7 @@ import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
-import { carrierLookup } from '@/lib/slips/carrier'
+import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
 import { dtdcClient, dtdcConfigured } from '@/lib/slips/dtdc'
 import { phoneDigits } from '@/lib/slips/plan'
 import { NothingToPrint, printSlips } from '@/lib/slips/print'
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
       listOpenOrders: () => listOpenOrders(client), readOrders: ids => readOrders(client, ids), printedOrderIds, createBatch, insertRows, finishBatch, setProgress, record,
       reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined),
       carrierFor: carrierLookup(serverEnv.delhiveryApiKey),
-      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined, loadRows: loadRowsByNumbers, saveOrderStrip,
+      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined, delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey), loadRows: loadRowsByNumbers, saveOrderStrip,
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),
     })
     if (!outcome.printed) return text(`${outcome.baseline} order${outcome.baseline === 1 ? '' : 's'} recorded as printed before Loupe. Nothing to print.`, 409)
