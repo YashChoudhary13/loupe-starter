@@ -6,7 +6,6 @@
 -- Production only on the owner's word, and only once these are answered:
 --   * SKU prefix and category tag JBG are a working choice (JB is the Jewellery Box, BG the old coin pouches);
 --   * the six sub-category tags below are Loupe's proposal; the theme's six smart collections must read the same;
---   * the Shopify taxonomy id is NOT verified: read the right one with the console's category search first;
 --   * product type, the description lines and the default material are placeholders for his wording.
 
 begin;
@@ -17,7 +16,7 @@ select public.create_console_category(
   'JBG',
   'Jaipur Bags {n}',
   'JBG',
-  'gid://shopify/TaxonomyCategory/aa-5-4', -- UNVERIFIED (meant: Handbags); see above
+  'gid://shopify/TaxonomyCategory/lb', -- Luggage & Bags: read from Shopify's taxonomy 2026-12-02; the one node that covers totes, pouches and duffles
   'script:jaipur-bags-category'
 )
 where not exists (select 1 from public.categories where sku_prefix = 'JBG');
