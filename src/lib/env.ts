@@ -63,6 +63,12 @@ export const serverEnv = {
   get delhiveryApiKey(): string {
     return (process.env.DELHIVERY_API_KEY ?? '').trim()
   },
+  /** DTDC's Shipsy API for booking a parcel when its slip prints (D184): the account's api-key, customer code, service
+   * (as DTDC enabled it, e.g. PRIORITY) and the ten-digit sender phone. Any one empty = no booking; slips print as before. */
+  get dtdc(): { apiKey: string; customerCode: string; serviceType: string; senderPhone: string } {
+    const read = (name: string) => (process.env[name] ?? '').trim()
+    return { apiKey: read('DTDC_API_KEY'), customerCode: read('DTDC_CUSTOMER_CODE'), serviceType: read('DTDC_SERVICE_TYPE'), senderPhone: read('DTDC_SENDER_PHONE').replace(/\D/g, '').slice(-10) }
+  },
   /** Phone numbers, comma-separated, of customers whose every parcel goes by Delhivery (owner, 2026-11-25). Raw text; the slips route normalises it. */
   get delhiveryPhones(): string {
     return (process.env.DELHIVERY_PHONES ?? '').trim()

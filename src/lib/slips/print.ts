@@ -1,4 +1,5 @@
 import { carriersFor, gujarat, pinOf, type CarrierCheck } from './carrier'
+import { addressKey, type DtdcClient } from './dtdc'
 import { contactPhones, isHeld, notePhones, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -20,10 +21,16 @@ export interface PrintDeps {
   carrierFor(pin: string): Promise<CarrierCheck>
   /** Customers whose every parcel goes by Delhivery, as phone digits with country code (owner, 2026-11-25). Kept in the server's env, never in the code. */
   delhiveryPhones?: ReadonlySet<string>
+  /** DTDC's booking API (D184). Absent = not configured: slips print without tracking numbers, as before. */
+  dtdc?: DtdcClient
+  /** The stored slip rows of these order numbers: the numbers a customer's older orders carry. */
+  loadRows?(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
+  /** Keeps a slip's strip as it now stands (its tracking number, or a number cancelled on it). */
+  saveOrderStrip?(orderId: string, strip: SlipStrip): Promise<void>
 }
 export interface Selection { rows: SlipRow[]; baseline: SlipOrder[]; leftOut: string[]; truncated: boolean; unprinted: number }
 /** `rows` and `orders` are what the click printed, so the document is rendered from them without reading Shopify again. */
-export interface PrintOutcome { batchId: string | null; printed: number; baseline: number; marks: Record<Mark, number>; failed: { name: string; error: string }[]; leftOut: string[]; printedAt: string; rows: SlipDocumentRow[]; orders: SlipOrder[] }
+export interface PrintOutcome { batchId: string | null; tracking: TrackingOutcome; printed: number; baseline: number; marks: Record<Mark, number>; failed: { name: string; error: string }[]; leftOut: string[]; printedAt: string; rows: SlipDocumentRow[]; orders: SlipOrder[] }
 /** How many orders are told to Shopify at once. One after another cost about half a second each on the first live clicks (2026-10-16); eight at a time stays far under the API's cost bucket, and the client retries a throttle anyway. */
 const MARK_AT_ONCE = 8
 export class NothingToPrint extends Error { constructor(message = 'Nothing new to print.') { super(message); this.name = 'NothingToPrint' } }
@@ -73,7 +80,54 @@ export async function setCouriers(rows: readonly SlipRow[], deps: Pick<PrintDeps
   return carriers
 }
 
-export interface ReprintDeps extends Pick<PrintDeps, 'readOrders' | 'carrierFor' | 'delhiveryPhones'> {
+/** `numbers` is order name → the number booked on this click, kept in the print record so a number is never lost with a failed save. */
+export interface TrackingOutcome { booked: number; numbers: Record<string, string>; cancelled: string[]; failed: { name: string; error: string }[] }
+const BOOK_AT_ONCE = 4
+const why = (cause: unknown): string => (cause instanceof Error ? cause.message : 'DTDC did not answer.').slice(0, 200)
+/** A slip gets a DTDC number when the pincode check chose DTDC and the parcel is being packed now: never a held order,
+ * never a slip still asking for its address, never another courier's parcel. */
+const bookable = (row: { mark: Mark | 'BASELINE'; strip: SlipStrip }): boolean => row.mark !== 'BASELINE' && !isHeld(row.mark) && row.strip.carrier === 'DTDC' && !row.strip.flags.includes(NEED_ADDRESS)
+
+/** Books DTDC for the rows just stored and writes each number on its strip (D184). Runs after the rows exist, so a
+ * second click that lost the race books nothing. The same customer's newest order carries the parcel (owner,
+ * 2026-12-02): among club orders printed together only the newest is booked, and a number an older order of the
+ * customer already carries is cancelled at DTDC first. A cancel DTDC refuses is reported and the new order is booked
+ * all the same; a booking DTDC refuses leaves the slip without a number, named on the document. Never throws. */
+export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDeps, 'dtdc' | 'loadRows' | 'saveOrderStrip'>): Promise<TrackingOutcome> {
+  const outcome: TrackingOutcome = { booked: 0, numbers: {}, cancelled: [], failed: [] }
+  const dtdc = deps.dtdc
+  if (!dtdc) return outcome
+  const eligible = rows.filter(bookable)
+  const together = new Set(eligible.map(row => num(row.order.name)))
+  const carrying = eligible.filter(row => !row.strip.with.some(other => other.number > num(row.order.name) && together.has(other.number)))
+  const olderNumbers = [...new Set(carrying.flatMap(row => row.strip.with.map(other => other.number)))]
+  let older: SlipPrintRow[] = []
+  try { older = olderNumbers.length && deps.loadRows ? await deps.loadRows(olderNumbers) : [] }
+  catch (cause) { outcome.failed.push({ name: 'older orders of club customers', error: why(cause) }) }
+  const olderByNumber = new Map(older.map(row => [row.order_number, row]))
+  const save = async (orderId: string, strip: SlipStrip) => { try { await deps.saveOrderStrip?.(orderId, strip) } catch (cause) { console.error('slip tracking not saved', orderId, cause) } }
+  const one = async (row: SlipRow) => {
+    for (const other of row.strip.with) {
+      const stored = olderByNumber.get(other.number), live = stored?.strip.tracking
+      if (!stored || !live?.number) continue
+      try {
+        await dtdc.cancel(live.number)
+        stored.strip = { ...stored.strip, tracking: { ...live, number: '', cancelled: [...(live.cancelled ?? []), live.number] } }
+        outcome.cancelled.push(live.number)
+        await save(stored.order_id, stored.strip)
+      } catch (cause) { outcome.failed.push({ name: `${stored.order_name} (old number ${live.number} not cancelled)`, error: why(cause) }) }
+    }
+    const tracking = { number: '', addressKey: addressKey(row.order), ...(row.strip.tracking?.cancelled ? { cancelled: row.strip.tracking.cancelled } : {}) } as NonNullable<SlipStrip['tracking']>
+    try { tracking.number = await dtdc.book(row.order); outcome.booked++; outcome.numbers[row.order.name] = tracking.number }
+    catch (cause) { tracking.error = why(cause); outcome.failed.push({ name: row.order.name, error: tracking.error }) }
+    row.strip.tracking = tracking
+    await save(row.order.id, row.strip)
+  }
+  for (let start = 0; start < carrying.length; start += BOOK_AT_ONCE) await Promise.all(carrying.slice(start, start + BOOK_AT_ONCE).map(one))
+  return outcome
+}
+
+export interface ReprintDeps extends Pick<PrintDeps, 'readOrders' | 'carrierFor' | 'delhiveryPhones' | 'dtdc'> {
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
   saveStrip(rowId: string, strip: SlipStrip): Promise<void>
 }
@@ -85,9 +139,28 @@ export async function reprintOne(orderNumber: number, deps: ReprintDeps): Promis
   if (!stored || stored.mark === 'BASELINE') throw new NoSuchSlip(`Qimati${orderNumber} has no slip printed from Loupe.`)
   const [order] = await deps.readOrders([stored.order_id])
   if (!order) throw new NoSuchSlip(`Qimati${orderNumber} could not be read from Shopify.`)
-  if (!stored.strip.flags.includes(NEED_ADDRESS) || !order.shippingAddress?.address1) return { row: stored, order, refreshed: false }
+  const gotAddress = stored.strip.flags.includes(NEED_ADDRESS) && !!order.shippingAddress?.address1
+  const before = stored.strip.tracking
+  const open = order.fulfillmentStatus !== 'FULFILLED'
+  // The number was booked for another address than the order has now: the customer changed it (D184).
+  const moved = !!deps.dtdc && open && !!before?.number && before.addressKey !== addressKey(order)
+  const retry = !!deps.dtdc && open && !!before?.error && !before.number
+  if (!gotAddress && !moved && !retry) return { row: stored, order, refreshed: false }
   const row: SlipRow = { order, mark: stored.mark, strip: { ...stored.strip, flags: stored.strip.flags.filter(flag => flag !== NEED_ADDRESS) } }
-  await setCouriers([row], deps)
+  if (gotAddress || moved) await setCouriers([row], deps) // the courier follows the pincode as it stands
+  if (deps.dtdc && open) {
+    let tracking = before
+    if (moved && before) {
+      try { await deps.dtdc.cancel(before.number); tracking = { number: '', addressKey: '', cancelled: [...(before.cancelled ?? []), before.number] } }
+      catch (cause) { tracking = { ...before, error: `Address changed, but the old number was not cancelled: ${why(cause)}` } } // the old number stays on the slip, with the reason on the document
+    }
+    if (bookable(row) && !tracking?.number) {
+      const next: NonNullable<SlipStrip['tracking']> = { number: '', addressKey: addressKey(order), ...(tracking?.cancelled ? { cancelled: tracking.cancelled } : {}) }
+      try { next.number = await deps.dtdc.book(order) } catch (cause) { next.error = why(cause) }
+      tracking = next
+    }
+    if (tracking) row.strip.tracking = tracking
+  }
   await deps.saveStrip(stored.id, row.strip)
   return { row: { ...stored, strip: row.strip }, order, refreshed: true }
 }
@@ -113,6 +186,8 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const inserted = await deps.insertRows(batchId, wanted)
   const rows = selection.rows.filter(row => inserted.has(row.order.id))
   await deps.finishBatch(batchId, rows.length)
+  const booking = Date.now()
+  const tracking = await bookTracking(rows, deps)
   const printedAt = new Date().toISOString(), marking = Date.now()
   // 2. Shopify, a few orders at a time, after the rows exist: a failure here is shown on the page by order number, never silent.
   const note = `Packing slip printed from Loupe by ${by}`
@@ -126,13 +201,13 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   }
   const failed = rows.flatMap((row, i) => { const error = results[i]?.error; return error ? [{ name: row.order.name, error }] : [] })
   const outcome: PrintOutcome = {
-    batchId, printed: rows.length, baseline: selection.baseline.filter(o => inserted.has(o.id)).length, marks: countMarks(rows), failed, leftOut: selection.leftOut, printedAt,
+    batchId, tracking, printed: rows.length, baseline: selection.baseline.filter(o => inserted.has(o.id)).length, marks: countMarks(rows), failed, leftOut: selection.leftOut, printedAt,
     rows: rows.map((row, i) => ({ order_id: row.order.id, order_name: row.order.name, order_number: num(row.order.name), mark: row.mark, strip: row.strip, progress: results[i]?.progress ?? 'failed' })),
     orders: rows.map(row => row.order),
   }
   const couriers: Record<string, number> = {}
   for (const row of rows) { const key = row.strip.carrier ?? (row.strip.carrier === null ? 'unchecked' : 'no pin'); couriers[key] = (couriers[key] ?? 0) + 1 }
-  await deps.record(batchId, 'slips.printed', { printed: outcome.printed, baseline: outcome.baseline, marks: outcome.marks, couriers, checks, failed: failed.map(item => item.name), fromNumber, skippedAsTaken: wanted.length - inserted.size, ms: { read: checking - started, courier: batching - checking, mark: Date.now() - marking } }, by)
+  await deps.record(batchId, 'slips.printed', { printed: outcome.printed, baseline: outcome.baseline, marks: outcome.marks, couriers, checks, failed: failed.map(item => item.name), fromNumber, skippedAsTaken: wanted.length - inserted.size, tracking, ms: { read: checking - started, courier: batching - checking, book: marking - booking, mark: Date.now() - marking } }, by)
   return outcome
 }
 

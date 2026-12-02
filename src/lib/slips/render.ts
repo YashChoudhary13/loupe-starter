@@ -38,6 +38,16 @@ function address(a: SlipAddress | null, phone = true): string {
   const rows = [a?.name, a?.address1, a?.address2, place, a?.country, ...(phone ? [a?.phone] : [])].filter(Boolean)
   return rows.map(row => `<div>${esc(row)}</div>`).join('') || `<div>${MISSING}</div>`
 }
+/** The DTDC number booked for the slip, in the middle of the header (D184): the word, the number as a Code 128 barcode
+ * the courier's gun reads, and the number in type. Nothing when the slip has no live number. */
+export function trackingBlock(strip: SlipStrip): string {
+  const number = strip.tracking?.number
+  if (!number || !/^[A-Z0-9]{8,16}$/.test(number)) return ''
+  const svg = bwipjs.toSVG({ bcid: 'code128', text: number, scale: 1, height: 10, includetext: false })
+  const modules = Number(/viewBox="0 0 (\d+) /.exec(svg)?.[1])
+  if (!modules) return ''
+  return `<div class=track><small>DTDC</small>${svg.replace('<svg ', `<svg class=tbar preserveAspectRatio="none" style="width:${(modules * 0.4).toFixed(1)}mm" `)}<b>${esc(number)}</b></div>`
+}
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
   if (!order) return `<section class="slip PACK"><div class=mark>${strip(row.mark, row.strip)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
   const items = lines(order).map(line => {
@@ -46,7 +56,7 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
   }).join('')
   const note = (order.note ?? '').split(/\s+/).filter(Boolean).join(' ')
   return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}"><div class=mark>${strip(row.mark, row.strip)}</div>
-<header><div class=shop>QIMATI</div><div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
+<header><div class=shop>QIMATI</div>${trackingBlock(row.strip)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
 <div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>
 <table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}
 </section>`
@@ -61,12 +71,14 @@ export function renderSlipDocument(doc: SlipDocument): string {
   const missing = rows.filter(row => !byId.has(row.order_id)).map(row => row.order_name)
   const failed = rows.filter(row => row.progress === 'failed').map(row => row.order_name)
   const unchecked = rows.filter(row => row.strip.carrier === null).map(row => row.order_name)
+  const unbooked = rows.filter(row => row.strip.tracking?.error).map(row => `${row.order_name} (${row.strip.tracking!.error})`)
   const first = rows[0] ? num(rows[0].order_name) : 0, last = rows.length ? num(rows[rows.length - 1].order_name) : 0
   const summary = `${rows.length} slip${rows.length === 1 ? '' : 's'}${rows.length ? ` · Qimati${first} to Qimati${last}` : ''} · printed ${esc(fmtWhen(doc.printedAt))} IST by ${esc(doc.printedBy)}`
   const warnings = [
     ...(failed.length ? [`Not marked In progress in Shopify (mark by hand or use Retry on the Print slips page): ${failed.join(', ')}`] : []),
     ...(missing.length ? [`Could not be read from Shopify: ${missing.join(', ')}`] : []),
     ...(unchecked.length ? [`Courier not checked (DTDC or Delhivery did not answer, or the Delhivery key is not set), so the slip says ${CHECK_COURIER}: ${unchecked.join(', ')}`] : []),
+    ...(unbooked.length ? [`DTDC number problem, check before packing (a slip without a number needs a sticker from the roll; Reprint one order tries again): ${unbooked.join('; ')}`] : []),
   ].map(text => `<p class=warn>${esc(text)}</p>`).join('')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(doc.title)}</title><style>
 @page{size:A4;margin:0}
@@ -80,6 +92,7 @@ body{font:10px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#000;margi
 .mark em{font-style:normal;font-weight:700;font-size:12px;white-space:nowrap;padding:1px 7px;border:1.5px solid currentColor;border-radius:3px}
 .PACK .mark{border-color:#b5b5b5;color:#555}.PACK .l>b{font-size:11px}.PACK .c,.PACK .mark em{color:#000}.HOLD .mark,.CLUBHOLD .mark{background:#000;color:#fff}
 header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:9mm}.shop{font-size:19px;letter-spacing:.02em}.right{text-align:right}.bar{display:block;height:10mm;margin:0 0 2mm auto}
+.track{text-align:center;line-height:1.2}.track small{display:block;font-size:9px;font-weight:700;letter-spacing:.08em}.tbar{display:block;height:13mm;margin:1mm auto}.track b{font-size:13px;letter-spacing:.06em}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:7mm}h6{margin:0 0 7px;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
 table{width:100%;border-collapse:collapse;border-top:2px solid #000;border-bottom:2px solid #000}
 th{font-size:8.5px;text-transform:uppercase;letter-spacing:.03em;text-align:left;padding:14px 0 10px}th.q,td.q{text-align:right;white-space:nowrap}

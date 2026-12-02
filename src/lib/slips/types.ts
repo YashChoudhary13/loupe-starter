@@ -18,7 +18,12 @@ export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
 /** What the strip on the slip says, besides the mark. Stored with the printed row so a reprint shows exactly what was printed.
  * `carrier` (D162): the courier the pincode check picked (DTDC prints nothing); null = the check failed (prints CHECK COURIER);
  * absent = nothing was checked (no pincode, or the slip asks for the address). */
-export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null }
+/** The DTDC booking made for a slip (D184). `number` is the live tracking number, '' when there is none: `error` says why a
+ * booking was not made (the slip then prints without a number and the packer uses a sticker from the roll), `cancelled`
+ * lists numbers this order carried that were cancelled at DTDC (a newer order of the customer took the parcel, or the
+ * address changed). `addressKey` is what the live number was booked for. */
+export interface SlipTracking { number: string; addressKey: string; cancelled?: string[]; error?: string }
+export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
 export interface SlipPrintRow { id: string; batch_id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; progress: Progress; progress_error: string | null; printed_at: string }

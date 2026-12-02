@@ -3,6 +3,7 @@ import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { carrierLookup } from '@/lib/slips/carrier'
+import { dtdcClient, dtdcConfigured } from '@/lib/slips/dtdc'
 import { phoneDigits } from '@/lib/slips/plan'
 import { NoSuchSlip, reprintOne } from '@/lib/slips/print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
@@ -24,9 +25,10 @@ export async function GET(_request: Request, context: Context) {
     const client = new ShopifyClient()
     const { row, order, refreshed } = await reprintOne(orderNumber, {
       loadRow: loadRowByNumber, saveStrip, readOrders: ids => readOrders(client, ids), carrierFor: carrierLookup(serverEnv.delhiveryApiKey),
+      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined,
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),
     })
-    await record(row.batch_id, 'slips.reprinted_one', { order: row.order_name, refreshed, courier: row.strip.carrier ?? null }, by)
+    await record(row.batch_id, 'slips.reprinted_one', { order: row.order_name, refreshed, courier: row.strip.carrier ?? null, tracking: row.strip.tracking ? { number: row.strip.tracking.number, cancelled: row.strip.tracking.cancelled ?? [], error: row.strip.tracking.error ?? null } : null }, by)
     const html = renderSlipDocument({ rows: [row], orders: [order], title: `Qimati packing slip ${row.order_name}`, printedBy: by, printedAt: row.printed_at, backHref: '/dispatch/print' })
     return new Response(html, { headers: SLIP_DOCUMENT_HEADERS })
   } catch (error) {

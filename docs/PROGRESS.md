@@ -29,6 +29,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-02 — D184: a DTDC parcel is booked when its slip prints; the slip carries the tracking number
+
+**Goal this session:** from 3 Dec every slip DTDC serves prints with its DTDC tracking number and barcode; a customer's newer order cancels the older order's number; an address change replaces the number.
+
+**Built:**
+- `src/lib/slips/dtdc.ts` → the consignment (Shipsy softdata shape, sender = the shop's address, commodity 17, weight and box guessed from pieces), `readBooking`, `readCancel`, `addressKey`, and `dtdcClient` (book, cancel), the only I/O.
+- `src/lib/slips/print.ts` → `bookTracking` after the rows are stored (PACK and CLUB rows whose courier is DTDC; club = newest order only, older live numbers cancelled first); `reprintOne` replaces the number when the address changed and retries a failed booking; the `slips.printed` event carries `tracking` and `ms.book`.
+- `src/lib/slips/render.ts` → `trackingBlock`: DTDC, the number as Code 128 (0.4 mm a bar, 13 mm tall) and the number in type, in the middle of the header; a document warning by order when a booking failed.
+- `src/lib/slips/store.ts` → `loadRowsByNumbers`, `saveOrderStrip`. `src/lib/slips/types.ts` → `SlipTracking` on the strip. `src/lib/env.ts` + `.env.local.example` → the four `DTDC_*` variables. Both slip routes pass the client when all four are set.
+
+**Verified:** `tsc --noEmit` and eslint (slips, routes, the new test) clean. `npx vitest run tests/slips-*.test.ts`: 8 files, 78 tests pass, 17 of them new in `tests/slips-dtdc.test.ts` (which slips are booked, club newest-only with the older number cancelled, refused cancel, refused booking, failed save, address change, change to a non-DTDC pincode, fulfilled / held / pre-D184 slips left alone, the header block). A three-slip document was rendered and printed to PDF with headless Chrome: number and barcode sit between QIMATI and the order barcode; a Delhivery slip has none. The same request shape booked 17 real parcels on 2 Dec from the Mac (`Qimati SHIPPING/dtdc_book.py`, X1011849275 to X1011849291) and fetched their labels.
+
+**Not finished / known broken:**
+- **Not deployed.** Needs the four `DTDC_*` lines in `~/loupe/shared/.env`, a restart, and the push to main.
+- **DTDC's cancel call has never been made for real.** `readCancel` follows Shipsy's documented answer; a dummy book-and-cancel was refused by the session's safety check. The first club or address change is its live test: read the `slips.printed` / `slips.reprinted_one` event if it fails.
+- The barcode has not been read by a DTDC gun or the QC gun from paper.
+- A slip printed HOLD and released later gets no number from Loupe (sticker from the roll). The Print slips page shows no booking count; the document's warning line is the only sign of a failed booking.
+- Not run on the twin: its fake world has no DTDC.
+
+**Surprises:** DTDC's label lookup answers "Consignment does not belong to customer" for the roll-sticker parcels: counter bookings are not under the API customer.
+
+**Next session should start with:** after the owner's push, read the newest `slips.printed` event: `tracking.booked` against the DTDC slips in `couriers`, and `ms.book`.
+
+---
 ## 2026-12-02 — D183 in production
 
 Owner's word ("do the tests and make it live"). Independent review (Opus, max): safe to ship; its three fixes are in `c598e0c` (lock timeout and explicit grants in the migration, a blocked Draft reopens the draft). Owner ran `db:push` (applied 1 of 135), `main` pushed `8f174b5..c598e0c`, then the owner ran `scripts/jaipur-bags-category.sql`: Jaipur Bags, JBG, product type Bags, six sub-categories.

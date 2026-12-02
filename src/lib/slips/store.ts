@@ -65,4 +65,15 @@ export async function saveStrip(rowId: string, strip: SlipStrip): Promise<void> 
   const { error } = await supabaseServer().from('slip_prints').update({ strip }).eq('shop_domain', shop()).eq('id', rowId)
   if (error) throw new Error('The slip could not be updated. Try again.')
 }
+/** The stored slip rows of these order numbers (D184): what numbers a customer's older orders carry. */
+export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]> {
+  if (!orderNumbers.length) return []
+  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).in('order_number', [...orderNumbers])
+  if (error) throw new Error(READ_FAILED)
+  return (data ?? []) as unknown as SlipPrintRow[]
+}
+export async function saveOrderStrip(orderId: string, strip: SlipStrip): Promise<void> {
+  const { error } = await supabaseServer().from('slip_prints').update({ strip }).eq('shop_domain', shop()).eq('order_id', orderId)
+  if (error) throw new Error('The slip could not be updated. Try again.')
+}
 export type { SlipPrintRow }
