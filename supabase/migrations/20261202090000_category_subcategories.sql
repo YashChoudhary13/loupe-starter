@@ -12,6 +12,10 @@
 -- owner creates them (scripts/jaipur-bags-category.sql), so reserve_draft_identity's
 -- new guard cannot fire on anything the old app lists.
 
+-- Staff are listing while this runs: give up rather than queue every console read behind a
+-- lock that does not come (db:push rolls the file back; run it again).
+set local lock_timeout = '5s';
+
 create table public.category_subcategories (
   id           uuid        primary key default gen_random_uuid(),
   category_id  uuid        not null references public.categories (id) on delete restrict,
@@ -33,6 +37,9 @@ create table public.category_subcategories (
 
 -- CLAUDE.md hard rule 7: RLS on, zero policies. Only Loupe's service role reads it.
 alter table public.category_subcategories enable row level security;
+-- The exposure decision 20260728121000 asks for: no API role but the service role.
+revoke all on public.category_subcategories from public, anon, authenticated;
+grant select, insert, update, delete on public.category_subcategories to service_role;
 
 comment on table public.category_subcategories is
   'D183. Sub-categories of a category. A category with active rows requires one on every product (save validation, publish validation, reserve_draft_identity). shopify_tag is sent beside the category tag; title_label pre-fills the title ending and names the product in its SEO title.';

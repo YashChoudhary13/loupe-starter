@@ -708,6 +708,17 @@ export function ConsoleScreen({
       // holds their typing locally if the save was a conflict.
       handleResult(result)
       if (creating) await keepCreatedDraft(result.error.createdDraftId, requestedSelection)
+      else if (bundle) {
+        // A blocked Draft (no sub-category) has still saved the typing, so the draft's
+        // updated_at moved: reopen it as a failed Publish does, or the next save conflicts.
+        const refreshed = await settled(openDraftAction(bundle.draft.id))
+        if (refreshed.ok && activeDraftIdRef.current === bundle.draft.id) {
+          setBundle(refreshed.data)
+          setColours(refreshed.data.colours)
+          // Whatever was typed since the request stays in the form.
+          setSavedForm(formFromBundle(refreshed.data))
+        }
+      }
       return
     }
 
