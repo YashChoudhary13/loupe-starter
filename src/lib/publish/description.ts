@@ -69,7 +69,22 @@ export function materialDescriptor(material: string): string {
   return MATERIAL_DESCRIPTORS[clean] ?? clean
 }
 
-export function defaultDescriptionText(material: string): string {
+/**
+ * D183: a category with its own standard text (Jaipur Bags) gets the material as
+ * the first bullet, then the category's lines. None of the jewellery bullets
+ * (PVD, gold tone, e-coating) and no magnet line: those are claims about metal.
+ */
+function categoryText(material: string | null, text: string): string {
+  return [material, ...text.split(/\r?\n/)]
+    .map((line) => line?.trim().replace(/\s+/g, ' ').replace(/^[•*-]\s*/, '') ?? '')
+    .filter(Boolean)
+    .map((line) => `• ${line}`)
+    .join('\n')
+}
+
+export function defaultDescriptionText(material: string | null, categoryDefault: string | null = null): string {
+  if (categoryDefault?.trim()) return categoryText(material, categoryDefault)
+  if (!material) return ''
   const descriptor = materialDescriptor(material)
   if (!descriptor) return ''
   return STANDARD_BULLETS.map((line) => line(descriptor, material))
@@ -81,7 +96,10 @@ export function defaultDescriptionText(material: string): string {
 export function resolveDescriptionText(
   material: string | null,
   override: string | null,
+  categoryDefault: string | null = null,
 ): string {
+  // D183: the operator's text or the category's own, as they are — no magnet line on a bag.
+  if (categoryDefault?.trim()) return override?.trim() || defaultDescriptionText(material, categoryDefault)
   const text = override?.trim() || (material ? defaultDescriptionText(material) : '')
   // Older drafts may have saved the former default as an override. Remove only
   // that known claim fragment, preserving the operator's other wording.
@@ -106,8 +124,12 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
-export function buildDescriptionHtml(material: string | null, override: string | null): string {
-  const text = resolveDescriptionText(material, override)
+export function buildDescriptionHtml(
+  material: string | null,
+  override: string | null,
+  categoryDefault: string | null = null,
+): string {
+  const text = resolveDescriptionText(material, override, categoryDefault)
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^[•*-]\s*/, ''))

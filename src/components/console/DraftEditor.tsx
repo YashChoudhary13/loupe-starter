@@ -56,6 +56,8 @@ export interface EditorImage {
 
 export interface EditorForm {
   readonly categoryId: string | null
+  /** D183: required when the category has sub-categories (Jaipur Bags). */
+  readonly subcategoryId: string | null
   readonly materialId: string | null
   readonly customMaterial: string
   /** Null uses the standard six bullets; a string is the operator's replacement. */
@@ -182,7 +184,11 @@ export function DraftEditor(props: DraftEditorProps) {
   const category = categories.find((c) => c.id === form.categoryId) ?? null
   const selectedMaterial = materials.find((m) => m.id === form.materialId)?.name ?? null
   const materialName = form.customMaterial.trim() || selectedMaterial
-  const defaultDescription = materialName ? defaultDescriptionText(materialName) : ''
+  const defaultDescription = defaultDescriptionText(materialName, category?.defaultDescription ?? null)
+  /** D183: the title ending is still the one a sub-category chip wrote (or empty), so a chip may rewrite it. */
+  const suffixIsChips =
+    !form.titleSuffix.trim() ||
+    Boolean(category?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
   const totalVariantStock = form.variants.reduce((sum, variant) => {
     const stock = Number.parseInt(variant.stock.trim() || '0', 10)
     return sum + (Number.isFinite(stock) && stock > 0 ? stock : 0)
@@ -768,7 +774,11 @@ export function DraftEditor(props: DraftEditorProps) {
                     onChangeCategoryLocked?.(option.id)
                     return
                   }
-                  onChange({ categoryId: option.id })
+                  onChange(
+                    option.id === form.categoryId
+                      ? { categoryId: option.id }
+                      : { categoryId: option.id, ...categorySwitch(form, category, option) },
+                  )
                   setCategoryQuery('')
                   setOpenSection(null)
                 }}
@@ -802,6 +812,35 @@ export function DraftEditor(props: DraftEditorProps) {
             </p>
           ) : null}
         </Disclosure>
+
+        {/* D183: right under the category it belongs to, never collapsed: a required choice. */}
+        {category && category.subcategories.length > 0 ? (
+          <Field label="Sub-category">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${category.name} sub-category`}>
+              {category.subcategories.map((option) => (
+                <Chip
+                  key={option.id}
+                  selected={option.id === form.subcategoryId}
+                  disabled={readOnly}
+                  title={`Title ends (${option.titleLabel})`}
+                  onClick={() =>
+                    onChange({
+                      subcategoryId: option.id,
+                      ...(suffixIsChips ? { titleSuffix: `(${option.titleLabel})` } : {}),
+                    })
+                  }
+                >
+                  {option.name}
+                </Chip>
+              ))}
+            </div>
+            {blockFor('subcategory') ? (
+              <p className="mt-2 text-[11.5px] leading-relaxed text-amber">
+                {blockFor('subcategory')!.message}
+              </p>
+            ) : null}
+          </Field>
+        ) : null}
 
         <Disclosure
           label="Material"
@@ -858,9 +897,11 @@ export function DraftEditor(props: DraftEditorProps) {
           value={
             form.descriptionOverride !== null
               ? 'Custom text for this product'
-              : materialName
-                ? 'Standard six bullets'
-                : null
+              : category?.defaultDescription
+                ? `Standard ${category.name} text`
+                : materialName
+                  ? 'Standard six bullets'
+                  : null
           }
           placeholder="Follows the material"
           open={effectiveOpen === 'description'}
@@ -1487,6 +1528,30 @@ function IconButton({
       {children}
     </button>
   )
+}
+
+/**
+ * D183: what else changes with the category. The sub-category belongs to the old
+ * category; a title ending or material the old category filled in leaves with it,
+ * so a necklace picked after a bag does not keep "250 GSM cotton, quilted"; the
+ * new category's default material comes in. Anything the operator typed stays.
+ */
+export function categorySwitch(
+  form: EditorForm,
+  from: CategoryOption | null,
+  to: CategoryOption,
+): Partial<EditorForm> {
+  const chipSuffix = Boolean(from?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
+  const fromMaterial = Boolean(from?.defaultMaterial) && form.customMaterial.trim() === from?.defaultMaterial
+  return {
+    subcategoryId: null,
+    ...(chipSuffix ? { titleSuffix: '' } : {}),
+    ...(to.defaultMaterial
+      ? { materialId: null, customMaterial: to.defaultMaterial }
+      : fromMaterial
+        ? { customMaterial: '' }
+        : {}),
+  }
 }
 
 /** Small helper the screen uses to show what a saved draft is worth. */

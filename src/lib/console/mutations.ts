@@ -87,6 +87,8 @@ export interface DraftSaveInput {
   /** The `updated_at` the editor was opened with. A mismatch refuses the save. */
   readonly expectedUpdatedAt: string | null
   readonly categoryId: string
+  /** D183: must be one of the category's; null or absent keeps the saved one while the category is unchanged. */
+  readonly subcategoryId?: string | null
   readonly materialId: string | null
   readonly customMaterial: string | null
   readonly descriptionOverride: string | null
@@ -109,6 +111,7 @@ export async function saveDraft(operator: Operator, input: DraftSaveInput): Prom
     p_draft_id: input.draftId,
     p_expected_updated_at: input.expectedUpdatedAt,
     p_category_id: input.categoryId,
+    p_subcategory_id: input.subcategoryId ?? null,
     p_material_id: input.materialId,
     p_custom_material: input.customMaterial,
     p_description_override: input.descriptionOverride,

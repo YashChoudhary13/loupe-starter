@@ -52,10 +52,26 @@ export interface SeoArgs {
   readonly material: string | null
   /** Fallback noun for a category without a known prefix. */
   readonly categoryName?: string | null
+  /** D183: the sub-category's title label ("Tote Bag"); names the product instead of the category. */
+  readonly subcategoryLabel?: string | null
 }
 
 export function buildSeo(args: SeoArgs): SeoFields {
   const n = padSkuNumber(args.skuNumber)
+  const label = args.subcategoryLabel?.trim()
+  if (label) {
+    // D183 (Jaipur Bags): "Wholesale Tote Bag — Jaipur Bags 001 | Qimati". The brand words
+    // stay beside the number and the material moves to the description: a free-text material
+    // ("250 GSM cotton, quilted") does not read inside a title, and a bag gets no finish claim.
+    // ponytail: written for bags; a jewellery category given sub-categories would want its
+    // material back in the title.
+    const material = args.material?.trim().replace(/\s+/g, ' ')
+    return {
+      title: `Wholesale ${label} — ${args.categoryName?.trim() ?? ''} ${n}`.replace(/\s+/g, ' ') + ' | Qimati',
+      description:
+        `Wholesale ${label.toLowerCase()}${material ? ` in ${material}` : ''}. Design ${n}. Minimum order ₹1,000, prepaid.`,
+    }
+  }
   const noun = NOUN_BY_PREFIX[args.skuPrefix] ?? args.categoryName?.trim() ?? 'Jewellery'
   const material = args.material?.trim().replace(/\s+/g, ' ') ?? ''
   const steel = material === '304' || material === '316L'

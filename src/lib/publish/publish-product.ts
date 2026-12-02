@@ -61,10 +61,17 @@ import type {
   PublishOptions,
   PublishResult,
   ReservedIdentity,
+  SubcategoryRow,
 } from './types'
-import { assertPublishable, resolveWeightG, totalAvailableStock } from './validate'
+import {
+  assertDraftPushable,
+  assertPublishable,
+  chosenSubcategory,
+  resolveWeightG,
+  totalAvailableStock,
+} from './validate'
 
-/** Written on every product. The live store has `jewelery` / `Jewelery` / blank. */
+/** Written on every product whose category names no type of its own (D183). The live store has `jewelery` / `Jewelery` / blank. */
 export const PRODUCT_TYPE = 'Jewellery'
 
 /**
@@ -77,20 +84,21 @@ export const PRODUCT_TYPE = 'Jewellery'
 export const NEWEST_TAG = 'NEWEST'
 
 /**
- * Category tag, NEWEST, then the material tag when it is one of the three
- * controlled names. The theme's product-card badge ("Material badge (Qimati)")
- * and the material collections read the tags `304` / `316L` / `Brass`, so a
- * product published without one shows no badge. A custom material is not a
- * store tag and is deliberately not written as one.
+ * Category tag, the sub-category's tag (D183), NEWEST, then the material tag when
+ * it is one of the three controlled names. The theme's product-card badge
+ * ("Material badge (Qimati)") and the material collections read the tags `304` /
+ * `316L` / `Brass`, so a product published without one shows no badge. A custom
+ * material is not a store tag and is deliberately not written as one.
  */
 export function buildProductTags(
   categoryTag: string,
   extraTags: readonly string[] = [],
   material: string | null = null,
+  subcategoryTag: string | null = null,
 ): readonly string[] {
   const clean = material?.trim().replace(/\s+/g, ' ') ?? ''
   const materialTags = isControlledMaterial(clean) ? [clean] : []
-  return [categoryTag, NEWEST_TAG, ...materialTags, ...extraTags]
+  return [categoryTag, ...(subcategoryTag ? [subcategoryTag] : []), NEWEST_TAG, ...materialTags, ...extraTags]
 }
 
 /**
@@ -109,9 +117,9 @@ export function filenameForStorage(sourceFilename: string, storageKey: string): 
 }
 
 const DRAFT_COLUMNS =
-  'id, category_id, material_id, custom_material, description_override, title_suffix, price_paise, weight_g, stock, variant_kind, sku_scheme, status, reserved_sku, reserved_handle, shopify_product_id, created_at'
+  'id, category_id, subcategory_id, material_id, custom_material, description_override, title_suffix, price_paise, weight_g, stock, variant_kind, sku_scheme, status, reserved_sku, reserved_handle, shopify_product_id, created_at'
 const CATEGORY_COLUMNS =
-  'id, name, sku_prefix, title_pattern, shopify_tag, shopify_taxonomy_category_id, default_weight_g, default_stock'
+  'id, name, sku_prefix, title_pattern, shopify_tag, shopify_taxonomy_category_id, default_weight_g, default_stock, product_type, default_description'
 
 export async function loadPublishInput(
   db: SupabaseClient,
@@ -162,7 +170,25 @@ export async function loadPublishInput(
     (variantRows ?? []) as { option_value: string; size_value?: string | null; stock: number; position: number }[]
   ).map((row) => ({ value: row.option_value, sizeValue: row.size_value ?? null, stock: row.stock }))
 
-  return { draft, category, materialName, variants, images: await loadPublishImages(db, draftId) }
+  // D183: the category's active sub-categories. Empty for every jewellery category.
+  const { data: subcategories, error: subcategoryError } = await db
+    .from('category_subcategories')
+    .select('id, name, title_label, shopify_tag')
+    .eq('category_id', category.id)
+    .eq('active', true)
+    .order('sort_order', { ascending: true })
+  if (subcategoryError) {
+    throw new Error(`Could not read sub-categories for draft ${draftId}: ${subcategoryError.message}`)
+  }
+
+  return {
+    draft,
+    category,
+    materialName,
+    variants,
+    images: await loadPublishImages(db, draftId),
+    subcategories: (subcategories ?? []) as SubcategoryRow[],
+  }
 }
 
 /**
@@ -445,6 +471,9 @@ export async function reserveIdentityForSave(
   actor?: string,
 ): Promise<ReservedIdentity> {
   const input = await loadPublishInput(db, draftId)
+  // D183: before a number is reserved, so a bag without its sub-category burns no SKU
+  // and its handle is never frozen without the sub-category's word in it.
+  assertDraftPushable(input)
   variantSkus('PREVIEW001', input.draft.variant_kind, input.variants, input.draft.sku_scheme ?? 'legacy')
   await stepCounterPastShopifyNumbers(db, shopify, input, actor)
   return reserveIdentity(db, draftId, actor, false)
@@ -467,8 +496,10 @@ export async function publishProduct(
   const asDraft = options.shopifyStatus === 'DRAFT'
 
   // Before anything is reserved. A blocked publish must not burn a SKU number,
-  // and must say every reason at once (hard rule 8).
-  if (!asDraft) assertPublishable(input, options)
+  // and must say every reason at once (hard rule 8). A Shopify DRAFT still needs
+  // its sub-category (D183): its tag is part of what productSet replaces.
+  if (asDraft) assertDraftPushable(input)
+  else assertPublishable(input, options)
   // Validate even Save Draft before a number is reserved or any Shopify write.
   variantSkus('PREVIEW001', input.draft.variant_kind, input.variants, input.draft.sku_scheme ?? 'legacy')
 
@@ -502,7 +533,11 @@ export async function publishProduct(
     const descriptionHtml = buildDescriptionHtml(
       input.materialName,
       input.draft.description_override,
+      input.category.default_description ?? null,
     )
+    // D183: both null for every jewellery category, which keeps today's output.
+    const productType = input.category.product_type ?? PRODUCT_TYPE
+    const subcategory = chosenSubcategory(input)
 
     const optionName =
       (input.draft.variant_kind === 'colour' || input.draft.variant_kind === 'colour_size')
@@ -629,14 +664,15 @@ export async function publishProduct(
     const product = await productSet(shopify, {
       handle: identity.handle,
       title: identity.title,
-      productType: PRODUCT_TYPE,
-      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName),
+      productType,
+      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName, subcategory?.shopify_tag ?? null),
       descriptionHtml,
       seo: buildSeo({
         skuPrefix: input.category.sku_prefix,
         skuNumber: identity.skuNumber,
         material: input.materialName,
         categoryName: input.category.name,
+        subcategoryLabel: subcategory?.title_label ?? null,
       }),
       material: input.materialName,
       categoryId: input.category.shopify_taxonomy_category_id,
@@ -734,7 +770,7 @@ export async function publishProduct(
       handle: identity.handle,
       title: identity.title,
       shopifyTag: identity.shopifyTag,
-      productType: PRODUCT_TYPE,
+      productType,
       priceRupees: price,
       weightG,
       stock: totalAvailableStock(input),

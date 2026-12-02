@@ -51,7 +51,7 @@ import type { PublishBlock } from '@/lib/publish/validate'
 
 import { putUploadedObject } from '@/components/upload/put-object'
 
-import { DraftEditor, type EditorForm } from './DraftEditor'
+import { categorySwitch, DraftEditor, type EditorForm } from './DraftEditor'
 import { DraftLabelPrintDialog, printLabelSheet } from './DraftLabelPrintDialog'
 import { NewCategoryDialog } from './NewCategoryDialog'
 import { Card, Notice, StatPill } from './primitives'
@@ -130,6 +130,7 @@ function writeSticky(sticky: Sticky): void {
 
 const EMPTY_FORM: EditorForm = {
   categoryId: null,
+  subcategoryId: null,
   materialId: null,
   customMaterial: '',
   descriptionOverride: null,
@@ -190,6 +191,7 @@ function formFromBundle(bundle: DraftBundle): EditorForm {
   const draft = bundle.draft
   return {
     categoryId: draft.categoryId,
+    subcategoryId: draft.subcategoryId,
     materialId: draft.materialId,
     customMaterial: draft.customMaterial ?? '',
     descriptionOverride: draft.descriptionOverride,
@@ -588,6 +590,7 @@ export function ConsoleScreen({
         ...(target ? {} : { photoIds: selectedPhotoIds }),
         expectedUpdatedAt: target?.draft.updatedAt ?? null,
         categoryId: form.categoryId!,
+        subcategoryId: form.subcategoryId,
         materialId: form.materialId,
         customMaterial: form.customMaterial.trim() || null,
         descriptionOverride: form.descriptionOverride?.trim() || null,
@@ -1079,6 +1082,7 @@ export function ConsoleScreen({
               categoryId: created.id,
               stock: String(created.defaultStock),
               weight: '',
+              ...categorySwitch(form, category, created),
             })
             setAddingCategory(false)
           }}
@@ -1366,7 +1370,7 @@ function PublishedNotice({ summary }: { summary: PublishSummary }) {
  */
 function localBlocks(
   form: EditorForm,
-  category: { name: string; skuPrefix: string; shopifyTag: string | null; defaultWeightG: number | null } | null,
+  category: Pick<CategoryOption, 'name' | 'skuPrefix' | 'shopifyTag' | 'defaultWeightG' | 'subcategories'> | null,
 ): readonly PublishBlock[] {
   const blocks: PublishBlock[] = []
   try { variantSkus('PREVIEW001', form.variantKind, form.variants, 'variant-v1') }
@@ -1423,6 +1427,15 @@ function localBlocks(
       code: 'tag_unconfirmed',
       field: 'category',
       message: `The ${category.name} category (${category.skuPrefix}) has no confirmed Shopify tag. Collections are tag-driven, so guessing one publishes the product straight out of its collection without any error.`,
+    })
+  }
+  if (category && category.subcategories.length > 0 && !category.subcategories.some((s) => s.id === form.subcategoryId)) {
+    blocks.push({
+      code: 'subcategory_missing',
+      field: 'subcategory',
+      message:
+        `No sub-category. Every ${category.name} product needs one (${category.subcategories.map((s) => s.name).join(', ')}): ` +
+        'its tag puts the product in that collection, and Shopify keeps only the tags Loupe sends.',
     })
   }
   if (form.images.length === 0) {

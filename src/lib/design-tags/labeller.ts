@@ -38,6 +38,8 @@ export function kindOf(title: string): string {
 const KIND_BY_PREFIX: Readonly<Record<string, string>> = {
   NK: 'necklace', ER: 'earrings', BK: 'kada', CB: 'chain-bracelet', RS: 'ring', AK: 'anklet', NP: 'nose-pin',
   WH: 'watch', HC: 'hand-chain', HJ: 'hair', HA: 'hair', WC: 'waist-chain', INJ: 'mixed',
+  // D183: Jaipur Bags ("Jaipur Bags 001 (Tote Bag)") match no title pattern of the search's "bag" kind.
+  JBG: 'bag',
 }
 export function kindFor(skuPrefix: string | null, title: string): string {
   return (skuPrefix && KIND_BY_PREFIX[skuPrefix.toUpperCase()]) || kindOf(title)

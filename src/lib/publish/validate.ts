@@ -16,7 +16,7 @@
  */
 import { variantSkus } from './variant-sku'
 import { isControlledMaterial } from './description'
-import type { PublishInput, PublishOptions } from './types'
+import type { PublishInput, PublishOptions, SubcategoryRow } from './types'
 
 /** The controlled material names a description can state. `316` alone counts as 316L. */
 function materialsNamed(text: string): Set<string> {
@@ -36,6 +36,7 @@ export type PublishBlockCode =
   | 'material_conflict'
   | 'weight_unknown'
   | 'tag_unconfirmed'
+  | 'subcategory_missing'
   | 'images_missing'
 
 export interface PublishBlock {
@@ -82,6 +83,39 @@ export function totalAvailableStock(input: PublishInput): number {
   return input.draft.variant_kind === 'none'
     ? input.draft.stock
     : input.variants.reduce((total, variant) => total + variant.stock, 0)
+}
+
+/** D183: the draft's sub-category, when it is one of its category's active ones. */
+export function chosenSubcategory(input: PublishInput): SubcategoryRow | null {
+  return input.subcategories?.find((option) => option.id === input.draft.subcategory_id) ?? null
+}
+
+/**
+ * D183: a category with sub-categories (Jaipur Bags) needs one on every product.
+ * productSet replaces ALL tags on each push, so the sub-category's tag — the one
+ * its collection reads — can only come from Loupe; a product without it is in no
+ * sub-category collection and no error says so.
+ */
+function subcategoryBlocks(input: PublishInput): PublishBlock[] {
+  const options = input.subcategories ?? []
+  if (options.length === 0 || chosenSubcategory(input)) return []
+  return [{
+    code: 'subcategory_missing',
+    field: 'subcategory',
+    message:
+      `No sub-category. Every ${input.category.name} product needs one (${options.map((o) => o.name).join(', ')}): ` +
+      'its tag puts the product in that collection, and Shopify keeps only the tags Loupe sends.',
+  }]
+}
+
+/**
+ * D183: what even an unfinished Shopify DRAFT cannot go out without. Save draft
+ * runs it before reserving a SKU, the background push before productSet; Publish
+ * gets the same block from validateDraftForPublish.
+ */
+export function assertDraftPushable(input: PublishInput): void {
+  const blocks = subcategoryBlocks(input)
+  if (blocks.length > 0) throw new PublishBlockedError(input.draft.id, blocks)
 }
 
 export function validateDraftForPublish(
@@ -184,6 +218,8 @@ export function validateDraftForPublish(
         'its collection without any error. Read the tag off a live product and set it.',
     })
   }
+
+  blocks.push(...subcategoryBlocks(input))
 
   // Opt-OUT rather than opt-in. Every product Qimati sells exists because
   // somebody photographed it, so "no image" is a mistake unless a caller says

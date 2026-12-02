@@ -612,7 +612,8 @@ export async function changeDraftCategoryAction(
 
     const { error: moveError } = await db
       .from('product_drafts')
-      .update({ category_id: newCategoryId })
+      // D183: a sub-category belongs to the old category (composite key); the new one starts without.
+      .update({ category_id: newCategoryId, subcategory_id: null })
       .eq('id', draftId)
       .in('status', ['assembling', 'failed'])
     if (moveError) {
@@ -658,6 +659,8 @@ export async function saveDraftAction(
     try {
       await reserveDraftIdentity(draftId, operator)
     } catch (cause) {
+      // D183: a missing sub-category is a block like Publish's, shown under its field.
+      if (cause instanceof PublishBlockedError) throw cause
       throw new ConsoleError(
         'The typing was saved, but a SKU could not be reserved, so nothing went to Shopify yet. Press Save draft again.',
         cause instanceof Error ? cause.message : String(cause),

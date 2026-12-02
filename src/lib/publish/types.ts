@@ -19,6 +19,19 @@ export interface DraftRow {
   readonly shopify_product_id: string | null
   /** A product Loupe created for this draft cannot be older than this. */
   readonly created_at: string
+  /** D183: one of the category's sub-categories (composite foreign key); required when it has any. */
+  readonly subcategory_id?: string | null
+}
+
+/** D183: a sub-category of a category, e.g. Totes under Jaipur Bags. */
+export interface SubcategoryRow {
+  readonly id: string
+  /** The chip, plural: "Totes". */
+  readonly name: string
+  /** Singular, without brackets: the title ending "(Tote Bag)" and the noun of the SEO title. */
+  readonly title_label: string
+  /** Sent beside the category tag; the sub-category's collection reads it. */
+  readonly shopify_tag: string
 }
 
 export interface CategoryRow {
@@ -32,6 +45,10 @@ export interface CategoryRow {
   readonly shopify_taxonomy_category_id: string | null
   readonly default_weight_g: number | null
   readonly default_stock: number
+  /** D183: Shopify product type; null writes 'Jewellery'. */
+  readonly product_type?: string | null
+  /** D183: replaces the jewellery bullets, one bullet per line after the material; null keeps them. */
+  readonly default_description?: string | null
 }
 
 /** One image on the product, in the operator's chosen order. */
@@ -71,6 +88,8 @@ export interface PublishInput {
   readonly variants: readonly PublishVariant[]
   /** Ordered. Empty means the draft has no images selected. */
   readonly images: readonly PublishImage[]
+  /** D183: the category's active sub-categories in order; empty (or absent) when it has none. */
+  readonly subcategories?: readonly SubcategoryRow[]
 }
 
 export interface PublishedImage {

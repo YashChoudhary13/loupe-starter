@@ -113,6 +113,20 @@ export interface CategoryOption {
   readonly defaultStock: number
   /** `sku_counters.last_number`; the preview shows this + 1. */
   readonly lastNumber: number
+  /** D183: active sub-categories in order. Non-empty means every product here must pick one. */
+  readonly subcategories: readonly SubcategoryOption[]
+  /** D183: the custom material filled in when this category is picked (Jaipur Bags: 250 GSM cotton, quilted). */
+  readonly defaultMaterial: string | null
+  /** D183: the category's own standard description; null means the jewellery bullets. */
+  readonly defaultDescription: string | null
+}
+
+/** D183: one sub-category chip. */
+export interface SubcategoryOption {
+  readonly id: string
+  readonly name: string
+  /** Singular; picking the chip fills the title ending `(<titleLabel>)`. */
+  readonly titleLabel: string
 }
 
 export interface MaterialOption {
@@ -148,6 +162,8 @@ export interface DraftDetail {
   /** Optimistic-concurrency token. Sent back on save; a mismatch refuses. */
   readonly updatedAt: string
   readonly categoryId: string
+  /** D183: required when the category has sub-categories. */
+  readonly subcategoryId: string | null
   readonly materialId: string | null
   /** One-off material for this product. Mutually exclusive with materialId. */
   readonly customMaterial: string | null
