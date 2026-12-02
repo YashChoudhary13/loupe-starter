@@ -43,9 +43,11 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Later the same evening:** the first commit went to main as `b42603e` (owner's push; server `DTDC_*` lines set by `Qimati SHIPPING/dtdc_server_env.sh`). Then the owner changed the courier rule (D184 point 8): DTDC whenever it serves, flagged pins included; Delhivery only for a pin DTDC does not serve or a booking DTDC refuses, then India Post; Gujarat always Tirupati. `chooseCarrier`, `carrierLookup`, `courierAfterRefusal`; slip tests now 80.
 
+**Third change, same evening:** the courier-rule commit went to main as `bdf2666`. Delhi, NCR and Rajasthan now book as `GROUND EXPRESS` (D series, D184 point 9; `near`, `NEAR_SERVICE`, fallback to the default service), found and proven with dummy bookings (D1017550053, W1001174365, both cancelled: cancel works, but not in the first minutes after a booking). Slip tests now 83.
+
 **Not finished / known broken:**
-- The courier-rule commit needs its own push to main; the deploy of `b42603e` was not confirmed from the server.
-- **DTDC's cancel call has never been made for real.** `readCancel` follows Shipsy's documented answer; a dummy book-and-cancel was refused by the session's safety check. The first club or address change is its live test: read the `slips.printed` / `slips.reprinted_one` event if it fails.
+- The GROUND EXPRESS commit needs its own push to main; no deploy was confirmed from the server.
+- DTDC refuses a cancel in the first minutes after a booking (`BOOKING_NOT_SYNCED`): an address change reprinted at once keeps the old number and says so; reprint again a few minutes later.
 - The barcode has not been read by a DTDC gun or the QC gun from paper.
 - A slip printed HOLD and released later gets no number from Loupe (sticker from the roll). The Print slips page shows no booking count; the document's warning line is the only sign of a failed booking.
 - Not run on the twin: its fake world has no DTDC.

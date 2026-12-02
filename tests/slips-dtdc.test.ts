@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addressKey, consignment, dtdcClient, dtdcConfigured, parcelGuess, readBooking, readCancel, type DtdcClient } from '@/lib/slips/dtdc'
+import { addressKey, consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, type DtdcClient } from '@/lib/slips/dtdc'
 import { bookTracking, reprintOne } from '@/lib/slips/print'
 import { renderSlipDocument, trackingBlock } from '@/lib/slips/render'
 import type { Mark, SlipOrder, SlipPrintRow, SlipRow, SlipStrip } from '@/lib/slips/types'
@@ -52,9 +52,33 @@ describe('DTDC booking: the consignment and the answers', () => {
     const seen: { url: string; key: string; body: unknown }[] = []
     const send = (async (url: string, init: RequestInit) => { seen.push({ url, key: (init.headers as Record<string, string>)['api-key'], body: JSON.parse(String(init.body)) }); return new Response(JSON.stringify(url.endsWith('/softdata') ? { data: [{ success: true, reference_number: 'X1011849275' }] } : { status: 'OK', success: true })) }) as unknown as typeof fetch
     const client = dtdcClient(config, send)
-    expect(await client.book(order(9453))).toBe('X1011849275'); await client.cancel('X1011849275')
+    expect(await client.book(order(9453, { shippingAddress: { ...order(1).shippingAddress!, provinceCode: 'KA', zip: '560068' } }))).toBe('X1011849275'); await client.cancel('X1011849275')
     expect(seen.map(s => s.url.split('/').pop())).toEqual(['softdata', 'cancel']); expect(seen.every(s => s.key === 'k')).toBe(true)
     expect(seen[1].body).toEqual({ AWBNo: ['X1011849275'], customerCode: 'QO0000' })
+  })
+})
+
+describe('Delhi, NCR and Rajasthan go by GROUND EXPRESS, the D series (owner, 2026-12-02)', () => {
+  const to = (provinceCode: string | null, zip: string) => order(1, { shippingAddress: { ...order(1).shippingAddress!, provinceCode, zip } })
+  it('knows a near parcel by state or pincode', () => {
+    expect(near(to('DL', '110030'))).toBe(true); expect(near(to('RJ', '313001'))).toBe(true); expect(near(to(null, '302039'))).toBe(true)
+    expect(near(to('HR', '122001'))).toBe(true); expect(near(to('HR', '121004'))).toBe(true); expect(near(to('UP', '201301'))).toBe(true)
+    expect(near(to('UP', '226010'))).toBe(false); expect(near(to('HR', '134109'))).toBe(false); expect(near(to('MH', '400077'))).toBe(false); expect(near(to('GJ', '360001'))).toBe(false)
+  })
+  const client = (answers: Record<string, unknown>) => {
+    const services: string[] = []
+    const send = (async (_url: string, init: RequestInit) => { const service = JSON.parse(String(init.body)).consignments[0].service_type_id as string; services.push(service); const answer = answers[service]; if (answer === 'down') throw new Error('network'); return new Response(JSON.stringify(answer)) }) as unknown as typeof fetch
+    return { services, dtdc: dtdcClient(config, send) }
+  }
+  it('books a near parcel as GROUND EXPRESS and a far one by the default service', async () => {
+    const a = client({ 'GROUND EXPRESS': { data: [{ success: true, reference_number: 'D1017550053' }] }, PRIORITY: { data: [{ success: true, reference_number: 'X1011849275' }] } })
+    expect(await a.dtdc.book(to('DL', '110030'))).toBe('D1017550053'); expect(await a.dtdc.book(to('MH', '400077'))).toBe('X1011849275'); expect(a.services).toEqual(['GROUND EXPRESS', 'PRIORITY'])
+  })
+  it('a near parcel GROUND EXPRESS refuses is booked by the default service; DTDC being down is not a refusal', async () => {
+    const a = client({ 'GROUND EXPRESS': { data: [{ success: false, message: "SERVICE TYPE 'GROUND EXPRESS' NOT APPLICABLE FOR THIS PINCODE PAIR" }] }, PRIORITY: { data: [{ success: true, reference_number: 'X1011849275' }] } })
+    expect(await a.dtdc.book(to('RJ', '327001'))).toBe('X1011849275'); expect(a.services).toEqual(['GROUND EXPRESS', 'PRIORITY'])
+    const b = client({ 'GROUND EXPRESS': 'down' })
+    await expect(b.dtdc.book(to('RJ', '327001'))).rejects.toThrow('network'); expect(b.services).toEqual(['GROUND EXPRESS'])
   })
 })
 

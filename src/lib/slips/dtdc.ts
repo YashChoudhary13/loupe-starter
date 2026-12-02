@@ -16,6 +16,15 @@ const COMMODITY_ARTIFICIAL_JEWELLERY = '17' // DTDC's commodity sheet
 /** The sender on every consignment: the shop's own address, as on Shopify's packing slip. */
 const ORIGIN = { name: 'Qimati', address_line_1: '302, A-6, SV Tower, Acharya Kriplani Marg', address_line_2: 'Adarsh Nagar', pincode: '302004', city: 'Jaipur', state: 'Rajasthan' }
 
+/** Delhi, Delhi NCR and Rajasthan parcels are booked as GROUND EXPRESS, which issues the D-series numbers; everything
+ * else goes by the account's default service (PRIORITY, the X series). Owner, 2026-12-02; the service name was found
+ * by test bookings that day. NCR here is Gurugram (122), Faridabad (121) and Noida / Ghaziabad (201). */
+export const NEAR_SERVICE = 'GROUND EXPRESS'
+export function near(order: SlipOrder): boolean {
+  const state = (order.shippingAddress?.provinceCode ?? '').trim().toUpperCase(), pin = (order.shippingAddress?.zip ?? '').replace(/\D/g, '')
+  return state === 'DL' || state === 'RJ' || /^(110|121|122|201|3[0-4])/.test(pin)
+}
+
 export const dtdcConfigured = (config: DtdcConfig): boolean => !!(config.apiKey && config.customerCode && config.serviceType && /^\d{10}$/.test(config.senderPhone))
 
 /** What the booking was made for. A reprint compares it with the order as it stands: a difference means the customer's
@@ -34,7 +43,7 @@ export function parcelGuess(pieces: number): { kg: number; cm: [number, number, 
 }
 
 /** One consignment in Shipsy's softdata shape. Throws when the order cannot be booked as it stands. */
-export function consignment(order: SlipOrder, config: DtdcConfig): Record<string, unknown> {
+export function consignment(order: SlipOrder, config: DtdcConfig, service: string = config.serviceType): Record<string, unknown> {
   const a = order.shippingAddress
   const phone = tenDigits(a?.phone ?? order.phone), pin = (a?.zip ?? '').replace(/\D/g, '')
   if (!a?.address1 || !a.name) throw new Error('no shipping address')
@@ -43,7 +52,7 @@ export function consignment(order: SlipOrder, config: DtdcConfig): Record<string
   const { kg, cm } = parcelGuess(units(order))
   const origin = { ...ORIGIN, phone: config.senderPhone, alternate_phone: config.senderPhone }
   return {
-    customer_code: config.customerCode, service_type_id: config.serviceType, load_type: 'NON-DOCUMENT', description: 'Artificial jewellery', commodity_id: COMMODITY_ARTIFICIAL_JEWELLERY, num_pieces: '1',
+    customer_code: config.customerCode, service_type_id: service, load_type: 'NON-DOCUMENT', description: 'Artificial jewellery', commodity_id: COMMODITY_ARTIFICIAL_JEWELLERY, num_pieces: '1',
     dimension_unit: 'cm', length: String(cm[0]), width: String(cm[1]), height: String(cm[2]), weight_unit: 'kg', weight: String(kg), declared_value: String(order.total),
     origin_details: origin, return_details: { ...origin, country: 'India', email: 'info@qimati.in' },
     destination_details: { name: a.name, phone, alternate_phone: phone, address_line_1: a.address1, address_line_2: a.address2 ?? '', pincode: pin, city: a.city ?? '', state: a.provinceCode ?? '' },
@@ -75,7 +84,14 @@ export function dtdcClient(config: DtdcConfig, send: typeof fetch = fetch): Dtdc
     return response.json().catch(() => { throw new Error(`DTDC answered ${response.status} without JSON.`) })
   }
   return {
-    book: async order => readBooking(await post('/softdata', { consignments: [consignment(order, config)] })),
+    // A near parcel DTDC will not take as GROUND EXPRESS (the service does not run to every pincode) is booked by the default service.
+    book: async order => {
+      if (near(order) && NEAR_SERVICE !== config.serviceType) {
+        try { return readBooking(await post('/softdata', { consignments: [consignment(order, config, NEAR_SERVICE)] })) }
+        catch (cause) { if (!(cause instanceof Error && cause.message.startsWith('DTDC did not book'))) throw cause }
+      }
+      return readBooking(await post('/softdata', { consignments: [consignment(order, config)] }))
+    },
     cancel: async number => readCancel(await post('/cancel', { AWBNo: [number], customerCode: config.customerCode }), number),
   }
 }
