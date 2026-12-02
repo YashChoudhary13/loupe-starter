@@ -168,8 +168,9 @@ active ones, every product must pick one (`subcategory_missing` blocks Save draf
 `shopify_tag` goes out beside the category tag and its `title_label` fills the title ending.
 `categories.product_type`, `default_description` and `default_material` (NULL = the jewellery
 behaviour) are what a non-jewellery category sets. **Jaipur Bags (`JBG`, title `Jaipur Bags {n}`,
-tag `JBG`, six sub-categories) exists on the local twin only** (`scripts/jaipur-bags-category.sql`);
-its prefix, tags and taxonomy are unconfirmed and it is not in the live database.
+tag `JBG`, six sub-categories) is in the live database since 2026-12-02**
+(`scripts/jaipur-bags-category.sql`, run by the owner; taxonomy `lb` Luggage & Bags, read from Shopify).
+Before rolling the app back past D183, set the category inactive: the older app would publish a bag as jewellery.
 
 `NP` was added in Phase 2 with `shopify_tag` **NULL**, then confirmed from all 20 live Nose Pin
 products as exact tag `NP` on 2026-08-01. Publish still refuses any future category whose tag is

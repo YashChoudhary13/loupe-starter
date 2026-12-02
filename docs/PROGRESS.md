@@ -29,6 +29,13 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-02 — D183 in production
+
+Owner's word ("do the tests and make it live"). Independent review (Opus, max): safe to ship; its three fixes are in `c598e0c` (lock timeout and explicit grants in the migration, a blocked Draft reopens the draft). Owner ran `db:push` (applied 1 of 135), `main` pushed `8f174b5..c598e0c`, then the owner ran `scripts/jaipur-bags-category.sql`: Jaipur Bags, JBG, product type Bags, six sub-categories.
+
+**Not confirmed:** which release the server serves (no server login from this session). The owner's check: Jaipur Bags in the console shows six chips.
+**Open:** the reviewer's smaller items (a retired chip is accepted by the database but blocked by the app; switching to Jaipur Bags overwrites a typed material; the D122 material workflow and reconciliation's required tags do not know bags; `tests/schema.test.ts` prefix list needs JBG); the stock re-push on Save draft before bags sell on two doors.
+
 ## 2026-12-02 — Sub-categories, required for Jaipur Bags (D183), on the local twin only
 
 **Goal this session:** when Jaipur Bags is chosen, a sub-category is mandatory, its tag reaches Shopify, and a bag goes out without jewellery claims. Twin only: no push, no `db:push`, no Shopify write.
