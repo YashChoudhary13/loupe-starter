@@ -29,6 +29,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-02 — Sub-categories, required for Jaipur Bags (D183), on the local twin only
+
+**Goal this session:** when Jaipur Bags is chosen, a sub-category is mandatory, its tag reaches Shopify, and a bag goes out without jewellery claims. Twin only: no push, no `db:push`, no Shopify write.
+
+**Built:** (branch `claude/jaipur-bags-subcategory`, worktree `Qimati-worktrees/loupe-jaipur-bags`)
+- `supabase/migrations/20261202090000_category_subcategories.sql` → table, composite key, three category columns, `save_product_draft` with `p_subcategory_id DEFAULT NULL`, `reserve_draft_identity` guard
+- `src/lib/publish/{validate,publish-product,description,seo,types}.ts` → `subcategory_missing`, `assertDraftPushable`, sub-category tag, product type, category description, bag SEO
+- `src/components/console/{DraftEditor,ConsoleScreen}.tsx`, `src/lib/console/{queue,mutations,types}.ts`, `src/app/(shell)/console/actions.ts` → chips under the category, local block, category switch, Save draft shows the block
+- `src/lib/design-tags/labeller.ts` → JBG = bag; `scripts/jaipur-bags-category.sql` → the twin's data; `tests/jaipur-bags-subcategory.test.ts` (17)
+
+**Verified:**
+- `npm run typecheck` 0, `npm run lint` 0; `npx vitest run`: 109 files pass, 867 tests pass (baseline 850 + 17 new). The same 23 files fail before and after the change: they need the production database or Shopify secret, which this worktree does not have and must not use.
+- Twin (`./up.sh loupe-jaipur-bags --dev`): migration applied as 1 of 135; `check.sh.before-cleanup-2026-11-02` 20 passed, 0 failed, before and after the demo. SQL proof in a rolled-back transaction: one 16-argument `save_product_draft` (service role only), composite key refuses a bag sub-category on a necklace, the old app's arguments save, NULL keeps the sub-category, a foreign one is refused with a hint, `reserve_draft_identity` refuses a bag without one and reserves `JBG001 · Jaipur Bags 001 (Tote Bag)` with one. Through PostgREST: the old app's 14 named arguments and the new 15 both answer 200.
+- In the console: Draft without a sub-category refused, no SKU (counter stayed 0, no `publish.reserved`); Publish refused the same way; with Totes: `JBG001`, handle `jaipur-bags-001-tote-bag`, pretend store got DRAFT, product type Bags, tags `JBG, JBG-Tote, NEWEST`, four bag bullets, SEO "Wholesale Tote Bag — Jaipur Bags 001 | Qimati". A necklace after the bag: no chips, cotton cleared, six bullets unchanged. Screenshots `~/.playwright-mcp/loupe-bags/`.
+
+**Not finished / known broken:**
+- Nothing is live. Production needs the owner's `npm run db:push`, then the push to main, then the category data (`scripts/jaipur-bags-category.sql`) once prefix, tags, taxonomy and wording are confirmed.
+- The taxonomy id `aa-5-4` is a guess; the pretend store does not check it, live Shopify will.
+- Restock suggestions for a bag: the enhance runner's `loupe_push.py` TITLE_PREFIX has no "Jaipur Bags", so "Use suggestion" would write the whole old title as the ending.
+
+**Surprises:** after a refused Draft the button reads "Drafted" once autosave stores the typing; that is its existing meaning (saved in Loupe), and the notice says nothing went to Shopify.
+
+**Next session should start with:** the owner's answers on JBG, the six tags and the taxonomy id; then the schema push.
+
 ## 2026-12-01 — Parcel photos over WhatsApp: the TRACKING window, read by Fable 5.2 on the Canada server (D182)
 
 **Goal this session:** the owner types TRACKING on the bot, sends parcel photos, types END; the photos are filed in Find and he is told which photographed orders are not fulfilled.
