@@ -1,5 +1,5 @@
--- Jaipur Bags: the category, its counter, six sub-categories (D183), the print choice and
--- one standard description per sub-category (D185). DATA, not schema.
+-- Jaipur Bags: the category, its counter, its sub-categories (D183; the owner's re-cut of 2026-12-03),
+-- the print choice and one standard description per sub-category (D185). DATA, not schema.
 --
 -- Needs migrations 20261202090000_category_subcategories.sql and
 -- 20261203090000_category_choice_templates.sql first, and the D185 app deployed before it runs:
@@ -35,13 +35,43 @@ update public.categories
                           || E'Spot clean or gentle hand wash'
  where sku_prefix = 'JBG';
 
--- name = the chip; title_label = the title ending "(Tote Bag)" and the SEO noun; shopify_tag = its collection;
--- default_description = its standard bullets, one per line, the print where {print} stands (the owner's wording).
+-- THE CHIPS, the one place to rename them. sort | chip (plural) | title ending and SEO noun (singular) | Shopify tag.
+-- The tag is the key: the store's collections read it (recut_subcategories.mjs uses the same six), so rename the
+-- chip or the title ending freely but never change a tag here. A row of an earlier list whose tag is not below is
+-- retired (active = false), never deleted.
+create temporary table jbg_chips (sort_order int, name text, title_label text, shopify_tag text) on commit drop;
+insert into jbg_chips values
+  (10, 'Pouch Sets of 3',  'Set of 3 Pouches', 'JBG-Set-of-3'),
+  (20, 'Cosmetic Pouches', 'Cosmetic Pouch',   'JBG-Pouch'),       -- the quilted pouch, not the coin pouch
+  (30, 'Coin Pouches',     'Coin Pouch',       'JBG-Coin-Pouch'),
+  (40, 'Frill Sling Bags', 'Frill Sling Bag',  'JBG-Frill-Sling'),
+  (50, 'Tote Bags',        'Tote Bag',         'JBG-Tote'),
+  (60, 'Hair Tool Bags',   'Hair Tool Bag',    'JBG-Hair-Tool');
+
+-- Each chip's standard bullets, one per line, the print where {print} stands. By tag.
 insert into public.category_subcategories (category_id, name, title_label, shopify_tag, sort_order, default_description)
-select c.id, s.name, s.title_label, s.shopify_tag, s.sort_order, s.default_description
+select c.id, chip.name, chip.title_label, chip.shopify_tag, chip.sort_order, t.body
   from public.categories c
- cross join (values
-   ('Totes', 'Tote Bag', 'JBG-Tote', 10,
+ cross join jbg_chips chip
+  left join (values
+   -- The owner's wording.
+   ('JBG-Set-of-3',
+      E'Set of 3 quilted cotton pouches, sold as a set\n'
+   || E'Small 5 x 6 inches, Medium 6 x 8 inches, Large 8 x 10 inches\n'
+   || E'{print}\n'
+   || E'250 GSM cotton, soft and padded\n'
+   || E'Zip top, white lining, 4 inner pockets\n'
+   || E'Spot clean or gentle hand wash'),
+   ('JBG-Coin-Pouch',
+      E'Printed canvas coin pouch, 4 x 3 inches\n'
+   || E'{print}\n'
+   || E'Cotton canvas, sturdy and light\n'
+   || E'Printed front, plain colour back\n'
+   || E'Zip closure on top\n'
+   || E'Fits coins, notes, cards, keys and earphones\n'
+   || E'Slips into a pocket or handbag\n'
+   || E'Spot clean or gentle hand wash'),
+   ('JBG-Tote',
       E'Quilted cotton tote bag, 12 x 12 inches\n'
    || E'{print}\n'
    || E'250 GSM cotton, soft and padded\n'
@@ -53,46 +83,40 @@ select c.id, s.name, s.title_label, s.shopify_tag, s.sort_order, s.default_descr
    || E'Roomy for daily use, shopping and travel\n'
    || E'Light to carry, folds flat\n'
    || E'Spot clean or gentle hand wash'),
-   ('Pouches', 'Pouch', 'JBG-Pouch', 20, -- the coin pouch
-      E'Printed canvas coin pouch, 4 x 3 inches\n'
+   -- Cosmetic Pouches, Frill Sling Bags and Hair Tool Bags: placeholders, AWAITING THE OWNER'S WORDING.
+   ('JBG-Pouch',
+      E'Quilted cotton cosmetic pouch\n'
    || E'{print}\n'
-   || E'Cotton canvas, sturdy and light\n'
-   || E'Printed front, plain colour back\n'
-   || E'Zip closure on top\n'
-   || E'Fits coins, notes, cards, keys and earphones\n'
-   || E'Slips into a pocket or handbag\n'
+   || E'250 GSM cotton, soft and padded\n'
+   || E'Zip top, white lining\n'
    || E'Spot clean or gentle hand wash'),
-   -- Shoulder Bags, Duffles and Hair Tool Bags: generic text, AWAITING THE OWNER'S WORDING (size, handles, lining, pockets).
-   ('Shoulder Bags', 'Shoulder Bag', 'JBG-Shoulder', 30,
-      E'Quilted cotton shoulder bag\n'
+   ('JBG-Frill-Sling',
+      E'Quilted cotton frill sling bag, 11 x 6.5 x 3 inches\n'
    || E'{print}\n'
    || E'250 GSM cotton, soft and padded\n'
    || E'Zip closure\n'
    || E'Spot clean or gentle hand wash'),
-   ('Duffles', 'Duffle Bag', 'JBG-Duffle', 40,
-      E'Quilted cotton duffle bag\n'
+   ('JBG-Hair-Tool',
+      E'Quilted cotton hair tool bag, 11.5 x 7.5 x 5 inches\n'
    || E'{print}\n'
    || E'250 GSM cotton, soft and padded\n'
-   || E'Zip closure\n'
-   || E'Spot clean or gentle hand wash'),
-   ('Sets of 3', 'Set of 3 Pouches', 'JBG-Set-of-3', 50,
-      E'Set of 3 quilted cotton pouches, sold as a set\n'
-   || E'Small 5 x 6 inches, Medium 6 x 8 inches, Large 8 x 10 inches\n'
-   || E'{print}\n'
-   || E'250 GSM cotton, soft and padded\n'
-   || E'Zip top, white lining, 4 inner pockets\n'
-   || E'Spot clean or gentle hand wash'),
-   ('Hair Tool Bags', 'Hair Tool Bag', 'JBG-Hair-Tool', 60,
-      E'Quilted cotton hair tool bag\n'
-   || E'{print}\n'
-   || E'250 GSM cotton, soft and padded\n'
-   || E'Zip closure\n'
+   || E'Zip closure, short wrist loop\n'
    || E'Spot clean or gentle hand wash')
- ) as s(name, title_label, shopify_tag, sort_order, default_description)
+  ) as t(shopify_tag, body) on t.shopify_tag = chip.shopify_tag
  where c.sku_prefix = 'JBG'
 on conflict (shopify_tag) do update
    set name = excluded.name, title_label = excluded.title_label, sort_order = excluded.sort_order,
        default_description = excluded.default_description, active = true;
+
+-- Retired 2026-12-03: JBG-Shoulder (Shoulder Bags) and JBG-Duffle (Duffles), and any later row left off the list.
+-- A draft still pointing at one opens with no chip picked and is blocked on Draft and Publish ("No sub-category.
+-- Every Jaipur Bags product needs one (...)") until a current chip is picked; its title ending "(Shoulder Bag)" /
+-- "(Duffle Bag)" stays until cleared by hand, because a chip rewrites only an ending a current chip wrote.
+update public.category_subcategories s
+   set active = false
+  from public.categories c
+ where s.category_id = c.id and c.sku_prefix = 'JBG' and s.active
+   and s.shopify_tag not in (select shopify_tag from jbg_chips);
 
 select c.name, c.sku_prefix, c.shopify_tag, c.product_type, c.default_material, c.material_label, c.material_choices,
        (select count(*) from public.category_subcategories s where s.category_id = c.id and s.active) as subcategories,
@@ -100,5 +124,10 @@ select c.name, c.sku_prefix, c.shopify_tag, c.product_type, c.default_material, 
          where s.category_id = c.id and s.active and s.default_description like '%{print}%') as with_print_line
   from public.categories c
  where c.sku_prefix = 'JBG';
+
+select s.sort_order, s.name, s.title_label, s.shopify_tag, s.active, s.default_description like '%{print}%' as print_line
+  from public.category_subcategories s join public.categories c on c.id = s.category_id
+ where c.sku_prefix = 'JBG'
+ order by s.active desc, s.sort_order;
 
 commit;

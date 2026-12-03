@@ -58,6 +58,8 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - A `{print}` inside a line ("Print: {print}") is not replaced today, only a line that is exactly `{print}` (seen in `templates-9`).
 - The twin's pretend store shows `category: null` for taxonomy `lb` (it does not know that node); not changed here.
 
+**Re-cut, same day (owner's six, data only):** `scripts/jaipur-bags-category.sql` now lists Pouch Sets of 3, Cosmetic Pouches (`JBG-Pouch`, the quilted pouch), Coin Pouches, Frill Sling Bags, Tote Bags, Hair Tool Bags in one `jbg_chips` table (the one place to rename a chip; the tag is the key, same six as `recut_subcategories.mjs`), texts by tag (Cosmetic, Frill Sling, Hair Tool are placeholders awaiting his wording), and retires any JBG row left off the list (`JBG-Shoulder`, `JBG-Duffle`). Twin: the 2 Dec script (`git show a80e393:…`) then this one twice gives six active and the two retired; on an empty database, twice, six. A bag drafted on Shoulder Bags before the re-cut (JBG001, pushed to the pretend store as a DRAFT tagged `JBG-Shoulder`) opens with no chip, "No sub-category" and "No print", title ending "(Shoulder Bag)" kept; its handle `jaipur-bags-001-shoulder-bag` stays frozen unless the category is changed away and back (D101) (`templates-9-six-recut.png`, `templates-10-draft-on-retired-chip.png`).
+
 **Surprises:** none beyond D183's: a refused Draft still reads "Drafted" once autosave stores the typing.
 
 **Next session should start with:** the owner's wording for Shoulder Bags, Duffles and Hair Tool Bags, then the three production steps in order.
