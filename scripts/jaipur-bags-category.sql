@@ -2,8 +2,8 @@
 -- the print choice and one standard description per sub-category (D185). DATA, not schema.
 --
 -- Needs migrations 20261202090000_category_subcategories.sql and
--- 20261203090000_category_choice_templates.sql first, and the D185 app deployed before it runs:
--- the older app would offer 304 / 316L / Brass for a bag once default_material is gone.
+-- 20261203090000_category_choice_templates.sql first. Before or after the D185 app: the app before D185
+-- ignores the choices and the sub-category texts and still fills the cotton default for a bag (D185.7).
 -- Safe to run twice. The local twin runs it after ./up.sh:
 --   psql -h ~/Desktop/Qimati/loupe-twin/run -p 55432 -U postgres -d loupe -f scripts/jaipur-bags-category.sql
 -- Production only on the owner's word.
@@ -21,12 +21,13 @@ select public.create_console_category(
 )
 where not exists (select 1 from public.categories where sku_prefix = 'JBG');
 
--- D185: the operator picks the print where jewellery picks its metal; no default, so it is never forgotten.
--- The cotton line moved into the descriptions below. The category text is only the fallback before a
+-- D185: the operator picks the print where jewellery picks its metal. The cotton line moved into the
+-- descriptions below; the cotton default stays for the app before D185 (the D185 app ignores a default
+-- once choices exist, so the print is never prefilled). The category text is only the fallback before a
 -- sub-category is picked (every bag needs one), so it has no {print} line: the print goes first.
 update public.categories
    set product_type        = 'Bags',
-       default_material    = null,
+       default_material    = '250 GSM cotton, quilted', -- kept (review 2026-12-03): the app before D185 fills it for a bag instead of a remembered metal; the D185 app ignores it once choices exist
        material_choices    = array['Block Print', 'Screen Print', 'Digital Print'],
        material_label      = 'Print',
        default_description = E'Quilted cotton bag\n'

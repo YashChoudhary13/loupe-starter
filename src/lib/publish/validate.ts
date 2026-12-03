@@ -224,6 +224,27 @@ export function validateDraftForPublish(
     }
   }
 
+  // D185: the same for a category's own choices (a bag's print), which its SEO title names.
+  const choices = category.material_choices ?? []
+  const picked = input.materialName?.trim().replace(/\s+/g, ' ') ?? ''
+  if (draft.description_override && choices.includes(picked)) {
+    const text = draft.description_override
+    const named = choices.filter((choice) =>
+      new RegExp(`\\b${choice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text),
+    )
+    if (named.length > 0 && !(named.length === 1 && named[0] === picked)) {
+      const label = category.material_label?.trim() || 'Material'
+      blocks.push({
+        code: 'material_conflict',
+        field: 'description',
+        message:
+          `${label} is ${picked}, but the custom description names ${named.join(' and ')}. ` +
+          `The SEO title follows the ${label.toLowerCase()} — make the text agree ` +
+          'or switch back to the standard description.',
+      })
+    }
+  }
+
   // NULL only. A category whose default is 0 publishes as 0 g, because somebody
   // chose that; a category whose default is NULL has simply never been asked.
   if (resolveWeightG(input) === null) {

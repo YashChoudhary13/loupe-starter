@@ -14,6 +14,7 @@ import { buildSeo } from '@/lib/publish/seo'
 import type { CategoryRow, DraftRow, PublishInput, SubcategoryRow } from '@/lib/publish/types'
 import { PublishBlockedError, assertDraftPushable, choiceBlock, validateDraftForPublish } from '@/lib/publish/validate'
 import { scanCopy } from '@/lib/workflows/copy-rules-scan'
+import { bodyMaterials } from '@/lib/workflows/material-plan'
 
 const PRINTS = ['Block Print', 'Screen Print', 'Digital Print']
 const TOTE_TEXT = 'Quilted cotton tote bag, 12 x 12 inches\n{print}\n250 GSM cotton, soft and padded\nSpot clean or gentle hand wash'
@@ -65,6 +66,24 @@ describe('the {print} line', () => {
   it('the operator’s own text wins over the template', () => {
     expect(buildDescriptionHtml('Block Print', 'My own words', TOTE_TEXT)).toBe('<ul><li>My own words</li></ul>')
   })
+
+  it('may sit inside a line, every time it appears, in the template and in the operator’s text', () => {
+    const labelled = 'Material: 250 GSM cotton\nPrint: {print}\nCare: spot clean'
+    expect(defaultDescriptionText('Block Print', labelled)).toBe('• Material: 250 GSM cotton\n• Print: Block Print\n• Care: spot clean')
+    expect(defaultDescriptionText('Screen Print', 'A {print} bag in {print}')).toBe('• A Screen Print bag in Screen Print')
+    expect(buildDescriptionHtml('Digital Print', 'Mine\nPrint: {print}', TOTE_TEXT)).toBe('<ul><li>Mine</li><li>Print: Digital Print</li></ul>')
+  })
+
+  it('never reaches Shopify as the token: its line is dropped while no print is picked', () => {
+    expect(defaultDescriptionText(null, 'Material: cotton\nPrint: {print}')).toBe('• Material: cotton')
+    expect(buildDescriptionHtml(null, 'Mine\nPrint: {print}', TOTE_TEXT)).toBe('<ul><li>Mine</li></ul>')
+    for (const material of [null, '', '  ', '{print}', 'Block Print', '$& {print} $1']) {
+      for (const text of [TOTE_TEXT, 'Print: {print}', 'no token here', '{print}{print}']) {
+        expect(buildDescriptionHtml(material, null, text)).not.toContain('{print}')
+        expect(buildDescriptionHtml(material, text, TOTE_TEXT)).not.toContain('{print}')
+      }
+    }
+  })
 })
 
 describe('the print is required, on Publish and on Draft', () => {
@@ -85,6 +104,15 @@ describe('the print is required, on Publish and on Draft', () => {
     expect(blocks[1].message).toMatch(/^No print\./)
     expect(validateDraftForPublish(bag('Block Print'))).toEqual([])
     expect(validateDraftForPublish(bag('316L')).map((b) => b.code)).toEqual(['material_missing'])
+  })
+
+  it('Publish: a typed description that names another print than the one picked is blocked', () => {
+    const conflict = validateDraftForPublish(bag('Block Print', { description_override: 'A screen print tote' }))
+    expect(conflict.map((b) => [b.code, b.field])).toEqual([['material_conflict', 'description']])
+    expect(conflict[0].message).toMatch(/^Print is Block Print, but the custom description names Screen Print\./)
+    expect(validateDraftForPublish(bag('Block Print', { description_override: 'A block print tote, Print: {print}' }))).toEqual([])
+    expect(validateDraftForPublish(bag('Block Print', { description_override: 'Block print front, digital print back' })).map((b) => b.code))
+      .toEqual(['material_conflict'])
   })
 
   it('Draft: a bag without its print does not go to Shopify; jewellery still may (D60)', () => {
@@ -116,8 +144,9 @@ describe('the editor’s category switch with a choice list', () => {
     defaultStock: 0, lastNumber: 0, subcategories: [], defaultMaterial: null, defaultDescription: null,
     materialChoices: null, materialLabel: null, ...patch,
   })
+  // As production holds it: the choice list, and the cotton default kept for the app before D185.
   const bags = option({
-    id: 'cat-bags', name: 'Jaipur Bags', materialChoices: PRINTS, materialLabel: 'Print',
+    id: 'cat-bags', name: 'Jaipur Bags', materialChoices: PRINTS, materialLabel: 'Print', defaultMaterial: '250 GSM cotton, quilted',
     subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', defaultDescription: TOTE_TEXT }],
   })
   const necklaces = option({})
@@ -139,6 +168,8 @@ describe('the editor’s category switch with a choice list', () => {
     const fromBag = form({ subcategoryId: 'sub-tote', customMaterial: 'Block Print', titleSuffix: '(Tote Bag)' })
     expect(categorySwitch(fromBag, bags, necklaces)).toEqual({ subcategoryId: null, titleSuffix: '', materialId: null, customMaterial: '' })
     expect(categorySwitch(form({ materialId: 'mat-316l' }), necklaces, option({ id: 'cat-er', name: 'Earrings' }))).toEqual({ subcategoryId: null })
+    // A cotton remembered from before D185 leaves too.
+    expect(categorySwitch(form({ customMaterial: '250 GSM cotton, quilted' }), bags, necklaces)).toEqual({ subcategoryId: null, materialId: null, customMaterial: '' })
   })
 })
 
@@ -152,5 +183,11 @@ describe('the owner’s templates in the data script', () => {
     expect([...texts].sort()).toEqual([...chips].sort())
     expect(sql.match(/E'\{print\}\\n'/g)).toHaveLength(chips.length)
     expect(sql).not.toMatch(/handcraft|crafted|we make|artisan|100%|\bbest\b|guarantee/i)
+  })
+
+  it('name no metal in any bag text (the D122 material workflow would read one as the material)', () => {
+    const texts = [...sql.matchAll(/E'((?:[^']|'')*)'/g)].map((m) => m[1]).join('\n')
+    expect(texts).toContain('250 GSM cotton')
+    expect([...bodyMaterials(texts)]).toEqual([])
   })
 })

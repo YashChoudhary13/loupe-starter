@@ -29,6 +29,20 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-03 — D185 in production; review fixes on the branch (not pushed)
+
+The owner applied the migration (`db:push`) on 2026-12-03; `main` was pushed `a80e393..6edaa8a` at 16:21 IST; the owner is running `scripts/jaipur-bags-category.sql` from the clean copy `loupe-bag-templates-ship` (6edaa8a plus the kept cotton default). **Not confirmed:** which release the server serves (no server login from this session). The three placeholder texts (Cosmetic Pouches, Frill Sling Bags, Hair Tool Bags) went live as placeholders on the owner's word ("set all the description, we will discuss and keep changing later").
+
+Independent review: SAFE AFTER FIXES. The fixes, on `claude/bag-description-templates`, not pushed:
+- Data script: `default_material` stays '250 GSM cotton, quilted' (the app before D185 fills cotton for a bag instead of a remembered metal; the D185 app ignores it where choices exist). D185.7's "behaves exactly as D183" was false; corrected.
+- `categorySwitch`: a default material replaces a picked metal again (D183's test restored); typed text is still never overwritten.
+- `{print}` is replaced anywhere in a line, every time ("Print: {print}"), in the template and the operator's text; a line still holding it is dropped, so the token cannot reach Shopify.
+- A typed description naming another print than the one picked is blocked (`material_conflict`).
+- D101 category change of a reserved draft clears `custom_material` when it is the old category's default or one of its choices (recorded in `draft.category_changed`).
+- Tests: `tests/jaipur-bags-publish-payload.test.ts` (what publishProduct sends for a bag and for a necklace), no metal in any data-script text, `tests/jewellery-output-unchanged.test.ts` (the 216-row matrix hashed against a80e393). The reviewer's old-vs-new harness: 4,698 comparisons identical on every input without the token.
+
+---
+
 ## 2026-12-03 — D185: Jaipur Bags pick a print; each sub-category has its own standard description (twin only)
 
 **Goal this session:** the owner's request: a standard description per Jaipur Bags sub-category, with Block / Screen / Digital Print as the one interchangeable line where jewellery has 304 / 316L / Brass. Twin only: no push, no `db:push`, no Shopify write.

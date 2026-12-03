@@ -174,7 +174,8 @@ Before rolling the app back past D183, set the category inactive: the older app 
 **D185:** `categories.material_choices` / `material_label` replace the three metals with the category's own chips
 (Jaipur Bags: Block / Screen / Digital Print, field "Print", required on Draft and Publish, stored as `custom_material`,
 never a tag, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's
-standard text, the print on its `{print}` line. Jaipur Bags no longer uses `default_material`.
+standard text, the print wherever `{print}` stands. Jaipur Bags keeps `default_material` (cotton) for the app before
+D185 only; the D185 app ignores a default where choices exist.
 
 `NP` was added in Phase 2 with `shopify_tag` **NULL**, then confirmed from all 20 live Nose Pin
 products as exact tag `NP` on 2026-08-01. Publish still refuses any future category whose tag is

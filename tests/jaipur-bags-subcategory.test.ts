@@ -185,12 +185,18 @@ describe('the editor’s category switch', () => {
     stock: '', weight: '', titleSuffix: '', variantKind: 'none', variants: [], images: [], allowZeroStock: false, ...patch,
   })
 
-  // D185: a default material fills an empty field only; the operator's value is never overwritten.
-  it('fills the default material into an empty field, and keeps a material already there', () => {
+  it('fills the bag material over a sticky metal', () => {
+    expect(categorySwitch(form({ materialId: 'mat-316l' }), necklaces, bags)).toEqual({
+      subcategoryId: null, materialId: null, customMaterial: '250 GSM cotton, quilted',
+    })
+  })
+
+  // D185: the default fills an empty field too, but never overwrites typed text.
+  it('fills an empty field and keeps typed text', () => {
     expect(categorySwitch(form({}), necklaces, bags)).toEqual({
       subcategoryId: null, materialId: null, customMaterial: '250 GSM cotton, quilted',
     })
-    expect(categorySwitch(form({ materialId: 'mat-316l' }), necklaces, bags)).toEqual({ subcategoryId: null })
+    expect(categorySwitch(form({ customMaterial: 'Canvas' }), necklaces, bags)).toEqual({ subcategoryId: null })
   })
 
   it('takes the bag material, sub-category and chip title ending away from the next necklace', () => {

@@ -534,13 +534,14 @@ export async function changeDraftCategoryAction(
     const { data: draft, error: readError } = await db
       .from('product_drafts')
       .select(
-        'id, status, category_id, reserved_sku, reserved_handle, shopify_product_id, publish_lease_expires_at',
+        'id, status, category_id, custom_material, reserved_sku, reserved_handle, shopify_product_id, publish_lease_expires_at',
       )
       .eq('id', draftId)
       .maybeSingle<{
         id: string
         status: string
         category_id: string
+        custom_material: string | null
         reserved_sku: string | null
         reserved_handle: string | null
         shopify_product_id: string | null
@@ -610,10 +611,26 @@ export async function changeDraftCategoryAction(
       }
     }
 
+    // D185: the old category's own material (its default, or one of its choices such as a bag's
+    // print) leaves with it, as in the editor's category switch. Anything else stays.
+    const { data: oldCategory } = await db
+      .from('categories')
+      .select('default_material, material_choices')
+      .eq('id', draft.category_id)
+      .maybeSingle<{ default_material: string | null; material_choices: string[] | null }>()
+    const oldCategorysMaterial =
+      draft.custom_material !== null &&
+      (draft.custom_material === oldCategory?.default_material ||
+        Boolean(oldCategory?.material_choices?.includes(draft.custom_material)))
+
     const { error: moveError } = await db
       .from('product_drafts')
       // D183: a sub-category belongs to the old category (composite key); the new one starts without.
-      .update({ category_id: newCategoryId, subcategory_id: null })
+      .update({
+        category_id: newCategoryId,
+        subcategory_id: null,
+        ...(oldCategorysMaterial ? { custom_material: null } : {}),
+      })
       .eq('id', draftId)
       .in('status', ['assembling', 'failed'])
     if (moveError) {
@@ -631,6 +648,7 @@ export async function changeDraftCategoryAction(
         from_category_id: draft.category_id,
         to_category_id: newCategoryId,
         freed_sku: draft.reserved_sku,
+        cleared_material: oldCategorysMaterial ? draft.custom_material : null,
       },
       actor: operator.email,
     })

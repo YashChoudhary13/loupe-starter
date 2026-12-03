@@ -1563,8 +1563,9 @@ function IconButton({
  * its chip wrote, belong to the old category. The material stays when the new category
  * can take it: one of its choices (Jaipur Bags: a print), or, in a category without a
  * choice list, anything but the old category's own value (its default or one of its
- * choices). A new category's default material fills only an empty field, so a necklace
- * after a bag loses "Block Print" and nothing the operator typed is overwritten.
+ * choices). A new category's default material replaces a picked metal (D183: a bag never
+ * keeps a remembered 316L) and fills an empty field, but never overwrites typed text; a
+ * necklace after a bag loses "Block Print" and the cotton default.
  */
 export function categorySwitch(
   form: EditorForm,
@@ -1574,7 +1575,9 @@ export function categorySwitch(
   const chipSuffix = Boolean(from?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
   const typed = form.customMaterial.trim()
   const oldCategorys = Boolean(typed) && (typed === from?.defaultMaterial || Boolean(from?.materialChoices?.includes(typed)))
-  const fits = to.materialChoices ? !form.materialId && to.materialChoices.includes(typed) : !oldCategorys
+  const fits = to.materialChoices
+    ? !form.materialId && to.materialChoices.includes(typed)
+    : !oldCategorys && !(to.defaultMaterial && form.materialId)
   const fill = to.materialChoices ? '' : to.defaultMaterial ?? ''
   const empty = !form.materialId && !typed
   return {

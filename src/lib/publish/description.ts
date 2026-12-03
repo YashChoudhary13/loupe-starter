@@ -69,23 +69,31 @@ export function materialDescriptor(material: string): string {
   return MATERIAL_DESCRIPTORS[clean] ?? clean
 }
 
-/** D185: the template line the material field (a bag's print) replaces. */
+/** D185: the token the material field (a bag's print) replaces, anywhere in a line ("Print: {print}"). */
 export const CHOICE_PLACEHOLDER = '{print}'
+
+/**
+ * D185: every {print} becomes the material; while none is picked a line holding it is left
+ * out, and so is any line that would still hold it, so the token never reaches Shopify.
+ */
+function fillChoice(lines: readonly string[], material: string | null): string[] {
+  const value = material?.trim() ?? ''
+  return lines
+    .map((line) => (value ? line.replaceAll(CHOICE_PLACEHOLDER, () => value) : line))
+    .filter((line) => !line.includes(CHOICE_PLACEHOLDER))
+}
 
 /**
  * D183: a category with its own standard text (Jaipur Bags) gets the material as
  * the first bullet, then the category's lines. None of the jewellery bullets
  * (PVD, gold tone, e-coating) and no magnet line: those are claims about metal.
- * D185: a line that is exactly {print} takes the material in its place instead;
- * with nothing chosen yet the line is left out.
+ * D185: a text that holds {print} takes the material there instead of first.
  */
 function categoryText(material: string | null, text: string): string {
-  const lines: (string | null)[] = text.split(/\r?\n/)
-  const at = lines.findIndex((line) => line?.trim() === CHOICE_PLACEHOLDER)
-  if (at === -1) lines.unshift(material)
-  else lines[at] = material
-  return lines
-    .map((line) => line?.trim().replace(/\s+/g, ' ').replace(/^[•*-]\s*/, '') ?? '')
+  const lines = text.split(/\r?\n/)
+  const slotted = lines.some((line) => line.includes(CHOICE_PLACEHOLDER))
+  return fillChoice([...(slotted ? [] : [material ?? '']), ...lines], material)
+    .map((line) => line.trim().replace(/\s+/g, ' ').replace(/^[•*-]\s*/, ''))
     .filter(Boolean)
     .map((line) => `• ${line}`)
     .join('\n')
@@ -108,7 +116,11 @@ export function resolveDescriptionText(
   categoryDefault: string | null = null,
 ): string {
   // D183: the operator's text or the category's own, as they are — no magnet line on a bag.
-  if (categoryDefault?.trim()) return override?.trim() || defaultDescriptionText(material, categoryDefault)
+  if (categoryDefault?.trim()) {
+    const own = override?.trim()
+    if (!own) return defaultDescriptionText(material, categoryDefault)
+    return own.includes(CHOICE_PLACEHOLDER) ? fillChoice(own.split(/\r?\n/), material).join('\n') : own
+  }
   const text = override?.trim() || (material ? defaultDescriptionText(material) : '')
   // Older drafts may have saved the former default as an override. Remove only
   // that known claim fragment, preserving the operator's other wording.
