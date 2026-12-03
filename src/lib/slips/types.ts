@@ -16,6 +16,8 @@ export const NEED_ADDRESS = 'Need Address'
 export const SLIP_CARRIERS = ['DTDC', 'Delhivery', 'Speed Post', 'Tirupati'] as const
 export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
 /** What the strip on the slip says, besides the mark. Stored with the printed row so a reprint shows exactly what was printed.
+ * `dTracking` (D186): a Delhi, NCR or Rajasthan parcel going by DTDC; it is not booked, the strip says D tracking - DTDC
+ * and the desk gives it a D-series number by hand;
  * `carrier` (D162): the courier the pincode check picked (DTDC prints nothing); null = the check failed (prints CHECK COURIER);
  * absent = nothing was checked (no pincode, or the slip asks for the address). */
 /** The DTDC booking made for a slip (D184). `number` is the live tracking number, '' when there is none: `error` says why a
@@ -23,7 +25,7 @@ export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
  * lists numbers this order carried that were cancelled at DTDC (a newer order of the customer took the parcel, or the
  * address changed). `addressKey` is what the live number was booked for. */
 export interface SlipTracking { number: string; addressKey: string; cancelled?: string[]; error?: string }
-export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking }
+export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking; dTracking?: boolean }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
 export interface SlipPrintRow { id: string; batch_id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; progress: Progress; progress_error: string | null; printed_at: string }

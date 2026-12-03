@@ -12,6 +12,8 @@ const CLS: Record<string, string> = { PACK: 'PACK', HOLD: 'HOLD', CLUB: 'CLUB', 
  * only a parcel leaving DTDC is named (owner, 2026-10-29: Delhivery orders are kept on a list). */
 export const CARRIER_LABEL: Record<SlipCarrier, string> = { DTDC: '', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI' }
 export const CHECK_COURIER = 'CHECK COURIER'
+/** A Delhi, NCR or Rajasthan parcel: not booked by Loupe, the desk gives it a D-series number (owner, 2026-12-03). */
+export const D_TRACKING = 'D tracking - DTDC'
 export const esc = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
 const ist = (iso: string) => new Date(iso)
 const fmtDate = (iso: string) => ist(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' })
@@ -30,7 +32,7 @@ export function orderBarcode(name: string): string {
 export function strip(mark: string, strip: SlipStrip): string {
   const orders = strip.with.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
   const flag = strip.flags.includes(NEED_ADDRESS) ? `<em>${NEED_ADDRESS}</em>` : ''
-  const courier = strip.carrier === undefined ? '' : strip.carrier === null ? CHECK_COURIER : CARRIER_LABEL[strip.carrier]
+  const courier = strip.carrier === undefined ? '' : strip.carrier === null ? CHECK_COURIER : strip.carrier === 'DTDC' && strip.dTracking ? D_TRACKING : CARRIER_LABEL[strip.carrier]
   return `<div class=l><b>${esc(mark)}</b>${orders ? `<i>→</i>${orders}` : ''}</div><div class=c>${courier}</div><div class=r>${flag}</div>`
 }
 function address(a: SlipAddress | null, phone = true): string {

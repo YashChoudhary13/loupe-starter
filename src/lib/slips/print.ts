@@ -1,5 +1,5 @@
 import { carriersFor, gujarat, pinOf, type CarrierCheck } from './carrier'
-import { addressKey, type DtdcClient } from './dtdc'
+import { addressKey, near, type DtdcClient } from './dtdc'
 import { contactPhones, isHeld, notePhones, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -130,6 +130,8 @@ export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDep
       } catch (cause) { outcome.failed.push({ name: `${stored.order_name} (old number ${live.number} not cancelled)`, error: why(cause) }) }
     }
     const tracking = { number: '', addressKey: addressKey(row.order), ...(row.strip.tracking?.cancelled ? { cancelled: row.strip.tracking.cancelled } : {}) } as NonNullable<SlipStrip['tracking']>
+    // A near parcel is never booked: its slip says D tracking - DTDC and the desk numbers it (owner, 2026-12-03, D186).
+    if (near(row.order)) { row.strip.dTracking = true; if (tracking.cancelled) row.strip.tracking = tracking; await save(row.order.id, row.strip); return }
     try { tracking.number = await dtdc.book(row.order); outcome.booked++; outcome.numbers[row.order.name] = tracking.number }
     catch (cause) { tracking.error = why(cause); outcome.failed.push({ name: row.order.name, error: tracking.error }); await courierAfterRefusal(row, tracking.error, deps) }
     row.strip.tracking = tracking
@@ -166,7 +168,8 @@ export async function reprintOne(orderNumber: number, deps: ReprintDeps): Promis
       try { await deps.dtdc.cancel(before.number); tracking = { number: '', addressKey: '', cancelled: [...(before.cancelled ?? []), before.number] } }
       catch (cause) { tracking = { ...before, error: `Address changed, but the old number was not cancelled: ${why(cause)}` } } // the old number stays on the slip, with the reason on the document
     }
-    if (bookable(row) && !tracking?.number) {
+    row.strip.dTracking = bookable(row) && near(order) ? true : undefined
+    if (bookable(row) && !near(order) && !tracking?.number) {
       const next: NonNullable<SlipStrip['tracking']> = { number: '', addressKey: addressKey(order), ...(tracking?.cancelled ? { cancelled: tracking.cancelled } : {}) }
       try { next.number = await deps.dtdc.book(order) } catch (cause) { next.error = why(cause); await courierAfterRefusal(row, next.error, deps) }
       tracking = next

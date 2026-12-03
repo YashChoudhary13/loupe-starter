@@ -4147,3 +4147,11 @@ The owner, after the first API booking (Qimati9453, X1011849275): "print all ord
 6. **Jewellery unchanged:** 216-row matrix (12 categories × 6 materials × 3 overrides: description HTML, SEO, tags) byte-identical before and after; a necklace published on the twin before the change (NK976) and after it (NK977) read back identical from the pretend store apart from the number.
 7. **Rollout order: schema, app, data.** The new app selects the three new columns, so it needs the schema first (without it the console's catalogue read fails). The app with the schema but without the data behaves exactly as D183. The data (`scripts/jaipur-bags-category.sql`: choices, label, `default_material` NULL, six texts) comes last: the older app knows no choice list and, with the cotton default gone, would offer 304 / 316L / Brass for a bag and tag a Brass pick.
 8. **Wording:** Totes, Pouches (coin pouch) and Sets of 3 are the owner's; Shoulder Bags, Duffles and Hair Tool Bags carry generic text marked in the script as awaiting his wording. The category's own text is only the fallback before a chip is picked and has no `{print}` line.
+
+### D186 — Delhi, NCR and Rajasthan parcels are not booked; the slip says D tracking - DTDC (2026-12-03)
+
+Owner, 3 Dec 2026, after the first day of D-series bookings: "all the D tracking bookings do not book them and just print them and on top write D tracking - DTDC". The five D numbers booked that day were cancelled at DTDC.
+
+1. `bookTracking` and the reprint never call DTDC for a near parcel (`near()` in `dtdc.ts`: state DL or RJ, pins 110, 121, 122, 201, 30 to 34). The slip prints without a number and the strip's middle cell reads `D tracking - DTDC`; the desk gives the parcel its D-series number by hand.
+2. The strip keeps this as `dTracking`, so a reprint says the same. A club slip in the near zone still cancels the number an older order of the customer carries.
+3. **Not changed:** every other DTDC parcel is booked as before (PRIORITY, the X series). The GROUND EXPRESS path in `dtdcClient.book` stays in the code, unused, in case he wants D bookings back.

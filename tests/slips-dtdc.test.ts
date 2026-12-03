@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { addressKey, consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, type DtdcClient } from '@/lib/slips/dtdc'
 import { bookTracking, reprintOne } from '@/lib/slips/print'
+import { strip as slipStrip } from '@/lib/slips/render'
 import { renderSlipDocument, trackingBlock } from '@/lib/slips/render'
 import type { Mark, SlipOrder, SlipPrintRow, SlipRow, SlipStrip } from '@/lib/slips/types'
 
 const config = { apiKey: 'k', customerCode: 'QO0000', serviceType: 'PRIORITY', senderPhone: '9000000000' }
 const order = (n: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({
   id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, createdAt: '2026-12-02T05:00:00Z', note: null, tags: [], email: null, phone: '+91 90000 000' + String(n).slice(-2), financialStatus: 'PAID', fulfillmentStatus: 'UNFULFILLED', total: 1365.4, customer: null, billingAddress: null,
-  shippingAddress: { name: `Buyer ${n}`, phone: null, address1: `${n} Main St`, address2: null, city: 'Delhi', provinceCode: 'DL', zip: '110 030', country: 'India' },
+  shippingAddress: { name: `Buyer ${n}`, phone: null, address1: `${n} Main St`, address2: null, city: 'Mumbai', provinceCode: 'MH', zip: '400 077', country: 'India' },
   fulfillmentOrders: [{ id: `gid://shopify/FulfillmentOrder/${n}`, status: 'OPEN', holdReasons: [] }],
   lines: [{ title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 10, unfulfilledQuantity: 10, requiresShipping: true, imageUrl: null }], ...changes,
 })
@@ -32,7 +33,7 @@ describe('DTDC booking: the consignment and the answers', () => {
   it('builds one prepaid consignment with ten-digit phone, six-digit pincode and the order name as reference', () => {
     const c = consignment(order(9453), config) as Record<string, unknown> & { destination_details: Record<string, string>; origin_details: Record<string, string> }
     expect(c).toMatchObject({ customer_code: 'QO0000', service_type_id: 'PRIORITY', commodity_id: '17', weight: '0.35', declared_value: '1365.4', customer_reference_number: 'Qimati9453', cod_amount: '' })
-    expect(c.destination_details).toMatchObject({ phone: '9000000053', pincode: '110030', name: 'Buyer 9453' }); expect(c.origin_details.phone).toBe('9000000000')
+    expect(c.destination_details).toMatchObject({ phone: '9000000053', pincode: '400077', name: 'Buyer 9453' }); expect(c.origin_details.phone).toBe('9000000000')
   })
   it('refuses an order it cannot book rather than sending a half address', () => {
     expect(() => consignment(order(1, { shippingAddress: null }), config)).toThrow('no shipping address')
@@ -91,6 +92,15 @@ describe('bookTracking: which slips get a number (D184)', () => {
     expect(calls.booked).toEqual(['Qimati1']); expect(outcome).toEqual({ booked: 1, numbers: { Qimati1: 'X1011849100' }, cancelled: [], failed: [] })
     expect(rows[0].strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(rows[0].order) }); expect(rows.slice(1).every(r => r.strip.tracking === undefined)).toBe(true)
     expect(saved).toEqual(['gid://shopify/Order/1'])
+  })
+  it('never books a Delhi, NCR or Rajasthan parcel: its slip says D tracking - DTDC, and an older number is still cancelled (D186)', async () => {
+    const { dtdc, calls } = fakeDtdc(); const delhi = { shippingAddress: { ...order(1).shippingAddress!, city: 'Delhi', provinceCode: 'DL', zip: '110030' } }
+    const older = stored(7, strip({ tracking: { number: 'X1011849001', addressKey: 'k' } }))
+    const rows = [row(8, 'CLUB', { with: [{ number: 7, status: 'In progress' }] }, delhi), row(9)]
+    const outcome = await bookTracking(rows, { dtdc, loadRows: async () => [older], saveOrderStrip: async () => {} })
+    expect(calls).toEqual({ booked: ['Qimati9'], cancelled: ['X1011849001'] }); expect(outcome.booked).toBe(1)
+    expect(rows[0].strip.dTracking).toBe(true); expect(rows[0].strip.tracking).toBeUndefined(); expect(rows[1].strip.dTracking).toBeUndefined()
+    expect(slipStrip('CLUB', rows[0].strip)).toContain('<div class=c>D tracking - DTDC</div>'); expect(slipStrip('PACK', rows[1].strip)).toContain('<div class=c></div>')
   })
   it('does nothing when DTDC is not configured', async () => {
     const rows = [row(1)]
@@ -153,21 +163,21 @@ describe('reprintOne: the number follows the address (D184)', () => {
     expect((await result).refreshed).toBe(false); expect(calls).toEqual({ booked: [], cancelled: [] }); expect(saved).toEqual([])
   })
   it('address changed: cancels the old number, books a new one, keeps the old one on record', async () => {
-    const { dtdc, calls } = fakeDtdc(); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, address1: '9 New Road', zip: '110045' } })
+    const { dtdc, calls } = fakeDtdc(); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, address1: '9 New Road', zip: '400045' } })
     const { result, saved } = run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(was) } })), now, dtdc)
     const out = await result
     expect(calls).toEqual({ cancelled: ['X1011849001'], booked: ['Qimati5'] })
     expect(out.row.strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(now), cancelled: ['X1011849001'] }); expect(saved).toHaveLength(1)
   })
   it('address changed but DTDC refuses the cancel: the old number stays, no second booking, the reason is on the slip record', async () => {
-    const { dtdc, calls } = fakeDtdc({ refuseCancel: ['X1011849001'] }); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, zip: '110045' } })
+    const { dtdc, calls } = fakeDtdc({ refuseCancel: ['X1011849001'] }); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, zip: '400045' } })
     const out = await run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(was) } })), now, dtdc).result
     expect(calls.booked).toEqual([]); expect(out.row.strip.tracking).toMatchObject({ number: 'X1011849001', error: expect.stringContaining('old number was not cancelled') })
   })
   it('a slip whose booking failed is booked on reprint; a fulfilled order, a held slip and a slip from before D184 are left alone', async () => {
     const a = fakeDtdc(); const o = order(5)
     expect((await run(stored(5, strip({ tracking: { number: '', addressKey: addressKey(o), error: 'DTDC did not answer.' } })), o, a.dtdc).result).row.strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(o) })
-    const b = fakeDtdc(); const moved = order(5, { fulfillmentStatus: 'FULFILLED', shippingAddress: { ...o.shippingAddress!, zip: '110045' } })
+    const b = fakeDtdc(); const moved = order(5, { fulfillmentStatus: 'FULFILLED', shippingAddress: { ...o.shippingAddress!, zip: '400045' } })
     expect((await run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(o) } })), moved, b.dtdc).result).refreshed).toBe(false); expect(b.calls).toEqual({ booked: [], cancelled: [] })
     const c = fakeDtdc()
     expect((await run(stored(5, strip({ tracking: { number: '', addressKey: '', error: 'x' } }), 'HOLD'), o, c.dtdc).result).row.strip.tracking?.number).toBe(''); expect(c.calls.booked).toEqual([])
