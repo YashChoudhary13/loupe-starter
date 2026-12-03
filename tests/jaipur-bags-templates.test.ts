@@ -144,8 +144,11 @@ describe('the editor’s category switch with a choice list', () => {
 
 describe('the owner’s templates in the data script', () => {
   const sql = readFileSync('scripts/jaipur-bags-category.sql', 'utf8')
-  it('mark the print line in all six and use no banned or maker words', () => {
-    expect(sql.match(/E'\{print\}\\n'/g)).toHaveLength(6)
+  // Names and texts are data the owner re-cuts: count rows by their JBG- tag, not by name.
+  it('mark the print line in every sub-category and use no banned or maker words', () => {
+    const rows = sql.match(/'JBG-[^']+'/g) ?? []
+    expect(rows.length).toBeGreaterThan(0)
+    expect(sql.match(/\{print\}\\n'/g)).toHaveLength(rows.length)
     expect(sql).not.toMatch(/handcraft|crafted|we make|artisan|100%|\bbest\b|guarantee/i)
   })
 })

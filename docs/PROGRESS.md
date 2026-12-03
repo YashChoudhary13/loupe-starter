@@ -46,6 +46,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - Twin (`./up.sh loupe-bag-templates --dev`, D183 data loaded first = the live state): migration applied in one transaction; the md5 of all 127 public function definitions unchanged; the old app's catalogue selects and the new ones answer 200 through PostgREST. Data script run twice (idempotent). `check.sh.before-cleanup-2026-11-02` 20 passed, 0 failed.
 - New app on the schema without the data: Jaipur Bags behaves as D183 (`templates-0-schema-without-data.png`).
 - Console (Playwright, screenshots `Qimati SEO/implementation/jaipur-bags-2026-12-02/loupe/templates-*.png`): Jaipur Bags + Totes shows Block / Screen / Digital Print, no 304 / 316L / Brass, no custom field, field named Print (1); Draft without a print refused with "No print. Pick …", counter stayed 0, nothing reserved, no Shopify write (2); Block Print fills the Totes text with "Block Print" as its second line (3); Sets of 3 swaps the text and the title ending (4); Digital Print swaps the line (5); a typed description survives a chip and a print change (6); published JBG001 (7); a necklace after it: the sticky print cleared, 304 / 316L / Brass back, seven jewellery bullets (8).
+- Sub-categories are data only (the owner is re-cutting them): on the twin, retiring Shoulder Bags and Duffles (`active = false`) and inserting a Coin Pouches row with its own text changed the chips, the title ending and the preview with no code change (`templates-9-recut-by-data-only.png`; the twin then put back to the script's six). No code depends on the six names; the data-script test counts rows by their `JBG-` tag.
 - Pretend store for JBG001: type Bags; tags `JBG, JBG-Tote, NEWEST`; description = the Totes text with Block Print second; SEO "Wholesale Block Print Tote Bag — Jaipur Bags 001 | Qimati" / "Wholesale block print tote bag. Design 001. Minimum order ₹1,000, prepaid."; `custom.material` deleted (`templates-bag-JBG001-store.json`).
 
 **Not finished / known broken:**
@@ -53,6 +54,8 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - Any JBG draft saved since 2 Dec with "250 GSM cotton, quilted" shows "No print" until a print is picked; bags already in Shopify keep their old text until re-pushed.
 - Shoulder Bags, Duffles and Hair Tool Bags texts are generic until the owner gives his wording.
 - The print is checked by the app only; `reserve_draft_identity` does not check it (as for the jewellery material).
+- For the re-cut: the script never retires a row it no longer lists (set `active = false` explicitly; a row a draft points at cannot be deleted). A draft still on a retired chip is blocked until a new chip is picked, but its old title ending ("(Duffle Bag)") is no longer recognised as chip-written, so the new chip does not replace it: clear it by hand (the SKU · title preview shows it).
+- A `{print}` inside a line ("Print: {print}") is not replaced today, only a line that is exactly `{print}` (seen in `templates-9`).
 - The twin's pretend store shows `category: null` for taxonomy `lb` (it does not know that node); not changed here.
 
 **Surprises:** none beyond D183's: a refused Draft still reads "Drafted" once autosave stores the typing.
