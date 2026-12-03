@@ -32,6 +32,8 @@ export interface SubcategoryRow {
   readonly title_label: string
   /** Sent beside the category tag; the sub-category's collection reads it. */
   readonly shopify_tag: string
+  /** D185: its own standard description; null (or absent) uses the category's. */
+  readonly default_description?: string | null
 }
 
 export interface CategoryRow {
@@ -49,6 +51,10 @@ export interface CategoryRow {
   readonly product_type?: string | null
   /** D183: replaces the jewellery bullets, one bullet per line after the material; null keeps them. */
   readonly default_description?: string | null
+  /** D185: the only materials this category takes (Jaipur Bags: the three prints); null = jewellery. */
+  readonly material_choices?: readonly string[] | null
+  /** D185: what the material field is called here ("Print"); null = Material. */
+  readonly material_label?: string | null
 }
 
 /** One image on the product, in the operator's chosen order. */

@@ -54,6 +54,8 @@ export interface SeoArgs {
   readonly categoryName?: string | null
   /** D183: the sub-category's title label ("Tote Bag"); names the product instead of the category. */
   readonly subcategoryLabel?: string | null
+  /** D185: the material is one of the category's own choices (a print), so it reads as part of the name. */
+  readonly materialIsChoice?: boolean
 }
 
 export function buildSeo(args: SeoArgs): SeoFields {
@@ -66,10 +68,12 @@ export function buildSeo(args: SeoArgs): SeoFields {
     // ponytail: written for bags; a jewellery category given sub-categories would want its
     // material back in the title.
     const material = args.material?.trim().replace(/\s+/g, ' ')
+    // D185: a print from the category's list is a word of the name: "Wholesale Block Print Tote Bag".
+    const name = args.materialIsChoice && material ? `${material} ${label}` : label
     return {
-      title: `Wholesale ${label} — ${args.categoryName?.trim() ?? ''} ${n}`.replace(/\s+/g, ' ') + ' | Qimati',
+      title: `Wholesale ${name} — ${args.categoryName?.trim() ?? ''} ${n}`.replace(/\s+/g, ' ') + ' | Qimati',
       description:
-        `Wholesale ${label.toLowerCase()}${material ? ` in ${material}` : ''}. Design ${n}. Minimum order ₹1,000, prepaid.`,
+        `Wholesale ${name.toLowerCase()}${material && name === label ? ` in ${material}` : ''}. Design ${n}. Minimum order ₹1,000, prepaid.`,
     }
   }
   const noun = NOUN_BY_PREFIX[args.skuPrefix] ?? args.categoryName?.trim() ?? 'Jewellery'

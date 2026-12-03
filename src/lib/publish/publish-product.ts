@@ -119,7 +119,7 @@ export function filenameForStorage(sourceFilename: string, storageKey: string): 
 const DRAFT_COLUMNS =
   'id, category_id, subcategory_id, material_id, custom_material, description_override, title_suffix, price_paise, weight_g, stock, variant_kind, sku_scheme, status, reserved_sku, reserved_handle, shopify_product_id, created_at'
 const CATEGORY_COLUMNS =
-  'id, name, sku_prefix, title_pattern, shopify_tag, shopify_taxonomy_category_id, default_weight_g, default_stock, product_type, default_description'
+  'id, name, sku_prefix, title_pattern, shopify_tag, shopify_taxonomy_category_id, default_weight_g, default_stock, product_type, default_description, material_choices, material_label'
 
 export async function loadPublishInput(
   db: SupabaseClient,
@@ -173,7 +173,7 @@ export async function loadPublishInput(
   // D183: the category's active sub-categories. Empty for every jewellery category.
   const { data: subcategories, error: subcategoryError } = await db
     .from('category_subcategories')
-    .select('id, name, title_label, shopify_tag')
+    .select('id, name, title_label, shopify_tag, default_description')
     .eq('category_id', category.id)
     .eq('active', true)
     .order('sort_order', { ascending: true })
@@ -530,14 +530,18 @@ export async function publishProduct(
     // empty or zero price on the ACTIVE path, so this can only ever be a
     // placeholder the operator must replace before the product goes live.
     const price = paiseToShopifyPrice(input.draft.price_paise ?? 0)
+    const subcategory = chosenSubcategory(input)
+    // D185: the sub-category's own text, else the category's (D183).
     const descriptionHtml = buildDescriptionHtml(
       input.materialName,
       input.draft.description_override,
-      input.category.default_description ?? null,
+      subcategory?.default_description ?? input.category.default_description ?? null,
     )
     // D183: both null for every jewellery category, which keeps today's output.
     const productType = input.category.product_type ?? PRODUCT_TYPE
-    const subcategory = chosenSubcategory(input)
+    // D185: a bag's print is not what it is made of: no custom.material ("Material: Block
+    // Print" on the product page and in its schema.org data). Null clears the metafield.
+    const fromChoices = Boolean(input.category.material_choices?.length)
 
     const optionName =
       (input.draft.variant_kind === 'colour' || input.draft.variant_kind === 'colour_size')
@@ -673,8 +677,9 @@ export async function publishProduct(
         material: input.materialName,
         categoryName: input.category.name,
         subcategoryLabel: subcategory?.title_label ?? null,
+        materialIsChoice: fromChoices,
       }),
-      material: input.materialName,
+      material: fromChoices ? null : input.materialName,
       categoryId: input.category.shopify_taxonomy_category_id,
       optionName: hasOptionRows ? optionName : null,
       secondaryOptionName: hasOptionRows && input.draft.variant_kind === 'colour_size' ? SIZE_OPTION_NAME : null,

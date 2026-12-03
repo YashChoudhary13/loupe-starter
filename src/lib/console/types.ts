@@ -119,6 +119,10 @@ export interface CategoryOption {
   readonly defaultMaterial: string | null
   /** D183: the category's own standard description; null means the jewellery bullets. */
   readonly defaultDescription: string | null
+  /** D185: chips shown instead of the jewellery materials (Jaipur Bags: the prints); null = jewellery. */
+  readonly materialChoices: readonly string[] | null
+  /** D185: the material field's name here ("Print"); null = Material. */
+  readonly materialLabel: string | null
 }
 
 /** D183: one sub-category chip. */
@@ -127,6 +131,8 @@ export interface SubcategoryOption {
   readonly name: string
   /** Singular; picking the chip fills the title ending `(<titleLabel>)`. */
   readonly titleLabel: string
+  /** D185: its own standard description; null uses the category's. */
+  readonly defaultDescription: string | null
 }
 
 export interface MaterialOption {

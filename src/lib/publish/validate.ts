@@ -109,12 +109,38 @@ function subcategoryBlocks(input: PublishInput): PublishBlock[] {
 }
 
 /**
+ * D185: a category with its own choice list (Jaipur Bags: the print) takes only those;
+ * a metal, a typed material or an older draft's "250 GSM cotton, quilted" counts as
+ * missing. Null for a category without a list. The editor runs the same function.
+ */
+export function choiceBlock(
+  choices: readonly string[] | null | undefined,
+  label: string | null | undefined,
+  material: string | null | undefined,
+): PublishBlock | null {
+  if (!choices?.length) return null
+  if (choices.includes(material?.trim().replace(/\s+/g, ' ') ?? '')) return null
+  const list = choices.length > 1 ? `${choices.slice(0, -1).join(', ')} or ${choices.at(-1)}` : choices[0]
+  return {
+    code: 'material_missing',
+    field: 'material',
+    message: `No ${(label?.trim() || 'material').toLowerCase()}. Pick ${list}: it is a line of the description and a word of the SEO title.`,
+  }
+}
+
+function categoryChoiceBlock(input: PublishInput): PublishBlock | null {
+  return choiceBlock(input.category.material_choices, input.category.material_label, input.materialName)
+}
+
+/**
  * D183: what even an unfinished Shopify DRAFT cannot go out without. Save draft
  * runs it before reserving a SKU, the background push before productSet; Publish
- * gets the same block from validateDraftForPublish.
+ * gets the same block from validateDraftForPublish. D185: a category's own choice
+ * (the print) too — a jewellery draft may still go to Shopify without its metal (D60).
  */
 export function assertDraftPushable(input: PublishInput): void {
-  const blocks = subcategoryBlocks(input)
+  const choice = categoryChoiceBlock(input)
+  const blocks = [...(choice ? [choice] : []), ...subcategoryBlocks(input)]
   if (blocks.length > 0) throw new PublishBlockedError(input.draft.id, blocks)
 }
 
@@ -165,7 +191,10 @@ export function validateDraftForPublish(
     })
   }
 
-  if (input.materialName === null) {
+  const choice = categoryChoiceBlock(input)
+  if (choice) {
+    blocks.push(choice)
+  } else if (input.materialName === null) {
     blocks.push({
       code: 'material_missing',
       field: 'material',

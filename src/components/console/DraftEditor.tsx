@@ -184,7 +184,12 @@ export function DraftEditor(props: DraftEditorProps) {
   const category = categories.find((c) => c.id === form.categoryId) ?? null
   const selectedMaterial = materials.find((m) => m.id === form.materialId)?.name ?? null
   const materialName = form.customMaterial.trim() || selectedMaterial
-  const defaultDescription = defaultDescriptionText(materialName, category?.defaultDescription ?? null)
+  // D185: a category's own choice list (Jaipur Bags: the print) and the sub-category's own text.
+  const choices = category?.materialChoices ?? null
+  const materialLabel = category?.materialLabel ?? 'Material'
+  const subcategory = category?.subcategories.find((option) => option.id === form.subcategoryId) ?? null
+  const template = subcategory?.defaultDescription ?? category?.defaultDescription ?? null
+  const defaultDescription = defaultDescriptionText(materialName, template)
   /** D183: the title ending is still the one a sub-category chip wrote (or empty), so a chip may rewrite it. */
   const suffixIsChips =
     !form.titleSuffix.trim() ||
@@ -296,7 +301,8 @@ export function DraftEditor(props: DraftEditorProps) {
   const applySuggestion = () => {
     if (!restockPhoto?.agentSuggest || !restockPhoto.restockSku) return
     const s = restockPhoto.agentSuggest
-    const material = s.material ? materials.find((m) => m.name === s.material) : undefined
+    // The suggestion knows the three metals only; a category with its own choices keeps its pick.
+    const material = s.material && !choices ? materials.find((m) => m.name === s.material) : undefined
     const kind: VariantKind = s.variantKind ?? (s.colours.length > 0 ? 'colour' : form.variantKind)
     const colourKind = (kind === 'colour' || kind === 'colour_size') && s.colours.length > 0
     if (!colourKind && kind !== form.variantKind) setVariantKind(kind)
@@ -324,7 +330,9 @@ export function DraftEditor(props: DraftEditorProps) {
     )
   }
 
-  const materialFilled = Boolean(form.materialId || form.customMaterial.trim())
+  const materialFilled = choices
+    ? !form.materialId && choices.includes(form.customMaterial.trim())
+    : Boolean(form.materialId || form.customMaterial.trim())
   const effectiveOpen =
     openSection ?? (!form.categoryId ? 'category' : !materialFilled ? 'material' : null)
   const toggleSection = (section: 'category' | 'material' | 'description') =>
@@ -843,48 +851,68 @@ export function DraftEditor(props: DraftEditorProps) {
         ) : null}
 
         <Disclosure
-          label="Material"
+          label={materialLabel}
           value={materialName}
-          placeholder="Choose material"
+          placeholder={`Choose ${materialLabel.toLowerCase()}`}
           open={effectiveOpen === 'material'}
           attention={Boolean(blockFor('material'))}
           onToggle={() => toggleSection('material')}
         >
-          <div className="flex flex-wrap gap-1.5">
-            {materials.map((option) => (
-              <Chip
-                key={option.id}
-                selected={option.id === form.materialId}
+          {choices ? (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${category?.name} ${materialLabel.toLowerCase()}`}>
+              {choices.map((choice) => (
+                <Chip
+                  key={choice}
+                  selected={!form.materialId && form.customMaterial.trim() === choice}
+                  disabled={readOnly}
+                  onClick={() => {
+                    onChange({ materialId: null, customMaterial: choice })
+                    setOpenSection(null)
+                  }}
+                >
+                  {choice}
+                </Chip>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {materials.map((option) => (
+                  <Chip
+                    key={option.id}
+                    selected={option.id === form.materialId}
+                    disabled={readOnly}
+                    onClick={() => {
+                      onChange({ materialId: option.id, customMaterial: '' })
+                      setOpenSection(null)
+                    }}
+                  >
+                    {option.name}
+                  </Chip>
+                ))}
+              </div>
+              <input
+                value={form.customMaterial}
                 disabled={readOnly}
-                onClick={() => {
-                  onChange({ materialId: option.id, customMaterial: '' })
-                  setOpenSection(null)
+                maxLength={100}
+                onFocus={() => setOpenSection('material')}
+                onChange={(event) =>
+                  onChange({ customMaterial: event.target.value, materialId: null })
+                }
+                onKeyDown={(event) => {
+                  // A custom material is still a choice field. Enter here must not
+                  // publish the form while the operator is typing it.
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    if (form.customMaterial.trim()) setOpenSection(null)
+                  }
                 }}
-              >
-                {option.name}
-              </Chip>
-            ))}
-          </div>
-          <input
-            value={form.customMaterial}
-            disabled={readOnly}
-            maxLength={100}
-            onFocus={() => setOpenSection('material')}
-            onChange={(event) =>
-              onChange({ customMaterial: event.target.value, materialId: null })
-            }
-            onKeyDown={(event) => {
-              // A custom material is still a choice field. Enter here must not
-              // publish the form while the operator is typing it.
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                if (form.customMaterial.trim()) setOpenSection(null)
-              }
-            }}
-            aria-label="Custom material"
-            placeholder="Or type a custom material"
-            className="mt-2.5 w-full rounded-field bg-surface px-3.5 py-2.5 text-[13px] text-ink outline-none focus:shadow-[0_0_0_2px_var(--ink)_inset] placeholder:text-[#bfbfc4]"
-          />
+                aria-label="Custom material"
+                placeholder="Or type a custom material"
+                className="mt-2.5 w-full rounded-field bg-surface px-3.5 py-2.5 text-[13px] text-ink outline-none focus:shadow-[0_0_0_2px_var(--ink)_inset] placeholder:text-[#bfbfc4]"
+              />
+            </>
+          )}
           {blockFor('material') ? (
             <p className="mt-2 text-[11.5px] leading-relaxed text-amber">
               {blockFor('material')!.message}
@@ -897,13 +925,13 @@ export function DraftEditor(props: DraftEditorProps) {
           value={
             form.descriptionOverride !== null
               ? 'Custom text for this product'
-              : category?.defaultDescription
-                ? `Standard ${category.name} text`
+              : template
+                ? `Standard ${subcategory?.defaultDescription ? subcategory.name : category?.name} text`
                 : materialName
                   ? 'Standard six bullets'
                   : null
           }
-          placeholder="Follows the material"
+          placeholder={`Follows the ${materialLabel.toLowerCase()}`}
           open={effectiveOpen === 'description'}
           onToggle={() => toggleSection('description')}
         >
@@ -947,8 +975,8 @@ export function DraftEditor(props: DraftEditorProps) {
             </>
           )}
           <p className="mt-2 text-[11px] text-muted-foreground">
-            The standard text follows the material. Editing creates a plain-text exception for
-            this product only.
+            The standard text follows the {category?.subcategories.length ? 'sub-category and the ' : ''}
+            {materialLabel.toLowerCase()}. Editing creates a plain-text exception for this product only.
           </p>
         </Disclosure>
 
@@ -1531,10 +1559,12 @@ function IconButton({
 }
 
 /**
- * D183: what else changes with the category. The sub-category belongs to the old
- * category; a title ending or material the old category filled in leaves with it,
- * so a necklace picked after a bag does not keep "250 GSM cotton, quilted"; the
- * new category's default material comes in. Anything the operator typed stays.
+ * D183, D185: what else changes with the category. The sub-category, and a title ending
+ * its chip wrote, belong to the old category. The material stays when the new category
+ * can take it: one of its choices (Jaipur Bags: a print), or, in a category without a
+ * choice list, anything but the old category's own value (its default or one of its
+ * choices). A new category's default material fills only an empty field, so a necklace
+ * after a bag loses "Block Print" and nothing the operator typed is overwritten.
  */
 export function categorySwitch(
   form: EditorForm,
@@ -1542,15 +1572,15 @@ export function categorySwitch(
   to: CategoryOption,
 ): Partial<EditorForm> {
   const chipSuffix = Boolean(from?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
-  const fromMaterial = Boolean(from?.defaultMaterial) && form.customMaterial.trim() === from?.defaultMaterial
+  const typed = form.customMaterial.trim()
+  const oldCategorys = Boolean(typed) && (typed === from?.defaultMaterial || Boolean(from?.materialChoices?.includes(typed)))
+  const fits = to.materialChoices ? !form.materialId && to.materialChoices.includes(typed) : !oldCategorys
+  const fill = to.materialChoices ? '' : to.defaultMaterial ?? ''
+  const empty = !form.materialId && !typed
   return {
     subcategoryId: null,
     ...(chipSuffix ? { titleSuffix: '' } : {}),
-    ...(to.defaultMaterial
-      ? { materialId: null, customMaterial: to.defaultMaterial }
-      : fromMaterial
-        ? { customMaterial: '' }
-        : {}),
+    ...(!fits || (empty && fill) ? { materialId: null, customMaterial: fill } : {}),
   }
 }
 

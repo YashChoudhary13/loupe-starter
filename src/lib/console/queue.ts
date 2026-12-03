@@ -111,6 +111,8 @@ interface CategoryRow {
   default_stock: number
   default_material: string | null
   default_description: string | null
+  material_choices: string[] | null
+  material_label: string | null
 }
 
 interface DraftRow {
@@ -155,14 +157,14 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
     await Promise.all([
       db
         .from('categories')
-        .select('id, name, sku_prefix, title_pattern, shopify_tag, default_weight_g, default_stock, default_material, default_description')
+        .select('id, name, sku_prefix, title_pattern, shopify_tag, default_weight_g, default_stock, default_material, default_description, material_choices, material_label')
         .eq('active', true)
         .order('sort_order', { ascending: true }),
       db.from('sku_counters').select('sku_prefix, last_number'),
       db.from('materials').select('id, name').eq('active', true).order('sort_order', { ascending: true }),
       db
         .from('category_subcategories')
-        .select('id, category_id, name, title_label')
+        .select('id, category_id, name, title_label, default_description')
         .eq('active', true)
         .order('sort_order', { ascending: true }),
     ])
@@ -171,7 +173,7 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
   if (counterError) throw new Error(`sku_counters: ${counterError.message}`)
   if (materialError) throw new Error(`materials: ${materialError.message}`)
   if (subcategoryError) throw new Error(`category_subcategories: ${subcategoryError.message}`)
-  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string }[]
+  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string; default_description: string | null }[]
 
   const lastNumbers = new Map(
     ((counters ?? []) as { sku_prefix: string; last_number: number }[]).map((c) => [
@@ -192,9 +194,11 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
       lastNumber: lastNumbers.get(c.sku_prefix) ?? 0,
       subcategories: subcategoryRows
         .filter((s) => s.category_id === c.id)
-        .map((s) => ({ id: s.id, name: s.name, titleLabel: s.title_label })),
+        .map((s) => ({ id: s.id, name: s.name, titleLabel: s.title_label, defaultDescription: s.default_description })),
       defaultMaterial: c.default_material,
       defaultDescription: c.default_description,
+      materialChoices: c.material_choices?.length ? c.material_choices : null,
+      materialLabel: c.material_label,
     })),
     materials: ((materials ?? []) as MaterialOption[]).map((m) => ({ id: m.id, name: m.name })),
   }

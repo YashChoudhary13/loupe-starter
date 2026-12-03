@@ -69,13 +69,22 @@ export function materialDescriptor(material: string): string {
   return MATERIAL_DESCRIPTORS[clean] ?? clean
 }
 
+/** D185: the template line the material field (a bag's print) replaces. */
+export const CHOICE_PLACEHOLDER = '{print}'
+
 /**
  * D183: a category with its own standard text (Jaipur Bags) gets the material as
  * the first bullet, then the category's lines. None of the jewellery bullets
  * (PVD, gold tone, e-coating) and no magnet line: those are claims about metal.
+ * D185: a line that is exactly {print} takes the material in its place instead;
+ * with nothing chosen yet the line is left out.
  */
 function categoryText(material: string | null, text: string): string {
-  return [material, ...text.split(/\r?\n/)]
+  const lines: (string | null)[] = text.split(/\r?\n/)
+  const at = lines.findIndex((line) => line?.trim() === CHOICE_PLACEHOLDER)
+  if (at === -1) lines.unshift(material)
+  else lines[at] = material
+  return lines
     .map((line) => line?.trim().replace(/\s+/g, ' ').replace(/^[•*-]\s*/, '') ?? '')
     .filter(Boolean)
     .map((line) => `• ${line}`)

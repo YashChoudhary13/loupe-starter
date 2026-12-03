@@ -171,6 +171,10 @@ behaviour) are what a non-jewellery category sets. **Jaipur Bags (`JBG`, title `
 tag `JBG`, six sub-categories) is in the live database since 2026-12-02**
 (`scripts/jaipur-bags-category.sql`, run by the owner; taxonomy `lb` Luggage & Bags, read from Shopify).
 Before rolling the app back past D183, set the category inactive: the older app would publish a bag as jewellery.
+**D185:** `categories.material_choices` / `material_label` replace the three metals with the category's own chips
+(Jaipur Bags: Block / Screen / Digital Print, field "Print", required on Draft and Publish, stored as `custom_material`,
+never a tag, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's
+standard text, the print on its `{print}` line. Jaipur Bags no longer uses `default_material`.
 
 `NP` was added in Phase 2 with `shopify_tag` **NULL**, then confirmed from all 20 live Nose Pin
 products as exact tag `NP` on 2026-08-01. Publish still refuses any future category whose tag is

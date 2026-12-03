@@ -172,11 +172,12 @@ describe('store-search kind', () => {
 describe('the editor’s category switch', () => {
   const option = (patch: Partial<CategoryOption>): CategoryOption => ({
     id: 'cat', name: 'Necklaces', skuPrefix: 'NK', titlePattern: 'Necklace {n}', shopifyTag: 'Necklace', defaultWeightG: 0,
-    defaultStock: 0, lastNumber: 0, subcategories: [], defaultMaterial: null, defaultDescription: null, ...patch,
+    defaultStock: 0, lastNumber: 0, subcategories: [], defaultMaterial: null, defaultDescription: null,
+    materialChoices: null, materialLabel: null, ...patch,
   })
   const bags = option({
     id: 'cat-bags', name: 'Jaipur Bags', defaultMaterial: '250 GSM cotton, quilted', defaultDescription: BAG_TEXT,
-    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag' }],
+    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', defaultDescription: null }],
   })
   const necklaces = option({})
   const form = (patch: Partial<EditorForm>): EditorForm => ({
@@ -184,15 +185,19 @@ describe('the editor’s category switch', () => {
     stock: '', weight: '', titleSuffix: '', variantKind: 'none', variants: [], images: [], allowZeroStock: false, ...patch,
   })
 
-  it('fills the bag material over a sticky metal', () => {
-    expect(categorySwitch(form({ materialId: 'mat-316l' }), necklaces, bags)).toEqual({
+  // D185: a default material fills an empty field only; the operator's value is never overwritten.
+  it('fills the default material into an empty field, and keeps a material already there', () => {
+    expect(categorySwitch(form({}), necklaces, bags)).toEqual({
       subcategoryId: null, materialId: null, customMaterial: '250 GSM cotton, quilted',
     })
+    expect(categorySwitch(form({ materialId: 'mat-316l' }), necklaces, bags)).toEqual({ subcategoryId: null })
   })
 
   it('takes the bag material, sub-category and chip title ending away from the next necklace', () => {
     const fromBag = form({ subcategoryId: 'sub-tote', customMaterial: '250 GSM cotton, quilted', titleSuffix: '(Tote Bag)' })
-    expect(categorySwitch(fromBag, bags, necklaces)).toEqual({ subcategoryId: null, titleSuffix: '', customMaterial: '' })
+    expect(categorySwitch(fromBag, bags, necklaces)).toEqual({
+      subcategoryId: null, titleSuffix: '', materialId: null, customMaterial: '',
+    })
   })
 
   it('keeps what the operator typed', () => {

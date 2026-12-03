@@ -47,7 +47,7 @@ import {
   type LiveActivityUpdate,
 } from '@/lib/live/types'
 import type { DraftLabelOffer } from '@/lib/labels/draft-print'
-import type { PublishBlock } from '@/lib/publish/validate'
+import { choiceBlock, type PublishBlock } from '@/lib/publish/validate'
 
 import { putUploadedObject } from '@/components/upload/put-object'
 
@@ -1381,7 +1381,7 @@ function PublishedNotice({ summary }: { summary: PublishSummary }) {
  */
 function localBlocks(
   form: EditorForm,
-  category: Pick<CategoryOption, 'name' | 'skuPrefix' | 'shopifyTag' | 'defaultWeightG' | 'subcategories'> | null,
+  category: Pick<CategoryOption, 'name' | 'skuPrefix' | 'shopifyTag' | 'defaultWeightG' | 'subcategories' | 'materialChoices' | 'materialLabel'> | null,
 ): readonly PublishBlock[] {
   const blocks: PublishBlock[] = []
   try { variantSkus('PREVIEW001', form.variantKind, form.variants, 'variant-v1') }
@@ -1418,7 +1418,11 @@ function localBlocks(
             : 'Stock is set to “Numbered choices”, but no numbered pieces have been added.',
     })
   }
-  if (!form.materialId && !form.customMaterial.trim()) {
+  // D185: a category's own choice (Jaipur Bags: the print) must be one of its chips.
+  const choice = choiceBlock(category?.materialChoices, category?.materialLabel, form.materialId ? null : form.customMaterial)
+  if (choice) {
+    blocks.push(choice)
+  } else if (!form.materialId && !form.customMaterial.trim()) {
     blocks.push({
       code: 'material_missing',
       field: 'material',
