@@ -45,7 +45,7 @@ insert into jbg_chips values
   (10, 'Pouch Sets of 3',  'Set of 3 Pouches', 'JBG-Set-of-3'),
   (20, 'Cosmetic Pouches', 'Cosmetic Pouch',   'JBG-Pouch'),       -- the quilted pouch, not the coin pouch
   (30, 'Coin Pouches',     'Coin Pouch',       'JBG-Coin-Pouch'),
-  (40, 'Frill Sling Bags', 'Frill Sling Bag',  'JBG-Frill-Sling'),
+  (40, 'Sling Bags',       'Sling Bag',        'JBG-Frill-Sling'),
   (50, 'Tote Bags',        'Tote Bag',         'JBG-Tote'),
   (60, 'Hair Tool Bags',   'Hair Tool Bag',    'JBG-Hair-Tool');
 
@@ -84,7 +84,7 @@ select c.id, chip.name, chip.title_label, chip.shopify_tag, chip.sort_order, t.b
    || E'Roomy for daily use, shopping and travel\n'
    || E'Light to carry, folds flat\n'
    || E'Spot clean or gentle hand wash'),
-   -- Cosmetic Pouches, Frill Sling Bags and Hair Tool Bags: placeholders, AWAITING THE OWNER'S WORDING.
+   -- Cosmetic Pouches, Sling Bags and Hair Tool Bags: placeholders, AWAITING THE OWNER'S WORDING.
    ('JBG-Pouch',
       E'Quilted cotton cosmetic pouch\n'
    || E'{print}\n'
