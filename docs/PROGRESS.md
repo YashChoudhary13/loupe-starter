@@ -29,6 +29,38 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-03 — D185: Jaipur Bags pick a print; each sub-category has its own standard description (twin only)
+
+**Goal this session:** the owner's request: a standard description per Jaipur Bags sub-category, with Block / Screen / Digital Print as the one interchangeable line where jewellery has 304 / 316L / Brass. Twin only: no push, no `db:push`, no Shopify write.
+
+**Built:** (branch `claude/bag-description-templates`, worktree `Qimati-worktrees/loupe-bag-templates`, commit `c1d13ef`)
+- `supabase/migrations/20261203090000_category_choice_templates.sql` → `categories.material_choices`, `material_label`, `category_subcategories.default_description` (nullable, lock timeout, no function changed)
+- `src/lib/publish/{description,validate,seo,publish-product,types}.ts` → `{print}` line, `choiceBlock` on Publish and Draft, SEO "Wholesale Block Print Tote Bag", `custom.material` cleared for a bag, sub-category text first
+- `src/components/console/{DraftEditor,ConsoleScreen}.tsx`, `src/lib/console/{queue,types}.ts` → Print chips in place of the metals, preview from the sub-category text, `categorySwitch` keeps only what the new category can take and never overwrites with a default
+- `scripts/jaipur-bags-category.sql` → three prints, label Print, `default_material` NULL, six texts (Shoulder Bags, Duffles, Hair Tool Bags generic, awaiting the owner's wording)
+- `tests/jaipur-bags-templates.test.ts` (12 new); D183's switch tests updated to the new rule
+
+**Verified:**
+- `npm run typecheck` 0, `npm run lint` 0. `npx vitest run`: before 23 failed | 110 passed files, 889 tests passed; after 23 failed | 111 passed, 901 passed (+12); the same 23 files fail (production database or Shopify secret).
+- Jewellery unchanged: a 216-row matrix (12 categories × 6 materials × 3 overrides: description HTML, SEO, tags) is byte-identical before and after (sha256 `065efea9…`). On the twin a necklace published with the old code and schema (NK976) and one with the new code, schema and data (NK977) read back from the pretend store identical apart from the number (`templates-necklace-NK976-before.json`, `…NK977-after.json`).
+- Twin (`./up.sh loupe-bag-templates --dev`, D183 data loaded first = the live state): migration applied in one transaction; the md5 of all 127 public function definitions unchanged; the old app's catalogue selects and the new ones answer 200 through PostgREST. Data script run twice (idempotent). `check.sh.before-cleanup-2026-11-02` 20 passed, 0 failed.
+- New app on the schema without the data: Jaipur Bags behaves as D183 (`templates-0-schema-without-data.png`).
+- Console (Playwright, screenshots `Qimati SEO/implementation/jaipur-bags-2026-12-02/loupe/templates-*.png`): Jaipur Bags + Totes shows Block / Screen / Digital Print, no 304 / 316L / Brass, no custom field, field named Print (1); Draft without a print refused with "No print. Pick …", counter stayed 0, nothing reserved, no Shopify write (2); Block Print fills the Totes text with "Block Print" as its second line (3); Sets of 3 swaps the text and the title ending (4); Digital Print swaps the line (5); a typed description survives a chip and a print change (6); published JBG001 (7); a necklace after it: the sticky print cleared, 304 / 316L / Brass back, seven jewellery bullets (8).
+- Pretend store for JBG001: type Bags; tags `JBG, JBG-Tote, NEWEST`; description = the Totes text with Block Print second; SEO "Wholesale Block Print Tote Bag — Jaipur Bags 001 | Qimati" / "Wholesale block print tote bag. Design 001. Minimum order ₹1,000, prepaid."; `custom.material` deleted (`templates-bag-JBG001-store.json`).
+
+**Not finished / known broken:**
+- Nothing is live. Order: `npm run db:push`, then push to main, then `scripts/jaipur-bags-category.sql` (D185 point 7 says why).
+- Any JBG draft saved since 2 Dec with "250 GSM cotton, quilted" shows "No print" until a print is picked; bags already in Shopify keep their old text until re-pushed.
+- Shoulder Bags, Duffles and Hair Tool Bags texts are generic until the owner gives his wording.
+- The print is checked by the app only; `reserve_draft_identity` does not check it (as for the jewellery material).
+- The twin's pretend store shows `category: null` for taxonomy `lb` (it does not know that node); not changed here.
+
+**Surprises:** none beyond D183's: a refused Draft still reads "Drafted" once autosave stores the typing.
+
+**Next session should start with:** the owner's wording for Shoulder Bags, Duffles and Hair Tool Bags, then the three production steps in order.
+
+---
+
 ## 2026-12-02 — D184: a DTDC parcel is booked when its slip prints; the slip carries the tracking number
 
 **Goal this session:** from 3 Dec every slip DTDC serves prints with its DTDC tracking number and barcode; a customer's newer order cancels the older order's number; an address change replaces the number.
