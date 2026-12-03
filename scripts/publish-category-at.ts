@@ -52,12 +52,12 @@ async function plan() {
 
 async function main() {
   const first = await plan()
-  if (!apply) { console.log('dry run, nothing changed'); return }
 
   const admin = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase()
   const user = admin ? await db.from('app_users').select('id, email, name, role').eq('email', admin).eq('active', true).maybeSingle() : null
   if (!user?.data) throw new Error('SEED_ADMIN_EMAIL must name an active app_users row; the publish is attributed to it.')
   const operator = { id: user.data.id, email: user.data.email, name: user.data.name, role: user.data.role as 'admin' | 'operator' }
+  if (!apply) { console.log(`dry run, nothing changed (publishes as ${operator.email})`); return }
 
   console.log(`${stamp()}  armed: publishing at ${new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST (${first.ready.length} ready now). Keep this Mac awake and online.`)
   while (Date.now() < Date.parse(at)) {
