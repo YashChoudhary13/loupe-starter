@@ -115,6 +115,15 @@ describe('tags', () => {
     expect(buildProductTags('JBG', [], '250 GSM cotton, quilted', 'JBG-Tote')).toEqual(['JBG', 'JBG-Tote', 'NEWEST'])
   })
 
+  it('writes the picked print as a tag (D187), only when it is one of the category choices', () => {
+    const prints = ['Block Print', 'Screen Print', 'Digital Print']
+    expect(buildProductTags('JBG', [], 'Screen Print', 'JBG-Pouch', prints)).toEqual(['JBG', 'JBG-Pouch', 'NEWEST', 'Screen Print'])
+    expect(buildProductTags('JBG', [], ' Block  Print ', 'JBG-Tote', prints)).toEqual(['JBG', 'JBG-Tote', 'NEWEST', 'Block Print'])
+    expect(buildProductTags('JBG', [], 'Hand painted', 'JBG-Tote', prints)).toEqual(['JBG', 'JBG-Tote', 'NEWEST'])
+    expect(buildProductTags('JBG', [], null, 'JBG-Tote', prints)).toEqual(['JBG', 'JBG-Tote', 'NEWEST'])
+    expect(buildProductTags('Necklace', [], 'Screen Print', null, null)).toEqual(['Necklace', 'NEWEST'])
+  })
+
   it('keeps jewellery tags unchanged', () => {
     expect(buildProductTags('Necklace', [], '316L')).toEqual(['Necklace', 'NEWEST', '316L'])
     expect(buildProductTags('Necklace', [], '316L', null)).toEqual(['Necklace', 'NEWEST', '316L'])

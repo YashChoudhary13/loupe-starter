@@ -29,6 +29,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-04 — D187: a bag's print goes out as a tag (branch `claude/bag-print-tag`, not pushed)
+
+**Goal this session:** the owner asked for the print on the live bags as a tag, "like how in jewellery we show 316L 304", and for Loupe to keep it.
+
+**Built:**
+- `src/lib/publish/publish-product.ts` → `buildProductTags` takes the category's `material_choices`; a picked choice (Block / Screen / Digital Print) is written after `NEWEST`, where `304` / `316L` / `Brass` go. The one `productSet` call site passes `input.category.material_choices`.
+- Tests: `jaipur-bags-subcategory` (print tag only when it is one of the choices; free text, null and jewellery stay untagged), `jaipur-bags-publish-payload` now expects `Block Print` in the tags (it asserted D185's old rule).
+- D187 in DECISIONS.md; D185.4 and CLAUDE.md marked superseded.
+
+**Verified:** `vitest run` on the five bag/tag files: 65 passed, including `jewellery-output-unchanged` (jewellery tags byte-identical); `tsc --noEmit` clean; eslint clean on the changed files. Worktree has no `.env`, nothing reached production.
+
+**Not finished / known broken:**
+- Not on `main`: the owner pushes it (push = deploy). Until then a Loupe save of a live bag drops its print tag again.
+- The 37 live bags were tagged by hand the same morning (SEO app `tagsAdd`, read back 37/37, `Qimati SEO/implementation/jaipur-bags-print-tags-2026-12-04/`), so they already match what this sends.
+- Same morning, Hair Tool Bags JBG018 to JBG023 went from Rs 400 to Rs 380 on Shopify (read back 6/6). Loupe still holds 40000 paise until the owner runs `Qimati SEO/implementation/jaipur-bags-hair-price-380-2026-12-04/loupe_price_380.ts --apply`; a save before that puts Rs 400 back.
+
+**Surprises:** none in the code; reconciliation requires only category tag + `NEWEST`, so the extra tag is not drift.
+
+**Next session should start with:** confirm the owner pushed `claude/bag-print-tag` and that the server serves it, then save one bag in Loupe and read its tags back from Shopify.
+
+---
+
 ## 2026-12-03 — D185 in production; review fixes on the branch (not pushed)
 
 The owner applied the migration (`db:push`) on 2026-12-03; `main` was pushed `a80e393..6edaa8a` at 16:21 IST; the owner is running `scripts/jaipur-bags-category.sql` from the clean copy `loupe-bag-templates-ship` (6edaa8a plus the kept cotton default). **Not confirmed:** which release the server serves (no server login from this session). The three placeholder texts (Cosmetic Pouches, Frill Sling Bags, Hair Tool Bags) went live as placeholders on the owner's word ("set all the description, we will discuss and keep changing later").

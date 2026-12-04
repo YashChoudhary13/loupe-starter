@@ -173,7 +173,7 @@ tag `JBG`, six sub-categories) is in the live database since 2026-12-02**
 Before rolling the app back past D183, set the category inactive: the older app would publish a bag as jewellery.
 **D185:** `categories.material_choices` / `material_label` replace the three metals with the category's own chips
 (Jaipur Bags: Block / Screen / Digital Print, field "Print", required on Draft and Publish, stored as `custom_material`,
-never a tag, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's
+written as a tag since D187 the way `304`/`316L`/`Brass` are, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's
 standard text, the print wherever `{print}` stands. Jaipur Bags keeps `default_material` (cotton) for the app before
 D185 only; the D185 app ignores a default where choices exist.
 

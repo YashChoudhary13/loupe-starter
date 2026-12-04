@@ -82,7 +82,8 @@ describe('publishProduct for a bag', () => {
       title: 'Wholesale Block Print Tote Bag — Jaipur Bags 001 | Qimati',
       description: 'Wholesale block print tote bag. Design 001. Minimum order ₹1,000, prepaid.',
     })
-    expect(sent.tags).toEqual(['JBG', 'JBG-Tote', 'NEWEST'])
+    // D187: the print goes out as a tag, as a metal does on jewellery (D185 had left it out).
+    expect(sent.tags).toEqual(['JBG', 'JBG-Tote', 'NEWEST', 'Block Print'])
     expect(sent.productType).toBe('Bags')
     expect(result.material).toBe('Block Print')
     expect(calls).toEqual(['reserve_draft_identity', 'mark_draft_published'])

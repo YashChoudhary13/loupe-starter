@@ -89,15 +89,18 @@ export const NEWEST_TAG = 'NEWEST'
  * ("Material badge (Qimati)") and the material collections read the tags `304` /
  * `316L` / `Brass`, so a product published without one shows no badge. A custom
  * material is not a store tag and is deliberately not written as one.
+ * D187: a category's own choice (a bag's Block / Screen / Digital Print) is written as
+ * a tag the same way, so the bag shows its print as jewellery shows its metal.
  */
 export function buildProductTags(
   categoryTag: string,
   extraTags: readonly string[] = [],
   material: string | null = null,
   subcategoryTag: string | null = null,
+  materialChoices: readonly string[] | null = null,
 ): readonly string[] {
   const clean = material?.trim().replace(/\s+/g, ' ') ?? ''
-  const materialTags = isControlledMaterial(clean) ? [clean] : []
+  const materialTags = isControlledMaterial(clean) || materialChoices?.includes(clean) ? [clean] : []
   return [categoryTag, ...(subcategoryTag ? [subcategoryTag] : []), NEWEST_TAG, ...materialTags, ...extraTags]
 }
 
@@ -669,7 +672,7 @@ export async function publishProduct(
       handle: identity.handle,
       title: identity.title,
       productType,
-      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName, subcategory?.shopify_tag ?? null),
+      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName, subcategory?.shopify_tag ?? null, input.category.material_choices ?? null),
       descriptionHtml,
       seo: buildSeo({
         skuPrefix: input.category.sku_prefix,
