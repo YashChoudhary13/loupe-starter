@@ -34,12 +34,14 @@ describe('readWants', () => {
       { ...row }, // same product again
       { product_id: '8', title: 'No picture', quantity: 2, image_url: 'http://cdn.shopify.com/a.jpg' },
       { product_id: '9', title: 'Script', quantity: 2, image_url: 'javascript:alert(1)' },
+      { product_id: '10', title: 'Null picture', quantity: 4, image_url: null }, // the service sends null for a product without one
     ] }
     const result = await readWants({ env, fetchImpl: fake(() => json(answer)).fetchImpl })
     expect(result).toEqual({ ok: true, dropped: 9, products: [
       { productId: '1234567890', title: row.title, imageUrl: 'https://cdn.shopify.com/s/files/1/x/files/a.jpg?v=17&width=400', quantity: 12 },
       { productId: '8', title: 'No picture', imageUrl: null, quantity: 2 },
       { productId: '9', title: 'Script', imageUrl: null, quantity: 2 },
+      { productId: '10', title: 'Null picture', imageUrl: null, quantity: 4 },
     ] })
   })
   it('a list where no row can be read is a bad answer, not "no requests"', async () => {
@@ -49,8 +51,11 @@ describe('readWants', () => {
     expect(await readWants({ env, fetchImpl: fake(() => new Response('<html>oops</html>', { status: 200 })).fetchImpl })).toEqual({ ok: false, error: 'bad_response', detail: 'The answer was not JSON.' })
     for (const body of [{}, { products: {} }, [], null, 'products']) expect(await readWants({ env, fetchImpl: fake(() => json(body)).fetchImpl })).toMatchObject({ ok: false, error: 'bad_response' })
   })
-  it('a non-200 answer is a bad answer naming the status', async () => {
-    for (const status of [401, 404, 500]) expect(await readWants({ env, fetchImpl: fake(() => json({ error: { code: 'not_found' } }, status)).fetchImpl })).toEqual({ ok: false, error: 'bad_response', detail: `The account service answered HTTP ${status}.` })
+  it('a non-200 answer is a bad answer naming the status, and what 401 and 404 mean on the account service', async () => {
+    const read = (status: number) => readWants({ env, fetchImpl: fake(() => json({ error: { code: 'x' } }, status)).fetchImpl })
+    expect(await read(500)).toEqual({ ok: false, error: 'bad_response', detail: 'The account service answered HTTP 500.' })
+    expect(await read(401)).toMatchObject({ error: 'bad_response', detail: expect.stringContaining('does not match LOUPE_WANTS_SECRET') })
+    expect(await read(404)).toMatchObject({ error: 'bad_response', detail: expect.stringContaining('Wants is off on the account service') })
   })
   it('a network failure is unreachable', async () => {
     const fetchImpl = (async () => { throw new TypeError('fetch failed') }) as unknown as typeof fetch

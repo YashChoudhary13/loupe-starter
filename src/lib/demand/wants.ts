@@ -13,6 +13,11 @@ export type WantsResult =
   | { ok: false; error: WantsError; detail: string }
 
 const TIMEOUT_MS = 8_000
+/** What the account service's two refusals mean (its claude/wants build). */
+const HINT: Record<number, string> = {
+  401: ' ACCOUNT_WANTS_SECRET here does not match LOUPE_WANTS_SECRET there.',
+  404: ' Wants is off on the account service (WANTS) or its LOUPE_WANTS_SECRET is unset.',
+}
 /** The bearer secret travels only over https; plain http is allowed for a service on this machine. */
 const BASE = /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$))/i
 
@@ -38,7 +43,7 @@ export async function readWants(deps: { env?: Record<string, string | undefined>
     } catch (error) {
       return controller.signal.aborted ? late() : { ok: false, error: 'unreachable', detail: error instanceof Error ? error.message : 'The request failed.' }
     }
-    if (!response.ok) return { ok: false, error: 'bad_response', detail: `The account service answered HTTP ${response.status}.` }
+    if (!response.ok) return { ok: false, error: 'bad_response', detail: `The account service answered HTTP ${response.status}.${HINT[response.status] ?? ''}` }
     let body: unknown
     try {
       body = await response.json()

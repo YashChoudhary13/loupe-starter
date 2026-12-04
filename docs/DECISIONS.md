@@ -4180,7 +4180,8 @@ only reads them.
    service never looks like zero demand.
 3. **Never a crash.** The reader returns `not_configured` (either variable empty, or a URL that is not https; plain
    http only for localhost), `unreachable` (network failure or the 8 s limit) or `bad_response` (non-200, not JSON, no
-   `products` list) and the page explains each in operator words with the raw detail behind Details.
+   `products` list) and the page explains each in operator words with the raw detail behind Details. The account
+   service's two refusals are named in that detail: 401 = the secrets differ, 404 = `WANTS` off or its secret unset.
 4. **Shown as sent:** the account service sorts (quantity, then latest request); Loupe keeps that order. Only the
    picture, "N wanted" and the title: the `people` and `last_at` fields are read past, as the owner asked for "just the
    product and the quantity".
