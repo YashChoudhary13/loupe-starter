@@ -29,6 +29,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-04 — D188: Demand gallery of "Want this?" requests (branch `claude/demand-gallery`, not pushed)
+
+**Goal this session:** the owner's "section in loupe where I can see in gallery view the demand on each product, just the product and the quantity below each product", reading the account service's new `GET /loupe/wants` (built in parallel on the account repo's `claude/wants`).
+
+**Built:**
+- `src/lib/demand/wants.ts` → `readWants()` (server-only): bearer `ACCOUNT_WANTS_SECRET`, `cache: 'no-store'`, 8 s AbortController timeout, `redirect: 'error'`; validates every row (string id, title, whole quantity ≥ 1; https picture with `width=400` or none), drops and counts the rest; returns the products or `not_configured` / `unreachable` / `bad_response`, never throws.
+- `src/app/(shell)/demand/page.tsx` + `loading.tsx` → `/demand`: grid of cards (picture, "12 wanted", title small), order as sent; "No requests yet"; a plain Notice per failure with the raw detail behind Details. `rounded-card` / `rounded-tile`, ink and grey only.
+- `src/lib/faces/faces.ts` (Loupe face gets `/demand`), `src/components/console/Sidebar.tsx` ("Demand" after Restock).
+- `.env.local.example` → `ACCOUNT_WANTS_URL`, `ACCOUNT_WANTS_SECRET` (no values). D188 in DECISIONS.md.
+- Tests: `tests/demand-wants.test.ts` (good payload, empty, malformed rows, all rows unreadable, bad JSON / no list, 401/404/500, network failure, timeout at 30 ms, not configured asks nobody, http only for localhost) and `tests/demand-page-render.test.ts` (gallery, empty, the three failures render).
+
+**Verified:** `npx vitest run` on the two new files and the face/shell/proxy tests: 7 + 2 files, 42 + 12 tests passed (injected fetch, no network, no `.env` in the worktree). `npx tsc --noEmit -p .` exit 0, no output. `npx eslint` on every changed file exit 0.
+
+**Not finished / known broken:**
+- Not seen in a browser: no sign-in in this worktree. Not run against the real account service (its `/loupe/wants` is being built in parallel; trusted to the contract's JSON shape).
+- Production needs `ACCOUNT_WANTS_URL=https://account.qimati-eng.site` and `ACCOUNT_WANTS_SECRET` (= the service's `LOUPE_WANTS_SECRET`) in the server env; without them the page says Demand is not set up.
+- Not on `main`: push = deploy, the lead/owner decides.
+
+**Surprises:** none.
+
+**Next session should start with:** once the account service's `GET /loupe/wants` is live and both variables are on the server, open `loupe.qimati-eng.site/demand` signed in and compare the cards with the service's answer.
+
+---
+
 ## 2026-12-04 — D187: a bag's print goes out as a tag (branch `claude/bag-print-tag`, not pushed)
 
 **Goal this session:** the owner asked for the print on the live bags as a tag, "like how in jewellery we show 316L 304", and for Loupe to keep it.

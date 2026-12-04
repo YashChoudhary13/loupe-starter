@@ -4160,3 +4160,30 @@ list on every Save draft and Publish, so a bag tagged by hand loses the tag the 
 would come without one. The 37 bags live on 2026-12-04 were tagged by hand the same morning (SEO app `tagsAdd`,
 `Qimati SEO/implementation/jaipur-bags-print-tags-2026-12-04/`); this keeps them and every later bag tagged.
 Reconciliation (`expectedProduct`) still requires only the category tag and `NEWEST`, so the print tag never shows as drift.
+
+### D188 — Demand: a gallery of what customers asked for on sold-out products, read from the account service (2026-12-04)
+
+The owner, after the Jaipur Bags opening: sold-out bags get a "Want this?" button on qimati.in (number when not signed
+in, quantity), and "a section in loupe where I can see in gallery view the demand on each product, just the product and
+the quantity below each product". The requests live in the account service (`wants` table, its `POST /v1/wants`); Loupe
+only reads them.
+
+1. **Read, never stored.** `/demand` (Loupe face, sidebar "Demand" under Workspace) asks
+   `GET ${ACCOUNT_WANTS_URL}/loupe/wants` with `Authorization: Bearer ${ACCOUNT_WANTS_SECRET}` on every page load
+   (`cache: 'no-store'`, 8 s, `redirect: 'error'` so the bearer never follows a redirect), in `src/lib/demand/wants.ts`
+   (`import 'server-only'`). No table, no copy in Supabase: the account service is the one record, so the page cannot
+   disagree with it. The answer has no phone numbers by contract, and Loupe would not show one if it had.
+2. **The answer is never trusted.** A row needs a non-empty string `product_id`, a non-empty `title` and a whole
+   `quantity` of at least 1, else it is dropped and counted ("N more products … could not be read"); a repeated product
+   keeps its first row; `image_url` is used only when it is https (Shopify's CDN, `width=400` added), else "No picture".
+   A non-empty list of which no row can be read is a bad answer, not "No requests yet", so a changed shape on the
+   service never looks like zero demand.
+3. **Never a crash.** The reader returns `not_configured` (either variable empty, or a URL that is not https; plain
+   http only for localhost), `unreachable` (network failure or the 8 s limit) or `bad_response` (non-200, not JSON, no
+   `products` list) and the page explains each in operator words with the raw detail behind Details.
+4. **Shown as sent:** the account service sorts (quantity, then latest request); Loupe keeps that order. Only the
+   picture, "N wanted" and the title: the `people` and `last_at` fields are read past, as the owner asked for "just the
+   product and the quantity".
+5. **Not built:** marking a request done (rows stay `open` on the service), a link to the product or the store page,
+   telling a customer the product is back. Env: `ACCOUNT_WANTS_URL` (base, e.g. `https://account.qimati-eng.site`) and
+   `ACCOUNT_WANTS_SECRET` (= the service's `LOUPE_WANTS_SECRET`), server env only.
