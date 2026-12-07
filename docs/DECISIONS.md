@@ -4298,3 +4298,48 @@ Rejected: a send left running after `raiseAlert` returns (an un-awaited promise 
 per channel bounds the wait); sending an off channel later; a kind-by-kind WhatsApp sentence (the contract carries a
 headline and lines, not structured numbers). Not built: the twin's `fakeworld/alerts.mjs` (the twin was not handed over;
 fakes in the tests stand in).
+
+### D193 — Club rules: which order's slip carries the parcel's tracking number (2026-12-07)
+
+The owner changed the club rule on 7 Dec 2026 (order-flow RULES.md section 3): a printed slip with a live number keeps it
+and a newer order rides on it (R3.3); before, D184 booked the newest order and cancelled the older numbers. Package C of
+the order-flow design (section 2.4). `decideParcel` in `src/lib/slips/club.ts` is pure; the print pipeline (B) reads,
+books, cancels and prints what it answers.
+
+1. **Same person only (R0).** Members are filtered by `personKey` (name, address, pincode, phone); another address is
+   never ridden or carried. The packing-list group still decides the mark on paper (`plan.ts` untouched).
+2. **Held orders are never carried on and never cancelled here.** A held new order is never asked about (R3.1: the call
+   throws). A held member is left out of every choice: it travels in whichever parcel is booked (R3.4), and its own
+   number is the watcher's to cancel (R4.1, R3.8). A member the desk said has left counts as gone (R3.2).
+3. **Order of checks:** ask (R3.6: any member not held and not riding, printed strictly more than 3 days ago,
+   unanswered; the oldest first; a rider shares its carrying order's answer; R3.10 (lead, 7 Dec): a roll-sticker order
+   is asked about whatever its age, since its parcel has most likely left; "here" counts it as printed without a number)
+   → ride (any not-held member with a live
+   number, older or newer, since R4.5 rides on a newer carrier booked under R3.4; the oldest number is kept and the others
+   go in `cancel`, R3.7) → otherwise the oldest not-held order with no slip that could leave carries: this order →
+   `book`; another → `wait` on it (R3.5, and one parcel, one fate when that order is red). None (a released order whose
+   slip printed before) → `book` (R4.5).
+4. **`rebook` (R3.9, lead) is one constant**, `REBOOK_DELHIVERY`: true when the kept number is Delhivery and pieces join
+   that its booking did not count (the cancelled orders', or this order's when it is newer than a carrier printed before
+   this request). It is read from order numbers and print times, so it is wrong both ways in rare cases (a `ponytail:`
+   note names them); the exact fix is the list of orders each booking counted, on `live`, a contract change worth making
+   only if the owner keeps R3.9's re-booking (question 2). **Set false by the lead on 7 Dec** until the owner answers: a
+   re-book is a cancel, a new number and a second first page on the desk, more room for a wrong label than a declared
+   weight a little low, and couriers bill on the weight they measure. Delhivery keeps its number like DTDC. The path
+   stays built and tested with it on (`decideWith(true)`); turning it on is the constant plus that contract change.
+5. **What the caller must give** (told to B and the lead): one person's pages decided and booked one at a time in
+   ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
+   earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed
+   before this build, null while none; `group` holds the orders on the same bookable courier as the order decided, plus
+   held orders and orders with no courier yet (never D-series, Tirupati, India Post or International, section 3; the
+   lead, 7 Dec); riders follow a carrying order only while they are the same person as it; `printingNow` is not read.
+6. **`travellers(self, group, answers, decision)`** (review C, round 1) lists who else travels in the parcel a decision
+   settles, so B points their `ridesOn` at its carrying order and counts their pieces: after `ride`, the cancelled orders
+   and every order riding on this one or on them; after `book`, the older orders without a live number, held ones too
+   (R3.4), and newer orders riding on a dead number (a held one is pointed but not sent, R7.9). Without it a rider was
+   left on a cancelled number when its carrier itself became a rider. A fuzz of 2000 office days (holds, releases, a
+   courier down, scans) keeps one live number per person and settles every order with it.
+
+Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); a HOLD slip counting as
+paper (the order was asked about though it never left, and a released order waited instead of carrying); `move` in the
+answer (a contract change; `travellers` gives the same list).
