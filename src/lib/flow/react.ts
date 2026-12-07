@@ -4,7 +4,7 @@ import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, isHeld, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
-import { istDay } from './day'
+import { windowDay } from './day'
 import { assignedNumber, liveNumbers } from './numbers'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
@@ -21,17 +21,25 @@ export interface FlowFulfilment { id: string; status: string; createdAt: string;
 export type FlowOrder = SlipOrder & { cancelledAt: string | null; closed: boolean; fulfillments: readonly FlowFulfilment[] }
 /** One line as the slip printed it; `key` finds the same line again after an order edit. */
 export interface StoredLine extends PageLine { key: string }
-/** An unsettled slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. */
-export interface Rider { order_id: string; order_number: number; held_at: string | null }
-/** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders. */
-export interface WatchRow { id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[] }
+/** A slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. `order` is it as
+ * Shopify has it now (the watcher reads riders with their carrying row); null when Shopify did not return it. */
+export interface Rider { order_id: string; order_number: number; held_at: string | null; order?: FlowOrder | null }
+/** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders, and for a
+ * rider the numbers cancelled on the slip of the order it rides on. */
+export interface WatchRow {
+  id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string
+  held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[]; parcelCancelled?: readonly string[]
+}
+/** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
+ * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). */
+export interface WatchContext { compareFrom: string; officeClosed: boolean }
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
   /** `order`: another order's page (a rider's); absent = this row's order. */
   | { do: 'queue'; kind: 'released' | 'address' | 'added' | 'club'; detail?: PageDetail; order?: { id: string; number: number } }
   | { do: 'alert'; alert: AlertInput }
-  | { do: 'held'; at: string | null }
+  | { do: 'held'; at: string }
   | { do: 'settle'; at: string }
 
 /** Held, one definition everywhere (RULES §0): the packing list's hold rule, or not fully paid (R1.3). '' = not held. */
@@ -61,19 +69,30 @@ export function lineChanges(before: readonly StoredLine[], now: readonly StoredL
 }
 
 const GONE = new Set(['REFUNDED', 'VOIDED'])
-const SENT = new Set(['FULFILLED', 'PARTIALLY_FULFILLED'])
 const active = (f: FlowFulfilment) => !['CANCELLED', 'ERROR', 'FAILURE'].includes(f.status)
 const clean = (number: string | null | undefined): string => (number ?? '').replace(/\s+/g, '').toUpperCase()
 const courierName = (strip: SlipStrip): string => (strip.carrier === 'Speed Post' ? 'India Post' : strip.carrier ?? 'no courier chosen')
+const gone = (o: FlowOrder) => !!o.cancelledAt || GONE.has(o.financialStatus)
+/** Fulfilments made at or after `from`: a part fulfilment from before the slip printed is not this parcel leaving. */
+const sentSince = (o: FlowOrder, from: number) => o.fulfillments.filter(f => active(f) && Date.parse(f.createdAt) >= from)
 
-/** R6.3: each fulfilment made since the watcher started, against the number Loupe assigned. One alert per fulfilment
- * (H keys it); a fulfilment with a number Loupe never assigned is the hand list's (D tracking, Tirupati) and is fine. */
-function compare(row: WatchRow, fresh: FlowOrder, compareFrom: string): Action[] {
+/** R4.8's window: from 4:30 pm until the office PC prints by itself again, that is until a print made before 4:30 pm
+ * IST on a later day than the last cutoff. A print by the button in the evening does not end it. */
+export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
+  const cutoff = new Date(now)
+  cutoff.setUTCHours(0, CUTOFF_IST - 330, 0, 0) // 16:30 IST is 11:00 UTC
+  if (cutoff > now) cutoff.setUTCDate(cutoff.getUTCDate() - 1)
+  return !(lastPrintAt && new Date(lastPrintAt) > cutoff && istMinutes(new Date(lastPrintAt)) < CUTOFF_IST)
+}
+
+/** R6.3: each fulfilment made since the slip printed and since the watcher started, against the number Loupe assigned.
+ * One alert per fulfilment (H keys it); a number Loupe never assigned is the hand list's (D tracking, Tirupati) and is
+ * fine; a number cancelled on this slip or on the slip of the order it rides on is dead. */
+function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
   const assigned = clean(assignedNumber(row.strip)?.number)
   const fine = new Set([assigned, ...liveNumbers(row.strip).map(live => clean(live.number))].filter(Boolean))
-  const cancelled = new Set((row.strip.tracking?.cancelled ?? []).map(clean))
-  const from = Date.parse(compareFrom)
-  return fresh.fulfillments.filter(f => active(f) && Date.parse(f.createdAt) >= from).flatMap((f): Action[] => {
+  const cancelled = new Set([...(row.strip.tracking?.cancelled ?? []), ...(row.parcelCancelled ?? [])].map(clean))
+  return sentSince(fresh, from).flatMap((f): Action[] => {
     const used = f.tracking.map(info => clean(info.number)).filter(Boolean)
     const dead = used.find(number => cancelled.has(number))
     const say = dead ? `was fulfilled with ${dead}, a cancelled number.`
@@ -84,46 +103,49 @@ function compare(row: WatchRow, fresh: FlowOrder, compareFrom: string): Action[]
   })
 }
 
-/** The design's table (§2.5), first match wins. `compareFrom` is the watcher's first tick: older fulfilments are not compared. Order inside each answer matters: the watcher applies the actions in
+/** The design's table (§2.5), first match wins. Order inside each answer matters: the watcher applies the actions in
  * turn and stops at the first that fails, so a number is cancelled before anything else, and the row's own mark
  * (`held_at`, `settled_at`) is written last, after the work it stands for. */
-export function react(row: WatchRow, fresh: FlowOrder, now: Date, compareFrom: string): Action[] {
+export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchContext): Action[] {
   if (row.mark === 'BASELINE') return [] // printed before Loupe: no slip, no number of Loupe's
-  const at = now.toISOString()
+  const at = now.toISOString(), printed = Date.parse(row.printed_at)
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
-  if (SENT.has(fresh.fulfillmentStatus) || fresh.fulfillments.some(active)) {
-    const alerts = compare(row, fresh, compareFrom)
+  if (fresh.fulfillmentStatus === 'FULFILLED' || sentSince(fresh, printed).length) {
+    const alerts = compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom)))
     return fresh.fulfillmentStatus === 'FULFILLED' ? [...alerts, { do: 'settle', at }] : alerts
   }
-  const live = liveNumbers(row.strip)
+  const live = liveNumbers(row.strip), riders = row.riders ?? []
+  // A rider already fulfilled with this parcel's number (the Shopify app, one order at a time): the parcel has left too.
+  const leftWith = new Set(riders.flatMap(r => (r.order ? sentSince(r.order, printed) : []).flatMap(f => f.tracking.map(info => clean(info.number)))))
+  if (live.some(n => leftWith.has(clean(n.number)))) return []
   const cancel = (reason: CancelReason): Action[] => live.map(({ courier, number }) => ({ do: 'cancel', courier, number, reason }))
-  if (fresh.cancelledAt || GONE.has(fresh.financialStatus)) { // R5.2
-    // Its riders must not wait on a cancelled number for a scan to find out (lead, D195): the oldest one not held gets a
-    // `club` page, which B books and the other riders move onto. Held riders wait for their release (R4.5).
-    const next = [...(row.riders ?? [])].filter(rider => !rider.held_at).sort((a, b) => a.order_number - b.order_number)[0]
-    const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
-    return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, { do: 'settle', at }]
-  }
+  // Its riders must not wait on a number that goes (lead, D195): the oldest one still going gets a `club` page, which B
+  // decides at print (it books, or rides again) and moves the other riders onto. Held riders wait for their release.
+  const next = riders.filter(r => (r.order ? !gone(r.order) && !heldReason(r.order) && r.order.fulfillmentStatus !== 'FULFILLED' && !r.order.fulfillments.some(active) : !r.held_at))
+    .sort((a, b) => a.order_number - b.order_number)[0]
+  const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
+  // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
+  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     const out = cancel('hold')
     if (row.held_at) return out
-    // R4.8: a new hold after 4:30 pm. A row printed as HOLD and never released was held all along (rows before D195 have no held_at).
+    // R4.8: a new hold while the office is closed. A row printed as HOLD and never released was held all along.
     const newHold = !isHeld(row.mark) || !!assignedNumber(row.strip)
-    if (newHold && istMinutes(now) >= CUTOFF_IST) {
+    if (newHold && ctx.officeClosed) {
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
-      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${istDay(now)}`, headline: `${row.order_name} was put on hold after 4:30 pm.`, lines, orders: [row.order_number] } })
+      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after 4:30 pm.`, lines, orders: [row.order_number] } })
     }
     return [...out, { do: 'held', at }]
   }
-  // R4.5: queued before held_at is cleared, so a failed queue is tried again on the next tick. The released page books
-  // from the order as it is then, so an address changed while held needs no page of its own.
-  if (row.held_at) return [{ do: 'queue', kind: 'released' }, { do: 'held', at: null }]
+  // R4.5: held_at stays set until the released page prints (B clears it then, with address_key and lines), so the
+  // released page, which books from the order as it is then, is the only page while it waits (lead, D195).
+  if (row.held_at) return [{ do: 'queue', kind: 'released' }]
   // A null `address_key` or `lines` (a row printed before B went live) is not comparable: no page from it (lead, D195).
   const out: Action[] = []
-  if (row.address_key !== null && row.address_key !== addressHash(fresh)) out.push(...cancel('address'), { do: 'queue', kind: 'address' }) // R5.1
-  if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3
+  // R5.1; its riders are another person now (R0) and split off (lead, D195).
+  if (row.address_key !== null && row.address_key !== addressHash(fresh)) out.push(...cancel('address'), { do: 'queue', kind: 'address' }, ...club)
+  if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3; B works out the lines at print
     const changes = lineChanges(row.lines, slipLines(fresh))
-    // ponytail: a removal alone also prints the page, so a refunded piece is not packed; the rules name added items only.
     if (changes.added.length || changes.removed.length) out.push({ do: 'queue', kind: 'added', detail: changes })
   }
   return out

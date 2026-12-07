@@ -29,6 +29,26 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D195: order watcher, review round 1 and the lead's decisions (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** answer review-e's ten findings and the lead's decisions on them.
+
+**Built:**
+- `react.ts`: `held_at` stays until the released page prints; R4.8 window by `officeClosed` and window day; "left" counts
+  from print and from a rider's fulfilment; riders judged by their fresh order; a carrying order settles only when no
+  rider still going rides on it; an address change hands riders a `club` page; a rider's carrying slip's cancelled numbers are dead.
+- `watch.ts`: a lease (one tick at a time), batches of 25 read and acted on at once, the sweep stamped only when it all
+  went through, rows with riders swept, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 32 passed (react 17, watch 12,
+Shopify reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean.
+
+**Not finished / known broken:** the twin; the PostgREST filters of `supabaseWatchDeps` (lease, riders, ridden rows) are unproven until it.
+
+**Surprises:** none.
+
+**Next session should start with:** review-e's rerun of its probes (they need the new signatures), then the twin.
+
 ## 2026-12-07 — D195: order watcher, second half: wired on B's contracts (branch `claude/flow-e`, not pushed)
 
 **Goal this session:** the watcher on B's real queue, cancels and numbers, with its Shopify reads and cron route.

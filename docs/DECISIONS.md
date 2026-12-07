@@ -4240,43 +4240,50 @@ number when an order goes on hold (R4.1), the Dispatch day summary (R8).
 ### D195 — The order watcher: what Loupe does when an order changes after its slip printed (2026-12-07)
 
 Package E of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.5), for R4.1,
-R4.3 (through B's cancel queue), R4.5, R4.8, R5.1 to R5.3, R6.3 and R3.8. First half: the rules and the loop, proven with
-fakes; the Shopify reads, the cron route and the twin wait for package B.
+R4.3 (through B's cancel queue), R4.5, R4.8, R5.1 to R5.3, R6.3 and R3.8. Built on B's contracts at 3ff40f0, proven with
+fakes; the twin and the live proofs are still to come.
 
-1. **State, not events.** `react(row, fresh, now, ctx)` (`src/lib/flow/react.ts`) reads the slip row as stored and the
-   order as Shopify has it now, and answers actions: cancel a number, drop pages, queue a `released`, `address` or `added`
-   page, raise an alert, write `held_at` or `settled_at`. Run again on the state its own answer leaves, it answers
-   nothing new, so a missed, failed or doubled tick heals. `ctx` carries B's `liveNumbers` and `assignedNumber` and the
-   first tick's time. The order inside an answer is fixed: numbers are cancelled first, the row's own mark last, and the
-   loop stops a row at the first action that fails.
-2. **First match wins.** Sent (fulfilled or part fulfilled): only compare the numbers used with the one Loupe assigned
-   (R6.3: another number, a cancelled one, or none when one was assigned alerts the team, keyed per fulfilment) and
-   settle when fully fulfilled; a parcel that has left is never cancelled. Cancelled, refunded or voided: cancel, drop,
-   settle (R5.2). Held: cancel its own numbers, a carrying order's too (R3.8); the first time, `held_at`, and at or after
-   16:30 IST the owner's alert, only for a hold new since print. Released: queue the page, then clear `held_at` (R4.5).
-   Otherwise an address hash different from the printed one cancels and queues `address` (R5.1); lines changed while In
-   progress queue `added` (R5.3).
+1. **State, not events.** `react(row, fresh, now, ctx)` (`src/lib/flow/react.ts`) reads the slip row as stored (with its
+   riders and their orders as Shopify has them now) and the order as Shopify has it now, and answers actions: cancel a
+   number, drop pages, queue a `released`, `address`, `added` or a rider's `club` page, raise an alert, write `held_at`
+   or `settled_at`. Run again on the state its own answer leaves, it answers nothing new, so a missed, failed or doubled
+   tick heals. Numbers come from B's `liveNumbers` and `assignedNumber`. The order inside an answer is fixed: numbers are
+   cancelled first, the row's own mark last, and the loop stops a row at the first action that fails.
+2. **First match wins.**
+   - *Left:* fulfilled, or a fulfilment made since the slip printed (a part fulfilment from before print is not this
+     parcel), or a rider fulfilled with this parcel's number: never cancel. Compare the numbers used since print and since
+     the first tick with the one Loupe assigned (R6.3: another number, one cancelled on this slip or on the slip it rides
+     on, or none when one was assigned alerts the team, keyed per fulfilment); settle when fully fulfilled.
+   - *Cancelled, refunded or voided* (R5.2): cancel, drop, and hand the parcel to the oldest rider still going (not
+     cancelled, held or sent in Shopify) with a `club` page; settle once no such rider rides on it, so a rider cancelled
+     before its page printed passes it on (lead's rule).
+   - *Held:* cancel its own numbers, a carrying order's too (R3.8); the first time, `held_at`, and the owner's alert while
+     the office is closed (R4.8, below), only for a hold new since print.
+   - *`held_at` set, not held* (R4.5): queue `released`, nothing else; `held_at` stays until that page prints and B clears
+     it with `address_key` and `lines` (lead). A hold, an address edit and a release print one first page.
+   - *Otherwise:* an address hash different from the printed one cancels, queues `address` and hands riders a `club` page
+     (another address is another person, lead); lines changed while In progress queue `added`, which B works out at print.
 3. **Held is one definition**: `heldReason` = `holdReason` (`slips/plan.ts`) or not fully paid (RULES §0, R1.3).
 4. **One function each for what B stores at print**: `addressHash` (sha256 of D184's `addressKey`), `slipLines` and
-   `lineChanges`, owned by B in `flow/numbers.ts` (lead's decision; E keeps copies until the wiring step). B rewrites
-   them at every print, else the watcher queues the page again. A null `address_key` or `lines` (a row printed before B
-   went live) is not comparable: no `address` or `added` page ever comes from a null (lead).
-5. **The loop** (`src/lib/flow/watch.ts`): orders updated since the cursor minus 10 minutes, and every 30 minutes the
-   rows with a live number read by id (lines included, so one read shape serves every rule). The cursor moves only when
-   every order of the tick went through; `watch:cursor` is what Dispatch shows as the watcher's last run. Fulfilments
-   older than the first tick (`watch:since`) are not compared, so going live does not alert about past parcels.
+   `lineChanges`, for B's `flow/numbers.ts` (lead's decision; in `react.ts` until B places them). A null `address_key` or
+   `lines` (a row printed before B went live) is not comparable: no `address` or `added` page ever comes from a null.
+5. **R4.8's window** is from 4:30 pm until the office PC prints by itself again (`officeClosed`: no print before 4:30 pm
+   IST since the last cutoff; an evening print by the button does not end it), keyed by order and window day, so a hold
+   seen after midnight or an alert retried then goes once.
+6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end);
+   orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number or an unsettled
+   rider; each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of
+   the tick went through, the sweep's stamp only when every swept row did; `watch:cursor` is what Dispatch shows as the
+   watcher's last run. Fulfilments older than the first tick (`watch:since`) are not compared. Once (`watch:holds`), rows
+   printed as HOLD before B went live that are still held get their print time as `held_at`, with no cancel and no alert,
+   so their release prints; ones already released are left alone (lead).
+7. **Wiring.** `src/lib/shopify/flow-orders.ts` finds changed orders by id alone (`updated_at:>=`, all statuses, 250 a
+   page, at most 5,000, else the tick stops red) and reads only the ones with an unsettled slip row whole, with B's `ORDER`
+   plus `closed` and `fulfillments(first: 10)`. The writes are B's `queuePage`, `dropPages` and `requestCancel`; alerts go
+   to B's `noAlert` until H's `raiseAlert` merges (an answer of 'already' is no change). `/api/cron/order-watch` runs it
+   every 3 minutes (`loupe-order-watch`); each order's changes are one `order_flow.watched` event on its slip row, a tick
+   with a failed order writes `order_flow.watch_failed`.
 
-Defaults where the rules are silent: an order edit that only removes pieces also prints the edited-items page, so a
-refunded piece is not packed; the hold-after-4:30 alert counts a hold only when the order was not printed as HOLD or
-has been booked since (a row from before D195 has no `held_at`); baseline rows are left alone. A carrying order cancelled
-or refunded with orders riding on its number (lead's rule, the owner told): its oldest rider not held gets a `club` page,
-which B books and moves the other riders onto; held riders wait for their release. `rowsOf` and `sweepRows` hand each
-row its riders (unsettled rows whose `strip.ridesOn.order` is it). A carrying order put on hold stays R3.8.
-
-Wiring (second half, on B's contracts at 3ff40f0): `react` reads strips with B's `liveNumbers` and `assignedNumber`; the
-writes are B's `queuePage`, `dropPages` and `requestCancel`; alerts go to B's `noAlert` until H's `raiseAlert` merges.
-`src/lib/shopify/flow-orders.ts` finds changed orders by id alone (`updated_at:>=`, all statuses, 250 a page, at most
-5,000, else the tick stops red) and reads only the ones with an unsettled slip row whole, with B's `ORDER` plus `closed`
-and `fulfillments(first: 10)`; the 30-minute sweep reads lines too, so one read shape serves every rule.
-`/api/cron/order-watch` runs it every 3 minutes (`loupe-order-watch`); a tick with a failed order writes
-`order_flow.watch_failed`, each order's changes one `order_flow.watched` event on its slip row.
+Defaults where the rules are silent: an order edit that only removes pieces also queues the edited-items page (B prints
+"Order edited, removed items"); baseline rows are left alone. Not handled: a settled row is never read again, so a
+fulfilment cancelled later in Shopify is not seen.

@@ -5,13 +5,11 @@ import type { AlertInput } from '@/lib/flow/types'
 import { KEYS, watch, type WatchDeps } from '@/lib/flow/watch'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import { MAX_ID_PAGES, readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
-import type { SlipStrip } from '@/lib/slips/types'
 
 vi.mock('server-only', () => ({}))
 
 // Invented orders and numbers. Ticks every 3 minutes from 13:30 IST (08:00Z).
 const t = (minutes: number) => new Date(Date.parse('2026-12-07T08:00:00Z') + minutes * 60_000)
-type Strip = SlipStrip
 const gid = (n: number) => `gid://shopify/Order/${n}`
 const order = (n: number, changes: Partial<FlowOrder> = {}): FlowOrder => ({
   id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', note: null, tags: [], email: null, phone: '9000000001', financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', total: 100, customer: null, billingAddress: null,
@@ -20,25 +18,45 @@ const order = (n: number, changes: Partial<FlowOrder> = {}): FlowOrder => ({
   lines: [{ title: 'Ring', variantTitle: null, sku: 'RS101', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }],
   cancelledAt: null, closed: false, fulfillments: [], ...changes,
 })
-const row = (n: number, number = `X${n}`): WatchRow => ({ id: `row-${n}`, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number, addressKey: '' } }, held_at: null, address_key: addressHash(order(n)), lines: slipLines(order(n)) })
+const row = (n: number, number = `X${n}`, changes: Partial<WatchRow> = {}): WatchRow => ({ id: `row-${n}`, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number, addressKey: '' } }, printed_at: t(-120).toISOString(), held_at: null, address_key: addressHash(order(n)), lines: slipLines(order(n)), ...changes })
+const riding = (n: number, on: number, changes: Partial<WatchRow> = {}): WatchRow => row(n, '', { strip: { ...row(n).strip, tracking: undefined, ridesOn: { order: on, number: `X${on}`, courier: 'DTDC' } }, ...changes })
 const hold = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: o.fulfillmentOrders.map(fo => ({ ...fo, status: 'ON_HOLD' })) })
 const release = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: o.fulfillmentOrders.map(fo => ({ ...fo, status: 'OPEN' })) })
+const cancel = (o: FlowOrder): FlowOrder => ({ ...o, cancelledAt: '2026-12-07T08:00:00Z' })
+const move = (o: FlowOrder): FlowOrder => ({ ...o, shippingAddress: { ...o.shippingAddress!, zip: '110001' } })
 
 /** Shopify, the slip rows, B's queue and cancels, H's alerts and the state table, in memory, each keeping the
- * uniqueness its real table has: one waiting page per order and kind, one cancel per number, one alert per key. */
+ * uniqueness its real table has: one waiting page per order and kind, one cancel per number, one alert per key, one
+ * lease holder. The office printed at 09:30 IST, so R4.8's window is shut until 4:30 pm. */
 function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const shop = new Map(orders.map(o => [o.id, { order: o, updatedAt: at.toISOString() }]))
   const slips = new Map(rows.map(r => [r.order_id, { ...r, settled_at: null as string | null }]))
   const pages = new Set<string>(), cancels: { number: string; reason: string }[] = [], alerts = new Map<string, AlertInput>()
   const state = new Map<string, string>(), events: { order: string; did: string[] }[] = [], reads = { sweeps: 0 }
+  const lease = { token: '', until: '' }, print = { at: '2026-12-07T04:00:00Z' as string | null }
   const copy = <T>(value: T): T => structuredClone(value)
-  const fail = { queue: 0, read: 0 }
-  const withRiders = (r: WatchRow): WatchRow => ({ ...copy(r), riders: [...slips.values()].filter(o => !o.settled_at && (o.strip as Strip).ridesOn?.order === r.order_number).map(o => ({ order_id: o.order_id, order_number: o.order_number, held_at: o.held_at })) })
+  const fail = { queue: 0, read: 0, cancel: 0 }
+  const unsettled = () => [...slips.values()].filter(r => !r.settled_at)
+  const complete = (r: WatchRow): WatchRow => {
+    const on = r.strip.ridesOn?.order
+    return {
+      ...copy(r), riders: [...slips.values()].filter(o => o.strip.ridesOn?.order === r.order_number).map(o => ({ order_id: o.order_id, order_number: o.order_number, held_at: o.held_at })),
+      ...(on ? { parcelCancelled: [...slips.values()].find(o => o.order_number === on)?.strip.tracking?.cancelled ?? [] } : {}),
+    }
+  }
   const deps: WatchDeps = {
+    claim: async (token, now, until) => { if (lease.until && lease.until > now) return false; Object.assign(lease, { token, until }); return true },
+    free: async token => { if (lease.token === token) lease.until = '' },
     updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => s.order.id) },
     readOrders: async ids => ids.flatMap(id => (shop.has(id) ? [copy(shop.get(id)!.order)] : [])),
-    rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [withRiders(r)] : [] }),
-    sweepRows: async () => { reads.sweeps++; return [...slips.values()].filter(r => !r.settled_at && liveNumbers(r.strip).length).map(withRiders) },
+    rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [complete(r)] : [] }),
+    sweepRows: async () => {
+      reads.sweeps++
+      const ridden = new Set(unsettled().flatMap(r => (r.strip.ridesOn ? [r.strip.ridesOn.order] : [])))
+      return unsettled().filter(r => liveNumbers(r.strip).length || ridden.has(r.order_number)).map(complete)
+    },
+    oldHoldRows: async () => unsettled().filter(r => (r.mark === 'HOLD' || r.mark === 'CLUB + HOLD') && !r.held_at).map(copy),
+    lastPrintAt: async () => print.at,
     saveRow: async (id, patch) => { Object.assign(slips.get(id)!, patch) },
     record: async (r, changed) => { events.push({ order: r.order_name, did: changed.map(a => a.do) }) },
     stamp: async key => state.get(key) ?? null,
@@ -52,19 +70,22 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
     dropPages: async id => { const mine = [...pages].filter(key => gid(Number(key.split(':')[0])) === id); mine.forEach(key => pages.delete(key)); return mine.length },
     // flow_request_cancel: the cancel is queued and the number leaves `tracking.number` in the same step.
     requestCancel: async input => {
+      if (fail.cancel && fail.cancel--) throw new Error('The cancel could not be queued.')
       if (cancels.some(c => c.number === input.number)) return 'already'
       const r = slips.get(input.orderId)!, tracking = r.strip.tracking!
       r.strip = { ...r.strip, tracking: { ...tracking, number: tracking.number === input.number ? '' : tracking.number, cancelled: [...(tracking.cancelled ?? []), input.number] } }
       cancels.push({ number: input.number, reason: input.reason }); return 'requested'
     },
-    raiseAlert: async input => { if (!alerts.has(input.key)) alerts.set(input.key, input) },
+    raiseAlert: async input => { if (alerts.has(input.key)) return 'already'; alerts.set(input.key, input); return 'raised' },
   }
   const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder, touch = true) => { const s = shop.get(gid(n))!; s.order = edit(s.order); if (touch) s.updatedAt = at.toISOString() }
-  return { deps, slips, pages, cancels, alerts, state, events, reads, fail, change }
+  /** What B does when it prints a page: the page leaves the queue, held_at is cleared, a new number may be booked. */
+  const printPage = (n: number, kind: string, patch: Partial<WatchRow> = {}) => { pages.delete(`${n}:${kind}`); Object.assign(slips.get(gid(n))!, { held_at: null }, patch) }
+  return { deps, slips, pages, cancels, alerts, state, events, reads, fail, lease, print, change, printPage }
 }
 
 describe('watch: the loop around react', () => {
-  it('R4.1: a hold between ticks cancels the number once; a doubled tick, also two at once, changes nothing more', async () => {
+  it('R4.1: a hold between ticks cancels the number once; a doubled tick changes nothing more, and two at once run one at a time', async () => {
     const w = world([order(9801), order(9802)], [row(9801), row(9802)])
     await watch(t(0), w.deps)
     w.change(9801, t(1), hold)
@@ -74,10 +95,21 @@ describe('watch: the loop around react', () => {
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(3).toISOString())
     expect(w.events).toEqual([{ order: 'Qimati9801', did: ['cancel', 'held'] }])
     await watch(t(3), w.deps)
-    await Promise.all([watch(t(6), w.deps), watch(t(6), w.deps)])
+    const both = await Promise.all([watch(t(6), w.deps), watch(t(6), w.deps)])
+    expect(both.filter(o => o.skipped)).toHaveLength(1)
     expect(w.cancels).toHaveLength(1)
     expect(w.events).toHaveLength(1)
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(3).toISOString())
+  })
+
+  it('one tick at a time: a tick that died keeps the lease until it runs out, then the next tick runs', async () => {
+    const w = world([order(9801)], [row(9801)])
+    Object.assign(w.lease, { token: 'dead', until: t(10).toISOString() })
+    expect((await watch(t(3), w.deps)).skipped).toBe(true)
+    expect(w.state.get(KEYS.cursor)).toBeUndefined()
+    expect((await watch(t(12), w.deps)).skipped).toBeUndefined()
+    expect(w.state.get(KEYS.cursor)).toBe(t(12).toISOString())
+    expect(w.lease.until).toBe('') // freed when done
   })
 
   it('a missed tick and a failed tick heal: the cursor stays where the last good tick began, so the next tick reads the change', async () => {
@@ -88,6 +120,7 @@ describe('watch: the loop around react', () => {
     w.fail.read = 1
     await expect(watch(t(6), w.deps)).rejects.toThrow('Shopify did not answer.')
     expect(w.state.get(KEYS.cursor)).toBe(t(0).toISOString())
+    expect(w.lease.until).toBe('') // a failed tick frees its turn too
     // An hour later the watcher runs again and reads from t(0) minus the overlap.
     await watch(t(60), w.deps)
     expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
@@ -98,7 +131,7 @@ describe('watch: the loop around react', () => {
     expect(w.slips.get(gid(9802))!.strip.tracking!.number).toBe('X9802')
   })
 
-  it('R4.5: a release queues one "Hold -> In progress" page; a failed queue keeps held_at and the cursor, and the next tick heals', async () => {
+  it('R4.5: a release queues one "Hold -> In progress" page; a failed queue holds the cursor and the next tick heals', async () => {
     const w = world([order(9801)], [row(9801)])
     await watch(t(0), w.deps)
     w.change(9801, t(1), hold)
@@ -107,14 +140,31 @@ describe('watch: the loop around react', () => {
     w.fail.queue = 1
     const failed = await watch(t(6), w.deps)
     expect(failed.failed).toEqual([{ order: 'Qimati9801', error: 'database down' }])
-    expect(w.slips.get(gid(9801))!.held_at).toBe(t(3).toISOString())
     expect(w.state.get(KEYS.cursor)).toBe(t(3).toISOString())
     await watch(t(9), w.deps)
     expect([...w.pages]).toEqual(['9801:released'])
-    expect(w.slips.get(gid(9801))!.held_at).toBeNull()
-    await Promise.all([watch(t(12), w.deps), watch(t(12), w.deps)])
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(3).toISOString()) // B clears it when the page prints
+    await watch(t(12), w.deps)
     expect([...w.pages]).toEqual(['9801:released'])
-    expect(w.events.map(e => e.did)).toEqual([['cancel', 'held'], ['queue', 'held']])
+    w.printPage(9801, 'released', { strip: { ...row(9801).strip, tracking: { number: 'X5555', addressKey: '', cancelled: ['X9801'] } } })
+    await watch(t(15), w.deps)
+    expect(w.pages.size).toBe(0)
+    expect(w.events.map(e => e.did)).toEqual([['cancel', 'held'], ['queue']])
+  })
+
+  it('R4.5, R5.1: held to change the address, the address edited, then released prints one first page only (review-e P1)', async () => {
+    const w = world([order(9801)], [row(9801)])
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), hold)
+    await watch(t(3), w.deps)
+    w.change(9801, t(4), o => move(o))
+    await watch(t(6), w.deps)
+    w.change(9801, t(7), release)
+    for (let m = 9; m <= 30; m += 3) await watch(t(m), w.deps) // the evening: nothing prints until morning
+    expect([...w.pages]).toEqual(['9801:released'])
+    w.printPage(9801, 'released', { address_key: addressHash(move(order(9801))), strip: { ...row(9801).strip, tracking: { number: 'X5555', addressKey: '', cancelled: ['X9801'] } } })
+    await watch(t(33), w.deps)
+    expect(w.pages.size).toBe(0)
   })
 
   it('the 30-minute sweep catches a hold that did not move the order\'s updatedAt; the 3-minute read does not sweep', async () => {
@@ -133,12 +183,22 @@ describe('watch: the loop around react', () => {
     expect(w.reads.sweeps).toBe(3)
   })
 
+  it('a swept row that failed is swept again on the next tick, not 30 minutes later (review-e P5)', async () => {
+    const w = world([order(9801)], [row(9801)])
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), hold, false)
+    w.fail.cancel = 1
+    expect((await watch(t(30), w.deps)).failed).toHaveLength(1)
+    await watch(t(33), w.deps)
+    expect(w.reads.sweeps).toBe(3)
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
+  })
+
   it('a first tick over rows printed before B went live (no address_key, no lines, no held_at) queues nothing', async () => {
     const old = (n: number, changes: Partial<WatchRow> = {}): WatchRow => ({ ...row(n), address_key: null, lines: null, ...changes })
-    const moved = order(9801, { shippingAddress: { ...order(9801).shippingAddress!, zip: '110001' } })
     const edited = order(9802, { lines: [...order(9802).lines, { title: 'Anklet', variantTitle: null, sku: 'AK087', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] })
     const needAddress = old(9803, { strip: { ...row(9803).strip, tracking: undefined, flags: ['Need Address'], carrier: undefined } })
-    const w = world([moved, edited, order(9803), order(9804)], [old(9801), old(9802), needAddress, old(9804)], t(-5))
+    const w = world([move(order(9801)), edited, order(9803), order(9804)], [old(9801), old(9802), needAddress, old(9804)], t(-5))
     const first = await watch(t(0), w.deps)
     expect(first.read).toBe(4)
     expect(first.changed).toBe(0)
@@ -147,11 +207,32 @@ describe('watch: the loop around react', () => {
     expect(w.events).toEqual([])
   })
 
+  it('rows printed as HOLD before go-live: once, the ones still held get their print time as held_at, so their release prints (lead, D195)', async () => {
+    const heldSlip = (n: number) => row(n, '', { mark: 'HOLD', strip: { ...row(n).strip, tracking: undefined } })
+    const w = world([hold(order(9801)), order(9802), hold(order(9803))], [heldSlip(9801), heldSlip(9802), { ...heldSlip(9803), mark: 'CLUB + HOLD' }])
+    w.print.at = null // the office is closed: still no alert from this step
+    await watch(t(0), w.deps)
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(-120).toISOString())
+    expect(w.slips.get(gid(9803))!.held_at).toBe(t(-120).toISOString())
+    expect(w.slips.get(gid(9802))!.held_at).toBeNull() // released long ago: left alone, no page
+    expect(w.state.get(KEYS.holds)).toBe(t(0).toISOString())
+    expect(w.cancels).toEqual([])
+    expect(w.alerts.size).toBe(0)
+    expect(w.pages.size).toBe(0)
+    w.change(9801, t(1), release)
+    await watch(t(3), w.deps)
+    expect([...w.pages]).toEqual(['9801:released'])
+    // Once only: a HOLD row that loses held_at later (B printed its release) is never marked from its print time again.
+    w.printPage(9801, 'released'); w.change(9801, t(4), hold)
+    await watch(t(6), w.deps)
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(6).toISOString())
+  })
+
   it('R5.2: a cancelled order is cancelled, its pages dropped, the row settled and not read again', async () => {
     const w = world([order(9801)], [row(9801)])
     w.pages.add('9801:address')
     await watch(t(0), w.deps)
-    w.change(9801, t(1), o => ({ ...o, cancelledAt: t(1).toISOString() }))
+    w.change(9801, t(1), cancel)
     await watch(t(3), w.deps)
     expect(w.cancels).toEqual([{ number: 'X9801', reason: 'cancelled' }])
     expect(w.pages.size).toBe(0)
@@ -160,16 +241,22 @@ describe('watch: the loop around react', () => {
     expect(w.events).toEqual([{ order: 'Qimati9801', did: ['cancel', 'drop', 'settle'] }])
   })
 
-  it('R5.2 (lead): a cancelled carrying order queues one club page for its oldest rider not held, also on doubled ticks', async () => {
-    const rider = (n: number, held_at: string | null = null): WatchRow => ({ ...row(n), held_at, strip: { ...row(n).strip, tracking: undefined, ridesOn: { order: 9801, number: 'X9801', courier: 'DTDC' } } as Strip })
-    const w = world([order(9801), order(9802), order(9803)], [row(9801), rider(9802, t(-30).toISOString()), rider(9803)])
+  it('R5.2 (lead): a cancelled carrying order hands its parcel on once, also when its oldest rider is cancelled in the same gap (review-e R1)', async () => {
+    const w = world([order(9801), order(9802), order(9803), order(9804)], [row(9801), riding(9802, 9801), riding(9803, 9801, { held_at: t(-30).toISOString() }), riding(9804, 9801)])
+    w.change(9803, t(-30), hold)
     await watch(t(0), w.deps)
-    w.change(9801, t(1), o => ({ ...o, cancelledAt: t(1).toISOString() }))
+    w.change(9801, t(1), cancel); w.change(9802, t(1), cancel)
     await watch(t(3), w.deps)
-    await Promise.all([watch(t(6), w.deps), watch(t(6), w.deps)])
+    await watch(t(6), w.deps)
     expect(w.cancels).toEqual([{ number: 'X9801', reason: 'cancelled' }])
-    expect([...w.pages]).toEqual(['9803:club'])
-    expect(w.events).toEqual([{ order: 'Qimati9801', did: ['cancel', 'queue', 'settle'] }])
+    expect([...w.pages]).toEqual(['9804:club'])
+    expect(w.slips.get(gid(9801))!.settled_at).toBeNull() // a rider still rides on it
+    // B prints it: 9804 gets its own number and 9803 (held) now rides on 9804. The carrying row then settles.
+    w.printPage(9804, 'club', { strip: { ...row(9804).strip } })
+    w.slips.get(gid(9803))!.strip = { ...w.slips.get(gid(9803))!.strip, ridesOn: { order: 9804, number: 'X9804', courier: 'DTDC' } }
+    await watch(t(9), w.deps)
+    expect(w.slips.get(gid(9801))!.settled_at).toBe(t(9).toISOString())
+    expect(w.pages.size).toBe(0)
   })
 
   it('R6.3: fulfilments are compared from the first tick on: an old one only settles its row, a new mismatch alerts once', async () => {
