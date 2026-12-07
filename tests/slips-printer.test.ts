@@ -174,6 +174,33 @@ describe('the office PC never stops printing by itself (the lead\'s final rule)'
     await first
     expect(prints.filter(html => html.includes('/api/slips/b0'))).toHaveLength(1)
   })
+  it('a click landing while a read works between its prints is told to wait and prints nothing', async () => {
+    let open!: () => void
+    const gate = new Promise<void>(resolve => { open = resolve })
+    const prints: string[] = [], notes: (string | null)[] = []
+    const io: PrinterIO = {
+      fetch: async path => {
+        if (path === '/api/slips/u/ack') { await gate; return new Response('down', { status: 400 }) }
+        if (path.endsWith('/ack')) return new Response(null, { status: 204 })
+        return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } })
+      },
+      printDocument: async (html, handed) => { handed?.(); prints.push(html) },
+      stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {},
+    }
+    const run = printer(io)
+    const kept = run.printFrom('/api/slips/u') // its acknowledgement hangs
+    await new Promise(resolve => setTimeout(resolve, 5))
+    open(); await kept // kept as printed here, not recorded
+    let reopen!: () => void
+    const regate = new Promise<void>(resolve => { reopen = resolve })
+    io.fetch = async path => { if (path === '/api/slips/u/ack') { await regate; return new Response('down', { status: 400 }) } return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } }) }
+    const reading = run.read({ batches: ['u', 'b0'], fresh: false }, '') // waits on u's acknowledgement retry
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await run.printBatch('b0') // a person's Print now in that moment
+    expect(notes.at(-1)).toBe('One print at a time: another print was already on its way. Try again in a moment.')
+    reopen(); await reading
+    expect(prints.filter(html => html.includes('/api/slips/b0'))).toHaveLength(1)
+  })
   it('the read the page\'s own refresh brings prints nothing, whatever it lists; the next scheduled read does', async () => {
     const p = page({ '/api/slips': [doc('b1'), doc('b2')] })
     await p.run.read({ batches: [], fresh: true }, '')

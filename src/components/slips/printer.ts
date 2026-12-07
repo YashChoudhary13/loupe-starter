@@ -81,10 +81,16 @@ export function printer(io: PrinterIO) {
     finally { busy = false; io.stage('idle') }
   }
   const printFrom = async (path: string, init?: RequestInit): Promise<number> => (await once(path, init)).left
-  /** Point 36: the page posts again while pages are left, each answer printed as it comes. After a click the list is read
-   * again whatever came back, so its red pages and notes show; the office PC's read decides for itself (`autoRun`).
-   * Answers whether anything printed. */
-  const printAll = async (from: string, after: 'read' | 'none' = 'read'): Promise<boolean> => {
+  /** One run of several prints at a time, a click's or a read's (review-b): set before anything else, so a click landing
+   * while a read waits between its prints (on an acknowledgement retry) never prints a batch that read prints too. A
+   * click is told; a read is left out quietly. */
+  const exclusive = async (work: () => Promise<void>, quiet: boolean) => {
+    if (running || busy) { if (!quiet) io.note(BUSY); return }
+    running = true
+    try { await work() } finally { running = false }
+  }
+  /** Point 36: the page posts again while pages are left, each answer printed as it comes. Answers whether anything printed. */
+  const postAll = async (from: string): Promise<boolean> => {
     let printed = false
     for (let round = 0; round < ROUNDS; round++) {
       const answer = await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
@@ -93,10 +99,11 @@ export function printer(io: PrinterIO) {
       if (!answer.left) break
     }
     io.left(0)
-    if (after === 'read') io.refresh() // the printed orders leave the list and the batch appears below, whatever the dialog did
     return printed
   }
-  const printBatch = async (id: string) => { await printFrom(`/api/slips/${id}`); io.refresh() }
+  /** A click: the list is read again whatever came back, so its red pages and notes show. */
+  const printAll = (from: string) => exclusive(async () => { await postAll(from); io.refresh() }, false)
+  const printBatch = (id: string) => exclusive(async () => { await once(`/api/slips/${id}`); io.refresh() }, false)
   /** The office PC's scheduled read (the lead's final rule): the batches not on paper first, then the new work, each item
    * tried once, a failure never stopping the rest, nothing tried twice. A batch whose paper came out here gets only its
    * acknowledgement tried again. Automatic printing never stops by itself: the next scheduled read tries again, the last
@@ -108,7 +115,7 @@ export function printer(io: PrinterIO) {
       if (unrecorded.has(id)) { const acked = await ack(id, 1); keep(id, acked); changed ||= acked; continue }
       changed = (await once(`/api/slips/${id}`)).printed || changed
     }
-    if (work.fresh) changed = (await printAll(from, 'none')) || changed
+    if (work.fresh) changed = (await postAll(from)) || changed
     if (changed) { ownRead = true; io.refresh() }
   }
   /** Every read of the office PC's page comes here, once per read, with its work (or none). One read works at a time
@@ -116,9 +123,7 @@ export function printer(io: PrinterIO) {
    * left out, so two reads never print one batch; its work comes back at the next scheduled read. */
   const read = async (work: { batches: string[]; fresh: boolean } | null, from: string) => {
     if (ownRead) { ownRead = false; return } // the read this page's own refresh brought: shown, never printed from
-    if (!work || busy || running) return
-    running = true
-    try { await autoRun(work, from) } finally { running = false }
+    if (work) await exclusive(() => autoRun(work, from), true)
   }
   return { printFrom, printAll, printBatch, autoRun, read }
 }
