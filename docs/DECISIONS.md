@@ -4651,6 +4651,12 @@ by itself, its acknowledgement tried once at each scheduled read, and shown as "
 now only if the paper did not come out."; Print now still prints, and a print that never ran (its frame gone) is offered
 again at the next read. Known ceiling: a reload of the page forgets the batch, so it prints once more by itself after a
 reload while its acknowledgement still fails.
+Every call of the page runs under a time limit (the lead's named commit after review-b's last round), the body read
+included: 110 s for a print and a batch reprint, 15 s for each acknowledgement try. A call that runs out is a failure
+like any other: "Loupe did not answer in time. Nothing is lost: the print is tried again by itself at the next read.",
+the page's guard released, the next scheduled read trying again; a print that ran out but finished on the server shows
+as Not on paper, and an acknowledgement that ran out keeps its batch as printed here and not recorded. Without the limits
+a connection that stalls without a reset held the guard, and with it every read and click, until a reload.
 
 ### D195 — The order watcher: what Loupe does when an order changes after its slip printed (2026-12-07)
 

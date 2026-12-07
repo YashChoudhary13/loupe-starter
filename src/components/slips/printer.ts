@@ -16,10 +16,19 @@ export interface PrinterIO {
   sleep(ms: number): Promise<void>
   /** The batches whose paper came out on this page but whose acknowledgement failed (the lead's ruling, after review-b). */
   unrecorded(batchIds: string[]): void
+  /** Runs `then` after `ms`; answers a function that cancels it. The browser's own timer unless given, so tests drive
+   * the time limits with a fake one. */
+  timer?(then: () => void, ms: number): () => void
 }
 /** Point 36: a request works at most 60 s; the page posts again while pages are left, at most this many times in a row. */
 export const ROUNDS = 20
 const ACK_TRIES = 3
+/** The lead's named limits: a call that never answers (a connection stalled without a reset) must not hold the page's
+ * guard, and with it every read and click, until a reload. The whole call counts, its body too. 110 s: point 36's 60 s of
+ * work and the In-progress marks, just past Cloudflare's 100 s. */
+export const PRINT_LIMIT_MS = 110_000
+export const ACK_LIMIT_MS = 15_000
+const LATE = 'Loupe did not answer in time. Nothing is lost: the print is tried again by itself at the next read.'
 const CUT = 'Loupe took too long to answer. Nothing is lost: the slips it made print by themselves on the office PC within 5 minutes, or press Print now under Not on paper.'
 const BUSY = 'One print at a time: another print was already on its way. Try again in a moment.'
 /** Shown for a batch printed on this page whose acknowledgement failed. */
@@ -39,6 +48,8 @@ export function autoWork(read: { auto: { due: boolean } | null; error?: string; 
   return read.unacked.length || fresh ? { batches: read.unacked.map(batch => batch.id), fresh } : null
 }
 
+const browserTimer = (then: () => void, ms: number) => { const id = setTimeout(then, ms); return () => clearTimeout(id) }
+
 export function printer(io: PrinterIO) {
   let busy = false, ownRead = false, running = false
   // The lead's ruling after review-b: the page retries the acknowledgement, never the paper. A batch whose paper came out
@@ -51,10 +62,20 @@ export function printer(io: PrinterIO) {
     if (!acked) unrecorded.add(batch)
     io.unrecorded([...unrecorded])
   }
+  /** One call under a time limit kept by the page's timer: the signal goes to fetch, and the work (the body read too) is
+   * raced against it, so a body that stalls after its headers runs out as well. Throws LATE when the limit came first. */
+  const limited = async <T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const controller = new AbortController()
+    let late!: () => void
+    const ranOut = new Promise<never>((_, reject) => { late = () => { controller.abort(); reject(new Error(LATE)) } })
+    ranOut.catch(() => undefined) // only ever read through the race below
+    const cancel = (io.timer ?? browserTimer)(late, ms)
+    try { return await Promise.race([work(controller.signal), ranOut]) } finally { cancel() }
+  }
   /** Point 37: awaited with bounded tries, so the next read never prints a batch twice because one post was lost. */
   const ack = async (batch: string, tries = ACK_TRIES): Promise<boolean> => {
     for (let at = 1; at <= tries; at++) {
-      try { if ((await io.fetch(`/api/slips/${batch}/ack`, { method: 'POST', credentials: 'same-origin' })).ok) return true } catch { /* tried again */ }
+      try { if ((await limited(ACK_LIMIT_MS, signal => io.fetch(`/api/slips/${batch}/ack`, { method: 'POST', credentials: 'same-origin', signal }))).ok) return true } catch { /* tried again */ }
       if (at < tries) await io.sleep(1000 * at)
     }
     return false
@@ -67,8 +88,11 @@ export function printer(io: PrinterIO) {
     busy = true
     io.stage('preparing'); io.note(null)
     try {
-      const response = await io.fetch(path, { credentials: 'same-origin', ...init })
-      const body = await response.text(), left = Number(response.headers.get('x-loupe-left') ?? 0) || 0
+      const { response, body } = await limited(PRINT_LIMIT_MS, async signal => {
+        const response = await io.fetch(path, { credentials: 'same-origin', ...init, signal })
+        return { response, body: await response.text() }
+      })
+      const left = Number(response.headers.get('x-loupe-left') ?? 0) || 0
       if (!response.ok) { io.note(noteFor(response.status, body)); return { left, printed: false } }
       io.stage('printing')
       const batch = response.headers.get('x-loupe-batch'), pending: { handed?: true; ack?: Promise<boolean> } = {}
@@ -77,7 +101,7 @@ export function printer(io: PrinterIO) {
       if (!pending.handed) return { left, printed: false }
       if (batch && pending.ack) keep(batch, await pending.ack)
       return { left, printed: true }
-    } catch { io.note('Loupe could not be reached. Try again.'); return { left: 0, printed: false } }
+    } catch (cause) { io.note(cause instanceof Error && cause.message === LATE ? LATE : 'Loupe could not be reached. Try again.'); return { left: 0, printed: false } }
     finally { busy = false; io.stage('idle') }
   }
   const printFrom = async (path: string, init?: RequestInit): Promise<number> => (await once(path, init)).left

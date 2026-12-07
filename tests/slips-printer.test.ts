@@ -1,25 +1,38 @@
 import { describe, expect, it } from 'vitest'
-import { autoWork, noteFor, PRINTED_NOT_RECORDED, printer, ROUNDS, type PrinterIO } from '@/components/slips/printer'
+import { ACK_LIMIT_MS, autoWork, noteFor, PRINT_LIMIT_MS, PRINTED_NOT_RECORDED, printer, ROUNDS, type PrinterIO } from '@/components/slips/printer'
 
 /** The Print slips page's own printing (design 2.4 points 36 and 37, the lead's single-flight rule after review-g), run
  * with a pretend server and print. */
-type Answer = { status?: number; body?: string; batch?: string; left?: number } | 'down'
+/** 'hang': no answer at all (a stalled connection; only the abort ends it); 'stall': headers, then a body that never ends. */
+type Answer = { status?: number; body?: string; batch?: string; left?: number } | 'down' | 'hang' | 'stall'
+/** The page's timer, driven by hand: `fire(ms)` runs every live timer of that length. */
+function clock() {
+  const timers: { then: () => void; ms: number; live: boolean }[] = []
+  return {
+    timer: (then: () => void, ms: number) => { const t = { then, ms, live: true }; timers.push(t); return () => { t.live = false } },
+    fire: (ms: number) => { for (const t of timers.filter(t => t.live && t.ms === ms)) { t.live = false; t.then() } },
+    live: () => timers.filter(t => t.live).length,
+  }
+}
 function page(answers: Record<string, Answer[]>, options: { handed?: boolean } = {}) {
   const posts: string[] = [], prints: string[] = [], notes: (string | null)[] = [], lefts: number[] = [], slept: number[] = [], kept: string[][] = []
   let refreshes = 0
+  const time = clock()
   const io: PrinterIO = {
     fetch: async (path, init) => {
       posts.push(`${init?.method ?? 'GET'} ${path}`)
       await Promise.resolve()
       const answer = answers[path]?.shift() ?? { status: path.endsWith('/ack') ? 204 : 404 }
       if (answer === 'down') throw new TypeError('fetch failed')
+      if (answer === 'hang') return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+      if (answer === 'stall') return new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'x-loupe-batch': 'b9', 'x-loupe-left': '0' } })
       return new Response(answer.status === 204 ? null : answer.body ?? '', { status: answer.status ?? 200, headers: { ...(answer.batch ? { 'x-loupe-batch': answer.batch } : {}), 'x-loupe-left': String(answer.left ?? 0) } })
     },
     printDocument: async (html, handed) => { if (options.handed !== false) { handed?.(); prints.push(html) } },
     stage: () => {}, note: note => { notes.push(note) }, left: left => { lefts.push(left) }, refresh: () => { refreshes++ }, sleep: async ms => { slept.push(ms) },
-    unrecorded: ids => { kept.push(ids) },
+    unrecorded: ids => { kept.push(ids) }, timer: time.timer,
   }
-  return { run: printer(io), io, posts, prints, notes, lefts, slept, kept, refreshes: () => refreshes }
+  return { run: printer(io), io, time, posts, prints, notes, lefts, slept, kept, refreshes: () => refreshes }
 }
 const doc = (batch: string, left = 0): Answer => ({ body: `<html>${batch}</html>`, batch, left })
 
@@ -163,7 +176,7 @@ describe('the office PC never stops printing by itself (the lead\'s final rule)'
         return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } })
       },
       printDocument: async (html, handed) => { handed?.(); prints.push(html) },
-      stage: () => {}, note: () => {}, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {},
+      stage: () => {}, note: () => {}, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {}, timer: () => () => {},
     }
     const run = printer(io)
     await run.printFrom('/api/slips/u') // printed here; its acknowledgement failed three times: kept
@@ -185,7 +198,7 @@ describe('the office PC never stops printing by itself (the lead\'s final rule)'
         return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } })
       },
       printDocument: async (html, handed) => { handed?.(); prints.push(html) },
-      stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {},
+      stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {}, timer: () => () => {},
     }
     const run = printer(io)
     const kept = run.printFrom('/api/slips/u') // its acknowledgement hangs
@@ -210,6 +223,47 @@ describe('the office PC never stops printing by itself (the lead\'s final rule)'
     await p.run.read(null, '') // a scheduled read with nothing to do
     await p.run.read({ batches: [], fresh: true }, '') // the next with work
     expect(p.prints).toEqual(['<html>b1</html>', '<html>b2</html>'])
+  })
+})
+
+describe('a call that never answers runs out (the lead\'s named limits)', () => {
+  const LATE = 'Loupe did not answer in time. Nothing is lost: the print is tried again by itself at the next read.'
+  const turn = () => new Promise(resolve => setTimeout(resolve, 0))
+  /** Fires the limit of `ms` until `work` is over (each try of an acknowledgement waits on its own limit). */
+  async function runOut<T>(p: ReturnType<typeof page>, work: Promise<T>, ms: number): Promise<T> {
+    let over = false
+    void work.finally(() => { over = true })
+    for (let i = 0; i < 20 && !over; i++) { await turn(); p.time.fire(ms) }
+    return work
+  }
+  it('a print that never answers releases the page after the limit, says so, and a click straight after prints', async () => {
+    const p = page({ '/api/slips': ['hang', doc('b1')] })
+    await runOut(p, p.run.printAll(''), PRINT_LIMIT_MS)
+    expect(p.notes).toContain(LATE); expect(p.prints).toEqual([])
+    await p.run.printAll('') // a person's click right after: the guard is free
+    expect(p.prints).toEqual(['<html>b1</html>']); expect(p.time.live()).toBe(0)
+  })
+  it('a scheduled read after a hung read prints, and the hung read caused no read of its own', async () => {
+    const p = page({ '/api/slips': ['hang', doc('b1')] })
+    const work = { batches: [], fresh: true }
+    await runOut(p, p.run.read(work, ''), PRINT_LIMIT_MS)
+    expect(p.refreshes()).toBe(0)
+    await p.run.read(work, '')
+    expect(p.prints).toEqual(['<html>b1</html>'])
+  })
+  it('an answer whose body never ends runs out too, as a failure', async () => {
+    const p = page({ '/api/slips/b9': ['stall'] })
+    await runOut(p, p.run.read({ batches: ['b9'], fresh: false }, ''), PRINT_LIMIT_MS)
+    expect(p.notes).toContain(LATE); expect(p.prints).toEqual([]); expect(p.refreshes()).toBe(0)
+  })
+  it('an acknowledgement that never answers gives one copy: the batch is kept, only its acknowledgement is tried again', async () => {
+    const p = page({ '/api/slips/b0': [doc('b0'), doc('b0')], '/api/slips/b0/ack': ['hang', 'hang', 'hang', 'hang'] })
+    const work = { batches: ['b0'], fresh: false }
+    await runOut(p, p.run.read(work, ''), ACK_LIMIT_MS)
+    await p.run.read(work, '') // the read its own refresh brought
+    await runOut(p, p.run.read(work, ''), ACK_LIMIT_MS) // the next scheduled read: one acknowledgement try, no paper
+    expect(p.prints).toEqual(['<html>b0</html>']); expect(p.kept).toEqual([['b0']])
+    expect(p.posts.filter(post => post.endsWith('/b0/ack'))).toHaveLength(4)
   })
 })
 
