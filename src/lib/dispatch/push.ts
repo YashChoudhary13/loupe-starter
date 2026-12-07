@@ -42,7 +42,7 @@ export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: s
   if (plan.kind !== 'fulfil') return plan
   const hold = holdReason(order)
   // The hand list is mostly used the next day, for parcels that already left: never say the parcel is in the office.
-  if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). Do not send it. If its parcel has already left, clear the hold in Shopify, then push again.` }
+  if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). Do not send it. If its parcel has already left, tell the owner.` }
   if (!PAID.has(order.financialStatus)) return { kind: 'refuse', reason: `${order.name} is not fully paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()}). Do not send it. If its parcel has already left, tell the owner.` }
   return plan
 }
