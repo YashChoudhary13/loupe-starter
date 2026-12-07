@@ -4254,7 +4254,8 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
 2. **Failures are classified for R2.1** (`CourierError.kind`): the wallet crash ("Prepaid client manifest charge … insufficient
    balance"), 401/403/500/503, no connection and a whole-request refusal (client not active, waybills used up) are
    `account`; only `serviceable: false` or a refusal naming the pin or the address is `order` (design 2.4 point 32),
-   unless it names our side (pickup, return, seller, client, warehouse, origin), which stays `account` (review round 1);
+   unless it names our side (pickup, return, seller, client, warehouse, origin) or the person (phone, mobile, name,
+   email), which stays `account` (review rounds 1 and 2);
    our own data missing (no name or address, no ten-digit phone, no pincode) is `account` `OWN_DATA` before any call
    and never moves courier (point 34); a timeout, a reset connection, HTTP 502 or 504 (point 33), an answer without JSON
    or a success without a waybill is `unknown`, and so is "Duplicate order

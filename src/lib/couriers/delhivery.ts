@@ -72,7 +72,8 @@ export function readBooking(json: unknown): string {
   if (/manifest charge|insufficient balance|wallet/i.test(`${remarks} ${answer?.rmk ?? ''}`)) throw new CourierError('account', why, 'WALLET')
   if (/duplicate order id|already exists/i.test(remarks)) throw new CourierError('unknown', why, 'REFERENCE_TAKEN')
   if (pkg?.status === 'Fail' && pkg.serviceable === false) throw new CourierError('order', why, 'NOT_SERVICEABLE')
-  if (/pickup|return|seller|client|warehouse|origin/i.test(remarks)) throw new CourierError('account', why, 'REFUSED')
+  // Our side, or the person (phone, name, email), named anywhere in the refusal: it waits, even beside a pin or address.
+  if (/pickup|return|seller|client|warehouse|origin|phone|mobile|\bname\b|email/i.test(remarks)) throw new CourierError('account', why, 'REFUSED')
   if (pkg?.status === 'Fail' && /\bpin\b|pin ?code|serviceab|address/i.test(remarks)) throw new CourierError('order', why, 'ADDRESS')
   if (answer?.success === false) throw new CourierError('account', why, 'REFUSED')
   throw new CourierError('unknown', why, 'UNEXPECTED')

@@ -96,7 +96,8 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
     expect(kind(refused('Incomplete address'))).toEqual(['order', 'ADDRESS'])
     expect(kind(refused('Invalid pin code'))).toEqual(['order', 'ADDRESS'])
     // Only the destination moves a parcel (design 2.4 point 32): a phone or a name is not on Delhivery's short list.
-    for (const remark of ['Invalid consignee phone', 'Consignee name missing', 'Shipping mode invalid']) expect(kind(refused(remark))).toEqual(['account', 'REFUSED'])
+    for (const remark of ['Invalid consignee phone', 'Consignee name missing', 'Shipping mode invalid', 'Invalid phone and pincode', 'Consignee phone invalid for pin 302004',
+      'Invalid consignee name; address too short', 'email address invalid', 'Mobile number invalid for this pincode']) expect(kind(refused(remark))).toEqual(['account', 'REFUSED'])
   })
   it('any other refusal waits in red for a person, never moving couriers by itself', () => {
     expect(kind(refused('ClientWarehouse matching query does not exist'))).toEqual(['account', 'REFUSED'])
