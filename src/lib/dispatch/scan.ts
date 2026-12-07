@@ -5,7 +5,7 @@ import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
 import { canStillLeave, carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
-import type { Carrier, DispatchOrderDetail, ParcelOrderRow } from './types'
+import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
 /**
  * Scan to fulfil (D191). One scan of the tracking barcode on a packing slip: the slip row whose live number it is names
@@ -76,12 +76,13 @@ const took = (deps: ScanDeps) => (deps.timing ? { ms: deps.timing() } : {})
 function early<T>(work: Promise<T>): Promise<T> { work.catch(() => undefined); return work }
 /** The slips that still claim an order: another slip lists it only while its own parcel can still leave. One whose number
  * is cancelled claims nothing; otherwise its order is read fresh (Shopify, since an order fulfilled in the Shopify app has
- * no Loupe row) and one fulfilled, cancelled or archived claims nothing. Read only when such a slip exists, side by side;
- * a read that fails fails the scan before anything is written ("nothing was sent"), never a guess. */
+ * no Loupe row) and one fulfilled, cancelled or archived claims nothing, nor one Shopify does not return at all (deleted,
+ * or too old to read: it cannot still be in the office). Read only when such a slip exists, side by side; a read that
+ * fails (network, Shopify down) fails the scan before anything is written ("nothing was sent"), never a guess. */
 async function claiming(rows: readonly SlipPrintRow[], deps: ScanDeps): Promise<SlipPrintRow[]> {
   const live = rows.filter(row => !row.strip.tracking?.cancelled?.includes(row.strip.tracking.number))
-  const orders = await Promise.all(live.map(row => deps.readOrder(row.order_id)))
-  return live.filter((_, i) => canStillLeave(orders[i]))
+  const orders = await Promise.all(live.map(row => deps.readOrder(row.order_id).catch(cause => { if (cause instanceof OrderUnavailableError) return null; throw cause })))
+  return live.filter((_, i) => { const order = orders[i]; return !!order && canStillLeave(order) })
 }
 /** At the table the next step is a scan, never the list's Push. */
 const SCAN_STEP: NextStep = { again: 'Scan again.', check: 'Check the order in Shopify, then scan again.', unsaved: 'Shopify has it; ask the owner to check Dispatch.' }

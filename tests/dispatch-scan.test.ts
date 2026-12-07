@@ -163,6 +163,17 @@ describe('another slip claims an order only while its own parcel can still leave
     await expect(scanParcel(X, by, w.deps)).rejects.toThrow('Shopify did not answer.')
     expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toEqual([]); expect(w.events).toEqual([])
   })
+  it('an earlier order Shopify no longer returns (deleted, or too old to read) claims nothing: it cannot still be in the office (review C1)', async () => {
+    const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+  })
+  it('a failed read of it (Shopify down) still fails the scan with nothing written', async () => {
+    const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
+    const read = w.deps.readOrder
+    w.deps.readOrder = async id => { if (id === gid(7)) throw new Error('Shopify answered 503.'); return read(id) }
+    await expect(scanParcel(X, by, w.deps)).rejects.toThrow('Shopify answered 503.')
+    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toEqual([]); expect(w.events).toEqual([])
+  })
   it('a rider listed on an earlier slip that left goes with the parcel; on one still open it stays amber', async () => {
     const left = world([shopOrder(1), shopOrder(3), sent(4, X2)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'HOLD']])])
     const sheet = await scanParcel(X, by, left.deps)
