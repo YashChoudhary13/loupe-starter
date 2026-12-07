@@ -382,6 +382,12 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     to lift the hold of a held older order that travels with a new one. B also marks an order's open part In progress
     when its "Order edited, added items" page prints (review-f: the scan and By hand fulfil only the In progress
     part).
+    Lead, 7 Dec evening, after the review of the release (0bf9248): the scan releases only a hold whose Shopify
+    reason is Other, the one staff use (all 23 holds on open orders that day were Other); a hold with any other
+    reason (fraud risk, incorrect address, awaiting payment, out of stock) is never released and its order is red,
+    take its items out. A partner no longer fully paid is red too, take its items out: by R1.3 it counts as held, and
+    it became so after its slip printed (R7.9); R7.7 is amended. A hold that is only a note word or a tag needs no
+    release; a Shopify hold added later to such an order cannot be told apart from the hold at print and is released.
 
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
