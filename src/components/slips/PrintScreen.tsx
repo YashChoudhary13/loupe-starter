@@ -31,8 +31,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** Opens the browser's print dialog on a slip document from a hidden frame, so it appears over this page and nothing leaves
  * it (D152, the D139 pattern). The frame's load waits for every product photo; after 15 s the dialog opens anyway, since a
- * stalled photo once held a print (2026-10-07). */
-function printDocument(html: string, handed?: () => void): Promise<void> {
+ * stalled photo once held a print (2026-10-07). `handed` runs just before the print is called (point 37); a frame another
+ * print replaced meanwhile has no window, so it is neither printed nor acknowledged, and its batch shows as not on paper. */
+export function printDocument(html: string, handed?: () => void): Promise<void> {
   return new Promise(resolve => {
     document.getElementById('slip-print-frame')?.remove()
     const frame = document.createElement('iframe')
@@ -41,7 +42,13 @@ function printDocument(html: string, handed?: () => void): Promise<void> {
     frame.setAttribute('aria-hidden', 'true')
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
     let done = false
-    const go = () => { if (done) return; done = true; frame.contentWindow?.focus(); handed?.(); frame.contentWindow?.print(); resolve() }
+    const go = () => {
+      if (done) return
+      done = true
+      const win = frame.isConnected ? frame.contentWindow : null
+      if (win) { win.focus(); handed?.(); win.print() }
+      resolve()
+    }
     frame.onload = go
     setTimeout(go, 15_000)
     frame.srcdoc = html

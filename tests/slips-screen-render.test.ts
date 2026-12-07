@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn(), retryPageAction: vi.fn(), printWithRollStickerAction: vi.fn(), answerStillHereAction: vi.fn() }))
-import { PrintScreen, type PrintScreenProps } from '@/components/slips/PrintScreen'
+import { PrintScreen, printDocument, type PrintScreenProps } from '@/components/slips/PrintScreen'
 
 const row = (n: number, mark: PrintScreenProps['rows'][number]['mark'] = 'PACK', detail = '') => ({ id: `gid://shopify/Order/${n}`, number: n, name: `Qimati${n}`, mark, detail, flags: [], how: [], customer: `Buyer ${n}`, phone: '98475 44749', city: 'Jaipur', units: 3, status: 'unfulfilled' })
 const props = (changes: Partial<PrintScreenProps> = {}): PrintScreenProps => ({ rows: [row(1), row(2, 'CLUB', 'main; add 3 (older, in progress)'), row(4, 'HOLD', 'on hold in Shopify')], leftOut: ['Qimati5 (pending)'], unprinted: 3, truncated: false, oldest: 1,
@@ -43,5 +43,35 @@ describe('Print slips screen', () => {
   })
   it('keeps Print on when only waiting pages are due', () => {
     expect(render(props({ rows: [], leftOut: [], unprinted: 0, oldest: null, due: 1 }))).toMatch(/<button type="submit"[^>]*>Print 0 slips and 1 waiting page<\/button>/)
+  })
+})
+
+describe('handing a slip document to the print (point 37)', () => {
+  /** Just enough of a browser document for the hidden print frame: a removed frame has no window, as in a browser. */
+  function fakeDocument() {
+    type Frame = { id: string; title: string; style: Record<string, string>; srcdoc: string; isConnected: boolean; onload: (() => void) | null; contentWindow: { focus(): void; print(): void } | null; setAttribute(): void; remove(): void }
+    const frames: Frame[] = [], prints: string[] = []
+    const document = {
+      getElementById: (id: string) => frames.find(frame => frame.id === id && frame.isConnected) ?? null,
+      createElement: (): Frame => {
+        const frame: Frame = { id: '', title: '', style: {}, srcdoc: '', isConnected: false, onload: null, contentWindow: null, setAttribute: () => {}, remove: () => { frame.isConnected = false; frame.contentWindow = null } }
+        return frame
+      },
+      body: { append: (frame: Frame) => { frame.isConnected = true; frame.contentWindow = { focus: () => {}, print: () => { prints.push(frame.srcdoc) } }; frames.push(frame) } },
+    }
+    return { document, frames, prints }
+  }
+  it('acknowledges a document as it is handed to the print, and never one another print replaced before it loaded', async () => {
+    vi.useFakeTimers()
+    const dom = fakeDocument()
+    vi.stubGlobal('document', dom.document)
+    try {
+      const handed: string[] = []
+      const first = printDocument('first', () => handed.push('first')), second = printDocument('second', () => handed.push('second'))
+      dom.frames[1]!.onload!()
+      await vi.advanceTimersByTimeAsync(15_000) // the first frame's 15 s fallback fires after it was replaced
+      await Promise.all([first, second])
+      expect(dom.prints).toEqual(['second']); expect(handed).toEqual(['second'])
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
   })
 })
