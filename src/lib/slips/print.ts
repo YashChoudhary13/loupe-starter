@@ -9,7 +9,7 @@ import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type 
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
-import { restate, taken } from './paper'
+import { boxWas, restate, taken } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -332,9 +332,9 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // true for a reprint, written the same way but not printed, so they take nobody out (B3 marks only printed paper). Item D:
     // stored words never take out an order no printed paper marked; such a slip keeps its last words, and the scan shows that
     // order red while it may not travel until a printed page of the parcel names and marks it.
-    const parcels = (o: SlipOrder) => [ctx.strips.get(o.id)?.ridesOn?.order ?? num(o.name), ctx.rows.get(o.id)?.strip.ridesOn?.order], touched = new Set(mine.flatMap(d => parcels(d.order)))
+    const parcels = (o: SlipOrder) => [ctx.strips.get(o.id)?.ridesOn?.order ?? num(o.name), boxWas(ctx, o)], touched = new Set(mine.flatMap(d => parcels(d.order)))
     for (const o of [...ctx.open.values()].filter(o => personKey(o) === key && !heldNow(o) && !mine.some(d => d.order.id === o.id) && parcels(o).some(n => n && touched.has(n)))) {
-      const patches = restate(ctx, o)
+      const patches = restate(ctx, o, true)
       if (patches.some(([q, fields]) => 'takenOut' in fields && !ctx.strips.get(q.id)?.takenOut)) continue
       for (const [p, fields] of patches) if (!('takenOut' in fields)) await patch(ctx, p, fields)
     }

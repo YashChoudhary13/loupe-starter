@@ -130,3 +130,55 @@ describe('R5.4 (the lead): a courier change is the parcel\'s, made on its carrie
     expect([w.row(7321).strip.carrier, w.row(7321).strip.tracking?.number, w.row(7321).strip.tracking?.cancelled]).toEqual(['Speed Post', '', [X1]])
   })
 })
+
+describe('item G (review-c\'s seed 690): an order that leaves a parcel numbered by hand by its own booking', () => {
+  const courier = (w: World, n: number, to: SlipCarrier) => w.store.queuePage({ orderId: gid(n), orderNumber: n, kind: 'courier', detail: { courier: to }, by: 'owner' })
+  /** 7301 books X1 with 7302 (and `more`) riding; the owner moves the parcel to India Post; then `before` happens. */
+  const handWorld = async (more: number[] = [], before?: (w: World) => void) => {
+    const w = printWorld({ open: [as(7301), as(7302), ...more.map(n => as(n))], decide: decideParcel })
+    await print(w)
+    before?.(w)
+    await courier(w, 7301, 'Speed Post'); w.advance(60_000); await print(w)
+    return w
+  }
+  /** 7302's hold is lifted; its release picks DTDC by its pincode and books its own number. */
+  const leave = async (w: World) => {
+    swap(w, 7302, lifted); Object.assign(w.row(7302), { held_at: w.row(7302).held_at ?? w.state.now.toISOString() })
+    await w.store.queuePage({ orderId: gid(7302), orderNumber: 7302, kind: 'released', by: 'watcher' })
+    w.advance(3_600_000); expect((await print(w)).rows.map(row => row.order_number)).toEqual([7302])
+  }
+  it('its slip moves it out of that box; the hand carrier\'s stored words drop it', async () => {
+    const w = await handWorld()
+    expect(words(w, 7301)).toBe('Carries the parcel. Also in this parcel: 7302.')
+    swap(w, 7302, onHold); await leave(w)
+    expect([w.row(7302).strip.tracking?.number, words(w, 7302), words(w, 7301)]).toEqual([X2, 'Carries the number. 7302 no longer travels with 7301: move it out of 7301\'s parcel into this one.', undefined])
+  })
+  it('the hand carrier no longer open (left, or cancelled): the conditional sentence', async () => {
+    const w = await handWorld()
+    swap(w, 7302, onHold); w.state.open = w.state.open.filter(o => num(o.name) !== 7301)
+    await leave(w)
+    expect(words(w, 7302)).toBe('Carries the number. 7302 no longer travels with 7301. If its pieces are still in 7301\'s parcel, move them into this one.')
+  })
+  it('taken out of the hand parcel before (B3 mark): its pieces are already out, so no move-out sentence', async () => {
+    const w = await handWorld([], w => swap(w, 7302, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })))
+    expect(mark(w, 7302)).toEqual([{ order: 7301, number: null }, true]) // the courier change took it out
+    swap(w, 7302, o => ({ ...o, financialStatus: 'PAID' })); await leave(w)
+    expect([words(w, 7302), mark(w, 7302)]).toEqual([undefined, [null, false]])
+  })
+  it('item D on a parcel by hand: another member owes a balance no printed paper named; the carrier\'s stored words keep their last form', async () => {
+    const w = await handWorld([7303])
+    const before = words(w, 7301)
+    swap(w, 7303, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })); swap(w, 7302, onHold); await leave(w)
+    expect([words(w, 7301), mark(w, 7303)]).toEqual([before, [null, false]])
+  })
+  it('a parcel by hand reads every open slip of the person, but an order not fully paid that no box holds is never named (flow-c)', async () => {
+    const gj = order(7400, {}, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }), tirupati = (m: number): SlipOrder => ({ ...order(m), phone: gj.phone, shippingAddress: gj.shippingAddress })
+    const w = printWorld({ open: [onHold(tirupati(7400)), onHold(tirupati(7401))], decide: decideParcel })
+    await print(w) // two HOLD slips
+    w.advance(3_600_000); w.state.open.push(tirupati(7402)); await print(w) // 7402 carries; its slip names 7400 and 7401 as held
+    swap(w, 7400, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })) // held and now owing a balance: never in a box
+    swap(w, 7401, () => tirupati(7401)); await w.store.queuePage({ orderId: gid(7401), orderNumber: 7401, kind: 'released', by: 'watcher' })
+    w.advance(3_600_000); await print(w)
+    expect(words(w, 7401)).toBe('Goes in 7402\'s parcel.')
+  })
+})
