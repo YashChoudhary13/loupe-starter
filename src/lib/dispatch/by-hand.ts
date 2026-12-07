@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, FIRST_PAGES, handCourier, handOverAllowed, numberCancelled, paperTravellers, WAITING_STATES } from '@/lib/flow/summary'
+import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, HAND_WAITS, handCourier, handOverAllowed, numberCancelled, paperTravellers, WAITING_STATES } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { personKey } from '@/lib/slips/club'
@@ -227,7 +227,7 @@ async function rowIn(parcelId: string, order: { id: string; name: string }, by: 
 async function waitingPages(orderIds: readonly string[]): Promise<Set<string>> {
   if (!orderIds.length) return new Set()
   const { data, error } = await supabaseServer().from('slip_pages').select('order_id').eq('shop_domain', shop()).in('order_id', [...orderIds])
-    .in('kind', [...FIRST_PAGES]).in('state', [...WAITING_STATES])
+    .in('kind', [...HAND_WAITS]).in('state', [...WAITING_STATES])
   if (error) throw new Error('Printed slips could not be read. Reload and try again.')
   return new Set((data ?? []).map(row => row.order_id as string))
 }

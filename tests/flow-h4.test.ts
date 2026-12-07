@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import { react, type Action, type FlowOrder, type Traveller, type WatchRow } from '@/lib/flow/react'
-import { handRows } from '@/lib/flow/summary'
+import { HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
-import type { SlipCarrier, SlipOrder, SlipPrintRow } from '@/lib/slips/types'
+import type { SlipCarrier, SlipOrder } from '@/lib/slips/types'
 import { onHold, print, rows, swap, words, type World } from './helpers/club-world'
 import { gid, order, printWorld, T0 } from './helpers/print-world'
 import { shopOrder, world as scanWorld } from './helpers/scan-world'
@@ -51,11 +51,12 @@ async function tick(w: World, n: number, now: FlowOrder = fresh(w, n)): Promise<
   }
   return actions.map(a => (a.do === 'queue' ? `${a.kind} ${a.order?.number ?? n}` : a.do))
 }
-/** By hand (R6.5) over the slips as printed and the orders as Shopify has them. */
-function byHand(slips: SlipPrintRow[], held: number[]) {
-  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS')), slips)
+/** By hand (R6.5) over the slips as printed, the orders as Shopify has them and the pages waiting in Print slips. */
+function byHand(print: World, held: number[]) {
+  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS')), rows(print))
+  const waiting = [...print.state.pages.values()].filter(page => HAND_WAITS.includes(page.kind) && WAITING_STATES.includes(page.state)).map(page => page.order_id)
   const deps: ByHandDeps = {
-    ...w.deps, waitingPages: async () => new Set(), fulfil: input => w.deps.fulfil(input as never),
+    ...w.deps, waitingPages: async ids => new Set(ids.filter(id => waiting.includes(id))), fulfil: input => w.deps.fulfil(input as never),
     store: { ...w.deps.store, markHanded: async () => undefined },
     openParcel: async (o, by) => (await w.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order: o, by })).parcelId,
     addRow: async (parcelId, o, by, parcelOf) => (await w.deps.addRow(parcelId, o, by, { parcelOf, tracking: 'By hand' }))?.row ?? null,
@@ -68,12 +69,14 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     const { w } = await parcel(c)
     swap(w, 7401, onHold)
     expect(hand(w)).toEqual([['Qimati7402', ['Qimati7403'], ['Qimati7401']]]) // F at once: the typed number sends 7402 and 7403
-    if (c.name === 'D tracking') { // By hand before the watcher's pass reads the parcel the same way
-      const early = byHand(rows(w), [7401])
-      expect((await fulfilByHand(gid(7402), 'desk', early.deps, ['Qimati7403'])).lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati7402', 'fulfilled'], ['Qimati7401', 'left'], ['Qimati7403', 'fulfilled']])
-    }
     expect(await tick(w, 7401)).toEqual(['club 7402', 'held'])
-    expect(hand(w)).toEqual([['Qimati7402', ['Qimati7403'], ['Qimati7401']]]) // its club page waiting does not hide 7402
+    // the gap before 7402's club page prints: the typed number's row and By hand send 7402 and 7403 once; 7401 is left
+    expect(hand(w)).toEqual([['Qimati7402', ['Qimati7403'], ['Qimati7401']]])
+    if (c.name === 'D tracking') {
+      const gap = byHand(w, [7401]), lines = async () => (await fulfilByHand(gid(7402), 'desk', gap.deps, ['Qimati7403'])).lines.map(line => [line.orderName, line.outcome])
+      expect(await lines()).toEqual([['Qimati7402', 'fulfilled'], ['Qimati7401', 'left'], ['Qimati7403', 'fulfilled']])
+      expect([await lines(), gap.w.calls]).toEqual([[], ['fulfil fo7402', 'fulfil fo7403']]) // a second click sends nothing
+    }
     w.advance(60_000)
     expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7402, 'club']])
     expect([words(w, 7402), words(w, 7403), mark(w, 7401)]).toEqual(['Carries the parcel. Also in this parcel: 7403. Stays out until staff lift its hold: 7401 (take it out of this parcel).',
@@ -81,7 +84,7 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     expect(hand(w)).toEqual([['Qimati7402', ['Qimati7403'], ['Qimati7401']]])
     expect(await tick(w, 7401)).toEqual([]) // its next pass queues nothing more
     if (c.name !== 'D tracking') return
-    const door = byHand(rows(w), [7401])
+    const door = byHand(w, [7401])
     const outcome = await fulfilByHand(gid(7402), 'desk', door.deps, ['Qimati7403'])
     expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati7402', 'fulfilled'], ['Qimati7401', 'left'], ['Qimati7403', 'fulfilled']])
     expect((await fulfilByHand(gid(7401), 'desk', door.deps, [])).say).toMatch(/^Qimati7401 is on hold/)
@@ -111,13 +114,24 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     expect([words(w, 7402), mark(w, 7401), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403. Stays out until it is fully paid: 7401 (take it out of this parcel).',
       [{ order: 7402, number: null }, true], [['Qimati7402', ['Qimati7403'], ['Qimati7401']]]])
   })
-  it('released again while the parcel is still here: point 24, it goes in the parcel of the slip that recorded it held', async () => {
+  it('released after 7402\'s club slip printed: point 24, it goes in the parcel of the slip that recorded it held', async () => {
     const { w } = await parcel()
     swap(w, 7401, onHold); await tick(w, 7401); w.advance(60_000); await print(w)
     swap(w, 7401, lifted)
     expect(await tick(w, 7401)).toEqual(['released 7401'])
     w.advance(60_000); await print(w)
-    expect([words(w, 7401), mark(w, 7401), hand(w)]).toEqual(['Goes in 7402\'s parcel. Also in it: 7403.', [null, false], [['Qimati7402', ['Qimati7401', 'Qimati7403'], []]]])
+    expect([words(w, 7401), mark(w, 7401), words(w, 7402), hand(w)]).toEqual(['Goes in 7402\'s parcel. Also in it: 7403.', [null, false], 'Carries the parcel. Also in this parcel: 7401, 7403.',
+      [['Qimati7402', ['Qimati7401', 'Qimati7403'], []]]])
+  })
+  it('released before 7402\'s club slip printed: 7401 carries by its own slip, and the club slip names it', async () => {
+    const { w } = await parcel()
+    swap(w, 7401, onHold); await tick(w, 7401)
+    swap(w, 7401, lifted)
+    expect(await tick(w, 7401)).toEqual(['released 7401'])
+    w.advance(60_000)
+    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7401, 'released'], [7402, 'club']])
+    expect([words(w, 7401), words(w, 7402), words(w, 7403), mark(w, 7401), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7402, 7403.', 'Goes in 7401\'s parcel. Also in it: 7403.',
+      'Goes in 7401\'s parcel. Also in it: 7402.', [null, false], [['Qimati7401', ['Qimati7402', 'Qimati7403'], []]]])
   })
   it('released again after the parcel left: it goes alone', async () => {
     const { w } = await parcel()

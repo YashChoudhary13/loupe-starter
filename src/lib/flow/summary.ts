@@ -72,9 +72,12 @@ export type DaySlip = Pick<SlipPrintRow, 'order_id' | 'order_number' | 'order_na
 export type DayPage = Pick<SlipPage, 'order_id' | 'kind' | 'state' | 'claimed_at'>
 
 /** The kinds of page that replace an order's slip, and the states of a page not out yet: an order with one is not ready
- * to leave on the paper it has (By hand reads the same two lists). */
+ * to leave on the paper it has. */
 export const FIRST_PAGES: readonly PageKind[] = ['slip', 'released', 'address', 'club', 'courier']
 export const WAITING_STATES: readonly string[] = ['queued', 'working', 'red', 'question']
+/** H4 (lead): the pages the hand list and By hand wait for. Not `club`: the one the watcher sends a parcel's new carrier
+ * by hand only reprints what F's rule reads already, and By hand's own lines say what to take out. */
+export const HAND_WAITS: readonly PageKind[] = FIRST_PAGES.filter(kind => kind !== 'club')
 const FIRST: ReadonlySet<PageKind> = new Set(FIRST_PAGES), WAITING = WAITING_STATES
 const stale = (page: Pick<DayPage, 'state' | 'claimed_at'>, now: Date) => page.state === 'working' && now.getTime() - Date.parse(page.claimed_at ?? '') > STALE_CLAIM_MS
 const held = (o: HoldFacts & { financialStatus: string }) => !!holdReason(o) || !PAID.has(o.financialStatus)
@@ -242,13 +245,10 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   const marked = new Set(slips.filter(slip => slip.strip.takenOut).map(slip => slip.order_id))
   const travels = (slip: OpenSlip) => { const order = orderOf.get(slip.order_id); return !!order && !held(order) } // H4
   const firstOf = (id: string) => (pagesOf.get(id) ?? []).filter(page => FIRST.has(page.kind))
-  const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state))
+  const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state) && HAND_WAITS.includes(page.kind))
   const rows = slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id), courier = handCourier(slip.strip)
-    // H4: the `club` page the watcher sends the parcel's new carrier does not hide it: F's rule reads the parcel already, so
-    // one typed number covers it at once (By hand still waits for that page to print).
-    const waits = firstOf(slip.order_id).some(page => WAITING.includes(page.state) && page.kind !== 'club')
-    if (!order || !courier || held(order) || waits || !packable(slip, firstOf(order.id))) return []
+    if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
     const going = paperTravellers(slip, slips, travels).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
       return fresh && personKey(fresh) === personKey(order) && (!marked.has(fresh.id) || held(fresh)) ? [fresh] : []
