@@ -18,11 +18,17 @@ const ACCOUNT = /NO_SERIES_AVAILABLE/i
 /** Refusals about the destination or the service to it (point 32; the special destination one per the owner, 2 Dec 2026).
  * The word "pincode" alone is not enough: the shop's own pickup pincode is an account matter. */
 const ORDER_REFUSALS = /SERVICE TYPE\b.*\bNOT APPLICABLE|TAT data not found|Special destination not enabled/i
+/** Point 32's added line (review-d): a refusal that also names the person (a phone, a name) waits red: the next courier
+ * would get the same phone or name. One that names the shop's side is an account matter. */
+const PERSON = /phone|mobile|\bname\b|e-?mail/i
+const OUR_SIDE = /origin|pickup|source|customer code|client/i
+/** review-b N3: a courier's words are stored and shown; a run of ten or more digits (a phone) never is. */
+export const masked = (text: string) => text.replace(/\+?\d[\d\s-]{8,}\d/g, run => (run.replace(/\D/g, '').length >= 10 ? '[number hidden]' : run))
 /** Point 35: one booking call waits at most 20 seconds; labels, cancels and tracking keep the 30 of D184. */
 const BOOK_TIMEOUT_MS = 20_000
 /** Connection failures that happen before the request leaves: DTDC cannot have the booking. */
 const BEFORE_SEND = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
-const short = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 200)
+const short = (text: string) => masked(text.replace(/\s+/g, ' ').trim()).slice(0, 200)
 
 /** What DTDC said to a booking, as R2.1 reads it, `pin` being the destination's six digits. Exported for the tests and
  * for the answers saved on the Mac. */
@@ -36,7 +42,7 @@ export function readBookingAnswer(status: number, json: unknown, pin = ''): stri
   if (row?.success === false) {
     const said = short(row.message || row.reason || 'refused')
     if (ACCOUNT.test(said)) throw new CourierError('account', `DTDC has no X numbers left (NO_SERIES_AVAILABLE). Ask DTDC for a new series.`, 'NO_SERIES_AVAILABLE')
-    if (ORDER_REFUSALS.test(said) || (/^\d{6}$/.test(pin) && said.includes(pin))) throw new CourierError('order', `DTDC refused this parcel: ${said}`, short(row.reason || 'REFUSED'))
+    if (!PERSON.test(said) && (ORDER_REFUSALS.test(said) || (/^\d{6}$/.test(pin) && said.includes(pin) && !OUR_SIDE.test(said)))) throw new CourierError('order', `DTDC refused this parcel: ${said}`, short(row.reason || 'REFUSED'))
     throw new CourierError('account', `DTDC refused this parcel: ${said}`, 'REFUSED')
   }
   if (status >= 400 || answer?.error) throw new CourierError('account', `DTDC answered ${status}: ${short(answer?.error?.message || 'an error')}`, `HTTP_${status}`)
@@ -96,7 +102,7 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
       if (response.status === 401 || response.status === 403 || response.status >= 500) throw new CourierError('account', `DTDC answered ${response.status} to the cancel.`, `HTTP_${response.status}`)
       try { readCancel(await json(response), number) }
       catch (cause) {
-        const said = cause instanceof Error ? cause.message : 'refused'
+        const said = short(cause instanceof Error ? cause.message : 'refused')
         throw new CourierError('order', said, /BOOKING_NOT_SYNCED/i.test(said) ? 'BOOKING_NOT_SYNCED' : 'REFUSED')
       }
     },

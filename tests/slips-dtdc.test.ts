@@ -95,6 +95,15 @@ describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from t
     expect(kind(200, answer({ success: false, message: 'Pincode 110030 is not serviceable' }))).toBe('account:REFUSED')
     expect(kind(200, answer({ success: false, message: 'Origin pincode 302004 is not mapped to the customer code' }), '110030')).toBe('account:REFUSED')
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Customer code is blocked' }), '110030')).toBe('account:REFUSED')
+    // Point 32's added line: the destination and a phone or a name as well waits red (the next courier gets the same).
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Invalid consignee phone 9876543210 for destination pincode 400001' }), '400001')).toBe('account:REFUSED')
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Consignee name missing for pincode 400001' }), '400001')).toBe('account:REFUSED')
+  })
+  it('never stores a phone a refusal names (review-b N3)', () => {
+    try { readBookingAnswer(200, answer({ success: false, message: 'Invalid consignee phone +91 98765 43210 for destination pincode 400001' }), '400001') } catch (cause) {
+      expect((cause as Error).message).toBe('DTDC refused this parcel: Invalid consignee phone [number hidden] for destination pincode 400001')
+    }
+    expect.assertions(1)
   })
   it('a refused key, any HTTP error, DTDC down or an error object are the account; an answer without a number or a refusal is unknown', () => {
     expect(kind(401, null)).toBe('account:HTTP_401'); expect(kind(403, {})).toBe('account:HTTP_403'); expect(kind(503, null)).toBe('account:HTTP_503'); expect(kind(500, null)).toBe('account:HTTP_500')
