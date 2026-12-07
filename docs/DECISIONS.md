@@ -4640,8 +4640,11 @@ did not get to, by the first print's rules: first slips, releases and added item
 (read at that moment), a fulfilment order already In progress left alone, the result in the `slips.reprinted` event and a
 failed mark on the batch's Retry as at the first print (the lead, after the twin's restart proof: a slip on paper whose
 order is not In progress is refused at the scan). A reprint of a batch that was on paper still marks nothing.
-The office PC's automatic print is tried once per scheduled read and never from a read the page caused itself: the
-list is read again only when something printed or was recorded (flow-g found 515 refused posts in 97 s on the twin). The
+The office PC's automatic printing never stops by itself (the lead's final rule; the office PC is unattended and an hour
+of network outage must not need a click): every scheduled read tries each item once, a batch not on paper and the new
+work alike, a failure never stopping the rest of that read, the last answer staying on screen. When something printed or
+was recorded the list is read again to show it, and that read, caused by the page itself, prints nothing (flow-g found
+515 refused posts in 97 s on the twin when a refusal was answered by a read at once). The
 page retries the acknowledgement, never the paper (the lead's ruling after review-b): a batch whose paper came out on the
 page and whose acknowledgement failed after its three tries is kept for as long as the page is open, never printed again
 by itself, its acknowledgement tried once at each scheduled read, and shown as "Printed here, not recorded. Press Print
