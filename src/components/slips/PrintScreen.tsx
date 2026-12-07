@@ -1,12 +1,13 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { answerStillHereAction, printWithRollStickerAction, retryPageAction, retryProgressAction } from '@/app/(shell)/dispatch/print/actions'
 import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import type { Mark } from '@/lib/slips/types'
+import { autoWork, printer, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
 export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[] }
@@ -21,8 +22,6 @@ export interface PrintScreenProps {
   rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
 }
-/** Point 36: a print request works at most 60 s; the page posts again while pages are left, at most this many times in a row. */
-const ROUNDS = 20
 
 const pill = 'rounded-pill px-4 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40'
 const MARK_CLASS: Record<Mark, string> = { PACK: 'text-ink', HOLD: 'text-amber', CLUB: 'text-ink', 'CLUB + HOLD': 'text-amber' }
@@ -65,40 +64,18 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const [one, setOne] = useState('')
   const [messages, setMessages] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
-  const [stage, setStage] = useState<'idle' | 'preparing' | 'printing'>('idle')
+  const [stage, setStage] = useState<Stage>('idle')
   const [note, setNote] = useState<string | null>(null)
   const [left, setLeft] = useState(0)
   const fromNumber = Number(from.replace(/\D/g, '')) || null
   const printing = fromNumber ? rows.filter(row => row.number >= fromNumber) : rows
   const baseline = fromNumber ? rows.length - printing.length : 0
   const toPack = printing.filter(row => row.mark === 'PACK' || row.mark === 'CLUB').reduce((sum, row) => sum + row.units, 0)
-  /** Fetches a slip document and prints it in place, then tells the server it went to the browser's print (point 37). The
-   * answer to a click that printed nothing is a note, shown here. Answers how many pages the server did not reach. */
-  const printFrom = async (path: string, init?: RequestInit): Promise<number> => {
-    setStage('preparing'); setNote(null)
-    try {
-      const response = await fetch(path, { credentials: 'same-origin', ...init })
-      const body = await response.text(), left = Number(response.headers.get('x-loupe-left') ?? 0) || 0
-      if (!response.ok) { setNote(body || 'Loupe could not print. Reload and try again.'); return left }
-      setStage('printing')
-      // Point 37: acknowledged as the document is handed to the print, not after the dialog; unacknowledged, the office PC prints it.
-      const batch = response.headers.get('x-loupe-batch')
-      await printDocument(body, batch ? () => { void fetch(`/api/slips/${batch}/ack`, { method: 'POST', credentials: 'same-origin' }).catch(() => undefined) } : undefined)
-      return left
-    } catch { setNote('Loupe could not be reached. Try again.'); return 0 }
-    finally { setStage('idle') }
-  }
-  /** Point 36: one request works at most 60 s; the page posts again while pages are left, each answer printed as it comes. */
-  const printAll = async () => {
-    for (let round = 0; round < ROUNDS; round++) {
-      const left = await printFrom('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
-      setLeft(left)
-      if (!left) break
-    }
-    setLeft(0)
-    router.refresh() // the printed orders leave the list and the batch appears below, whatever the dialog did
-  }
-  const printBatch = async (id: string) => { await printFrom(`/api/slips/${id}`); router.refresh() }
+  // The page's printing (printer.ts): one print at a time across every caller (the buttons, the office PC's read, the hold
+  // list), each document acknowledged as it is handed to the print (point 37), posted again while pages are left (point 36).
+  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
+  const printFrom = run.printFrom, printBatch = run.printBatch
+  const printAll = () => run.printAll(from)
   const print = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); return printAll() }
   /** One button on a waiting page: the server action, its answer shown on the row, the list read again. */
   const act = (id: string, run: () => Promise<{ ok: boolean; message: string }>) => {
@@ -117,15 +94,9 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   }, [auto, router])
   useEffect(() => {
     // A batch never acknowledged prints again first, at any hour (point 37); then, before the cutoff, new orders or pages
-    // due (a released hold, a changed address, a red page whose next try has come). A batch that still is not acknowledged
-    // is tried at the next read, never in a loop, and never holds up the new orders.
-    if (!auto || stage !== 'idle' || error) return
-    const fresh = auto.due && !truncated && (rows.length > 0 || due > 0)
-    if (!unacked.length && !fresh) return
-    void (async () => {
-      for (const batch of unacked) await printFrom(`/api/slips/${batch.id}`)
-      if (fresh) await printAll()
-    })()
+    // due (a released hold, a changed address, a red page whose next try has come).
+    const work = autoWork({ auto, error, truncated, rows: rows.length, due, unacked })
+    if (work && stage === 'idle') void run.autoRun(work, from)
   }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps -- once per server read, see above
   const retry = (batchId: string) => {
     setBusy(batchId)
