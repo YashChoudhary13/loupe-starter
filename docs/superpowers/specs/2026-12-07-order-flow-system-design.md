@@ -279,10 +279,14 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     and `-B`, `-C`, `-E`. So Loupe's Delhivery references are a space of their own: `Qimati9801-L`, then `-L2`, `-L3`;
     boxes `-LB2`; resend `-LR1`. B records the reference on the page before the call. A found waybill is adopted only
     when Loupe's own attempt with that reference ended without an answer (`unknown`, the attempt recorded), the adapter
-    reports it as booked ("Manifested"), and it is not in the row's own cancelled list. A retry after an account or
+    reports it as booked and not picked up ("Manifested", or "Not Picked" when a pickup failed meanwhile), and it is not in
+    the row's own cancelled list. A retry after an account or
     unknown failure reuses the same reference, because Delhivery's duplicate refusal is what prevents a double booking.
     If that retry is refused as a duplicate after a definite failure (the wallet failure's "might have been partially
-    saved"), nothing is adopted and the next reference is booked. A booking after a deliberate cancel takes the next
+    saved"), nothing is adopted and the next reference is booked. If it is refused as a duplicate after Loupe's own
+    unanswered attempt and `findByReference` finds nothing yet (Delhivery's tracking lags a fresh booking), the page
+    stays red and the same reference is tried again on the bounded schedule, then a person decides; the next reference
+    is never booked in that case, or one parcel would have two live paid bookings (the review of D). A booking after a deliberate cancel takes the next
     reference.
 23. *A cancel after pickup (R4.3).* Delhivery accepts a cancel for a parcel already in transit and answers "cancelled".
     So after every successful cancel, B's cancel run reads the number's tracking; any state other than booked or
