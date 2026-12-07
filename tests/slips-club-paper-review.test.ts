@@ -454,6 +454,13 @@ describe('NA (lead): a page that decides nothing names its order\'s parcel as th
     await edit(w, 7302)
     expect(words(w, 7302)).toBe('Carries the number. Also in this parcel: 7301.')
   })
+  it('an edit page of a carrier that brought an order from hold: it still goes and is never marked (review-c\'s seed 807, through the scan\'s reading side)', async () => {
+    const w = printWorld({ open: [onHold(as(7315))], decide: decideParcel })
+    await print(w)
+    w.advance(3_600_000); w.state.open.push(as(7319)); await print(w) // 7319 books X1 and brings 7315 from hold
+    await edit(w, 7319)
+    expect([words(w, 7319), w.row(7315).strip.takenOut ?? null]).toEqual(['Carries the number. Also in this parcel: 7315 (bring it from hold).', null])
+  })
   it('review-c\'s probe: 7303\'s edit page and 7304\'s release that moves it print in one batch, and both put it in 7304\'s parcel', async () => {
     const w = printWorld({ open: [as(7302), as(7303), onHold(as(7304))], decide: decideParcel })
     await print(w) // 7302 books X1, 7303 rides, 7304 HOLD slip

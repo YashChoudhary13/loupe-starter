@@ -231,6 +231,6 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
   if (out) return [[order, { words: `Stays out of ${out.order}'s parcel: its next slip says where it goes.` }]]
   const carrying = strip.ridesOn && [...ctx.open.values()].find(o => mine(o) && num(o.name) === strip.ridesOn!.order)
   if (strip.ridesOn) return carrying && ctx.strips.get(carrying.id)?.tracking?.number === strip.ridesOn.number ? [[order, { words: riderPaper(ctx, order, carrying, []).words }], ...marks(ctx, order)] : []
-  const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name))
-  return [[order, { words: carrierPaper(ctx, order, riders.filter(o => mayTravel(o) && !takenOut(ctx, o)), riders.filter(o => why(o))).words }], ...marks(ctx, order)]
+  const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => mayTravel(o) && !takenOut(ctx, o))
+  return [[order, { words: carrierPaper(ctx, order, going, riders.filter(o => why(o) && !going.includes(o))).words }], ...marks(ctx, order)]
 }
