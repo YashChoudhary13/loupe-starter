@@ -37,6 +37,8 @@ export interface ScanDeps extends PushDeps {
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
   /** Every Dispatch row of these orders, any status, with its parcel's number and carrier. */
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
+  /** Every open (not fulfilled) Dispatch row in any parcel carrying this number. */
+  openRowsWithNumber(number: string): Promise<{ order_id: string; order_name: string; parcel_id: string }[]>
   /** The carrying order's parcel for this number, created with its row when there is none. */
   openParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<string>
   /** The order's row in this parcel, added when missing; null when the order is open in another parcel. */
@@ -123,11 +125,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const anchorId = open && open.tracking_number === number && open.carrier === carrier ? open.parcel_id : open ? null : mine.find(row => row.tracking_number === number)?.parcel_id ?? null
   const clear = (orderName: string, row: ScanParcelRow) => `${orderName} has ${row.tracking_number ? `${row.tracking_number} typed` : 'a parcel without a number'} in the list below. Clear it there first, then scan again.`
   if (open && !anchorId) return { code: 'typed_elsewhere', outcome: stop(clear(name, open), number, name) }
-  if (anchorId) {
-    const parcel = await deps.store.loadParcel(anchorId)
-    const foreign = (parcel?.orders ?? []).filter(row => row.status !== 'fulfilled' && !ids.includes(row.order_id))
-    if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${foreign.map(row => row.order_name).join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
-  }
+  // The scanned number typed against any other order, in any open parcel: once this parcel leaves, that row would push the
+  // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
+  const foreign = (await deps.openRowsWithNumber(number)).filter(row => !ids.includes(row.order_id))
+  if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
   const fresh = new Map((await Promise.all(ids.map(id => deps.readOrder(id)))).map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
@@ -165,12 +166,13 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   results.set(carrying.orderId, await sendLine(parcelId, carrying, null, p, by, deps))
   const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
   if (carried) for (const line of partners) if (SENDS.includes(line.kind)) results.set(line.orderId, await sendLine(parcelId, line, line.kind === 'lifted' ? LIFTED : ['IN_PROGRESS'], p, by, deps))
-  const sent = [...results.values()]
+  // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
+  const sent = p.lines.filter(line => SENDS.includes(line.kind) && results.has(line.orderId)).map(line => results.get(line.orderId)!)
   if (sent.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier: p.carrier, number: p.number }))
   await audit(deps, parcelId, sent.every(result => result.status === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { origin: 'scan', tracking: p.number, carrier: p.carrier, orders: p.lines.map(line => ({ order: line.orderName, kind: line.kind, status: results.get(line.orderId)?.status ?? null })) }, by)
 
   const lines: ScanOutcomeLine[] = p.lines.map(line => {
-    const result = results.get(line.orderId)
+    const result = SENDS.includes(line.kind) ? results.get(line.orderId) : undefined
     if (!result) return SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'amber', say: `Not sent: ${carrying.orderName} was not fulfilled first.` } : { orderName: line.orderName, tone: toneOf[line.kind], say: line.say }
     if (result.status === 'busy') return { orderName: line.orderName, tone: 'amber', say: `Another phone is fulfilling ${line.orderName} right now. Wait a moment, then scan again.` }
     return { orderName: line.orderName, tone: result.status === 'fulfilled' ? 'green' : 'red', say: result.message }

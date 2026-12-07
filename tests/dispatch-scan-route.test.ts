@@ -6,7 +6,7 @@ vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: mocks.operato
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared-tokens'; constructor(options: unknown) { mocks.clientOptions.push(options) } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
-vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn() }))
+vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
 vi.mock('@/lib/slips/store', () => ({ liveSlips: vi.fn(), cancelledSlips: vi.fn(), slipsListing: vi.fn(), loadRowsByNumbers: vi.fn() }))
 vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
 import { POST } from '@/app/api/dispatch/scan/route'

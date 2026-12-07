@@ -11,8 +11,8 @@ import type { SlipLabel, SlipOrder } from './types'
  */
 export interface DtdcConfig { apiKey: string; customerCode: string; serviceType: string; senderPhone: string }
 export interface DtdcClient { book(order: SlipOrder): Promise<string>; cancel(number: string): Promise<void>; /** What DTDC's label says for a booked number (D190). */ label?(number: string): Promise<SlipLabel> }
-const BASE = 'https://dtdcapi.shipsy.io/api/customer/integration/consignment'
-const TIMEOUT_MS = 30_000
+export const BASE = 'https://dtdcapi.shipsy.io/api/customer/integration/consignment'
+export const TIMEOUT_MS = 30_000
 const COMMODITY_ARTIFICIAL_JEWELLERY = '17' // DTDC's commodity sheet
 /** The sender on every consignment: the shop's own address, as on Shopify's packing slip. */
 export const ORIGIN = { name: 'Qimati', address_line_1: '302, A-6, SV Tower, Acharya Kriplani Marg', address_line_2: 'Adarsh Nagar', pincode: '302004', city: 'Jaipur', state: 'Rajasthan' }
@@ -43,21 +43,22 @@ export function parcelGuess(pieces: number): { kg: number; cm: [number, number, 
   return { kg: Math.max(0.25, Math.round((0.1 + 0.025 * pieces) * 100) / 100), cm: pieces <= 12 ? [20, 15, 5] : pieces <= 40 ? [24, 17, 8] : [30, 22, 12] }
 }
 
-/** One consignment in Shipsy's softdata shape. Throws when the order cannot be booked as it stands. */
-export function consignment(order: SlipOrder, config: DtdcConfig, service: string = config.serviceType): Record<string, unknown> {
+/** One consignment in Shipsy's softdata shape. Throws when the order cannot be booked as it stands. `pieces` counts every
+ * order travelling in the parcel (a club, D192); `reference` is the booking's own (Qimati9801, then -2, -3 …). */
+export function consignment(order: SlipOrder, config: DtdcConfig, service: string = config.serviceType, pieces: number = units(order), reference: string = order.name): Record<string, unknown> {
   const a = order.shippingAddress
   const phone = tenDigits(a?.phone ?? order.phone), pin = (a?.zip ?? '').replace(/\D/g, '')
   if (!a?.address1 || !a.name) throw new Error('no shipping address')
   if (phone.length !== 10) throw new Error('no ten-digit phone')
   if (pin.length !== 6) throw new Error('no six-digit pincode')
-  const { kg, cm } = parcelGuess(units(order))
+  const { kg, cm } = parcelGuess(pieces)
   const origin = { ...ORIGIN, phone: config.senderPhone, alternate_phone: config.senderPhone }
   return {
     customer_code: config.customerCode, service_type_id: service, load_type: 'NON-DOCUMENT', description: 'Artificial jewellery', commodity_id: COMMODITY_ARTIFICIAL_JEWELLERY, num_pieces: '1',
     dimension_unit: 'cm', length: String(cm[0]), width: String(cm[1]), height: String(cm[2]), weight_unit: 'kg', weight: String(kg), declared_value: String(order.total),
     origin_details: origin, return_details: { ...origin, country: 'India', email: 'info@qimati.in' },
     destination_details: { name: a.name, phone, alternate_phone: phone, address_line_1: a.address1, address_line_2: a.address2 ?? '', pincode: pin, city: a.city ?? '', state: a.provinceCode ?? '' },
-    customer_reference_number: order.name, invoice_number: order.name, invoice_date: order.createdAt.slice(0, 10),
+    customer_reference_number: reference, invoice_number: order.name, invoice_date: order.createdAt.slice(0, 10),
     cod_collection_mode: '', cod_amount: '', eway_bill: '', is_risk_surcharge_applicable: false, reference_number: '',
   }
 }
