@@ -88,6 +88,10 @@ describe('R5.2: a cancelled or refunded order shows "Cancelled, do not send"', (
     expect(html).not.toContain('On hold. Do not pack.')
     expect(html).toMatch(/<input[^>]*readOnly=""[^>]*id="qc-code"|<input[^>]*id="qc-code"[^>]*readOnly=""/)
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Complete QC</)
+    // nothing on the screen invites a scan or a recount
+    expect(html).toContain('Its pieces, not to send')
+    expect(html).toContain('Nothing to scan for this order.')
+    expect(html).not.toMatch(/Scan a pouch|Ready for the next pouch|Needs attention|to scan</)
   })
   it('a full refund is a cancel; a part refund is not', async () => {
     const refunded = await read({ displayFinancialStatus: 'REFUNDED' })

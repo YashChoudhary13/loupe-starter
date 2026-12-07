@@ -229,7 +229,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
     error, refreshError, cameraError,
     notice?.attention ? notice.text : !notice && feedback?.tone === 'reject' ? feedback.message : null,
   ].filter((message): message is string => !!message))]
-  const hasAttention = !stale && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
+  const hasAttention = !stale && hold !== 'cancelled' && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
   const destination = hold === 'held' ? 'put this box in the HOLD box' : 'ready to ship'
 
   function renderLine(line: typeof lines[number]) {
@@ -246,7 +246,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       <div className="min-w-0 flex-1"><h3 className={`text-[15px] font-medium ${settled ? 'text-ink-soft' : ''}`}>{done && '✓ '}{line.title}</h3><p className="text-[15px] text-ink-soft">{line.variantTitle || 'One option'}</p><p className="mt-1 break-all font-mono text-[13px] md:text-[15px]">{line.barcode || line.sku || 'No saved code'}</p>
         {!line.barcode && <Link href={line.sku ? `/labels?q=${encodeURIComponent(line.sku)}` : '/labels'} className="mt-1 inline-flex min-h-11 items-center rounded-pill text-[15px] underline">Barcode missing · prepare labels</Link>}
       </div>
-      <div className="shrink-0 text-right"><p className="text-[24px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft md:text-[15px]">{done ? 'Checked' : short > 0 && settled ? `${short} short · accepted` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} short` : ''}`}</p>
+      <div className="shrink-0 text-right"><p className="text-[24px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft md:text-[15px]">{hold === 'cancelled' ? 'Do not send' : done ? 'Checked' : short > 0 && settled ? `${short} short · accepted` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} short` : ''}`}</p>
         {!settled && (line.barcode || line.sku) && <button type="button" disabled={blocked && !busy} onClick={() => submitCode(line.barcode || line.sku || '')} title="Use when the QR is cut or will not read; counts one unit exactly like a scan" className={`${button} mt-1 bg-chip`}>By hand</button>}
       </div>
     </article>
@@ -260,7 +260,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
         <div className="mt-3 flex items-end justify-between gap-2"><p className="text-[36px] leading-none font-medium tabular-nums">{checked} <span className="text-[22px] text-ink-soft">/ {required}</span></p><p className="text-right text-[15px] text-ink-soft">checked{shortTotal > 0 && <span className="block">{shortTotal} accepted short</span>}</p></div>
         <progress aria-label="Units checked" value={checked} max={Math.max(1, required)} className="mt-2 block h-2 w-full overflow-hidden rounded-pill accent-green [&::-webkit-progress-bar]:bg-chip [&::-webkit-progress-value]:bg-green" />
       </div>
-      {!passed && <p className="text-[15px] text-ink-soft">Scan a pouch, then box it.</p>}
+      {!passed && hold !== 'cancelled' && <p className="text-[15px] text-ink-soft">Scan a pouch, then box it.</p>}
       {passed && <div role="status" className="rounded-panel bg-green p-5 text-white">
         <h2 className="text-[24px] font-medium leading-tight">QC passed · {destination}</h2>
         <p className="mt-3 text-[15px]">Checked at {time(view.session.completed_at!)}. Extra items were confirmed removed.{shortTotal > 0 && ` ${shortTotal} unit(s) accepted as short; follow up under Shortages for refund or coupon.`} Fulfil in Shopify after packing. Order changes require a new check.</p>
@@ -273,7 +273,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
         {!passed && <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}{view.timings && <span className="block text-[13px] md:text-[15px]">Last check {(view.timings.totalMs / 1000).toFixed(2)} s</span>}</span><button disabled={busy || !!pending} onClick={() => void refresh()} className={`${button} px-2 underline`}>Refresh</button></div>}
       </>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true" data-qc-message>
-        {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice?.text || (passed ? 'QC saved.' : 'Ready for the next pouch.')}</p>}
+        {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice?.text || (passed ? 'QC saved.' : hold === 'cancelled' ? 'Nothing to scan for this order.' : 'Ready for the next pouch.')}</p>}
         {pending && !busy && <button onClick={() => void send(pending)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
       </div>
       {!passed && <div className="min-h-0 space-y-2 md:flex-1 md:overflow-auto [overflow-anchor:none]" data-qc-scan-details>
@@ -309,7 +309,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
             <h4 className="text-[16px] font-medium">#{item.ref} · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} short · {item.reason}</p><div className="mt-2"><ConfirmAction label="Undo shortage" confirm="Undo" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={() => void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
           </article>)}</div>}
         </section>}
-        <section aria-labelledby="qc-to-scan-heading"><h2 id="qc-to-scan-heading" className="mb-3 text-[20px] font-medium">To scan · {toScan.length}</h2><div className="space-y-2">{toScan.map(renderLine)}</div>{toScan.length === 0 && <p className="rounded-panel bg-white p-4 text-[15px]">All items are checked or accepted as short.</p>}</section>
+        <section aria-labelledby="qc-to-scan-heading"><h2 id="qc-to-scan-heading" className="mb-3 text-[20px] font-medium">{hold === 'cancelled' ? 'Its pieces, not to send' : 'To scan'} · {toScan.length}</h2><div className="space-y-2">{toScan.map(renderLine)}</div>{toScan.length === 0 && <p className="rounded-panel bg-white p-4 text-[15px]">All items are checked or accepted as short.</p>}</section>
         <section aria-labelledby="qc-checked-heading"><h2 id="qc-checked-heading" className="mb-3 text-[20px] font-medium text-ink-soft">Checked · {settledLines.length}</h2><div className="space-y-2">{settledLines.map(renderLine)}</div></section>
         <details className="rounded-card bg-surface p-4"><summary className="min-h-11 cursor-pointer content-center rounded-pill text-[16px] font-medium">Recent QC history · {view.events.length} events</summary><ol className="mt-4 space-y-3">{view.events.map(event => <li key={event.id} className="border-b border-chip pb-3 text-[15px]"><div className="flex flex-wrap justify-between gap-2"><span>{event.actor_name} · {event.action} · checklist {event.generation}</span><time dateTime={event.created_at} className="text-ink-soft">{new Date(event.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} {time(event.created_at)}</time></div><p className="mt-1 break-words text-ink-soft">{event.message}{event.code && ` · ${event.code}`}</p></li>)}</ol><p className="mt-3 text-[15px] text-ink-soft">Showing the most recent 40 events. Earlier checklists remain saved.</p></details>
       </div>
