@@ -95,17 +95,18 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
     slipsByNumbers: async numbers => { await tick(); return slips.filter(row => numbers.includes(row.order_number)) },
     ridersOf: async (number, carryingOrder) => { await tick(); return slips.filter(row => { const rides = (row.strip as { ridesOn?: { number?: unknown; order?: unknown } }).ridesOn; return !!rides && (String(rides.number) === number || String(rides.order) === String(carryingOrder)) }) },
-    parcelRowsOf: async orderIds => { await tick(); return rows.filter(row => orderIds.includes(row.order_id)).map(row => { const parcel = parcels.find(p => p.id === row.parcel_id)!; return { parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: parcel.tracking_number, carrier: parcel.carrier } }) },
+    parcelRowsOf: async orderIds => { await tick(); return rows.filter(row => orderIds.includes(row.order_id)).map(row => { const parcel = parcels.find(p => p.id === row.parcel_id)!; return { ...row, tracking_number: parcel.tracking_number, carrier: parcel.carrier } }) },
     openRowsWithNumber: async number => { await tick(); return rows.filter(row => row.status !== 'fulfilled' && parcels.find(p => p.id === row.parcel_id)?.tracking_number === number).map(row => ({ order_id: row.order_id, order_name: row.order_name, parcel_id: row.parcel_id })) },
     openParcel: async ({ number, carrier, order, by }) => {
+      const rowIn = (parcelId: string) => { const mine = rows.filter(row => row.parcel_id === parcelId && row.order_id === order.id); return { parcelId, row: { ...(mine.find(row => row.status !== 'fulfilled') ?? mine[0]) } } }
       for (let attempt = 0; attempt < 2; attempt++) {
         await tick()
         const found = anchor(order.id, number)
-        if (found) return found
+        if (found) return rowIn(found)
         const parcel = { id: next('parcel'), tracking_number: number, carrier, carrier_source: 'auto' as const, staged_by: by, staged_at: '2026-12-07T08:00:00Z', pushed_by: null, pushed_at: null }
         parcels.push(parcel)
         await tick()
-        try { insertRow(parcel.id, order); return parcel.id } catch { parcels.splice(parcels.indexOf(parcel), 1) }
+        try { insertRow(parcel.id, order); return rowIn(parcel.id) } catch { parcels.splice(parcels.indexOf(parcel), 1) }
       }
       throw new Error('This parcel could not be started. Scan again.')
     },
@@ -113,12 +114,12 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
       for (let attempt = 0; attempt < 3; attempt++) {
         await tick()
         const here = rows.find(row => row.parcel_id === parcelId && row.order_id === order.id)
-        if (here) return { ...here }
-        await tick() // the real store reads the parcel and the order's open row in two requests
+        if (here) return { row: { ...here } }
+        await tick() // the real store learns of a racing insert from the order's unique open row
         const elsewhere = open(order.id)
         if (elsewhere?.parcel_id === parcelId) continue
         if (elsewhere) return null
-        try { return { ...insertRow(parcelId, order) } } catch { /* raced: read again */ }
+        try { return { row: { ...insertRow(parcelId, order) } } } catch { /* raced: read again */ }
       }
       throw new Error('could not add')
     },

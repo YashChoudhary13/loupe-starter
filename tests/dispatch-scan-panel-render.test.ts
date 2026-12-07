@@ -37,4 +37,10 @@ describe('the scan panel (D191 look)', () => {
     const html = render([row('u', { tone: 'amber', title: 'Hold list open', say: 'Something new.' })])
     expect(html).toContain('aria-label="Stop: #7319"'); expect(html).toContain('bg-[#b3261e]'); expect(html).toContain('Something new.')
   })
+  it('shows Loupe\'s time for each answer in small figures beside its clock, newest and older rows alike, and nothing when it has none', () => {
+    const ms = { lookup: 700, read: 940, fulfil: 1000, save: 750, total: 3190 }
+    const html = render([row('a', { ms }), row('b', { ms: { ...ms, total: 6180 } }), row('c', {})])
+    expect(html).toMatch(/title="Loupe&#x27;s time for this answer"[^>]*>3\.2 s</); expect(html).toMatch(/>6\.2 s</)
+    expect(html.match(/Loupe&#x27;s time for this answer/g)).toHaveLength(2)
+  })
 })

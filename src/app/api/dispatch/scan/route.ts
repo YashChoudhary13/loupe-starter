@@ -1,5 +1,6 @@
 import { isOwnOrigin } from '@/lib/faces/server'
 import { scanAsOperator } from '@/lib/dispatch/scan-server'
+import { serverTiming } from '@/lib/dispatch/scan-timing'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -19,5 +20,6 @@ export async function POST(request: Request): Promise<Response> {
   let body: { code?: unknown; confirm?: unknown }
   try { body = await request.json() } catch { return Response.json({ error: 'Scan the parcel again.' }, { status: 400 }) }
   if (typeof body?.code !== 'string') return Response.json({ error: 'Scan the parcel again.' }, { status: 400 })
-  return Response.json(await scanAsOperator(body.code, body.confirm), { headers: { 'Cache-Control': 'no-store' } })
+  const outcome = await scanAsOperator(body.code, body.confirm)
+  return Response.json(outcome, { headers: { 'Cache-Control': 'no-store', ...(outcome.ms ? { 'Server-Timing': serverTiming(outcome.ms) } : {}) } })
 }

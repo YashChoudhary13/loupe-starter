@@ -1,11 +1,12 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
-import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
+import { actorFor, requireOperatorForAction, requireOperatorIdForAction } from '@/lib/auth/authorize'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, dispatchShopifyError, readDispatchOrder, releaseHolds } from '@/lib/shopify/dispatch-orders'
 import { cancelledSlips, liveSlips, loadRowsByNumbers, slipsListing } from '@/lib/slips/store'
-import { scanParcel, type ScanOutcome } from './scan'
+import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
+import { stageTimer, timed } from './scan-timing'
 import { ridersOf } from './scan-slips'
 import type { ScanExpectation, ScanKind } from './scan-plan'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
@@ -29,21 +30,29 @@ export function scanExpectation(input: unknown): ScanExpectation {
 }
 
 /** One scan as the signed-in operator (D191): the code and, after a confirm, what it showed. The actor comes from the
- * session. A throw here happens before anything is written (scanParcel catches every failure once it starts sending),
- * so "nothing was sent" is true. */
+ * session: the signed cookie is checked first (no network, so no cookie means no reads), then the operator's row is checked
+ * beside the scan's first reads (D174's order), and its answer comes before anything is written or answered. A throw here
+ * happens before anything is written (scanParcel catches every failure once it starts sending), so "nothing was sent" is
+ * true. The answer carries the server's milliseconds per stage. */
 export async function scanAsOperator(code: unknown, confirmed: unknown): Promise<ScanOutcome> {
   const raw = typeof code === 'string' ? code.slice(0, 64) : ''
+  const timer = stageTimer()
   try {
-    const by = actorFor(await requireOperatorForAction())
+    await requireOperatorIdForAction()
+    const signedIn = timer.track('lookup', () => requireOperatorForAction()).then(actorFor)
+    signedIn.catch(() => undefined) // answered inside scanParcel, before anything else
     const expected = confirmed === undefined || confirmed === null ? undefined : scanExpectation(confirmed)
     const { reader, writer } = shopifyClients()
-    const outcome = await scanParcel(raw, by, {
-      store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID,
-      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow, releaseHolds: ids => releaseHolds(writer, ids),
-    }, expected)
+    const store = timed(supabasePushStore(), timer, { loadParcel: 'lookup', claim: 'save', fail: 'save', finish: 'save', markPushed: 'save', record: 'save' })
+    const deps: ScanDeps = timed<ScanDeps>({
+      store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: ids => releaseHolds(writer, ids), now: () => new Date(), newId: randomUUID,
+      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
+      timing: () => timer.snapshot(),
+    }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', liveSlips: 'lookup', cancelledSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })
+    const outcome = await scanParcel(raw, signedIn, deps, expected)
     if (outcome.fulfilled) revalidatePath('/dispatch')
-    return outcome
+    return { ...outcome, ms: timer.snapshot() }
   } catch (cause) {
-    return { tone: 'red', title: 'Not sent', say: `${dispatchShopifyError(cause)} Nothing was sent.`, number: raw.replace(/\s+/g, '').toUpperCase(), order: null, lines: [], fulfilled: 0 }
+    return { tone: 'red', title: 'Not sent', say: `${dispatchShopifyError(cause)} Nothing was sent.`, number: raw.replace(/\s+/g, '').toUpperCase(), order: null, lines: [], fulfilled: 0, ms: timer.snapshot() }
   }
 }

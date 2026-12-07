@@ -118,6 +118,32 @@ number and every order's verdict, and the server resolves and classifies again a
 At most one fulfilment per order per number (R7.11): one open Dispatch row per order (the unique index), one claim per
 row, one mutation per claim, and `sendPlan` treats any fulfilment with this number as done.
 
+Speed (owner, 7 Dec evening: "Checking" took several seconds; D133 measured 250 ms a database round trip and 470 ms a
+Shopify read). No decision or order of safety changes:
+- The signed cookie is checked first (no network); the operator's row is checked beside the first reads (D174's order),
+  and its answer comes before anything is written or answered.
+- The reads go out in waves, each side by side: what needs only the number (live and cancelled slips, open rows with the
+  number), then what needs the slip (the listing, the listed slips, the riders, the carrying order's rows and its Shopify
+  read), then the partners' rows and reads as soon as their slip rows are in. The checks run in the same order with the
+  same answers; a read started early is awaited only where the old order needed it.
+- The order read for the classification is the one the send uses: no second Shopify read before the fulfilment. The row
+  claim, the fulfilment's own refusal (a hold or a cancel placed in between) and the re-read after it guard that moment.
+  A row Loupe says is fulfilled is still checked against Shopify, and a released partner is still re-read.
+- A known parcel's rows come from the lookup; a new parcel's row comes back with its insert (no read of it again), and
+  a partner's row with its insert. The history rows (staged, grouped, hold released), the parcel's pushed mark and the
+  scan's own row go out beside the results they depend on and are awaited before the answer. Partners go side by side,
+  each under its own claim, started as soon as the carrying order is known fulfilled.
+- The answer carries the server's milliseconds per stage (`scan-timing.ts`: lookup, read, fulfil, save, total), also as
+  a `Server-Timing` header and in the scan's events row (the time up to that write); the row shows the total, "3.2 s".
+
+Measured under a controlled clock with those latencies and 1 s a Shopify write (`tests/dispatch-scan-timing.test.ts`):
+a plain parcel 6.2 s before, 3.2 s now; a club of three 2.5 s to the sheet and 13.3 s from the tap before, 1.2 s and
+5.7 s now; a club with a held older order 11.6 s from the tap before, 7.2 s now. What is left of a plain parcel's 3.2 s:
+sign-in and slips 0.25, the order read 0.47, the parcel and its row 0.5, the claim 0.25, the fulfilment 1.0, the re-read
+0.47, the results 0.25. Not changed: the re-read after the fulfilment (it is what decides a lost answer), the claim as its
+own write, and no database function (one would save about 0.25 s on a club, nothing on a plain parcel, where the
+Shopify read is the slower half of the second wave).
+
 ## Screen (R10)
 
 `POST /api/dispatch/scan` is a route, not a server action: Next runs one page's server actions one after another, and
