@@ -60,6 +60,68 @@ is carried out; with the contracts the other order-flow packages wire against.
 
 ---
 
+## 2026-12-07 — D198: Order-flow alerts, package H (branch `claude/flow-h`, not pushed)
+
+**Goal this session:** one alert module every order-flow package calls: stored under a unique key, sent at once to the
+owner's Telegram and the WhatsApp bot's door, resent with bounded tries, shown and resolved on Dispatch.
+
+**Built:**
+- `supabase/migrations/20261207120000_flow_alerts.sql` → `flow_alerts` (unique shop and key, per-channel `sent`, tries, lease/resend time, resolution); RLS on, service role only. Not applied.
+- `src/lib/flow/alerts.ts` → `raiseAlert`, `resendDueAlerts`, `openAlerts`, `resolveAlert`; the bot-door client; text cleaning (one line, no phone, no email).
+- `src/lib/flow/telegram.ts` → the owner's note in Telegram HTML (house style of `ceo-bot/fmt.mjs`) and its send.
+- `src/app/api/cron/alerts/route.ts` → the resend run; `scripts/configure-cron.ts` → job `loupe-alerts` every 5 minutes.
+- `src/app/(shell)/dispatch/alert-actions.ts` → `resolveAlertAction` (R6.6).
+- `.env.local.example` → `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`, `BOT_ALERT_WEBHOOK_URL`.
+
+**Verified:** `npx vitest run tests/flow-alerts.test.ts tests/flow-alert-actions.test.ts` → 58 passed, with a fake
+Telegram, a fake bot door, a fake clock and an in-memory `flow_alerts` (unique key, compare-and-set claim): a key twice;
+a channel off; resends after 1, 2, 5 minutes then failed (four posts, events tries 1 to 4); a permanent refusal; only
+the waiting channel resent; two cron calls at once; a dead sender taken over and never a fifth try; the door's body
+`{ list, text }`, one line, no control character, phone and email removed, waybills kept; each door answer (sent,
+held by its limit, 400, 403, 502, 503, no answer, timeout); Telegram HTML escaped and cut on a line; the token in
+no note, event or log; resolve once, owner-only for still-in-office. `npx tsc --noEmit` and eslint on the files clean.
+
+**Not finished / known broken:**
+- Nothing sent anywhere for real; the migration is not applied; the twin's `fakeworld/alerts.mjs` not built (twin not handed over).
+- The Supabase store's queries are checked by their filters against a mock, not against Postgres (no database here).
+
+**Surprises:** none.
+
+**Next session should start with:** the owner's steps of design §4 (Telegram token and chat id, the L door, migration,
+`npm run cron:configure`), then one Telegram test message on the owner's word.
+
+---
+
+## 2026-12-07 — D193: Club rules, which order carries the parcel's number (branch `claude/flow-c`, not pushed)
+
+**Goal this session:** package C of the order flow: `decideParcel` answers book, ride, ask or wait for one order that
+can go, under RULES.md section 3 (R3.1 to R3.9) and the ride check of R4.5.
+
+**Built:**
+- `src/lib/slips/club.ts` → `decideParcel` (pure) in place of P0's stub; `personKey` and the contract types unchanged in shape.
+- `tests/slips-club.test.ts` → 63 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate, riders follow) and their mixes.
+- Review C round 1: `travellers` (who moves to the carrying number, so no rider is left on a cancelled one); a HOLD slip
+  is not paper that could leave (`printedAt`); a rider shares its carrier's R3.6 answer; the group holds only couriers
+  Loupe books. Checked with the reviewer's pipeline model, adapted, over 2000 fuzzed office days: no invariant broken,
+  every order settled.
+- R3.10 (lead): a roll-sticker order of the same person, not held, is always asked about before clubbing.
+- R3.9's Delhivery re-booking off (lead, 7 Dec): `REBOOK_DELHIVERY = false`; the path is tested through `decideWith(true)`.
+
+**Verified:** `npx vitest run tests/slips-club.test.ts`: 63 passed after review round 1, R3.10 and the re-booking default (45 before). `npx tsc --noEmit` clean; `npx eslint` on both files
+clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no person filter (1), wait turned into book
+(4), rebook without the "newer than the carrier" condition (2).
+
+**Not finished / known broken:**
+- Nothing calls it yet: B executes the answers. Must go live with B, never after it (B with the stub books every club order).
+- R3.9's Delhivery re-booking is off until the owner answers design question 2; `REBOOK_DELHIVERY` turns it on.
+- Two print requests holding pages of the same person at once can both get `book`; B must claim a group's pages together (told to B).
+
+**Surprises:** R3.6 and R4.5 cross: a released order can ride on a NEWER carrier, so the ask and the ride look both ways.
+
+**Next session should start with:** read B's caller against the five points under D193 item 5.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
@@ -90,6 +152,16 @@ scanned number typed by hand against a third order would stay pushable after the
 carrying the number for an order outside the parcel (`openRowsWithNumber`). Proven on the twin: #7317's number typed
 against #7316 → STOP; cleared → #7317 fulfilled. Its other items (S1, S2, N1 to N3, the D sentence) were already fixed in
 `7ff330a` / `7b7a741`, which no review round has seen.
+
+**Riders (lead, R3.3, after round 2):** partners also include slip rows whose `strip.ridesOn.number` is the scan
+(`src/lib/dispatch/scan-slips.ts`, `ridesOnOf` in `scan-plan.ts`), with the same checks; a cancelled number on a rider's
+row names the order it rides on. Proven on the twin (rows written by SQL, nothing on main writes `ridesOn` yet): the
+cancelled number named "#7316 (X40000731601)"; scanning X40000731601 sent #7316 and its rider #7320 after one tap and left
+#7317 (another address) amber. The `strip->ridesOn->>number` filter was also proven by curl against the twin's PostgREST.
+Riders review (on `31b5ddf`): R1 a listed partner riding on another parcel could leave on this number; now any partner
+whose `ridesOn` names another order or number is amber, and so is a rider another live slip lists. R3 an unreadable
+rider record is shown amber, never dropped. R2 a carrying slip that itself rides elsewhere stops. R4 riders still on the
+carrying order's old number are read by `strip->ridesOn->>order` and shown amber (filter proven by curl on the twin).
 
 **Not finished / known broken:**
 - Not proven on a real phone camera or a real handheld scanner; the twin run typed into the field.

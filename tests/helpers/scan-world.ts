@@ -23,6 +23,12 @@ export function slip(n: number, tracking: Partial<NonNullable<SlipStrip['trackin
     strip: { detail: '', flags: [], how: [], heldWith: withOrders.filter(([, s]) => s === 'HOLD').map(([x]) => x), with: withOrders.map(([number, status]) => ({ number, status })), carrier, ...(tracking ? { tracking: { number: '', addressKey: KEY, ...tracking } } : {}) } }
 }
 
+/** A rider (R3.3): no number of its own, its slip records the parcel it joined. */
+export function rider(n: number, onOrder: number, number: string): SlipPrintRow {
+  const row = slip(n, null)
+  return { ...row, mark: 'CLUB', strip: { ...row.strip, ridesOn: { order: onOrder, number, courier: 'DTDC' } } as SlipStrip }
+}
+
 export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   const shop = new Map(orders.map(order => [order.id, order]))
   const parcels: Omit<ParcelRow, 'orders'>[] = []
@@ -78,6 +84,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
     slipsByNumbers: async numbers => { await tick(); return slips.filter(row => numbers.includes(row.order_number)) },
+    ridersOf: async (number, carryingOrder) => { await tick(); return slips.filter(row => { const rides = (row.strip as { ridesOn?: { number?: unknown; order?: unknown } }).ridesOn; return !!rides && (String(rides.number) === number || String(rides.order) === String(carryingOrder)) }) },
     parcelRowsOf: async orderIds => { await tick(); return rows.filter(row => orderIds.includes(row.order_id)).map(row => { const parcel = parcels.find(p => p.id === row.parcel_id)!; return { parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: parcel.tracking_number, carrier: parcel.carrier } }) },
     openRowsWithNumber: async number => { await tick(); return rows.filter(row => row.status !== 'fulfilled' && parcels.find(p => p.id === row.parcel_id)?.tracking_number === number).map(row => ({ order_id: row.order_id, order_name: row.order_name, parcel_id: row.parcel_id })) },
     openParcel: async ({ number, carrier, order, by }) => {

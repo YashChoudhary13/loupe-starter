@@ -91,7 +91,8 @@ export async function retryPage(pageId: string, by: string): Promise<SlipPage> {
 export async function answerPage(pageId: string, answer: 'here' | 'left', by: string): Promise<SlipPage> {
   const page = await onePage(pageId)
   if (!page || page.state !== 'question') throw new Error('This question was answered already. Reload Print slips.')
-  const { error } = await db().from('slip_pages').update({ state: 'queued', detail: { ...page.detail, answer } }).eq('id', pageId).eq('state', 'question')
+  const older = page.detail.older
+  const { error } = await db().from('slip_pages').update({ state: 'queued', detail: { ...page.detail, ...(older ? { answers: { ...page.detail.answers, [older]: answer } } : {}) } }).eq('id', pageId).eq('state', 'question')
   if (error) throw new Error('The answer could not be saved. Try again.')
   await recordPage(pageId, 'page.answered', { order: page.order_number, older: page.detail.older ?? null, answer }, by)
   return page

@@ -190,7 +190,149 @@ number's partners are the carrying row's `with` plus every row whose `strip.ride
 `strip.tracking.cancelled` names that row's `ridesOn.order` as the parcel it travels with (A's spec plans for this).
 
 Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are booked when the partners are known
-(R3.4, R3.5) and for the R3.9 Delhivery re-booking.
+(R3.4, R3.5). Delhivery keeps its number too (lead, 7 Dec, until the owner answers): the R3.9 re-booking is built and
+switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re-book page is made (point 30).
+
+**Amended 7 Dec, after package C's reading of `decideParcel`** (what B must do for C's answers to be right):
+1. *Order of work.* One customer's pages are processed one at a time, in ascending order number; different customers may
+   still book in parallel. Each page's `ClubMember` list is built just before its decision, so a carrying order booked
+   earlier in the same request already shows `live`.
+2. *`printedAt`* is when the first slip that could leave (any page but a HOLD slip) printed, in an earlier request (for
+   rows printed before this build, `slip_prints.printed_at`). It is null for an order whose only paper is a HOLD slip,
+   for a red or waiting row, and for a page printing in this request; never the time a red row was claimed. R3.6's
+   three days count from it. A held order is never packed, so it is never asked about, and once released it books
+   instead of waiting on its own HOLD slip (the review of C).
+3. *Booking weight.* A carrying order is booked with the pieces of itself, of every traveller (point 4) except held
+   travellers newer than it (R7.9), and of the newer, not-held same-person orders printing in the same request (R3.5).
+4. *Travellers.* After every `book` and every `ride`, B calls `travellers(self, group, answers, decision)` (package C,
+   `slips/club.ts`) and, in the same step as the booking or the ride, sets `ridesOn = {order, number, courier}` on every
+   order it names; on a `ride` also on the order itself. It names everyone who joins the parcel the decision settles:
+   held orders, orders without a number, roll-sticker orders answered "here", and the riders of a number the decision
+   cancels. Without it a rider stays on a cancelled number, R6.3 alerts for it and the scan's rider lookup misses it.
+   `travellers` filters by `personKey`, so an order at another address is never moved.
+5. *Contract.* `PageDetail.answer` became `answers` (by order number): with one stored answer, two old orders of one
+   customer would be asked forever.
+6. *Riders follow their carrying order.* Whenever a carrying order gets a new number outside a club decision (the
+   owner's `courier` action), every row riding on it has `ridesOn.number` rewritten in the same step; inside a decision
+   point 4 names them. A row never has `ridesOn` and a live number of its own, and an order never
+   rides on one number while another live slip's `with` lists it (the scan's review, 31b5ddf).
+7. *One person, one claim.* A person's waiting pages (same `personKey`) are claimed and decided as one unit by one
+   request; a second request leaves that person alone until the first is done or its claim expires. Otherwise two
+   requests are each told "book" and one parcel gets two numbers (package C's risk 1).
+8. *Which pages decide.* `slip`, `released`, `address` and `club` pages go through `decideParcel`: each can book a number
+   for an order's own parcel, and a same-person partner may already carry one. `courier`, `box` and `resend` pages are the
+   owner's explicit actions and book without it. A page answered `wait` is decided again once its carrying order is
+   booked, in the same request if possible, otherwise at the next one; it is never left without a next step.
+9. *A cancelled carrying order.* When a carrying order is cancelled or refunded (R5.2) and other orders ride on its
+   number, the watcher queues a `club` page for the oldest rider that is not held. B decides it like any page (it books,
+   no live number being left) and points the other riders' `ridesOn` at the new carrying order (point 4). Held riders
+   wait for their release. A carrying order put on hold stays R3.8: the number is cancelled and the parcel waits.
+10. *Delhivery.* `SlipTracking.label` holds either courier's label (rows printed before this build read as DTDC); the
+    slip draws `delhiveryLabelBlock` for a Delhivery number and never prints one under the word DTDC. A booking answered
+    `REFERENCE_TAKEN` whose `findByReference` finds nothing (a half-saved shipment after a wallet failure) is booked
+    under the next reference (`-2`, `-3`), never the same one, and never treated as booked. A refusal that does not name
+    the destination is an `account` failure: red and an alert, never a silent move to another courier.
+11. *An edit that only removes pieces* also queues an `added` page (so a refunded piece is not packed); its top line
+    reads "Order edited, removed items" when nothing was added.
+
+**Amended 7 Dec, after the reviews of C and E** (lead's decisions; the owner is told):
+12. *Riders follow only the same person.* Point 6 holds while the riders are still the same person as their carrying order
+    (same `personKey`). When a carrying order's address changes, its riders split off (R0): the carrying order is booked
+    alone at the new address, the watcher queues a `club` page for the oldest rider that is not held, B books that rider
+    as its own parcel and moves the remaining riders onto it. The group for every decision is built by `personKey` at
+    that moment; a rider that is booked on its own has its `ridesOn` cleared in the same write.
+13. *Who is in a club group.* The customer's open same-person orders that have a slip row or are printing now, on the
+    same bookable courier as the order being decided (DTDC X with DTDC X, Delhivery with Delhivery), plus orders printed
+    without any courier yet. A held order is in the group only when its own courier, worked out as for a slip (tags,
+    country, the Delhivery phone list, state, pincode), is that same courier: otherwise a held India Post order would
+    travel in an X parcel, stop it at the scan (R7.8) and, once released, be fulfilled with a DTDC number while its own
+    slip says INDIA POST (the review of C, round 2). An order on Tirupati, India Post, D-series, International or the
+    other bookable courier is left out (section 3 of the rules) and the pair is shown to the owner.
+14. *Roll stickers (R3.10).* Another same-person order, older or newer, printed with a roll sticker, not held and not
+    fulfilled, always gets R3.6's question whatever its age: `here` makes it an order printed without a number (R3.4), `left` takes it out.
+15. *`held_at`* is set by B for a HOLD or CLUB + HOLD mark in the same statement that records the printed row (never in a
+    later write: the watcher reads a null `held_at` as a hold it has not seen, and would alert the owner for a HOLD slip
+    printed after 4:30 pm), and by the watcher when it notices a hold. It is cleared by B, in the
+    write that records a printed `released` page and stores `address_key` and `lines`; the watcher never clears it and
+    queues no `address` or `added` page while it is set. A `released` page whose order is held again at print is dropped.
+    For rows printed as HOLD before this build, the watcher sets `held_at` to the HOLD slip's print time when the order
+    is still held; one that is no longer held is left alone.
+16. *One first page.* An order with several first-page kinds waiting (`slip`, `released`, `address`, `club`) prints one
+    first page and the others are dropped.
+17. *The `added` page* gets its added and removed lines at print, from the stored `lines` against the fresh order; when
+    both are empty the page is dropped and nothing prints. The detail carried at queue time is not relied on.
+18. *A `club` page passes on.* When the order of a `club` page is found held or cancelled at print, or its page is
+    dropped for any reason before it books, B (marking a held one held) drops the page and queues the `club` page for the
+    next oldest rider of the same cancelled number that is not held; with none left every rider waits for its release
+    (R4.5). Otherwise the other riders stay on a cancelled number with no page (the review of C: the carrying order moved
+    address, the page went to the next order, that order was held before it booked, and two more stayed stranded).
+19. *A courier with no adapter.* While a bookable courier has no adapter in `couriers(env)` (Delhivery before package D is
+    live), its orders print as they do today: the slip names the courier, nothing is booked, and the number is typed in
+    the hand list. Delhivery's key is already on the server for the pin check, so a deploy must not start paid bookings
+    by itself: `couriers(env)` holds Delhivery only when `DELHIVERY_BOOKING=on`, which the owner sets for the first
+    watched booking. The wallet check does not depend on it.
+20. *Alerts on a screen's path.* `raiseAlert` stores the alert first and then waits for its channels, up to 20 seconds.
+    A caller inside a print or scan request calls it without awaiting; it never throws, and the alerts cron sends
+    whatever is still waiting.
+21. *A hold after 4:30 pm (R4.8)* alerts for a new hold first seen from 4:30 pm until the office prints again, keyed by
+    order and window day.
+22. *Delhivery references (the review of D).* Delhivery cannot tell a cancelled booking from a live one by reference (a
+    cancelled forward booking reads "Not Picked" for weeks), and the Mac scripts have already used the bare order name
+    and `-B`, `-C`, `-E`. So Loupe's Delhivery references are a space of their own: `Qimati9801-L`, then `-L2`, `-L3`;
+    boxes `-LB2`; resend `-LR1`. B records the reference on the page before the call. A found waybill is adopted only
+    when Loupe's own attempt with that reference ended without an answer (`unknown`, the attempt recorded), the adapter
+    reports it as booked and not picked up ("Manifested", or "Not Picked" when a pickup failed meanwhile), and it is not in
+    the row's own cancelled list. A retry after an account or
+    unknown failure reuses the same reference, because Delhivery's duplicate refusal is what prevents a double booking.
+    If that retry is refused as a duplicate after a definite failure (the wallet failure's "might have been partially
+    saved"), nothing is adopted and the next reference is booked. If it is refused as a duplicate after Loupe's own
+    unanswered attempt and `findByReference` finds nothing yet (Delhivery's tracking lags a fresh booking), the page
+    stays red and the same reference is tried again on the bounded schedule, then a person decides; the next reference
+    is never booked in that case, or one parcel would have two live paid bookings (the review of D). A booking after a deliberate cancel takes the next
+    reference.
+23. *A cancel after pickup (R4.3).* Delhivery accepts a cancel for a parcel already in transit and answers "cancelled".
+    So after every successful cancel, B's cancel run reads the number's tracking; any state other than booked or
+    cancelled (picked up, delivered, returned, or one the adapter does not know) raises the owner's alert that the
+    parcel has left with a cancelled number. A real case read "return started" from the moment of the cancel, while a
+    cancel before pickup keeps reading "Not Picked", which the adapter maps to booked. A read that fails is tried again
+    on the next runs, three times in all.
+24. *The hold sheet and parcels without a number.* A held older order that the slip of a newer, not-held D-series,
+    Tirupati, India Post, International or roll-sticker order tells the desk to bring along is listed on the hold sheet
+    in its own section, marked with the newer order ("in 102's parcel: lift the hold or take it out"): no scan stops that
+    parcel, so the sheet is the only check. For DTDC X and Delhivery R4.7 stands: the scan stops the parcel until staff
+    lift the hold.
+25. *The carrier check.* Package D's migration rewrites `dispatch_parcels_carrier_check` with Delhivery; any later
+    migration that rewrites it (By hand, International) keeps every earlier value.
+26. *The scan reads the courier from the slip.* The scan fulfils a number under the courier recorded with it on the
+    slip (`tracking.courier`; a row printed before this build has none and is DTDC), not under what the number's shape
+    suggests, and stops when the two disagree. The shape (14 digits = Delhivery) only preselects the courier for a number
+    typed by hand.
+27. *The paper follows R0.* Today `plan.ts` groups a customer's open orders by phone, email or account, names every one
+    of them on the slip ("CLUB", "bring from hold: 100") even when the address differs, and the flag "addresses differ"
+    never reaches the paper. Under R0 an order at another address is not clubbed: the slip's club lines, `with` and
+    `heldWith` name only same-person orders (`personKey`), on every courier; a same-customer order at another address is
+    left off the paper and the pair is shown to the owner on the page. The hold sheet's "brought" section keys on what
+    the paper says and needs no change.
+28. *A second `released` page.* A `released` page whose row has `held_at` null at print is dropped: the release already
+    printed, and this page was queued in the seconds between the watcher's read and its write.
+29. *What `decideParcel` is given.* B never decides a held order (the call throws); "held" is `holdReason` or not fully
+    paid, on a fresh read. `live` is the order's own live number and is null from the moment `flow_request_cancel` moves
+    it; the order being decided never has a live number of its own, so its number is cancelled (one statement) before
+    its `address` or `released` page is decided. On `ride {on, cancel}` each `cancel` order's number goes to the cancel
+    queue in the step that sets `ridesOn`. Answers are kept per page by order number; "left" raises `left_without_scan`.
+30. *Delhivery re-booking is off.* With `REBOOK_DELHIVERY` false a Delhivery club keeps its number like DTDC. Switching
+    it on later needs a list of the orders each booking counted (`counted` on `live`) first: without it the re-book can
+    be needless, or missing when an order joins late, and a ride decided twice after a crash re-books twice.
+31. *Booking is switched, the courier is not.* `couriers(env)` holds a courier whenever its key is set, so cancel,
+    track and label keep working for numbers already booked; only booking is behind the switch: B books with a courier
+    only when `canBook(courier, env)` says so (Delhivery: `DELHIVERY_BOOKING=on`), and otherwise prints as in point 19.
+    This replaces the wording of point 19 that left Delhivery out of `couriers(env)`.
+
+**Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
+belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
+`lineChanges` live in B's `flow/numbers.ts`, written by E and used by both (B takes them word for word from
+`claude/flow-e` `src/lib/flow/react.ts`; at E's merge the lead points `react.ts` at B's copy and deletes E's); a null `address_key` or `lines` (rows printed
+before this build) is never compared.
 
 ### 2.5 Noticing changes after print, package E
 
@@ -335,6 +477,23 @@ interface HoldList { day: string; printedAt: string | null; checkedBy: string | 
 Counts come from slip rows, pages, cancels and alerts, plus one fresh Shopify read of the day's orders (at most 3 calls of
 50); Delhivery picked up through `track` on the day's numbers. A past day is read the same way (R8.2).
 
+**Amended 7 Dec, for package F** (the architect's readings where the design was silent; the lead agrees):
+1. *The hand list's travellers (R6.4).* Same person is `personKey` (R0). The hand list follows R7.12 strictly: only an
+   In progress order is fulfilled there; R7.8's exception belongs to the scan alone. A traveller that was held at print
+   and whose hold staff have lifted becomes In progress when its "Hold -> In progress" page prints (R4.5) and is shown as
+   waiting for that page until then; the carrying row can be pushed without it, and it is fulfilled later with the same
+   number. Every order is a row of its own unless it travels in another row, so no order can vanish: an order printed
+   later that says "put in 100 parcel" but is not on 100's slip stays its own row. A Delhivery order printed with no
+   booking (2.4 points 19 and 31) is a hand-list row too.
+2. *The day summary (R8.1).* Each order of the window is counted in exactly one place, in this order of precedence:
+   cancelled, By hand, held (not fully paid included), Need Address, red booking, red address, waiting, then the slip's
+   courier, then no courier known. "Fulfilled" is a split inside each courier's place, not a place of its own; a
+   fulfilled order whose slip names no courier goes under its fulfilment's tracking company. Riders are counted under
+   their parcel's courier, as booked. A failed In progress mark is a highlight inside its courier. Counts are of orders,
+   never of parcels or boxes.
+3. *The red lists* also carry, for each alert, the state of each of its channels and the channel's note (off, failed),
+   and the same-customer pairs that were not clubbed because the address or the courier differs (2.4 points 13 and 27).
+
 ## 3. Work packages
 
 Integration branch: `claude/order-flow` (this one). A package branches from it when its dependencies are merged there; one
@@ -386,7 +545,7 @@ export const TOP_LINE: Readonly<Record<Exclude<PageKind, 'slip'>, string>> = {
   released: 'Hold -> In progress', address: 'Address changed, new slip', added: 'Order edited, added items',
   courier: 'Courier changed, new slip', box: 'Second box', resend: 'Sent again', club: 'Club, new number' }
 export interface PageLine { title: string; sku: string | null; quantity: number }
-export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answer?: 'here' | 'left' }
+export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>> }
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
   | 'hold_list_none' | 'hold_list_unchecked' | 'still_in_office' | 'mismatch' | 'left_without_scan' | 'fulfilled_still_here' | 'no_pickup'

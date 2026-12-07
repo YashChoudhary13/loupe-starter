@@ -66,7 +66,7 @@ describe('the actions on a waiting page', () => {
   it('an answer to "still in the office?" goes on the page and queues it again; only a question takes an answer', async () => {
     db.queue.push({ data: page('question', { detail: { older: 5 } }) }, { error: null }, {})
     await answerPage('p1', 'left', 'staff')
-    expect(did('slip_pages', 'update')[0]).toEqual([{ state: 'queued', detail: { older: 5, answer: 'left' } }])
+    expect(did('slip_pages', 'update')[0]).toEqual([{ state: 'queued', detail: { older: 5, answers: { 5: 'left' } } }])
     db.queue.push({ data: page('red') })
     await expect(answerPage('p1', 'here', 'staff')).rejects.toThrow('answered already')
   })

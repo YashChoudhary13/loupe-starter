@@ -219,7 +219,7 @@ describe('every club decision is carried out (R3, decided by C)', () => {
     const outcome = await print(w)
     expect(outcome.printed).toBe(0); expect(outcome.questions).toEqual(['Is Qimati1 still in the office? (for Qimati2)'])
     expect(w.pagesOf(2)[0]).toMatchObject({ state: 'question', detail: { older: 1 } })
-    Object.assign(w.pagesOf(2)[0], { state: 'queued', detail: { older: 1, answer: 'left' } })
+    Object.assign(w.pagesOf(2)[0], { state: 'queued', detail: { older: 1, answers: { 1: 'left' } } })
     decide.mockReturnValue({ kind: 'book' })
     await print(w)
     expect(decide.mock.calls[1]![3]).toEqual({ 1: 'left' }); expect(w.pagesOf(2)[0].state).toBe('printed')

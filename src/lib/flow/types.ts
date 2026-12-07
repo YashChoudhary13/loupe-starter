@@ -4,7 +4,9 @@ export const TOP_LINE: Readonly<Record<Exclude<PageKind, 'slip'>, string>> = {
   released: 'Hold -> In progress', address: 'Address changed, new slip', added: 'Order edited, added items',
   courier: 'Courier changed, new slip', box: 'Second box', resend: 'Sent again', club: 'Club, new number' }
 export interface PageLine { title: string; sku: string | null; quantity: number }
-export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answer?: 'here' | 'left' }
+/** `older` is the order being asked about now (R3.6); `answers` keeps every answer given, by order number, so two old orders of one customer are each asked once. */
+/** `roll`: the owner sent this page to print with a roll sticker, without a booked number (R2.4). */
+export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>>; roll?: true }
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
   | 'hold_list_none' | 'hold_list_unchecked' | 'still_in_office' | 'mismatch' | 'left_without_scan' | 'fulfilled_still_here' | 'no_pickup'
@@ -13,5 +15,6 @@ export const ALERT_CHANNELS: Readonly<Record<AlertKind, readonly AlertChannel[]>
   courier_down: ['owner'], wallet_low: ['owner', 'wallet'], cancel_failed: ['owner'], picked_up_while_cancelling: ['owner'],
   hold_after_cutoff: ['owner'], hold_list_none: ['owner'], hold_list_unchecked: ['owner'], still_in_office: ['owner'],
   mismatch: ['team'], left_without_scan: ['owner'], fulfilled_still_here: ['owner'], no_pickup: ['owner'] }
-/** One alert per key, ever: `mismatch:<fulfilment id>`, `courier_down:DTDC:NO_SERIES_AVAILABLE:2026-12-07`. */
+/** One alert per key, ever: `mismatch:<fulfilment id>`, `courier_down:DTDC:NO_SERIES_AVAILABLE:2026-12-07`. Build keys from ids and
+ * tracking numbers, never a bare 10-digit number from 6 to 9: the key is cleaned like the text, so it would read as a phone. */
 export interface AlertInput { kind: AlertKind; key: string; headline: string; lines?: readonly string[]; orders?: readonly number[] }

@@ -4196,8 +4196,9 @@ fulfilment process"); staff had fulfilled order by order in the Shopify app. The
 rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`.
 
 1. **The number finds the order.** A scan is looked up in `slip_prints` by live number (`strip->tracking->>number`); the
-   carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row).
-   Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
+   carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row)
+   plus the riders, slip rows whose `strip.ridesOn.number` is the scan (R3.3: a newer order joining a printed parcel,
+   which `with` never names; `src/lib/dispatch/scan-slips.ts`). Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
    `strip.carrier`; a D-series number on a slip is amber, nothing written ("Not fulfilled here. Send it as usual; its
    number goes in the hand list tomorrow."), because that parcel is meant to leave. A cancelled number stops and
    names the parcel the order now travels with. Two slips with one live number stop.
@@ -4236,6 +4237,112 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
+
+Package H of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.8): the channels
+for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is handed `raiseAlert` as `deps.alert`.
+
+1. **One module, one table.** `src/lib/flow/alerts.ts`: `raiseAlert(input: AlertInput)` inserts into `flow_alerts`
+   under `(shop_domain, kind, key)` with `ignoreDuplicates` (a repeat is a no-op, answered `'already'`; one key under
+   two kinds is two alerts, so `cancel_failed` and `picked_up_while_cancelling` on one number both go) and sends at once;
+   `openAlerts(kinds)` and `resolveAlert` serve Dispatch's red lists. It never throws: `'failed'` means the row could not
+   be stored (bad input or the database), and nothing was sent. Every attempt and every resolve writes `events`
+   (`flow.alert_raised`, `flow.alert_attempt`, `flow.alert_resolved`, entity `flow_alert`).
+2. **Bounded resends (hard rule 4).** The first try at once, then after 1, 2 and 5 minutes (`/api/cron/alerts`, pg_cron
+   `loupe-alerts` every 5 minutes, so in practice at the next tick); after the fourth try what still waits is `failed`
+   and shown. 408, 429, 5xx and no answer are tried again; any other refusal fails at once. Only the channels still
+   waiting are tried again. `next_try_at` is also the lease of the attempt in flight; the cron's claim is a
+   compare-and-set on `tries`, so two cron calls try an alert once, a sender that died is taken over when its lease
+   passes, and a fourth try that died is failed without a fifth. Waits: 8 s for Telegram, 20 s for the door (lead). The
+   lease is 5 minutes from each alert's own claim (the clock is read per alert), longer than a whole run at full waits (10 alerts × (8 + 20) s = 280 s), so a slow door never lets
+   a second run take the same alert; the first try's lease is its 1-minute resend time.
+3. **A channel not set up is off and says so** (`sent.<channel> = { state: 'off', note }`), the row is stored and shown,
+   and an off channel is not tried later for that alert (turning a channel on does not send old alerts).
+4. **Telegram (owner)**: `sendMessage` with `ALERT_TELEGRAM_BOT_TOKEN` to `ALERT_TELEGRAM_CHAT_ID`, `parse_mode: HTML`,
+   the house note of `ceo-bot/fmt.mjs` (bold headline, `•` bullets, a bold label before "Label: rest", a bold Orders
+   bullet), every piece of data escaped, cut on a line under Telegram's 4,096 characters. The token is only in the
+   request URL: stored notes and logs use fixed sentences and Telegram's own description.
+5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
+   `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
+   `{ list, text, key }`: the key is `<kind>:<the alert's key as stored>` (cleaned; at most 200 characters together,
+   refused at raise rather than cut). The door remembers (list, key) and answers a repeat 200 `duplicate: true` without
+   sending; the kind in it keeps two kinds on one list with the same key two messages, since Loupe's row is unique on
+   (kind, key). `text` is the
+   headline and lines joined with `; `, one line with no control character and no run of
+   spaces, at most 400 characters (the door takes 500). Loupe never calls WhatsApp; the bot keeps the numbers and sends
+   the approved template. The door's address is `BOT_ALERT_WEBHOOK_URL`, or the missing-pieces door's with
+   `loupe-missing` replaced by `loupe-alert`. Its answers, as the lead fixed them: 200 sent (the count, and `failed: k`,
+   go in the note) and 200 `held: true` (its limit of one message per list a minute; the next message names it) are
+   delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 200 `duplicate`
+   is delivered too (an earlier try went, its answer was lost), state sent with a "Duplicate" note; 400 (its error in
+   the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
+   Beyond the contract: any gateway answer (504, Cloudflare's 52x) and a 408 or 429 (the tunnel's, before the door) are
+   resent like a timeout; a 500 (the door ran and
+   broke, perhaps after sending) and a 404 (the door is not there) fail for good and are shown, never a duplicate.
+6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, the text, the
+   key and a resolve note lose their control characters, then their whitespace runs (a non-breaking space too), then
+   anything shaped like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces, dots or dashes
+   allowed, not glued to a letter or digit) or an email, before the row is stored, so it reaches no channel, row, event
+   or log. A refused input is logged without its key. Kept (tested): X and D numbers even when their digits start 6 to 9
+   (`D9876543210`), Tirupati's 12 digits, Delhivery's 14, an order number then a pincode. Lost, by design: a bare
+   10-digit number from 6 to 9 cannot be told from a phone, a Delhivery waybill that short included. A lone surrogate
+   in the input is dropped and a cut never leaves half an emoji (the door refuses one with a 400); a headline with no
+   letter or digit (only invisible characters) is refused, as the door would refuse it; and the door's text cuts a long headline first so the numbers in the lines still fit.
+   A channel that is off or failed is also said in the server log (channel and fixed note, never a value).
+7. **Resolving (R6.6)**: `resolveAlertAction(alertId, resolved, note?)` in `src/app/(shell)/dispatch/alert-actions.ts`,
+   actor from the session. A `still_in_office` alert is the owner's (admin) to mark, as R6.6 says; any operator marks
+   the others. Resolved or not resolved both close it and stop its resends.
+
+Rejected: a send left running after `raiseAlert` returns (an un-awaited promise loses its errors; the 8-second timeout
+per channel bounds the wait); sending an off channel later; a kind-by-kind WhatsApp sentence (the contract carries a
+headline and lines, not structured numbers). Not built: the twin's `fakeworld/alerts.mjs` (the twin was not handed over;
+fakes in the tests stand in).
+
+### D193 — Club rules: which order's slip carries the parcel's tracking number (2026-12-07)
+
+The owner changed the club rule on 7 Dec 2026 (order-flow RULES.md section 3): a printed slip with a live number keeps it
+and a newer order rides on it (R3.3); before, D184 booked the newest order and cancelled the older numbers. Package C of
+the order-flow design (section 2.4). `decideParcel` in `src/lib/slips/club.ts` is pure; the print pipeline (B) reads,
+books, cancels and prints what it answers.
+
+1. **Same person only (R0).** Members are filtered by `personKey` (name, address, pincode, phone); another address is
+   never ridden or carried. The packing-list group still decides the mark on paper (`plan.ts` untouched).
+2. **Held orders are never carried on and never cancelled here.** A held new order is never asked about (R3.1: the call
+   throws). A held member is left out of every choice: it travels in whichever parcel is booked (R3.4), and its own
+   number is the watcher's to cancel (R4.1, R3.8). A member the desk said has left counts as gone (R3.2).
+3. **Order of checks:** ask (R3.6: any member not held and not riding, printed strictly more than 3 days ago,
+   unanswered; the oldest first; a rider shares its carrying order's answer; R3.10 (lead, 7 Dec): a roll-sticker order
+   is asked about whatever its age, since its parcel has most likely left; "here" counts it as printed without a number)
+   → ride (any not-held member with a live
+   number, older or newer, since R4.5 rides on a newer carrier booked under R3.4; the oldest number is kept and the others
+   go in `cancel`, R3.7) → otherwise the oldest not-held order with no slip that could leave carries: this order →
+   `book`; another → `wait` on it (R3.5, and one parcel, one fate when that order is red). None (a released order whose
+   slip printed before) → `book` (R4.5).
+4. **`rebook` (R3.9, lead) is one constant**, `REBOOK_DELHIVERY`: true when the kept number is Delhivery and pieces join
+   that its booking did not count (the cancelled orders', or this order's when it is newer than a carrier printed before
+   this request). It is read from order numbers and print times, so it is wrong both ways in rare cases (a `ponytail:`
+   note names them); the exact fix is the list of orders each booking counted, on `live`, a contract change worth making
+   only if the owner keeps R3.9's re-booking (question 2). **Set false by the lead on 7 Dec** until the owner answers: a
+   re-book is a cancel, a new number and a second first page on the desk, more room for a wrong label than a declared
+   weight a little low, and couriers bill on the weight they measure. Delhivery keeps its number like DTDC. The path
+   stays built and tested with it on (`decideWith(true)`); turning it on is the constant plus that contract change.
+5. **What the caller must give** (told to B and the lead): one person's pages decided and booked one at a time in
+   ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
+   earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed
+   before this build, null while none; `group` holds the orders on the same bookable courier as the order decided, plus
+   orders with no courier yet, and a held order only when its own courier is that same courier (never D-series,
+   Tirupati, India Post or International, section 3; the lead, 7 Dec, narrowed after review round 2); riders follow a carrying order only while they are the same person as it; `printingNow` is not read.
+6. **`travellers(self, group, answers, decision)`** (review C, round 1) lists who else travels in the parcel a decision
+   settles, so B points their `ridesOn` at its carrying order and counts their pieces: after `ride`, the cancelled orders
+   and every order riding on this one or on them; after `book`, the older orders without a live number, held ones too
+   (R3.4), and newer orders riding on a dead number (a held one is pointed but not sent, R7.9). Without it a rider was
+   left on a cancelled number when its carrier itself became a rider. A fuzz of 2000 office days (holds, releases, a
+   courier down, scans) keeps one live number per person and settles every order with it.
+
+Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); a HOLD slip counting as
+paper (the order was asked about though it never left, and a released order waited instead of carrying); `move` in the
+answer (a contract change; `travellers` gives the same list).
 
 ### D186 — Delhi, NCR and Rajasthan parcels are not booked; the slip says D tracking - DTDC (2026-12-03; carried into D192 on 2026-12-07)
 

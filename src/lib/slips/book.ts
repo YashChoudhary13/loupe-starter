@@ -108,11 +108,11 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
 async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, strip: SlipStrip): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number }> {
   const key = personKey(order), self = member(ctx, order)
   const sameOrders = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key && (ctx.rows.has(o.id) || ctx.printing.has(o.id)))
-  const answers: Record<number, 'here' | 'left'> = page.detail.answer && page.detail.older ? { [page.detail.older]: page.detail.answer } : {}
+  const answers = page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, sameOrders.map(o => member(ctx, o)), ctx.now, answers)
   const byNumber = (n: number) => sameOrders.find(o => num(o.name) === n)
   if (decision.kind === 'ask') {
-    await settleAs(ctx, page, { state: 'question', detail: { ...page.detail, older: decision.older, answer: undefined } }, `asks whether Qimati${decision.older} is still in the office`)
+    await settleAs(ctx, page, { state: 'question', detail: { ...page.detail, older: decision.older } }, `asks whether Qimati${decision.older} is still in the office`)
     ctx.out.questions.push(`Is Qimati${decision.older} still in the office? (for ${order.name})`)
     return { kind: 'settled', ready: null }
   }

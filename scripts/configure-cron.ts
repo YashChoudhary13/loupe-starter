@@ -60,6 +60,14 @@ const JOBS: readonly CronJob[] = [
     timeoutMilliseconds: 120_000,
   },
   {
+    // D198: order-flow alerts that did not go are sent again (after 1, 2 and 5 minutes, then failed and shown).
+    name: 'loupe-alerts',
+    schedule: '*/5 * * * *',
+    path: '/api/cron/alerts',
+    // A run is at most 10 alerts × (8 + 20) s; the alerts' lease (5 min) is longer than that.
+    timeoutMilliseconds: 285_000,
+  },
+  {
     // D192, every 3 minutes: tracking numbers due to be cancelled at the courier
     // (holds, address changes, cancelled orders, clubs); a refusal is retried for 2 h.
     name: 'loupe-number-cancels',
