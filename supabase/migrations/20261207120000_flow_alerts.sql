@@ -15,7 +15,8 @@ create table public.flow_alerts (
   orders      integer[] not null default '{}',
   -- owner = the owner's Telegram bot; team, wallet = the WhatsApp bot's loupe-alert door, which keeps the numbers.
   channels    text[] not null check (channels <@ array['owner', 'team', 'wallet']::text[]),
-  -- Per channel: {"state": "waiting" | "sent" | "off" | "failed", "at": ..., "note": ...}.
+  -- Per channel: {"state": "waiting" | "sent" | "held" | "off" | "failed", "at": ..., "note": ...}. held = the bot's door
+  -- counted it under its one-a-minute limit and names it in its next message: delivered, never resent.
   sent        jsonb not null default '{}'::jsonb,
   -- Attempts made: the first at once, then after 1, 2 and 5 minutes (hard rule 4). next_try_at is also the lease of
   -- the attempt in flight: a sender that died is taken over once it passes. Null = nothing more will be sent.

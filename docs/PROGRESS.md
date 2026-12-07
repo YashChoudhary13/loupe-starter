@@ -42,11 +42,12 @@ owner's Telegram and the WhatsApp bot's door, resent with bounded tries, shown a
 - `src/app/(shell)/dispatch/alert-actions.ts` → `resolveAlertAction` (R6.6).
 - `.env.local.example` → `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`, `BOT_ALERT_WEBHOOK_URL`.
 
-**Verified:** `npx vitest run tests/flow-alerts.test.ts tests/flow-alert-actions.test.ts` → 30 passed, with a fake
+**Verified:** `npx vitest run tests/flow-alerts.test.ts tests/flow-alert-actions.test.ts` → 37 passed, with a fake
 Telegram, a fake bot door, a fake clock and an in-memory `flow_alerts` (unique key, compare-and-set claim): a key twice;
 a channel off; resends after 1, 2, 5 minutes then failed (four posts, events tries 1 to 4); a permanent refusal; only
 the waiting channel resent; two cron calls at once; a dead sender taken over and never a fifth try; the door's body
-`{ list, text }`, one line, phone and email removed, waybills kept; Telegram HTML escaped and cut on a line; the token in
+`{ list, text }`, one line, no control character, phone and email removed, waybills kept; each door answer (sent,
+held by its limit, 400, 403, 502, 503, no answer, timeout); Telegram HTML escaped and cut on a line; the token in
 no note, event or log; resolve once, owner-only for still-in-office. `npx tsc --noEmit` and eslint on the files clean.
 
 **Not finished / known broken:**

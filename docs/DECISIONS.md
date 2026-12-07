@@ -4260,8 +4260,13 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    request URL: stored notes and logs use fixed sentences and Telegram's own description.
 5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
    `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
-   `{ list, text }`. `text` is the headline and lines joined with `; `, one line, at most 400 characters. Loupe never
-   calls WhatsApp; the bot keeps the numbers and sends the approved template.
+   `{ list, text }`. `text` is the headline and lines joined with `; `, one line with no control character and no run of
+   spaces, at most 400 characters (the door takes 500). Loupe never calls WhatsApp; the bot keeps the numbers and sends
+   the approved template. The door's address is `BOT_ALERT_WEBHOOK_URL`, or the missing-pieces door's with
+   `loupe-missing` replaced by `loupe-alert`. Its answers, as the lead fixed them: 200 sent (the count, and `failed: k`,
+   go in the note) and 200 `held: true` (its limit of one message per list a minute; the next message names it) are
+   delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 400 (its error in
+   the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
 6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, anything shaped
    like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces or dashes allowed) or an email
    is replaced before the row is stored, so it reaches no channel, no row and no log. Delhivery's 14-digit waybills, X

@@ -198,6 +198,60 @@ describe('what leaves Loupe', () => {
     const text = whatsappText({ headline: 'a'.repeat(300), lines: ['b'.repeat(300)] })
     expect(text.length).toBe(400); expect(text.endsWith('…')).toBe(true)
   })
+  it('the door\'s text: non-empty, no line break, tab or other control character, no run of spaces, within 500', async () => {
+    await raise({ ...walletLow, headline: 'Delhivery\twallet\r\nlow\u0007\u001b[31m  Rs 840\u2028now\u0000', lines: ['   ', 'Check\u0085today'] }, deps())
+    const text = String(body(doorPosts()[0]).text)
+    expect(text).toBe('Delhivery wallet low [31m Rs 840 now; Check today')
+    expect(text).not.toMatch(/[\p{Cc}\u2028\u2029]/u); expect(text).not.toMatch(/ {2}/)
+    expect(text.length).toBeGreaterThan(0); expect(text.length).toBeLessThanOrEqual(500)
+  })
+  it('the door address replaces loupe-missing with loupe-alert, trailing slash kept; any other missing-door address is off', async () => {
+    await raise(walletLow, deps({ BOT_MISSING_WEBHOOK_URL: 'https://bot.example.test/webhook/loupe-missing/', BOT_WEBHOOK_SECRET: 's' }))
+    expect(posts.map(p => p.url)).toEqual(['https://bot.example.test/webhook/loupe-alert/'])
+    await raise({ ...walletLow, key: 'b' }, deps({ BOT_MISSING_WEBHOOK_URL: 'https://bot.example.test/webhook/other', BOT_WEBHOOK_SECRET: 's' }))
+    expect(posts).toHaveLength(1); expect(store.rows[1].sent.wallet).toMatchObject({ state: 'off' })
+  })
+})
+
+describe('the bot door\'s answers', () => {
+  const door = (status: number, answer: unknown) => { answers['bot.example.test'] = () => new Response(answer === undefined ? '' : JSON.stringify(answer), { status }) }
+  const after = async () => { clock = later(1); await resendDue(deps()); clock = later(3); await resendDue(deps()) }
+  it('200 sent: delivered, the count recorded, never resent', async () => {
+    door(200, { ok: true, sent: 2, held: false, failed: 1 })
+    await raise(walletLow, deps()); await after()
+    expect(doorPosts()).toHaveLength(1)
+    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'sent', note: 'Sent to 2 numbers; 1 did not take it.' } } })
+  })
+  it('200 held by the limit: delivered and shown apart from sent, never resent', async () => {
+    door(200, { ok: true, sent: 0, held: true })
+    await raise(walletLow, deps()); await after()
+    expect(doorPosts()).toHaveLength(1)
+    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'held', note: expect.stringMatching(/limit/) } } })
+    expect(store.events.find(e => e.event === 'flow.alert_attempt')?.detail.channels).toEqual({ owner: 'sent', wallet: 'held' })
+  })
+  it('400: refused for good with the door\'s error; 403: the secret, refused for good', async () => {
+    door(400, { ok: false, error: 'text has a line break' })
+    await raise(walletLow, deps())
+    door(403, undefined)
+    await raise({ ...walletLow, key: 'second' }, deps()); await after()
+    expect(doorPosts()).toHaveLength(2)
+    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: null, sent: { wallet: { state: 'failed', note: 'The WhatsApp bot answered 400: text has a line break.' } } })
+    expect(store.rows[1].sent.wallet).toEqual({ state: 'failed', note: 'The WhatsApp bot refused Loupe\'s secret (403).', at: T0.toISOString() })
+  })
+  it('502, 503, no answer and a timeout are resent on the bounded schedule', async () => {
+    for (const [key, answer] of [['a', () => new Response('{"ok":false}', { status: 502 })], ['b', () => new Response('', { status: 503 })], ['c', () => { throw new TypeError('fetch failed') }], ['d', () => { throw new DOMException('The operation timed out.', 'TimeoutError') }]] as const) {
+      answers['bot.example.test'] = answer
+      await raise({ ...walletLow, key }, deps())
+    }
+    expect(store.rows.map(row => [row.sent.wallet?.state, row.next_try_at])).toEqual(Array(4).fill(['waiting', later(1).toISOString()]))
+    delete answers['bot.example.test']
+    clock = later(1); expect(await resendDue(deps())).toEqual({ due: 4, tried: 4, sent: 4, failed: 0 })
+  })
+  it('a 200 that says ok: false is not resent', async () => {
+    door(200, { ok: false, error: 'no list' })
+    await raise(walletLow, deps()); await after()
+    expect(doorPosts()).toHaveLength(1); expect(store.rows[0].sent.wallet).toMatchObject({ state: 'failed', note: 'The WhatsApp bot refused it: no list.' })
+  })
   it('Telegram: the house note, HTML escaped, sent with parse_mode HTML to the owner\'s chat', async () => {
     await raise({ kind: 'cancel_failed', key: 'cancel_failed:X10000001', headline: 'DTDC <refused> the cancel of X10000001 & more', lines: ['Order: Qimati9801 <b>', 'tried 24 times in 2 h'], orders: [9801] }, deps())
     const [message] = telegramPosts()

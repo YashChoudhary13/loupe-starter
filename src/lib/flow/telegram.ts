@@ -6,7 +6,8 @@ import type { AlertInput } from './types'
  * sentence in bold, short bullets, a bold label before "Label: rest". Everything that comes from data is escaped.
  * The token is in the request URL only: never in a log, a stored note or an error.
  */
-export interface ChannelOutcome { state: 'sent' | 'waiting' | 'off' | 'failed'; note?: string }
+/** held = the bot's door counted it under its one-a-minute limit and names it in its next message: delivered, never resent. */
+export interface ChannelOutcome { state: 'sent' | 'held' | 'waiting' | 'off' | 'failed'; note?: string }
 export type Post = (url: string, init: RequestInit) => Promise<Response>
 type Env = Record<string, string | undefined>
 

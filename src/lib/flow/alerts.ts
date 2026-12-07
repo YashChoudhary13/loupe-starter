@@ -50,7 +50,7 @@ const PHONE = /(?<!\d)(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?!\d)/g
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g
 /** One line, no phone number, no email, at most `max` characters. */
 export const clean = (text: string, max: number): string => {
-  const flat = text.replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').replace(/\s+/g, ' ').trim()
+  const flat = text.replace(/\p{Cc}/gu, ' ').replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 /** The door's `text`: one line (a template variable takes no line break), the headline then each line. */
@@ -72,15 +72,30 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
 
 // --- sending ---------------------------------------------------------------------------------------------------------
 
+/**
+ * The bot's loupe-alert door: BOT_ALERT_WEBHOOK_URL, or the missing-pieces door's address with `loupe-missing` →
+ * `loupe-alert`. Its answers: 200 sent (n numbers, maybe `failed: k`) and 200 held by its one-a-minute limit are both
+ * delivered and never resent (a resend would reach someone twice); 400 (with its error) and 403 (the secret) are refused
+ * for good; 502, 503, no answer and a timeout are resent on the bounded schedule.
+ */
+interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; failed?: unknown; error?: unknown }
 async function sendDoor(list: 'team' | 'wallet', text: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
-  const beside = env.BOT_MISSING_WEBHOOK_URL?.trim(), secret = env.BOT_WEBHOOK_SECRET?.trim()
-  const url = env.BOT_ALERT_WEBHOOK_URL?.trim() || (beside && URL.canParse(beside) && /^https:\/\//.test(beside) ? new URL('loupe-alert', beside).toString() : '')
+  const beside = env.BOT_MISSING_WEBHOOK_URL?.trim() ?? '', secret = env.BOT_WEBHOOK_SECRET?.trim()
+  const url = env.BOT_ALERT_WEBHOOK_URL?.trim() || (/\/loupe-missing\/?$/.test(beside) ? beside.replace(/loupe-missing(\/?)$/, 'loupe-alert$1') : '')
   if (!/^https:\/\//.test(url) || !URL.canParse(url) || !secret) return { state: 'off', note: 'WhatsApp is not set up (the bot\'s loupe-alert door, BOT_WEBHOOK_SECRET).' }
   try {
     const response = await post(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ list, text }), signal: AbortSignal.timeout(8000) })
-    if (response.ok) return { state: 'sent' }
-    return { state: retryable(response.status) ? 'waiting' : 'failed', note: `The WhatsApp bot answered ${response.status}.` }
+    const answer = await response.json().catch(() => null) as DoorAnswer | null
+    const error = typeof answer?.error === 'string' && answer.error.trim() ? `: ${clean(answer.error, 120)}` : ''
+    if (response.ok) {
+      if (answer?.ok === false) return { state: 'failed', note: `The WhatsApp bot refused it${error}.` }
+      if (answer?.held === true) return { state: 'held', note: 'Held by the bot\'s limit of one message a minute; its next message names it.' }
+      const failed = typeof answer?.failed === 'number' && answer.failed > 0 ? `; ${answer.failed} did not take it` : ''
+      return typeof answer?.sent === 'number' ? { state: 'sent', note: `Sent to ${answer.sent} number${answer.sent === 1 ? '' : 's'}${failed}.` } : { state: 'sent' }
+    }
+    return { state: retryable(response.status) ? 'waiting' : 'failed',
+      note: response.status === 403 ? 'The WhatsApp bot refused Loupe\'s secret (403).' : `The WhatsApp bot answered ${response.status}${error}.` }
   } catch {
     return { state: 'waiting', note: 'The WhatsApp bot did not answer.' }
   }
@@ -106,7 +121,7 @@ export function settle(sent: ChannelStates, tries: number, now: Date): Settled {
   }
   const final: ChannelStates = Object.fromEntries(Object.entries(sent).map(([channel, state]) => [channel, state.state === 'waiting' ? { ...state, state: 'failed' } : state]))
   const all = Object.values(final)
-  const delivered = all.some(state => state.state === 'sent') && all.every(state => state.state === 'sent' || state.state === 'off')
+  const delivered = all.some(state => state.state === 'sent' || state.state === 'held') && all.every(state => state.state !== 'failed')
   return { sent: final, next_try_at: null, sent_at: delivered ? now.toISOString() : null }
 }
 
