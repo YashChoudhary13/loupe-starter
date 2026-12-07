@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { BY_HAND, handCourier, paperTravellers, personOf } from '@/lib/flow/summary'
+import { BY_HAND, cancelledOrRefunded, FIRST_PAGES, handCourier, numberCancelled, paperTravellers, personOf, WAITING_STATES } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { holdReason, num, PAID } from '@/lib/slips/plan'
@@ -27,6 +27,8 @@ export interface ByHandDeps {
   readOrder(orderId: string): Promise<DispatchOrderDetail>
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
+  /** Which of these orders have a page that replaces their slip still waiting (queued, working, red, a question). */
+  waitingPages(orderIds: readonly string[]): Promise<Set<string>>
   /** The order's open By hand parcel, or a new one holding its row; null when its open row is in a parcel with a number. */
   openParcel(order: { id: string; name: string }, by: string): Promise<string | null>
   addRow(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null>
@@ -39,17 +41,22 @@ export interface ByHandLine { orderName: string; outcome: 'fulfilled' | 'already
 export interface ByHandOutcome { ok: boolean; say: string; lines: ByHandLine[]; fulfilled: number }
 
 const active = (o: DispatchOrderDetail) => o.fulfillments.filter(item => item.status !== 'CANCELLED')
-/** A fulfilment carrying no number: By hand (or one made in Shopify without a number). */
+/** A fulfilment carrying no number: By hand, or one made in Shopify without a number. */
 export const handedOver = (o: DispatchOrderDetail): string | null => active(o).find(item => item.tracking.every(info => !info.number))?.id ?? null
 const numbered = (o: DispatchOrderDetail) => active(o).flatMap(item => item.tracking).find(info => info.number)
 const heldNow = (o: DispatchOrderDetail) => holdReason(o) || (PAID.has(o.financialStatus) ? '' : `not fully paid, ${o.financialStatus.replace(/_/g, ' ').toLowerCase()}`)
 const nameOf = (n: number) => `Qimati${n}`
+/** Items still to send, in any state but sent or cancelled. */
+const unsent = (o: DispatchOrderDetail) => o.fulfillmentOrders.some(item => item.remaining > 0 && item.status !== 'CLOSED' && item.status !== 'CANCELLED')
+const gone = (o: DispatchOrderDetail) => `${o.name} is ${o.cancelledAt ? 'cancelled' : 'refunded'}`
 
 /** The In progress fulfilment orders to send, or a sentence. */
 function fulfillable(o: DispatchOrderDetail, notReady: string): string[] | string {
   if (!o.fulfillmentOrdersComplete || o.fulfillmentOrders.some(item => !item.complete)) return `${o.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`
   const eligible = o.fulfillmentOrders.filter(item => item.status === 'IN_PROGRESS' && item.canFulfil && item.remaining > 0)
   if (!eligible.length) return notReady
+  // Items outside the In progress part (an edit after print can put them in a new, open part): R7.12 sends none of them.
+  if (o.fulfillmentOrders.some(item => item.remaining > 0 && !['IN_PROGRESS', 'CLOSED', 'CANCELLED'].includes(item.status))) return `${o.name} has items that are not In progress (added after its slip printed?). Loupe will not fulfil it; ask the owner.`
   if (new Set(eligible.map(item => item.locationId)).size > 1) return `${o.name} has items to send at two locations. Fulfil it in Shopify.`
   return eligible.map(item => item.id)
 }
@@ -57,7 +64,7 @@ function fulfillable(o: DispatchOrderDetail, notReady: string): string[] | strin
 /** Why the order cannot be fulfilled by hand, or null. Pure. */
 export function refuseByHand(o: DispatchOrderDetail, slip: SlipPrintRow | undefined): string | null {
   const n = o.name, other = numbered(o)
-  if (o.cancelledAt) return `${n} is cancelled. Do not send it.`
+  if (cancelledOrRefunded(o)) return `${gone(o)}. Do not send it.`
   if (other) return `${n} is already fulfilled with ${[other.company, other.number].filter(Boolean).join(' ')}. Nothing was changed.`
   if (o.closed) return `${n} is archived in Shopify. Ask the owner.`
   const hold = holdReason(o)
@@ -66,6 +73,7 @@ export function refuseByHand(o: DispatchOrderDetail, slip: SlipPrintRow | undefi
   if (!slip) return `${n} has no slip from Loupe, so it is not in the hand list. Ask the owner.`
   const rides = slip.strip.ridesOn, live = assignedNumber(slip.strip)
   if (rides) return `${n} travels in ${nameOf(rides.order)}'s parcel (${rides.number}). Scan that parcel; it fulfils ${n} too.`
+  if (numberCancelled(slip.strip)) return `${n}'s number was cancelled and its new slip has not printed. Do not send this parcel with this slip.`
   if (!handCourier(slip.strip)) return live ? `${n} has its own ${live.courier} number ${live.number}. Scan its parcel; a booked number is never fulfilled by hand.` : `${n}'s slip names no courier. Ask the owner.`
   return null
 }
@@ -75,7 +83,7 @@ async function send(parcelId: string, o: DispatchOrderDetail, ids: readonly stri
   const line = (outcome: ByHandLine['outcome'], say: string): ByHandLine => ({ orderName: o.name, outcome, say })
   let row: ParcelOrderRow | null
   try { row = await deps.addRow(parcelId, { id: o.id, name: o.name }, by) } catch { return line('failed', `Loupe could not start ${o.name}, so nothing was sent for it. Try again.`) }
-  if (!row) return line('failed', `${o.name} has a number typed in the list below, so nothing was sent for it. Clear it there first.`)
+  if (!row) return line('failed', `${o.name} is in another parcel in the list below, so nothing was sent for it. Check it there.`)
   if (row.status === 'fulfilled') return line('already', `${o.name} was already fulfilled by hand.`)
   const requestId = deps.newId()
   let claimed: boolean
@@ -104,9 +112,9 @@ async function settle(o: DispatchOrderDetail, fulfillmentId: string, deps: ByHan
   if (row && row.status !== 'fulfilled' && await deps.store.claim(row.id, requestId, deps.now())) await deps.store.finish(row.id, requestId, { fulfillmentId }, deps.now())
 }
 
-/** R6.5. `expected`: the travelling orders the screen showed (`HandRow.travelsWith`); when given and the parcel changed
+/** R6.5. `expected`: the travelling orders the screen showed (`HandRow.travelsWith`, [] for none); if the parcel changed
  * since, nothing is sent. */
-export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps, expected?: readonly string[]): Promise<ByHandOutcome> {
+export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps, expected: readonly string[]): Promise<ByHandOutcome> {
   const order = await deps.readOrder(orderId)
   const slip = (await deps.slipsByNumbers([num(order.name)])).find(row => row.order_id === order.id)
   const finish = async (outcome: ByHandOutcome, code: string, parcelId: string | null = null): Promise<ByHandOutcome> => {
@@ -115,13 +123,15 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   }
   const refused = (say: string, code = 'refused'): Promise<ByHandOutcome> => finish({ ok: false, say, lines: [], fulfilled: 0 }, code)
 
-  const handed = order.cancelledAt ? null : handedOver(order)
+  const handed = cancelledOrRefunded(order) ? null : handedOver(order)
+  if (handed && unsent(order)) return refused(`${order.name} is partly fulfilled without a tracking number. Loupe will not fulfil the rest; ask the owner.`)
   if (handed) {
     await settle(order, handed, deps).catch(cause => console.error('by hand: settling the row failed', cause))
-    return finish({ ok: true, say: `${order.name} was already fulfilled by hand. Nothing changed.`, lines: [], fulfilled: 0 }, 'already')
+    return finish({ ok: true, say: `${order.name} was already fulfilled without a tracking number (By hand). Nothing changed.`, lines: [], fulfilled: 0 }, 'already')
   }
   const refusal = refuseByHand(order, slip)
   if (refusal || !slip) return refused(refusal ?? '')
+  if ((await deps.waitingPages([order.id])).has(order.id)) return refused(`A new page for ${order.name} has not printed yet. Do not send the parcel until it is out.`)
   const ids = fulfillable(order, `${order.name} is not In progress in Shopify, so Loupe will not fulfil it. Retry its In progress mark on Print slips, or ask the owner.`)
   if (typeof ids === 'string') return refused(ids)
   const typed = (await deps.parcelRowsOf([order.id])).find(row => row.status !== 'fulfilled' && (row.carrier !== BY_HAND || row.tracking_number))
@@ -132,9 +142,11 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...named.filter(item => item.status === 'HOLD').map(item => item.number)])
   const travellerSlips = named.length ? paperTravellers(slip, await deps.slipsByNumbers(named.map(item => item.number))) : []
   const travellers = await Promise.all(travellerSlips.map(async row => ({ row, fresh: await deps.readOrder(row.order_id) })))
-  // What the hand list shows as `travelsWith`: the same person, open, not held, In progress.
-  const going = travellers.filter(({ fresh }) => !fresh.cancelledAt && !fresh.closed && !active(fresh).length && personOf(fresh) === personOf(order) && !heldNow(fresh) && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS'))
-  if (expected && [...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
+  const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
+  // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
+  const going = travellers.filter(({ fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personOf(fresh) === personOf(order) && !heldNow(fresh)
+    && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS') && !pageWaits.has(fresh.id))
+  if ([...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
 
   const parcelId = await deps.openParcel({ id: order.id, name: order.name }, by)
   if (!parcelId) return refused(`${order.name} is in another parcel in the list below. Push or clear it there instead.`)
@@ -144,16 +156,16 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
     const n = fresh.name, left = (say: string) => lines.push({ orderName: n, outcome: 'left', say })
     const hold = heldNow(fresh), other = numbered(fresh)
     if (personOf(fresh) !== personOf(order)) left(`${n}'s name, address or phone differs from ${order.name}'s. Loupe leaves it unfulfilled; ask the owner.`)
-    else if (fresh.cancelledAt) left(`${n} is cancelled. Take its items out of the parcel.`)
+    else if (cancelledOrRefunded(fresh)) left(`${gone(fresh)}. Take its items out of the parcel.`)
     else if (handedOver(fresh)) lines.push({ orderName: n, outcome: 'already', say: `${n} was already fulfilled by hand.` })
     else if (other) lines.push({ orderName: n, outcome: 'already', say: `${n} is already fulfilled with ${[other.company, other.number].filter(Boolean).join(' ')}.` })
     else if (fresh.closed) left(`${n} is archived in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
     else if (hold) left(`${n} is on hold (${hold}). Take its items out; it stays until staff lift its hold in Shopify.`)
     else if (!carried) left(`Not sent: ${order.name} was not fulfilled first.`)
     else {
-      const its = fulfillable(fresh, heldAtPrint.has(row.order_number)
-        ? `${n} is waiting for its "Hold -> In progress" page. Once it prints, ${n} is in the hand list: fulfil it there.`
-        : `${n} is not In progress in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
+      const waitForPage = `${n} is waiting for its "Hold -> In progress" page. Once it prints, ${n} is in the hand list: fulfil it there.`
+      const its = pageWaits.has(fresh.id) ? (heldAtPrint.has(row.order_number) ? waitForPage : `A new page for ${n} has not printed yet. Loupe leaves it unfulfilled; send it with its new slip.`)
+        : fulfillable(fresh, heldAtPrint.has(row.order_number) ? waitForPage : `${n} is not In progress in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
       if (typeof its === 'string') left(its)
       else lines.push(await send(parcelId, fresh, its, by, deps))
     }
@@ -178,11 +190,22 @@ async function openParcel(order: { id: string; name: string }, by: string): Prom
     const parcel = await db.from('dispatch_parcels').insert({ shop_domain: shop(), tracking_number: null, carrier: BY_HAND, carrier_source: 'auto', staged_by: by }).select('id').single()
     if (parcel.error || !parcel.data) throw new Error(`${order.name} could not be started. Try again.`)
     const row = await db.from('dispatch_parcel_orders').insert({ parcel_id: parcel.data.id, shop_domain: shop(), order_id: order.id, order_name: order.name, position: 0 })
-    if (!row.error) return parcel.data.id as string
+    if (!row.error) {
+      await guard('by hand staged event not written', () => supabasePushStore().record(parcel.data.id as string, 'dispatch.staged', { origin: 'by_hand', order: order.name, carrier: BY_HAND }, by))
+      return parcel.data.id as string
+    }
     await db.from('dispatch_parcels').delete().eq('id', parcel.data.id) // another click made the row first: read again
     if (row.error.code !== '23505') throw new Error(`${order.name} could not be started. Try again.`)
   }
   throw new Error(`${order.name} could not be started. Try again.`)
+}
+
+async function waitingPages(orderIds: readonly string[]): Promise<Set<string>> {
+  if (!orderIds.length) return new Set()
+  const { data, error } = await supabaseServer().from('slip_pages').select('order_id').eq('shop_domain', shop()).in('order_id', [...orderIds])
+    .in('kind', [...FIRST_PAGES]).in('state', [...WAITING_STATES])
+  if (error) throw new Error('Printed slips could not be read. Reload and try again.')
+  return new Set((data ?? []).map(row => row.order_id as string))
 }
 
 /** Reads retry as usual; the fulfilment is sent once, with a 60 s limit (as the scan and the push). */
@@ -198,7 +221,7 @@ export function byHandDeps(): ByHandDeps {
         if (error) throw new Error('The hand-over time could not be saved.')
       },
     },
-    readOrder: id => readDispatchOrder(reader, id), slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openParcel, addRow: addScanRow,
+    readOrder: id => readDispatchOrder(reader, id), slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openParcel, addRow: addScanRow, waitingPages,
     fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID,
   }
 }

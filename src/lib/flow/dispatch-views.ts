@@ -2,7 +2,7 @@ import 'server-only'
 import { cache } from 'react'
 import { parcelRowsOf } from '@/lib/dispatch/store'
 import { ShopifyClient } from '@/lib/shopify/client'
-import { listOpenOrders, ORDER, toOrder, type RawOrder } from '@/lib/shopify/slip-orders'
+import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { CUTOFF_IST } from '@/lib/slips/auto'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts } from './alerts'
@@ -20,8 +20,14 @@ const SLIP_FIELDS = 'order_id,order_number,order_name,mark,strip,progress,progre
 const PAGE_BITS = 'order_id,kind,state,claimed_at'
 /** At most 3 calls of 50 for one window (design §2.10). */
 const DAY_PAGES = 3
-const DAY_ORDER = `${ORDER} fulfillments(first: 10) { status trackingInfo { company number } }`
-interface RawDayOrder extends RawOrder { fulfillments: { status: string; trackingInfo: { company: string | null; number: string | null }[] }[] }
+/** What `DayOrder` needs and nothing more: no lines, no customer (the summary counts orders), so 50 orders stay a cheap query. */
+const DAY_ORDER = `id name createdAt cancelledAt note tags displayFinancialStatus displayFulfillmentStatus shippingAddress { address1 }
+  fulfillmentOrders(first: 10) { nodes { status } } fulfillments(first: 10) { status trackingInfo { company number } }`
+interface RawDayOrder {
+  id: string; name: string; createdAt: string; cancelledAt: string | null; note: string | null; tags: string[] | null; displayFinancialStatus: string; displayFulfillmentStatus: string
+  shippingAddress: { address1: string | null } | null; fulfillmentOrders: { nodes: { status: string }[] }
+  fulfillments: { status: string; trackingInfo: { company: string | null; number: string | null }[] }[]
+}
 const shop = () => new ShopifyClient().config.storeDomain
 const db = () => supabaseServer()
 
@@ -54,7 +60,9 @@ async function dayOrders(client: ShopifyClient, day: string): Promise<{ orders: 
         orders(first: 50, after: $after, query: $query, sortKey: CREATED_AT) { pageInfo { hasNextPage endCursor } nodes { ${DAY_ORDER} } }
       }`, { query, after })
     for (const raw of data.orders.nodes) {
-      orders.push({ ...toOrder(raw), cancelledAt: raw.cancelledAt, fulfillments: raw.fulfillments.map(item => ({ status: item.status, tracking: item.trackingInfo.map(info => ({ company: info.company, number: info.number })) })) })
+      orders.push({ id: raw.id, name: raw.name, createdAt: raw.createdAt, cancelledAt: raw.cancelledAt, note: raw.note, tags: raw.tags ?? [], financialStatus: raw.displayFinancialStatus,
+        fulfillmentStatus: raw.displayFulfillmentStatus, shippingAddress: raw.shippingAddress, fulfillmentOrders: raw.fulfillmentOrders.nodes.map(item => ({ status: item.status })),
+        fulfillments: raw.fulfillments.map(item => ({ status: item.status, tracking: item.trackingInfo.map(info => ({ company: info.company, number: info.number })) })) })
     }
     if (!data.orders.pageInfo.hasNextPage) return { orders, complete: true }
     if (!data.orders.pageInfo.endCursor) throw new Error('Shopify returned an incomplete order page. Reload Dispatch.')
@@ -95,7 +103,9 @@ export async function daySummary(day: string, now = new Date()): Promise<DaySumm
 /** Every open order, fresh, with its slip row and pages: one read per request, shared by the hand list and the red lists.
  * ponytail: the same full read Print slips makes every 3 minutes; a narrower read if Dispatch ever feels slow. */
 const openFacts = cache(async () => {
-  const { orders } = await listOpenOrders(new ShopifyClient())
+  const { orders, truncated } = await listOpenOrders(new ShopifyClient())
+  // A list that is not whole would drop orders without a word (the newest open orders are the ones left out).
+  if (truncated) throw new Error('More than 1,000 orders are open, so Loupe cannot list them all here. Ask the owner.')
   const ids = orders.map(order => order.id)
   const [slips, pages] = await Promise.all([byOrderIds<DaySlip>('slip_prints', SLIP_FIELDS, ids), byOrderIds<DayPage>('slip_pages', PAGE_BITS, ids)])
   return { orders, slips, pages }

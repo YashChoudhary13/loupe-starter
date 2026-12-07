@@ -20,16 +20,17 @@ describe('fulfilByHandAction', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/dispatch')
   })
   it('refuses a bad order id or list, and nobody signed in, before any work', async () => {
-    expect((await fulfilByHandAction('gid://shopify/Order/1; drop')).ok).toBe(false)
+    expect((await fulfilByHandAction('gid://shopify/Order/1; drop', [])).ok).toBe(false)
+    expect((await fulfilByHandAction(ORDER, undefined as never)).ok).toBe(false) // the screen always says what it showed
     expect((await fulfilByHandAction(ORDER, ['Qimati 1 OR 1'])).ok).toBe(false)
     expect((await fulfilByHandAction(ORDER, 'Qimati1' as never)).ok).toBe(false)
     mocks.operator.mockRejectedValue(new Error('Your session has ended. Sign in again to continue.'))
-    expect(await fulfilByHandAction(ORDER)).toEqual({ ok: false, message: 'Your session has ended. Sign in again to continue. Nothing was sent.', lines: [] })
+    expect(await fulfilByHandAction(ORDER, [])).toEqual({ ok: false, message: 'Your session has ended. Sign in again to continue. Nothing was sent.', lines: [] })
     expect(mocks.fulfil).not.toHaveBeenCalled()
   })
   it('a refusal is the sentence for the screen; nothing to refresh', async () => {
     mocks.fulfil.mockResolvedValue({ ok: false, say: 'Qimati9801 is cancelled. Do not send it.', lines: [], fulfilled: 0 })
-    expect(await fulfilByHandAction(ORDER)).toEqual({ ok: false, message: 'Qimati9801 is cancelled. Do not send it.', lines: [] })
+    expect(await fulfilByHandAction(ORDER, [])).toEqual({ ok: false, message: 'Qimati9801 is cancelled. Do not send it.', lines: [] })
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

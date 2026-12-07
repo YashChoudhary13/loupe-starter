@@ -3,14 +3,16 @@ import { daySummaryOf, handRows, paperTravellers, placeOf, redRows, type DayFact
 import type { AlertRow } from '@/lib/flow/alerts'
 import type { NumberCancel } from '@/lib/flow/cancels'
 import type { SlipPage } from '@/lib/flow/pages'
-import { NEED_ADDRESS, type Mark, type SlipStrip } from '@/lib/slips/types'
+import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 
 // Invented orders and numbers only. Two made-up addresses; no phone at all.
 const gid = (n: number) => `gid://shopify/Order/${n}`
 const ist = (local: string) => new Date(`${local}+05:30`).toISOString()
 const HOME = { name: 'Test Buyer', phone: null, address1: '1 Test Lane', address2: null, city: 'Jaipur', provinceCode: 'RJ', zip: '302001', country: 'India' }
 const AWAY = { ...HOME, address1: '9 Other Road' }
-function order(n: number, placed = '2026-12-07T10:00:00', changes: Partial<DayOrder> = {}): DayOrder {
+/** One shape for both reads: the window's orders (`DayOrder`) and the open orders (`SlipOrder`). */
+type Order = DayOrder & SlipOrder
+function order(n: number, placed = '2026-12-07T10:00:00', changes: Partial<Order> = {}): Order {
   return { id: gid(n), name: `Qimati${n}`, createdAt: ist(placed), note: null, tags: [], email: null, phone: null, financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', total: 100,
     customer: null, shippingAddress: HOME, billingAddress: null, fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', holdReasons: [] }], lines: [], cancelledAt: null, fulfillments: [], ...changes }
 }
@@ -26,7 +28,7 @@ const NOW = new Date(ist('2026-12-07T15:00:00'))
 
 describe('the day summary (R8.1, R8.3)', () => {
   // One mixed window day: every kind of order the lead listed, each in exactly one place.
-  const orders: DayOrder[] = [
+  const orders: Order[] = [
     order(101), order(102, undefined, sent('DTDC', 'X1000102')), order(103), order(104), order(105), order(106), order(107), order(108),
     order(109, undefined, held), order(110, undefined, { financialStatus: 'PENDING' }), order(111), order(112, undefined, sent('DTDC', 'X1000112')),
     order(113, undefined, sent('By hand', null)), order(114, undefined, sent('By hand', null)), order(115, undefined, { cancelledAt: ist('2026-12-07T11:00:00') }),
@@ -92,6 +94,9 @@ describe('the day summary (R8.1, R8.3)', () => {
     // Red booking comes before red address: a red address page is a booking that failed.
     expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [printed(1), page(1, 'address', 'red')], false, NOW)).toEqual({ place: 'redBooking' })
     expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [printed(1), page(1, 'address', 'working', ist('2026-12-07T14:59:00'))], false, NOW)).toEqual({ place: 'redAddress' })
+    // R5.2: refunded counts as cancelled. R5.7: a failed mark that is In progress now (set by hand) is no longer red.
+    expect(placeOf(order(1, undefined, { financialStatus: 'REFUNDED' }), slip(1, x('X1')), [printed(1)], false, NOW)).toEqual({ place: 'cancelled' })
+    expect(placeOf(order(1), slip(1, x('X1'), 'PACK', 'failed'), [printed(1)], false, NOW)).toMatchObject({ place: 'dtdc', markFailed: false })
     // An 'added' page alone does not make an old row (printed before the queue) unprinted.
     expect(placeOf(order(1), slip(1, x('X1')), [page(1, 'added', 'queued')], false, NOW)).toMatchObject({ place: 'dtdc', booked: true })
   })
@@ -127,9 +132,30 @@ describe('the hand list (R6.4)', () => {
     expect(rows.find(row => row.orderName === 'Qimati213')?.inProgress).toBe(false)
     expect(rows.find(row => row.orderName === 'Qimati201')?.inProgress).toBe(true)
   })
-  it('a HOLD slip is not paper to pack from; neither is an order with nothing printed yet', () => {
+  it('a HOLD slip is not paper to pack from; neither is an order with nothing printed yet, or a new page still to print', () => {
     expect(handRows([order(1)], [slip(1, { carrier: 'Tirupati' }, 'HOLD')], [printed(1)], NOW)).toEqual([])
     expect(handRows([order(1)], [slip(1, { carrier: 'Tirupati' })], [page(1, 'slip', 'red')], NOW)).toEqual([])
+    expect(handRows([order(1)], [slip(1, { carrier: 'Tirupati' })], [printed(1), page(1, 'address', 'queued')], NOW)).toEqual([])
+    expect(handRows([order(1)], [slip(1, { carrier: 'Tirupati' })], [printed(1), page(1, 'added', 'queued')], NOW)).toHaveLength(1)
+  })
+  it('an X slip whose number was cancelled before its new slip printed is not in the hand list (the old paper must not leave)', () => {
+    expect(handRows([order(1)], [slip(1, { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000001'] } })], [printed(1)], NOW)).toEqual([])
+    // A courier change to India Post prints a new slip naming it: that one is a hand-list order.
+    expect(handRows([order(1)], [slip(1, { carrier: 'Speed Post', tracking: { number: '', addressKey: 'k', cancelled: ['X1000001'] } })], [printed(1)], NOW)).toHaveLength(1)
+  })
+  it('an order placed after 4:30 pm and printed the same evening is 0 days old, not -1', () => {
+    expect(handRows([order(1, '2026-12-07T16:45:00')], [slip(1, { carrier: 'Tirupati' })], [printed(1)], NOW)[0]).toMatchObject({ windowDay: '2026-12-08', ageDays: 0 })
+  })
+  it('a released hold whose paper now names the newer order travels in that order\'s parcel: one row, never none', () => {
+    // 100 was held when 101 printed ("bring from hold: 100"); its hold was lifted and its own page re-planned the club.
+    const club = [slip(100, { carrier: 'DTDC', dTracking: true, with: [{ number: 101, status: 'In progress' }] }, 'CLUB'),
+      slip(101, { carrier: 'DTDC', dTracking: true, with: [{ number: 100, status: 'HOLD' }], heldWith: [100] }, 'CLUB')]
+    expect(handRows([order(100), order(101)], club, [page(100, 'slip', 'printed'), page(100, 'released', 'printed'), printed(101)], NOW))
+      .toEqual([expect.objectContaining({ orderName: 'Qimati101', travelsWith: ['Qimati100'], waiting: [], held: [] })])
+  })
+  it('a traveller with a new page still to print waits', () => {
+    const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
+    expect(handRows([order(300), order(301)], club, [printed(300), printed(301), page(301, 'address', 'queued')], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: [], waiting: ['Qimati301'] })])
   })
   it('names the orders its slip put in its parcel; a held one apart; a carried order is not a row of its own', () => {
     const club = [

@@ -50,6 +50,13 @@ travellers (held, waiting for its In progress page, In progress; no order vanish
 two clicks at once fulfil once, a lost answer, a second click. `npx vitest run tests/dispatch-*.test.ts tests/flow-*.test.ts tests/slips-*.test.ts`
 → 29 files, 490 passed. `npx tsc --noEmit` clean on these files; eslint clean on them.
 
+**Review round 1 (review-f):** 3 blockers, 6 should-fix and 7 notes answered: an X slip with its number cancelled and
+a page waiting is never fulfilled by hand nor listed; travellers only In progress (2.10 amended); two orders naming each
+other no longer vanish (the review's random model of the paper is now `tests/flow-hand-list-model.test.ts`); refunded
+counts as cancelled; `travelsWith` is required; a failed mark counts only while still not In progress; the day read is
+slim; a truncated open list refuses. Tests after: 61 in my five files, 503 in the dispatch, flow and slips suites; the
+review's missed mutations (unpaid traveller, red order, waiting page) and eight more on the new guards are caught.
+
 **Not finished / known broken:**
 - No screen (after the owner's word on the screen draft and B's pipeline). Nothing applied, pushed or called live.
 - `tsc` reports `tests/helpers/scan-world.ts:29` (`courier: 'dtdc'` against B's `CourierId`): it comes from merging B's contracts into A's helper, not from F; reported to the lead.
