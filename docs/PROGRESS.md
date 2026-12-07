@@ -39,6 +39,7 @@ hold before any piece is scanned and does not go to packing; a cancelled or refu
 - `src/lib/shopify/qc-orders.ts` → `qcHold` (one hold rule plus not fully paid; cancelled or full refund), fixed reason words; `readQcOrder` and `listQcOrders` read note, tags, financial status (and fulfilment orders for one order); a cancel locks through `blockedReason`.
 - `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
 - `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
+- `src/lib/qc/club.ts` → `pickScanTarget` fills a clear order before a held one and never a cancelled one; the held set rides in the club read's cache.
 - `src/app/(shell)/qc/page.tsx` → the list's Hold badge from the one rule, a red Cancelled badge, a checked cancelled order reads "Do not send".
 - `tests/qc-hold.test.ts` (new, 14 cases named by rule), `tests/qc-list-render.test.ts` (list badge case), fixtures given the field.
 
@@ -49,7 +50,6 @@ hold before any piece is scanned and does not go to packing; a cancelled or refu
 
 **Not finished / known broken:**
 - The list read has no fulfilment orders, so a hold on part of an order shows only when the order opens.
-- Club scans still count a piece in the oldest order that needs it, a held one included (`pickScanTarget`, `qc/club.ts`, not K's file).
 
 **Surprises:** the twin's pretend store had no way to cancel an order; `fakeworld/shopify.mjs` gained a demo-only `orderCancel` (backup `shopify.mjs.before-qc-holds-2026-12-07`).
 

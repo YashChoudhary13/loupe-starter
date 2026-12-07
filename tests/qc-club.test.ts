@@ -80,6 +80,26 @@ describe('which order a scan counts in', () => {
     expect(pickScanTarget([stale, fresh], 'v1')).toBe(fresh)
     expect(pickScanTarget([stale, fresh], null)).toBe(fresh)
   })
+  it('D201, pieces short: an order not on hold fills before an older held order that needs the same piece', () => {
+    const held = session(1, 'checking', [line('L1', 'v1', 2)]), clear = session(2, 'checking', [line('L2', 'v1', 1)])
+    const on = new Set([held.order_id])
+    expect(pickScanTarget([held, clear], 'v1', on)).toBe(clear)
+    expect(pickScanTarget([held, { ...clear, counts: { L2: 1 } }], 'v1', on)).toBe(held) // the clear order is full: the held one is still checked
+    expect(pickScanTarget([held, clear], 'v1')).toBe(held) // nothing held: oldest first, as before
+  })
+  it('D201: a piece only the held order needs counts there', () => {
+    const held = session(1, 'checking', [line('L1', 'v1', 1)]), clear = session(2, 'checking', [line('L2', 'v2', 1)])
+    expect(pickScanTarget([clear, held], 'v1', new Set([held.order_id]))).toBe(held)
+  })
+  it('D201, R5.2: a cancelled order never takes a piece; one only it needs goes where a piece no order needs goes', () => {
+    const clear = session(2, 'checking', [line('L2', 'v2', 1)])
+    for (const snapshot of [{ cancelledAt: '2026-12-07T09:00:00Z' }, { hold: { state: 'cancelled' as const, why: ['refunded'] } }]) {
+      const cancelled = { ...session(1, 'checking', [line('L1', 'v1', 1)]), snapshot: { lines: [line('L1', 'v1', 1)], ...snapshot } }
+      expect(pickScanTarget([cancelled, clear], 'v1')).toBe(pickScanTarget([cancelled, clear], 'v-on-no-order'))
+      expect(pickScanTarget([cancelled, clear], 'v1')).toBe(clear) // its checklist records "not on this order", as for any stray piece
+      expect(pickScanTarget([cancelled], 'v1')).toBeUndefined() // nothing else to count in: the scan is refused
+    }
+  })
   it('when every order has passed, an extra goes to the one that carries the variant', () => {
     const a = session(1, 'passed', [line('L1', 'v9', 1)]), b = session(2, 'passed', [line('L2', 'v1', 1)])
     expect(pickScanTarget([a, b], 'v1')).toBe(b)
@@ -93,6 +113,12 @@ describe('club scan', () => {
     mocks.sessions.mockResolvedValue(rows())
     await clubScan('7949', operator, scan)
     expect(mocks.view).toHaveBeenCalledWith(gid(7831), operator, { ...scan, expectedGeneration: 7831 })
+  })
+  it('D201: the held set comes from the club read, so a held older member waits behind the clear newer one', async () => {
+    mocks.list.mockResolvedValue([order(7949, '9000000001'), order(7831, '9000000001', { tags: ['hold'] }), order(7900, '9000000002')])
+    mocks.sessions.mockResolvedValue(rows())
+    await clubScan('7949', operator, scan)
+    expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
   })
   it('sends a retried request back to the order it counted in the first time', async () => {
     mocks.sessions.mockResolvedValue(rows())

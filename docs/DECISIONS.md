@@ -4264,6 +4264,13 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    the left column, above the scan field. The others stay normal.
 6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
    is never alone.
+7. **Club scans fill the order that ships today first** (lead, 7 Dec): `pickScanTarget` counts a piece in the oldest
+   unfinished order that is not held and still needs it, then in a held one (still checked into the HOLD box), never in a
+   cancelled one: a piece only a cancelled order needs goes where a piece no order needs goes (recorded "not on this
+   order"). Held comes from the club read by the one rule (re-read with the screen's 30-second refresh); cancelled from
+   the checklist's own snapshot, which is safe because a cancel never reverses. One window stays: an order cancelled after
+   the last club read, whose checklist has not been re-read since, is refused by `qc_command` as "order changed" on the
+   first scan that lands on it; nothing is counted there.
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).

@@ -3,12 +3,12 @@ import 'server-only'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listClubOrders } from '@/lib/shopify/club-orders'
-import { customers, name as customerName, num, paid } from '@/lib/slips/plan'
+import { customers, holdReason, name as customerName, num, paid } from '@/lib/slips/plan'
 import type { SlipOrder } from '@/lib/slips/types'
 import { loadQcView, resolveQcCode } from './server'
 import { droppedRepeatVariant } from './summary'
 import { orderGid } from './validation'
-import type { ClubView, QcCommand, QcLine } from './types'
+import type { ClubView, QcCommand, QcHold, QcLine } from './types'
 
 /**
  * Club QC (D168). A club is the same customer's open paid orders, by the packing-list rules Print slips uses
@@ -34,30 +34,38 @@ export function clubsOf(open: readonly SlipOrder[]): Map<string, Club> {
 /** How old a club read may be and still be used: a scan, five minutes; an order opened straight after the list, 30 seconds (D171). */
 const SCAN_REUSE_MS = 5 * 60_000
 const OPEN_REUSE_MS = 30_000
-let cache: { clubs: Map<string, Club>; at: number } | null = null
+// `held`: the open orders held now by the one hold rule (D201), from the same read. The screen's 30-second refresh re-reads
+// it (OPEN_REUSE_MS), so a hold placed while scanning reaches the routing within about a minute.
+let cache: { clubs: Map<string, Club>; held: Set<string>; at: number } | null = null
 export function clearClubCache(): void { cache = null }
 
 /** Every club among the open orders. The list reads fresh (`maxAgeMs` 0); the other callers reuse a read no older than `maxAgeMs`, which saves one Shopify request of about a second. */
 export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<string, Club>> {
   if (cache && now - cache.at < maxAgeMs) return cache.clubs
-  cache = { clubs: clubsOf(await listClubOrders(new ShopifyClient())), at: now }
+  const open = await listClubOrders(new ShopifyClient())
+  cache = { clubs: clubsOf(open), held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
   return cache.clubs
 }
 
-export interface ClubSession { id: string; order_id: string; status: string; generation: number; counts: Record<string, number>; snapshot: { lines?: QcLine[] } }
+/** `snapshot` is the order as the checklist started (rewritten only by a fresh checklist): a cancel there is final, a hold is not. */
+export interface ClubSession { id: string; order_id: string; status: string; generation: number; counts: Record<string, number>; snapshot: { lines?: QcLine[]; cancelledAt?: string | null; hold?: QcHold } }
 
 /**
- * Which order a scanned unit counts in: the oldest unfinished order that still needs this variant; otherwise an
- * unfinished order (the checklist records it as an extra to remove); a finished order only when nothing is unfinished.
+ * Which order a scanned unit counts in: the oldest unfinished order that still needs this variant, an order not on hold
+ * before a held one (D201: when pieces are short, the order that ships today fills first; a held order is still checked
+ * into the HOLD box); otherwise an unfinished order (the checklist records it as an extra to remove); a finished order
+ * only when nothing is unfinished. Never a cancelled order: a piece only it needs is a piece no order needs (R5.2).
  * `sessions` come oldest order first. Pure.
  */
-export function pickScanTarget(sessions: readonly ClubSession[], variantId: string | null): ClubSession | undefined {
+export function pickScanTarget(sessions: readonly ClubSession[], variantId: string | null, held: ReadonlySet<string> = new Set()): ClubSession | undefined {
   const lines = (s: ClubSession) => s.snapshot.lines ?? []
   const has = (s: ClubSession) => lines(s).some(line => line.variantId === variantId)
   const needs = (s: ClubSession) => lines(s).some(line => line.variantId === variantId && (s.counts[line.id] ?? 0) < line.required)
-  const unfinished = sessions.filter(s => s.status === 'checking')
+  const live = sessions.filter(s => !s.snapshot.cancelledAt && s.snapshot.hold?.state !== 'cancelled')
+  const open = live.filter(s => s.status === 'checking')
+  const unfinished = [...open.filter(s => !held.has(s.order_id)), ...open.filter(s => held.has(s.order_id))]
   return (variantId ? unfinished.find(needs) ?? unfinished.find(has) : undefined) ?? unfinished[0]
-    ?? (variantId ? sessions.find(s => s.status === 'passed' && has(s)) : undefined) ?? sessions[0]
+    ?? (variantId ? live.find(s => s.status === 'passed' && has(s)) : undefined) ?? live[0]
 }
 
 /** The club of `orderId` with every member's checklist freshly synced, or null when the order is not clubbed. */
@@ -88,7 +96,7 @@ export async function clubScan(orderId: string, operator: { readonly id: string 
   const prior = await db.from('qc_events').select('session_id').eq('request_id', command.requestId).in('session_id', sessions.map(s => s.id)).limit(1)
   if (prior.error) throw new Error('QC could not read the club. Retry the same request.')
   const replayOf = sessions.find(s => s.id === prior.data?.[0]?.session_id)
-  const target = replayOf ?? pickScanTarget(sessions, (await resolveQcCode(client, command.code!)).variantId ?? droppedRepeatVariant(sessions.flatMap(s => s.snapshot.lines ?? []), command.code!))
+  const target = replayOf ?? pickScanTarget(sessions, (await resolveQcCode(client, command.code!)).variantId ?? droppedRepeatVariant(sessions.flatMap(s => s.snapshot.lines ?? []), command.code!), cache?.held)
   if (!target) throw new Error('This club has no checklist to scan into. Reload the page.')
   return loadQcView(target.order_id, operator, { ...command, expectedGeneration: target.generation })
 }
