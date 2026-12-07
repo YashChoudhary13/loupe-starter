@@ -181,12 +181,6 @@ export async function parcelRowsOf(orderIds: readonly string[]): Promise<ScanPar
   return ((data ?? []) as unknown as { parcel_id: string; order_id: string; status: ScanParcelRow['status']; parcel: { tracking_number: string | null; carrier: string | null } | null }[])
     .map(row => ({ parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: row.parcel?.tracking_number ?? null, carrier: row.parcel?.carrier ?? null }))
 }
-/** The orders whose hold a scan released for this parcel: the `dispatch.hold_releasing` record written before each release. */
-export async function releasedIn(parcelId: string): Promise<Set<string>> {
-  const { data, error } = await supabaseServer().from('events').select('detail').eq('entity_type', 'dispatch_parcel').eq('entity_id', parcelId).eq('event', 'dispatch.hold_releasing')
-  if (error) throw new Error(READ_FAILED)
-  return new Set((data ?? []).map(row => String((row.detail as { order_id?: unknown }).order_id)))
-}
 const logged = (work: Promise<void>) => work.catch(cause => console.error('dispatch audit write failed', cause))
 /** The carrying order's parcel for this number (its open row first), or a new one with that row. Two scans creating it at
  * once meet at the order's unique open row: the loser's empty parcel is deleted by createParcel and it adopts the winner's. */

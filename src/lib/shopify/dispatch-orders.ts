@@ -10,7 +10,7 @@ interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawAddress { name: string | null; zip: string | null; address1: string | null }
 interface RawListed { id: string; name: string; createdAt: string; shippingAddress: RawAddress | null; fulfillmentOrders: { nodes: { id: string; status: string }[] } }
 interface RawFulfillmentOrder { id: string; status: string; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
-interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
+interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
 
 export function dispatchShopifyError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Shopify did not answer.'
@@ -53,12 +53,12 @@ export async function listDispatchOrders(client: ShopifyClient): Promise<{ order
 }
 
 /** One order, fresh, for a push or a scan (D191): fulfilment orders and fulfilments, and what a scan also checks — payment,
- * the note and tags the packing list reads for holds, and the delivery address the DTDC number was booked for. */
+ * what the packing list's hold rule reads (status, note, tags), and the delivery address the DTDC number was booked for. */
 export async function readDispatchOrder(client: ShopifyClient, id: string): Promise<DispatchOrderDetail> {
   const data = await client.graphql<{ order: RawOrder | null }>(`
     query LoupeDispatchOrder($id: ID!) {
       order(id: $id) {
-        id name closed cancelledAt displayFinancialStatus note tags phone
+        id name closed cancelledAt displayFinancialStatus displayFulfillmentStatus note tags phone
         shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
         fulfillmentOrders(first: 10) {
@@ -71,7 +71,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
   if (!order) throw new Error('This order is unavailable. It may have been deleted, or the app cannot read orders this old.')
   return {
     id: order.id, name: order.name, closed: order.closed, cancelledAt: order.cancelledAt,
-    financialStatus: order.displayFinancialStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
+    financialStatus: order.displayFinancialStatus ?? '', fulfillmentStatus: order.displayFulfillmentStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
     fulfillmentOrdersComplete: !order.fulfillmentOrders.pageInfo.hasNextPage,
     fulfillmentOrders: order.fulfillmentOrders.nodes.map(item => ({
       id: item.id, status: item.status, canFulfil: item.supportedActions.some(action => action.action === 'CREATE_FULFILLMENT'),
@@ -79,20 +79,6 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
       locationId: item.assignedLocation?.location?.id ?? null, complete: !item.lineItems.pageInfo.hasNextPage,
     })),
     fulfillments: order.fulfillments.map(item => ({ id: item.id, status: item.status, tracking: item.trackingInfo.map(info => ({ company: info.company, number: info.number })) })),
-  }
-}
-
-/** Releases every hold on each given fulfilment order (D191: a held partner leaving with its customer's new parcel).
- * Call with a single-attempt client; only a re-read says whether the hold is gone. */
-export async function releaseHolds(client: ShopifyClient, fulfillmentOrderIds: readonly string[]): Promise<void> {
-  for (const id of fulfillmentOrderIds) {
-    const data = await client.graphql<{ fulfillmentOrderReleaseHold: { userErrors: { message: string }[] } | null }>(`
-      mutation LoupeDispatchReleaseHold($id: ID!) {
-        fulfillmentOrderReleaseHold(id: $id) { fulfillmentOrder { id status } userErrors { field message } }
-      }`, { id })
-    const result = data.fulfillmentOrderReleaseHold
-    if (!result) throw new Error('Shopify did not answer the hold release.')
-    if (result.userErrors.length) throw new Error(result.userErrors.map(error => error.message).join(' '))
   }
 }
 

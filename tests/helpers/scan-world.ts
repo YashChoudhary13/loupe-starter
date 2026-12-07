@@ -16,7 +16,7 @@ export const KEY = addressKey({ shippingAddress: address, phone: null })
 
 export function shopOrder(n: number, status = 'IN_PROGRESS', changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail {
   const fo: DispatchFulfillmentOrder = { id: `fo${n}`, status, canFulfil: status === 'OPEN' || status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true }
-  return { id: gid(n), name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo], financialStatus: 'PAID', note: null, tags: [], phone: null, shippingAddress: address, ...changes }
+  return { id: gid(n), name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo], financialStatus: 'PAID', fulfillmentStatus: status === 'ON_HOLD' ? 'ON_HOLD' : status, note: null, tags: [], phone: null, shippingAddress: address, ...changes }
 }
 export function slip(n: number, tracking: Partial<NonNullable<SlipStrip['tracking']>> | null, withOrders: [number, string][] = [], carrier: SlipStrip['carrier'] = 'DTDC'): SlipPrintRow {
   return { id: `slip${n}`, batch_id: 'b1', order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: withOrders.length ? 'CLUB' : 'PACK', progress: 'marked', progress_error: null, printed_at: '2026-12-07T05:00:00Z',
@@ -44,7 +44,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     return (mine.find(row => row.status !== 'fulfilled') ?? mine[0])?.parcel_id ?? null
   }
   /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. */
-  const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails', release: 'releases' as 'releases' | 'fails' }
+  const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails' }
   const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string }) => {
     calls.push(`fulfil ${input.fulfillmentOrderIds.join(',')}`)
     await tick()
@@ -55,12 +55,6 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     if (behaviour.fulfil === 'lostResponse') throw new Error('The connection was reset.')
     return { id: 'f-new' }
   })
-  const releaseHolds = vi.fn(async (foIds: readonly string[]) => {
-    calls.push(`release ${foIds.join(',')}`)
-    await tick()
-    if (behaviour.release === 'fails') throw new Error('Shopify refused.')
-    for (const order of shop.values()) for (const fo of order.fulfillmentOrders) if (foIds.includes(fo.id) && fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true })
-  })
   const loadParcel = async (parcelId: string): Promise<ParcelRow | null> => {
     await tick()
     const parcel = parcels.find(item => item.id === parcelId)
@@ -68,13 +62,12 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   const deps: ScanDeps = {
     readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new Error('unavailable'); return structuredClone(order) },
-    fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
+    fulfil, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
     slipsByNumbers: async numbers => { await tick(); return slips.filter(row => numbers.includes(row.order_number)) },
     parcelRowsOf: async orderIds => { await tick(); return rows.filter(row => orderIds.includes(row.order_id)).map(row => { const parcel = parcels.find(p => p.id === row.parcel_id)!; return { parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: parcel.tracking_number, carrier: parcel.carrier } }) },
-    releasedIn: async parcelId => { await tick(); return new Set(events.filter(e => e.entity_id === parcelId && e.event === 'dispatch.hold_releasing').map(e => String(e.detail.order_id))) },
     openParcel: async ({ number, carrier, order, by }) => {
       for (let attempt = 0; attempt < 2; attempt++) {
         await tick()
@@ -116,7 +109,9 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
       record: async (parcelId, event, detail) => { await tick(); events.push({ entity_id: parcelId, event, detail }) },
     },
   }
-  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, stage: (number: string, orderIds: number[]) => {
+  /** Staff lifting a hold by hand in Shopify: the held items read open again. */
+  const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true }) }
+  return { deps, shop, parcels, rows, events, calls, fulfil, behaviour, lift, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })

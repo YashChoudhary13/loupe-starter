@@ -1,86 +1,111 @@
 import { describe, expect, it } from 'vitest'
-import { carryingLine, nextStep, partnerLine, sameExpectation, scanCarrier, sendPlan, type ScanLine } from '@/lib/dispatch/scan-plan'
+import { carryingLine, nextStep, partnerLine, sameExpectation, scanCarrier, sendPlan, type PartnerFacts, type ScanLine } from '@/lib/dispatch/scan-plan'
+import { planPush } from '@/lib/dispatch/plan'
 import { addressKey } from '@/lib/slips/dtdc'
 import type { DispatchOrderDetail, DispatchFulfillmentOrder } from '@/lib/dispatch/types'
 
 const N = 'X1234567'
 const fo = (changes: Partial<DispatchFulfillmentOrder> = {}): DispatchFulfillmentOrder => ({ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 3, locationId: 'loc1', complete: true, ...changes })
+const heldFo = fo({ status: 'ON_HOLD', canFulfil: false })
+const openFo = fo({ status: 'OPEN' })
 const order = (changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail => ({
   id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo()],
-  financialStatus: 'PAID', note: null, tags: [], phone: '+919800000001',
+  financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', note: null, tags: [], phone: '+919800000001',
   shippingAddress: { name: 'R. Sharma', phone: '+919800000001', address1: '12 MI Road', address2: null, city: 'Jaipur', provinceCode: 'RJ', zip: '302001', country: 'India' }, ...changes,
 })
-const booked = addressKey(order())
-const carrying = (o: DispatchOrderDetail, key = booked) => carryingLine(o, N, 'DTDC', key)
-const partner = (o: DispatchOrderDetail, facts = {}) => partnerLine(o, N, 'DTDC', { releasedEarlier: false, ...facts })
+const here = addressKey(order())
+const carrying = (o: DispatchOrderDetail, key = here) => carryingLine(o, N, 'DTDC', key)
+const partner = (o: DispatchOrderDetail, facts: Partial<PartnerFacts> = {}) => partnerLine(o, N, 'DTDC', { heldAtPrint: false, older: true, parcelAddress: here, ...facts })
 const fulfilled = (number: string | null, status = 'SUCCESS') => ({ id: 'f1', status, tracking: [{ company: 'DTDC', number }] })
 const closedFo = fo({ status: 'CLOSED', canFulfil: false, remaining: 0 })
 
-describe('the carrying order', () => {
+describe('the carrying order (R7.6)', () => {
   const cases: [string, Partial<DispatchOrderDetail>, ScanLine['kind'], RegExp][] = [
     ['In progress', {}, 'fulfil', /will be fulfilled/],
     ['cancelled', { cancelledAt: '2026-12-07T05:00:00Z' }, 'stop', /cancelled/],
     ['already fulfilled with this number', { fulfillmentOrders: [closedFo], fulfillments: [fulfilled(N)] }, 'already', /already fulfilled with this number/],
     ['archived after it was fulfilled with this number', { closed: true, fulfillmentOrders: [closedFo], fulfillments: [fulfilled(N)] }, 'already', /already fulfilled/],
     ['archived', { closed: true }, 'stop', /archived/],
-    ['on hold in Shopify', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false })] }, 'stop', /on hold in Shopify/],
-    ['partly on hold', { fulfillmentOrders: [fo(), fo({ id: 'fo2', status: 'ON_HOLD', canFulfil: false })] }, 'stop', /on hold/],
-    ['held by its note', { note: 'Wait for the customer' }, 'stop', /on hold: note says/],
-    ['held by a tag', { tags: ['hold'] }, 'stop', /on hold: tag hold/],
-    ['not paid', { financialStatus: 'PENDING' }, 'stop', /not paid/],
+    ['on hold in Shopify', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, 'stop', /on hold \(on hold in Shopify\)/],
+    ['any part on hold, another part In progress', { fulfillmentOrders: [fo(), { ...heldFo, id: 'fo2' }] }, 'stop', /on hold/],
+    ['held by a hold word in its note', { note: 'Wait for the customer' }, 'stop', /note says "Wait for the customer"/],
+    ['held by a hold tag', { tags: ['hold'] }, 'stop', /tag hold/],
+    ['scheduled', { fulfillmentStatus: 'SCHEDULED' }, 'stop', /scheduled in Shopify/],
+    ['not paid', { financialStatus: 'PENDING' }, 'stop', /not paid \(pending\)/],
+    ['refunded', { financialStatus: 'REFUNDED' }, 'stop', /not paid/],
     ['fulfilled with another number', { fulfillmentOrders: [closedFo], fulfillments: [fulfilled('X999')] }, 'stop', /already fulfilled with DTDC X999/],
     ['partly fulfilled with another number', { fulfillments: [fulfilled('X999')] }, 'stop', /X999/],
     ['fulfilled without a number', { fulfillmentOrders: [closedFo], fulfillments: [fulfilled(null)] }, 'stop', /no tracking number/],
-    ['not In progress', { fulfillmentOrders: [fo({ status: 'OPEN' })] }, 'stop', /not In progress/],
+    ['not In progress', { fulfillmentOrders: [openFo] }, 'stop', /not In progress/],
     ['too large', { fulfillmentOrdersComplete: false }, 'stop', /too large/],
     ['items at two locations', { fulfillmentOrders: [fo(), fo({ id: 'fo2', locationId: 'loc2' })] }, 'stop', /two locations/],
   ]
   for (const [name, changes, kind, say] of cases) it(name, () => { const line = carrying(order(changes)); expect(line.kind).toBe(kind); expect(line.say).toMatch(say); expect(line.carrying).toBe(true) })
-  it('stops a parcel whose delivery address changed after the number was booked', () => {
-    expect(carrying(order({ shippingAddress: { ...order().shippingAddress!, address1: '14 MI Road' } }))).toMatchObject({ kind: 'stop', say: expect.stringMatching(/address changed/) })
+  it('stops when the address changed after the number was booked, or no address was recorded with it', () => {
+    expect(carrying(order({ shippingAddress: { ...order().shippingAddress!, address1: '14 MI Road' } }))).toMatchObject({ kind: 'stop', say: expect.stringMatching(/address changed after the slip printed[\s\S]*reprint the slip/) })
+    expect(carrying(order({ phone: '+919800000002', shippingAddress: { ...order().shippingAddress!, phone: '+919800000002' } })).kind).toBe('stop')
+    expect(carrying(order(), '').kind).toBe('stop')
   })
   it('a cancelled fulfilment with this number does not count as fulfilled', () => { expect(carrying(order({ fulfillments: [fulfilled(N, 'CANCELLED')] })).kind).toBe('fulfil') })
-  it('never says "fulfilment order"', () => { for (const [, changes] of cases) expect(carrying(order(changes)).say).not.toMatch(/fulfilment order/i) })
+  it('never says "fulfilment order"', () => { for (const [, changes] of cases) expect(carrying(order(changes)).say).not.toMatch(/fulfil+ment order/i) })
 })
 
-describe('a partner', () => {
-  const cases: [string, Partial<DispatchOrderDetail>, object, ScanLine['kind'], RegExp][] = [
+describe('a partner (R7.7 to R7.9)', () => {
+  const lifted = { heldAtPrint: true, older: true }
+  const cases: [string, Partial<DispatchOrderDetail>, Partial<PartnerFacts>, ScanLine['kind'], RegExp][] = [
     ['In progress', {}, {}, 'fulfil', /will be fulfilled/],
-    ['on hold: its hold will be released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false })] }, {}, 'release', /hold will be released/],
-    ['open after an earlier scan released its hold', { fulfillmentOrders: [fo({ status: 'OPEN' })] }, { releasedEarlier: true }, 'finish', /released by an earlier scan/],
     ['already fulfilled with this number', { fulfillmentOrders: [closedFo], fulfillments: [fulfilled(N)] }, {}, 'already', /this number/],
     ['already fulfilled with another number', { fulfillmentOrders: [closedFo], fulfillments: [fulfilled('X999')] }, {}, 'already', /X999/],
-    ['cancelled', { cancelledAt: '2026-12-07T05:00:00Z' }, {}, 'cancelled', /Take its items out/],
+    ['cancelled', { cancelledAt: '2026-12-07T05:00:00Z' }, {}, 'out', /Take its items out/],
+    ['put on hold after the slip printed', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, {}, 'out', /put on hold after the slip printed[\s\S]*Take its items out/],
+    ['held by a note word after the slip printed', { note: 'hold for now' }, {}, 'out', /put on hold after the slip printed/],
+    ['older, held at print, still held: stops the parcel', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'block', /still on hold[\s\S]*Lift its hold in Shopify, then scan again/],
+    ['older, held at print by its note, note still there: stops the parcel', { note: 'pending payment', fulfillmentOrders: [openFo] }, lifted, 'block', /still on hold \(note says/],
+    ['older, held at print, not fully paid: stops the parcel', { financialStatus: 'PARTIALLY_PAID', fulfillmentOrders: [openFo] }, lifted, 'block', /not fully paid/],
+    ['older, held at print, hold lifted, open: leaves with the parcel', { fulfillmentOrders: [openFo], fulfillmentStatus: 'UNFULFILLED' }, lifted, 'lifted', /hold is lifted/],
+    ['older, held at print, hold lifted, In progress: leaves with the parcel', {}, lifted, 'lifted', /hold is lifted/],
+    ['older, held at print, lifted, but Shopify offers no fulfilment', { fulfillmentOrders: [fo({ status: 'OPEN', canFulfil: false })] }, lifted, 'skip', /does not offer to fulfil/],
+    ['older, held at print, lifted, but the address differs', { fulfillmentOrders: [openFo], shippingAddress: { ...order().shippingAddress!, zip: '302002' } }, lifted, 'skip', /address differs from the parcel/],
+    ['newer, held at print, still held: amber, the parcel goes on', { fulfillmentOrders: [heldFo] }, { heldAtPrint: true, older: false }, 'skip', /newer than this parcel/],
+    ['newer, held at print, lifted since: still not in this parcel', { fulfillmentOrders: [openFo] }, { heldAtPrint: true, older: false }, 'skip', /newer than this parcel/],
+    ['open, never held: not In progress', { fulfillmentOrders: [openFo] }, {}, 'skip', /not In progress/],
     ['partly fulfilled with another number', { fulfillments: [fulfilled('X999')] }, {}, 'skip', /partly fulfilled with DTDC X999/],
     ['archived', { closed: true }, {}, 'skip', /archived/],
-    ['not paid', { financialStatus: 'PENDING' }, {}, 'skip', /not paid/],
-    ['held by its note', { note: 'pending payment', fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false })] }, {}, 'skip', /cannot release/],
-    ['with its own live number', {}, { ownNumber: 'X7777777' }, 'skip', /own number X7777777/],
-    ['open, never released by a scan', { fulfillmentOrders: [fo({ status: 'OPEN' })] }, {}, 'skip', /not In progress/],
-    ['scheduled', { fulfillmentOrders: [fo({ status: 'SCHEDULED', canFulfil: false })] }, {}, 'skip', /not In progress/],
-    ['held, but at two locations', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false }), fo({ id: 'fo2', status: 'ON_HOLD', canFulfil: false, locationId: 'loc2' })] }, {}, 'skip', /two locations/],
+    ['no longer paid', { financialStatus: 'REFUNDED' }, {}, 'skip', /no longer paid \(refunded\)/],
+    ['voided', { financialStatus: 'VOIDED' }, {}, 'skip', /no longer paid/],
+    ['another address', { shippingAddress: { ...order().shippingAddress!, address1: 'Shop 4, Johari Bazaar' } }, {}, 'skip', /address differs from the parcel/],
+    ['another phone', { phone: '+919811111111', shippingAddress: { ...order().shippingAddress!, phone: '+919811111111' } }, {}, 'skip', /address differs/],
+    ['its own live number', {}, { ownNumber: 'X7777777' }, 'skip', /own number X7777777/],
+    ['scheduled', { fulfillmentStatus: 'SCHEDULED', fulfillmentOrders: [fo({ status: 'SCHEDULED', canFulfil: false })] }, {}, 'out', /scheduled/],
   ]
   for (const [name, changes, facts, kind, say] of cases) it(name, () => { const line = partner(order(changes), facts); expect(line.kind).toBe(kind); expect(line.say).toMatch(say); expect(line.carrying).toBe(false) })
+  it('only an older partner held at print may be fulfilled when it is not In progress', () => {
+    const open = order({ fulfillmentOrders: [openFo] })
+    expect(partner(open, { heldAtPrint: true, older: true }).kind).toBe('lifted')
+    expect(partner(open, { heldAtPrint: false, older: true }).kind).toBe('skip')
+    expect(partner(open, { heldAtPrint: true, older: false }).kind).toBe('skip')
+  })
 })
 
-describe('what happens next', () => {
+describe('what happens next (R7.10)', () => {
   const line = (kind: ScanLine['kind'], carryingOrder = false): ScanLine => ({ orderId: kind, orderName: kind, carrying: carryingOrder, kind, say: '' })
   it('fulfils a plain parcel at once', () => {
     expect(nextStep([line('fulfil', true)])).toBe('now')
     expect(nextStep([line('fulfil', true), line('already')])).toBe('now')
   })
-  it('asks first for anything else that sends', () => {
+  it('asks for one tap for anything else that sends', () => {
     expect(nextStep([line('fulfil', true), line('fulfil')])).toBe('confirm')
-    expect(nextStep([line('fulfil', true), line('cancelled')])).toBe('confirm')
+    expect(nextStep([line('fulfil', true), line('out')])).toBe('confirm')
     expect(nextStep([line('fulfil', true), line('skip')])).toBe('confirm')
-    expect(nextStep([line('already', true), line('release')])).toBe('confirm')
+    expect(nextStep([line('already', true), line('lifted')])).toBe('confirm')
   })
-  it('stops on the carrying order and does nothing when nothing is left', () => {
+  it('stops on the carrying order or on a partner that blocks, and does nothing when nothing is left', () => {
     expect(nextStep([line('stop', true), line('fulfil')])).toBe('stop')
-    expect(nextStep([line('already', true), line('cancelled'), line('already')])).toBe('nothing')
+    expect(nextStep([line('fulfil', true), line('fulfil'), line('block')])).toBe('stop')
+    expect(nextStep([line('already', true), line('out'), line('already')])).toBe('nothing')
   })
   it('a confirm matches only the same number and the same verdict for every order', () => {
-    const shown = { number: N, lines: [{ orderId: 'a', kind: 'fulfil' as const }, { orderId: 'b', kind: 'release' as const }] }
+    const shown = { number: N, lines: [{ orderId: 'a', kind: 'fulfil' as const }, { orderId: 'b', kind: 'lifted' as const }] }
     expect(sameExpectation(shown, structuredClone(shown))).toBe(true)
     expect(sameExpectation(shown, { ...shown, number: 'X7654321' })).toBe(false)
     expect(sameExpectation(shown, { ...shown, lines: [shown.lines[0], { orderId: 'b', kind: 'fulfil' }] })).toBe(false)
@@ -89,12 +114,16 @@ describe('what happens next', () => {
 })
 
 describe('the carrier and the plan', () => {
-  it('maps only DTDC', () => { expect(scanCarrier('DTDC')).toBe('DTDC'); for (const other of ['Delhivery', 'Tirupati', 'Speed Post', null, undefined]) expect(scanCarrier(other)).toBeNull() })
+  it('only an X-series number is DTDC; D-series and anything else is not fulfilled by a scan', () => {
+    expect(scanCarrier('X40000731901')).toBe('DTDC')
+    for (const other of ['D1007316001', '7300013001', 'ER100731001IN', 'x40000731901', '']) expect(scanCarrier(other)).toBeNull()
+  })
   it('never plans a second fulfilment with a number the order already carries, even with items left', () => {
     expect(sendPlan(order({ fulfillments: [fulfilled(N)] }), 'DTDC', N, ['IN_PROGRESS'])).toEqual({ kind: 'done', fulfillmentId: 'f1' })
   })
-  it('fulfils open items only when asked to', () => {
-    const open = order({ fulfillmentOrders: [fo({ status: 'OPEN' })] })
+  it('fulfils open items only when asked to; the hand list keeps refusing them (R7.12)', () => {
+    const open = order({ fulfillmentOrders: [openFo] })
+    expect(planPush(open, 'DTDC', N).kind).toBe('refuse')
     expect(sendPlan(open, 'DTDC', N, ['IN_PROGRESS']).kind).toBe('refuse')
     expect(sendPlan(open, 'DTDC', N, ['OPEN', 'IN_PROGRESS'])).toEqual({ kind: 'fulfil', fulfillmentOrderIds: ['fo1'] })
   })

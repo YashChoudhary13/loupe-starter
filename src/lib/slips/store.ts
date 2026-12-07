@@ -79,6 +79,7 @@ export async function saveOrderStrip(orderId: string, strip: SlipStrip): Promise
 /** Scan to fulfil (D191): slip rows whose live DTDC number is this one. A jsonb path filter, proven on the twin's PostgREST.
  * ponytail: no index on the path; slip_prints grows by ~100 rows a day, add an expression index if a scan ever feels slow. */
 export async function liveSlips(number: string): Promise<SlipPrintRow[]> {
+  if (!number) return [] // a slip without a booking stores number '' — an empty scan must never match those rows
   const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]

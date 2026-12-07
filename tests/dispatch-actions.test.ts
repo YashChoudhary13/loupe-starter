@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ operator: vi.fn(), stage: vi.fn(), push: vi.fn(), scan: vi.fn(), clientOptions: [] as unknown[] }))
+const mocks = vi.hoisted(() => ({ operator: vi.fn(), stage: vi.fn(), push: vi.fn(), clientOptions: [] as unknown[] }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: mocks.operator, actorFor: (operator: { email: string }) => operator.email }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared-tokens'; constructor(options: unknown) { mocks.clientOptions.push(options) } } }))
-vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), releaseHolds: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
-vi.mock('@/lib/dispatch/store', () => ({ stageTracking: mocks.stage, groupOrder: vi.fn(), ungroupOrder: vi.fn(), discardParcel: vi.fn(), supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), releasedIn: vi.fn() }))
+vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
+vi.mock('@/lib/dispatch/store', () => ({ stageTracking: mocks.stage, groupOrder: vi.fn(), ungroupOrder: vi.fn(), discardParcel: vi.fn(), supabasePushStore: () => ({}) }))
 vi.mock('@/lib/dispatch/push', () => ({ pushParcel: mocks.push }))
-vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
-vi.mock('@/lib/slips/store', () => ({ liveSlips: vi.fn(), cancelledSlips: vi.fn(), slipsListing: vi.fn(), loadRowsByNumbers: vi.fn() }))
-import { pushParcelAction, scanParcelAction, stageTrackingAction } from '@/app/(shell)/dispatch/actions'
+import { pushParcelAction, stageTrackingAction } from '@/app/(shell)/dispatch/actions'
 
 const PARCEL = '3f0c5a0e-6d0b-4a53-9d2e-0a4a3b1f7c11'
 const expected = () => ({ carrier: 'DTDC', tracking: 'X1234567', orderIds: ['gid://shopify/Order/1'] })
@@ -49,22 +47,5 @@ describe('dispatch actions', () => {
       undefined,
     ]) expect((await pushParcelAction(PARCEL, bad as never)).ok).toBe(false)
     expect(mocks.push).not.toHaveBeenCalled()
-  })
-})
-
-describe('the scan action (D191)', () => {
-  const sheet = { number: 'X1234567', lines: [{ orderId: 'gid://shopify/Order/2', kind: 'fulfil' }, { orderId: 'gid://shopify/Order/1', kind: 'release' }, { orderId: 'missing:7', kind: 'skip' }] }
-  it('scans as the signed-in operator with a single-attempt writer, and passes the confirm on', async () => {
-    mocks.scan.mockResolvedValue({ tone: 'green', title: 'Fulfilled', say: '', number: 'X1234567', order: 'Qimati2', lines: [], fulfilled: 2 })
-    expect(await scanParcelAction('x1234567', sheet as never)).toMatchObject({ tone: 'green', fulfilled: 2 })
-    expect(mocks.scan.mock.calls[0][0]).toBe('x1234567'); expect(mocks.scan.mock.calls[0][1]).toBe('owner@example.test'); expect(mocks.scan.mock.calls[0][3]).toEqual(sheet)
-    expect(mocks.clientOptions[1]).toEqual(expect.objectContaining({ retryDelaysMs: [0], tokens: 'shared-tokens' }))
-  })
-  it('refuses before any work when nobody is signed in, or the confirm is not a sheet', async () => {
-    mocks.operator.mockRejectedValueOnce(new Error('Sign in again.'))
-    expect(await scanParcelAction('X1234567')).toMatchObject({ tone: 'red', say: 'Sign in again. Nothing was sent.' })
-    for (const bad of [{ ...sheet, number: 5 }, { ...sheet, lines: [] }, { ...sheet, lines: [{ orderId: '1; drop', kind: 'fulfil' }] }, { ...sheet, lines: [{ orderId: 'gid://shopify/Order/1', kind: 'ship it' }] }, null])
-      expect((await scanParcelAction('X1234567', bad as never)).tone).toBe('red')
-    expect(mocks.scan).not.toHaveBeenCalled()
   })
 })

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
-vi.mock('@/app/(shell)/dispatch/actions', () => ({ stageTrackingAction: vi.fn(), groupOrderAction: vi.fn(), ungroupOrderAction: vi.fn(), discardParcelAction: vi.fn(), pushParcelAction: vi.fn(), scanParcelAction: vi.fn() }))
+vi.mock('@/app/(shell)/dispatch/actions', () => ({ stageTrackingAction: vi.fn(), groupOrderAction: vi.fn(), ungroupOrderAction: vi.fn(), discardParcelAction: vi.fn(), pushParcelAction: vi.fn() }))
 import { DispatchScreen, type DispatchScreenProps } from '@/components/dispatch/DispatchScreen'
 
 const order = (n: number) => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, createdAt: `2026-09-2${n}T05:00:00Z`, customer: `Customer ${n}`, addressKey: 'aaaa' })
