@@ -4263,8 +4263,10 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    request URL: stored notes and logs use fixed sentences and Telegram's own description.
 5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
    `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
-   `{ list, text, key }`: the key is the alert's own, as stored (cleaned, at most 200 characters, refused rather than
-   cut), so the door remembers (list, key) and answers a repeat 200 `duplicate: true` without sending. `text` is the
+   `{ list, text, key }`: the key is `<kind>:<the alert's key as stored>` (cleaned; at most 200 characters together,
+   refused at raise rather than cut). The door remembers (list, key) and answers a repeat 200 `duplicate: true` without
+   sending; the kind in it keeps two kinds on one list with the same key two messages, since Loupe's row is unique on
+   (kind, key). `text` is the
    headline and lines joined with `; `, one line with no control character and no run of
    spaces, at most 400 characters (the door takes 500). Loupe never calls WhatsApp; the bot keeps the numbers and sends
    the approved template. The door's address is `BOT_ALERT_WEBHOOK_URL`, or the missing-pieces door's with

@@ -72,13 +72,17 @@ export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): strin
   return clean([clean(alert.headline, Math.max(100, 400 - (lines ? lines.length + 2 : 0))), ...alert.lines].join('; '), 400)
 }
 
+/** The door dedupes on (list, key) and Loupe's row on (kind, key): the door's key carries the kind, so two kinds on one
+ * list with the same key are two messages. At most 200 characters, the door's limit. */
+const doorKey = (alert: Pick<AlertRow, 'kind' | 'key'>): string => `${alert.kind}:${alert.key}`
+
 function newAlert(input: AlertInput, now: Date): NewAlert | null {
   if (!Object.hasOwn(ALERT_CHANNELS, input.kind)) return null
   // Cleaned like the text, so no phone or email reaches the row, the events or a log through the key either.
   const key = typeof input.key === 'string' ? clean(input.key, 1000) : ''
   const headline = typeof input.headline === 'string' ? clean(input.headline, 300) : ''
-  // The key goes to the door as is, so one too long is refused, never cut; a headline must say something visible.
-  if (!key || key.length > 200 || !/[\p{L}\p{N}]/u.test(headline)) return null
+  // The door gets kind:key, so one too long is refused, never cut; a headline must say something visible.
+  if (!key || doorKey({ kind: input.kind, key }).length > 200 || !/[\p{L}\p{N}]/u.test(headline)) return null
   return {
     kind: input.kind, key, headline, channels: [...ALERT_CHANNELS[input.kind]], tries: 1,
     lines: (Array.isArray(input.lines) ? input.lines : []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
@@ -92,7 +96,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
 
 /**
  * The bot's loupe-alert door: BOT_ALERT_WEBHOOK_URL, or the missing-pieces door's address with `loupe-missing` →
- * `loupe-alert`. The body is `{ list, text, key }`; the door remembers (list, key) after a send. Its answers: 200 sent
+ * `loupe-alert`. The body is `{ list, text, key }`, key = kind:key; the door remembers (list, key) after a send. Its answers: 200 sent
  * (n numbers, maybe `failed: k`), 200 held by its one-a-minute limit and 200 `duplicate: true` (it had sent this key
  * already: an earlier try went but its answer was lost) are all delivered and never resent (a resend would reach
  * someone twice); 400 (with its error) and 403 (the secret) are refused for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
@@ -130,7 +134,7 @@ async function attempt(row: AlertRow, deps: AlertDeps): Promise<ChannelStates> {
   const states = await Promise.all(row.channels.map(async (channel): Promise<[AlertChannel, ChannelState]> => {
     const before = row.sent[channel]
     if (before && before.state !== 'waiting') return [channel, before]
-    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), row.key, deps.env, deps.post)
+    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), doorKey(row), deps.env, deps.post)
     return [channel, { ...outcome, at }]
   }))
   return Object.fromEntries(states)

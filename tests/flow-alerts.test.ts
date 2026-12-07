@@ -11,6 +11,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
 } }) }))
 import { clean, DOOR_WAIT_MS, LEASE_MS, raise, RESEND_LIMIT, RESEND_MINUTES, resendDue, resolve, settle, supabaseAlertStore, TELEGRAM_WAIT_MS, whatsappText, type AlertDeps, type AlertRow, type AlertStore } from '@/lib/flow/alerts'
 import { telegramHtml } from '@/lib/flow/telegram'
+import { ALERT_CHANNELS } from '@/lib/flow/types'
 
 // --- fakes: an in-memory flow_alerts with the table's unique key and the claim's compare-and-set, a clock, the network ---
 
@@ -80,7 +81,7 @@ describe('raiseAlert', () => {
   it('sends the owner to Telegram and the wallet list to the bot door, each once', async () => {
     await raise(walletLow, deps())
     expect(telegramPosts()).toHaveLength(1)
-    expect(doorPosts().map(body)).toEqual([{ list: 'wallet', text: 'Delhivery wallet is Rs 840, below Rs 1,000', key: 'wallet_low:2026-12-07' }])
+    expect(doorPosts().map(body)).toEqual([{ list: 'wallet', text: 'Delhivery wallet is Rs 840, below Rs 1,000', key: 'wallet_low:wallet_low:2026-12-07' }])
   })
   it('a channel that is not set up is off and says so; the alert is still stored and nothing is sent', async () => {
     expect(await raise(walletLow, deps({}))).toBe('raised')
@@ -171,7 +172,7 @@ describe('what leaves Loupe', () => {
     expect(door.url).toBe('https://bot.example.test/webhook/loupe-alert')
     expect(new Headers(door.init.headers).get('authorization')).toBe('Bearer door-secret')
     expect(Object.keys(body(door))).toEqual(['list', 'text', 'key'])
-    expect(body(door).key).toBe(store.rows[0].key)
+    expect(body(door).key).toBe(`mismatch:${store.rows[0].key}`)
     const text = String(body(door).text)
     expect(body(door).list).toBe('team')
     expect(text).not.toMatch(/[\n\r\t]/); expect(text).not.toMatch(/ {2}/)
@@ -422,13 +423,31 @@ describe('the key at the door, the waits and the lease (lead, 2026-12-07)', () =
     answers['bot.example.test'] = () => new Response('', { status: 503 })
     await raise(walletLow, deps())
     clock = later(1); await resendDue(deps())
-    expect(doorPosts().map(p => body(p).key)).toEqual(['wallet_low:2026-12-07', 'wallet_low:2026-12-07'])
+    expect(doorPosts().map(p => body(p).key)).toEqual(['wallet_low:wallet_low:2026-12-07', 'wallet_low:wallet_low:2026-12-07'])
   })
-  it('a key longer than 200 characters is refused, never cut and sent', async () => {
+  it('a door key (kind:key) longer than 200 characters is refused, never cut and sent', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(await raise({ ...walletLow, key: `wallet_low:${'x'.repeat(190)}` }, deps())).toBe('failed')
-    expect(await raise({ ...walletLow, key: `wallet_low:${'x'.repeat(189)}` }, deps())).toBe('raised')
+    expect(await raise({ ...walletLow, key: 'x'.repeat(190) }, deps())).toBe('failed') // 'wallet_low:' + 190 = 201
+    expect(await raise({ ...walletLow, key: 'x'.repeat(189) }, deps())).toBe('raised')
+    expect(body(doorPosts()[0]).key).toBe(`wallet_low:${'x'.repeat(189)}`)
     expect(body(doorPosts()[0]).key).toHaveLength(200)
+  })
+  it('two kinds with one key on one list are two messages at a door that dedupes on (list, key)', async () => {
+    const seen = new Set<string>()
+    answers['bot.example.test'] = () => { // the real door's memory: a repeat of (list, key) is a duplicate, not sent
+      const { list, key } = body(posts.at(-1)!) as { list: string; key: string }
+      const duplicate = seen.has(`${list}|${key}`); seen.add(`${list}|${key}`)
+      return new Response(JSON.stringify({ ok: true, sent: duplicate ? 0 : 1, held: false, duplicate }), { status: 200 })
+    }
+    const routes = ALERT_CHANNELS as Record<string, readonly string[]>
+    const before = routes.cancel_failed
+    routes.cancel_failed = ['team'] // a second kind routed to the team list, which today only mismatch uses
+    try {
+      await raise({ kind: 'mismatch', key: 'X1011849386', headline: 'Qimati9801 left with X1011849386, not its number' }, deps())
+      await raise({ kind: 'cancel_failed', key: 'X1011849386', headline: 'DTDC refused the cancel of X1011849386' }, deps())
+    } finally { routes.cancel_failed = before }
+    expect(doorPosts().map(p => body(p).key)).toEqual(['mismatch:X1011849386', 'cancel_failed:X1011849386'])
+    expect(store.rows.map(row => row.sent.team?.note)).toEqual(['Sent to 1 number.', 'Sent to 1 number.'])
   })
   it('waits 20 s for the door and 8 s for Telegram', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')
