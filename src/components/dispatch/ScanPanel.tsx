@@ -8,6 +8,7 @@ import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf,
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
+import { routeScannerKeys } from './scannerKeys'
 import { useScanRows } from './useScanRows'
 
 /**
@@ -132,6 +133,10 @@ export function ScanPanel() {
   useEffect(() => { cameraOpen.current = camera; if (camera && !typingRef.current) field.current?.blur(); else refocus() }, [camera, refocus])
   useEffect(() => { typingRef.current = typing; if (typing) field.current?.focus() }, [typing])
   const tap = (action: () => void) => () => { action(); setTimeout(refocus, 0) }
+  // A scanner's keys typed while a button has focus land in the scan field, whole; its Enter submits the scan.
+  useEffect(() => routeScannerKeys(document,
+    character => { setValue(current => current + character); if (field.current?.offsetParent === null) setTyping(true); field.current?.focus() },
+    () => field.current?.form?.requestSubmit()), [])
 
   // The newest parcel is the big plate; a club waiting for its tap stays pinned above it; the rest are rows.
   const [newest, ...older] = rows
