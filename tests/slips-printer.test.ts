@@ -151,6 +151,29 @@ describe('the office PC never stops printing by itself (the lead\'s final rule)'
     await p.run.read(work, '') // the next scheduled read: the stuck batch is tried once more, and the new work prints
     expect(p.posts.slice(5)).toEqual(['GET /api/slips/b0', 'POST /api/slips', 'POST /api/slips/b2/ack'])
   })
+  it('a read landing while another read still works (here on a slow acknowledgement retry) does nothing, so no batch prints twice', async () => {
+    let open!: () => void
+    const gate = new Promise<void>(resolve => { open = resolve })
+    const posts: string[] = [], prints: string[] = []
+    const io: PrinterIO = {
+      fetch: async (path, init) => {
+        posts.push(`${init?.method ?? 'GET'} ${path}`)
+        if (path === '/api/slips/u/ack') { if (posts.filter(post => post.endsWith('/u/ack')).length === 4) await gate; return new Response('down', { status: 400 }) }
+        if (path.endsWith('/ack')) return new Response(null, { status: 204 })
+        return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } })
+      },
+      printDocument: async (html, handed) => { handed?.(); prints.push(html) },
+      stage: () => {}, note: () => {}, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {},
+    }
+    const run = printer(io)
+    await run.printFrom('/api/slips/u') // printed here; its acknowledgement failed three times: kept
+    const first = run.read({ batches: ['u', 'b0'], fresh: false }, '') // u's acknowledgement retry hangs
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await run.read({ batches: ['u', 'b0'], fresh: false }, '') // the timer's read lands meanwhile, and finishes first
+    open()
+    await first
+    expect(prints.filter(html => html.includes('/api/slips/b0'))).toHaveLength(1)
+  })
   it('the read the page\'s own refresh brings prints nothing, whatever it lists; the next scheduled read does', async () => {
     const p = page({ '/api/slips': [doc('b1'), doc('b2')] })
     await p.run.read({ batches: [], fresh: true }, '')

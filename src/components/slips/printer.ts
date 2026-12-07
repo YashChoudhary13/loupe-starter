@@ -40,7 +40,7 @@ export function autoWork(read: { auto: { due: boolean } | null; error?: string; 
 }
 
 export function printer(io: PrinterIO) {
-  let busy = false, ownRead = false
+  let busy = false, ownRead = false, running = false
   // The lead's ruling after review-b: the page retries the acknowledgement, never the paper. A batch whose paper came out
   // here and whose acknowledgement failed is kept for as long as the page is open: never printed again by itself, its
   // acknowledgement tried once at each scheduled read, shown as printed here and not recorded. A reload forgets it; that
@@ -111,10 +111,14 @@ export function printer(io: PrinterIO) {
     if (work.fresh) changed = (await printAll(from, 'none')) || changed
     if (changed) { ownRead = true; io.refresh() }
   }
-  /** Every read of the office PC's page comes here, once per read, with its work (or none). */
+  /** Every read of the office PC's page comes here, once per read, with its work (or none). One read works at a time
+   * (review-b): a read landing while another still works, even while it waits on an acknowledgement outside a print, is
+   * left out, so two reads never print one batch; its work comes back at the next scheduled read. */
   const read = async (work: { batches: string[]; fresh: boolean } | null, from: string) => {
     if (ownRead) { ownRead = false; return } // the read this page's own refresh brought: shown, never printed from
-    if (work && !busy) await autoRun(work, from)
+    if (!work || busy || running) return
+    running = true
+    try { await autoRun(work, from) } finally { running = false }
   }
   return { printFrom, printAll, printBatch, autoRun, read }
 }
