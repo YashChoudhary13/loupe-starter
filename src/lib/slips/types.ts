@@ -58,6 +58,7 @@ export interface SlipLabel { org: string; dst: string; mode: string; service: st
 export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
   dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
+  takenOut?: { order: number; number: string | null } | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

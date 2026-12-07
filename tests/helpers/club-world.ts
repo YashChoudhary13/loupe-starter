@@ -1,5 +1,5 @@
 import { scanParcel, type ScanOutcome } from '@/lib/dispatch/scan'
-import { holdReason, num, plan } from '@/lib/slips/plan'
+import { num, plan } from '@/lib/slips/plan'
 import { printSlips, samePerson } from '@/lib/slips/print'
 import { strip as paperStrip } from '@/lib/slips/render'
 import type { SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
@@ -17,12 +17,15 @@ export const packing = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 
 export const swap = (w: World, n: number, change: (o: SlipOrder) => SlipOrder) => { w.state.open = w.state.open.map(o => (num(o.name) === n ? change(o) : o)) }
 
 /** One print request (the button), remembering the lists the code before this change stored for every page it printed
- * (the packing-list lines of that moment), and marking the printed orders In progress, as Shopify would read them next. */
+ * (the packing-list lines of that moment). Shopify reads an order In progress next only when this request reported it
+ * (`state.reported`; the lead, after scan-reviewer's S6 probe): a refused report leaves it as it was. */
 export async function print(w: World, old = new Map<number, Lists>()) {
   const planned = new Map(samePerson(plan(w.state.open, () => true), w.state.open).map(row => [num(row.order.name), { with: row.strip.with, heldWith: row.strip.heldWith }]))
+  const seen = w.state.reported.length
   const outcome = await printSlips('staff', null, w.deps)
   for (const row of outcome.rows) if (planned.has(row.order_number)) old.set(row.order_number, planned.get(row.order_number)!)
-  for (const row of outcome.rows) if (!holdReason(w.state.open.find(o => o.id === row.order_id)!)) swap(w, row.order_number, packing)
+  const reported = new Set(w.state.reported.slice(seen))
+  for (const o of [...w.state.open]) if (o.fulfillmentOrders.some(fo => reported.has(fo.id))) swap(w, num(o.name), packing)
   return outcome
 }
 export const rows = (w: World): SlipPrintRow[] => [...w.state.rows.values()].map(row => structuredClone(row))

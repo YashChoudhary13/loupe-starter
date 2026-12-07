@@ -78,7 +78,7 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     // A new order riding on 7321 now: 7322 rides there too but is held, and 7321's slip never recorded it as held.
     w.advance(3_600_000); w.state.open.push(as(7323))
     await print(w, old)
-    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out: 7322 (on hold).')
+    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out until staff lift its hold: 7322 (take it out of this parcel).') // its pieces are in the box (the lead's (c))
     for (const stored of [rows(w), before(w, old)]) {
       const { shown, sent } = await scan(w, X1, stored, true)
       expect(shown).toEqual(['7321 fulfil', '7322 out', '7323 fulfil']); expect(sent).toEqual([7321, 7323])
@@ -91,7 +91,7 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     seedRow(w, carrier, { carrier: 'DTDC', tracking: { number: X0, addressKey: addressKey(carrier), courier: 'DTDC', ref: 'Qimati7321' } }, new Date(T0.getTime() - 3_600_000).toISOString())
     seedRow(w, released, { carrier: 'DTDC', ridesOn: { order: 7321, number: X0, courier: 'DTDC' } }, T0.toISOString(), 'CLUB') // rode once released (R4.5), held again since
     await print(w)
-    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out: 7318 (on hold).')
+    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out until staff lift its hold: 7318 (take it out of this parcel).')
     expect((await scan(w, X0, rows(w))).shown).toEqual(['7321 fulfil', '7318 out', '7323 fulfil'])
   })
 

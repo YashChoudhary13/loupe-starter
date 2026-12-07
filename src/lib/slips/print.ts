@@ -5,10 +5,11 @@ import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
-import { drop, FIRST, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
+import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
+import { restate, taken } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -211,7 +212,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), answers: new Map(),
+    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -303,6 +304,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
+    for (const id of kept.keys()) ctx.ahead.add(id) // S3b: an order whose first page is still to be worked decides its own place
     let booked = false
     for (const [at, page] of list.entries()) {
       // review-b round 2: the claim is renewed before each page, so a customer's pages worked past 5 minutes on a slow
@@ -316,11 +318,16 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       }
       try {
         if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
+        if (kept.get(page.order_id) === page) ctx.ahead.delete(page.order_id)
         const done = await work(page, ctx)
         if (done) { ready.push(done); booked ||= !!done.booked }
       } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
     }
     if (booked) await again(ctx, same, lock, ready)
+    // NA (lead): a page that decides nothing names its order's parcel as this request leaves it, after every decision.
+    const decides = (d: Ready) => DECIDES.has(d.page.kind), mine = ready.filter(d => personKey(d.order) === key)
+    for (const done of mine.filter(d => !decides(d) && !mine.some(e => e.order.id === d.order.id && decides(e))))
+      for (const [o, fields] of restate(ctx, done.order)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
   } finally { if (lock) await store.unlockPerson(lock, ctx.token).catch(cause => console.error('person claim not released', why(cause))) }
 }
 
@@ -342,6 +349,8 @@ async function again(ctx: Ctx, same: readonly string[], lock: string | null, rea
 
 /** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
 const MARKING = new Set(['slip', 'released', 'added'])
+/** The pages that decide where their order goes: a first page (R4.5, R5.1, R3.12) and the owner's courier change. */
+const DECIDES: ReadonlySet<string> = new Set([...FIRST, 'courier'])
 /** The lead, after the twin's restart proof: the office PC's print of a batch that was never on paper (the recovery print)
  * also marks In progress the orders its first print did not get to, by the first print's rules, since a slip on paper
  * whose order is not In progress is refused at the scan. Never a held or unpaid order (read now); a fulfilment order In

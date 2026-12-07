@@ -7,7 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
-import { afterPage, carrierPaper, riderPaper } from './paper'
+import { afterPage, carrierPaper, forget, riderPaper, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, mayTravel, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -50,7 +50,7 @@ export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: Sl
 export interface Ctx {
   deps: PrintDeps; by: string; token: string; now: Date
   open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
-  rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>
+  rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
   answers: Map<string, Readonly<Record<number, 'here' | 'left'>>>
   /** R2.3: a courier down at the start is asked by one page, the probe; the others wait for its answer. */
@@ -65,9 +65,9 @@ const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kin
  * paper besides C's decision (a parcel numbered by hand, a courier change, what may no longer travel) is `afterPage`'s. */
 export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const ready = await workPage(page, ctx), row = ready && ctx.rows.get(ready.order.id)
-  if (!ready) return null
+  if (!ready) return forget(ctx, page) // B3: a page that does not print takes nothing out
   if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
-  for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) await patch(ctx, o, fields)
+  for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
   return { ...ready, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
 }
 async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
@@ -180,7 +180,7 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   // Only an order A's scan would send travels (`mayTravel`). One that may not, but whose pieces printed paper already put in
   // this order's box (it rides on it), is never hidden (B2): it keeps riding, adds no pieces, and is named to take out.
   const all = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
-  return { orders, answers, decision, byNumber, named: () => all().filter(mayTravel), boxed: () => all().filter(o => !mayTravel(o) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
+  return { orders, answers, decision, byNumber, named: () => all().filter(o => mayTravel(o) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !mayTravel(o) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
