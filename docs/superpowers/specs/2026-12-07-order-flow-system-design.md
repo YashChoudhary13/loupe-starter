@@ -337,12 +337,16 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     unknown refusal: red (kind `check`, the courier's own message shown), same courier, one `courier_down` alert per
     courier, message and IST day, never an automatic move; it counts towards R2.3 like an account failure. This is what
     stops the next unknown account-side message from repeating 7 December.
+    A refusal that names the destination and something else as well (a pin and a phone, an address and a name) is not
+    on the list either: the next courier would get the same phone or name, so it waits red (review-d, 7 Dec).
 33. *Gateway errors.* HTTP 502 and 504 from a courier's booking call are `unknown`: the booking may have been saved, so
     the page is answer-lost (Delhivery: `findByReference`; DTDC: a person checks) and is never sent again with the same
     reference by itself. 500, 503, 401, 403 and a network error before sending stay account failures.
 34. *Our own data.* An order Loupe cannot send to a courier because its own data is missing (no ten-digit phone, no
     name, no pincode) is red `check`, with words that say what to correct in Shopify, and is retried on the red
     schedule. It never moves courier, because no courier refused it.
+    It does not count towards R2.3 either (code `OWN_DATA`): three orders in a row with a missing phone say nothing
+    about the courier (review-d, 7 Dec).
 35. *Unknowns count.* Three unknown answers in a row from one courier (timeout, 502, 504) mark it down for the rest of
     the request like three account failures (R2.3); each of the three is answer-lost, the rest wait without a call. One
     booking call waits at most 20 s.
@@ -356,6 +360,15 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     the office PC's auto page prints it by itself at its next read, and Print slips shows it in red with one button. An
     acknowledged batch is never printed again by itself. A reprint (of a batch or of one order) never books and never
     prints an order whose page is red, waiting or without its number: it says so instead.
+38. *A taken reference is looked up, whatever came before* (review-d, 7 Dec; this replaces the two "refused as a
+    duplicate" sentences of point 22). A 500 can arrive after Delhivery has saved the booking, so "a definite failure"
+    proves nothing about the reference. When Delhivery refuses a create as a duplicate (`REFERENCE_TAKEN`), B looks the
+    reference up (`findByReference`) before anything else. A booking found there that the adapter reports as booked and
+    not picked up, and that is not in the row's own cancelled list, is this page's own booking (the `-L` space is
+    Loupe's alone) and is adopted, whatever the earlier failure was. Nothing found: the page stays red and the same
+    reference is tried again on the bounded schedule, then a person decides. The next reference is never booked by
+    itself while the current one is taken; it is taken only after a deliberate cancel (point 22's last sentence, the
+    owner's parcel actions).
 
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
