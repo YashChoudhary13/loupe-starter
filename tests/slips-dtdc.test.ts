@@ -1,7 +1,8 @@
+import { deflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { addressKey, consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, type DtdcClient } from '@/lib/slips/dtdc'
+import { addressKey, consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, readLabel, type DtdcClient } from '@/lib/slips/dtdc'
 import { bookTracking, reprintOne } from '@/lib/slips/print'
-import { renderSlipDocument, trackingBlock } from '@/lib/slips/render'
+import { labelBlock, renderSlipDocument, trackingBlock } from '@/lib/slips/render'
 import type { Mark, SlipOrder, SlipPrintRow, SlipRow, SlipStrip } from '@/lib/slips/types'
 
 const config = { apiKey: 'k', customerCode: 'QO0000', serviceType: 'PRIORITY', senderPhone: '9000000000' }
@@ -195,5 +196,40 @@ describe('the slip shows the number', () => {
     const first = html.slice(html.indexOf('data-order="Qimati1"'), html.indexOf('data-order="Qimati2"'))
     expect(first.indexOf('QIMATI')).toBeLessThan(first.indexOf('X1011849275')); expect(first.indexOf('X1011849275')).toBeLessThan(first.indexOf('Order Qimati1'))
     expect(html).toContain('DTDC number problem'); expect(html).toContain('Qimati2 (DTDC did not book: pincode)'); expect(html.slice(html.indexOf('data-order="Qimati2"'))).not.toContain('class=track')
+  })
+})
+
+/** A page shaped like DTDC's label: plain text strings in one deflated stream, after a stream that is not text. */
+const labelPdf = (texts: string[]): Uint8Array => Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj\n<</Length 4>>stream\n\x00\x01\x02\x03\nendstream\nendobj\n2 0 obj\n<</Filter/FlateDecode>>stream\n'),
+  deflateSync(Buffer.from(texts.map(text => `BT /F1 10 Tf (${text.replace(/[()\\]/g, '\\$&')}) Tj ET`).join('\n'), 'latin1')), Buffer.from('\nendstream\nendobj\n%%EOF')])
+const LABEL_TEXTS = ['TO :', 'FROM:', 'Buyer (9),', '9 Main St', 'IN', 'Pcs: 001  OF  001', 'PRIORITY', 'Weight: 1.2/1.584 03-12-2026', '16:59:37', 'X1011849386', 'Mode:', 'X', 'ORG', 'DST', 'Q01', 'C48', '600082', 'X1011849386', 'AR']
+const LABEL = { org: 'Q01', dst: 'C48', mode: 'AR', service: 'PRIORITY', weight: '1.2/1.584', date: '03-12-2026' }
+
+describe('the slip carries the content of DTDC\'s label (D190)', () => {
+  it('reads the branch codes, mode, service, weight and date from the label, and refuses a page without the codes', () => {
+    expect(readLabel(labelPdf(LABEL_TEXTS))).toEqual(LABEL)
+    expect(readLabel(labelPdf(LABEL_TEXTS.filter(text => text !== 'AR' && !text.startsWith('Weight'))))).toMatchObject({ dst: 'C48', mode: 'IN', weight: '', date: '' })
+    expect(() => readLabel(labelPdf(['TO :', 'Q01']))).toThrow('ORG and DST'); expect(() => readLabel(new Uint8Array([1, 2, 3]))).toThrow('ORG and DST')
+  })
+  it('asks DTDC for the label of the number with the account key', async () => {
+    const asked: { url: string; key: string }[] = []
+    const send = (async (url: string, init: RequestInit) => { asked.push({ url, key: (init.headers as Record<string, string>)['api-key']! }); return new Response(labelPdf(LABEL_TEXTS) as unknown as BodyInit) }) as unknown as typeof fetch
+    expect(await dtdcClient(config, send).label!('X1011849386')).toEqual(LABEL)
+    expect(asked).toEqual([{ url: 'https://dtdcapi.shipsy.io/api/customer/integration/consignment/shippinglabel/stream?reference_number=X1011849386&label_code=SHIP_LABEL_4X6&label_format=pdf', key: 'k' }])
+    await expect(dtdcClient(config, (async () => new Response('no', { status: 500 })) as unknown as typeof fetch).label!('X1')).rejects.toThrow('500')
+  })
+  it('keeps the label with the booked number, and keeps the number when the label cannot be read', async () => {
+    const { dtdc } = fakeDtdc()
+    const good = [row(1)], bad = [row(2)]
+    await bookTracking(good, { dtdc: { ...dtdc, label: async () => LABEL } }); await bookTracking(bad, { dtdc: { ...dtdc, label: async () => { throw new Error('down') } } })
+    expect(good[0]!.strip.tracking).toMatchObject({ number: 'X1011849100', label: LABEL }); expect(bad[0]!.strip.tracking).toMatchObject({ number: 'X1011849101' }); expect(bad[0]!.strip.tracking!.label).toBeUndefined()
+  })
+  it('draws the label in place of the shop name, the order block and the addresses, and keeps the old header without a label', () => {
+    const block = labelBlock(strip({ tracking: { number: 'X1011849386', addressKey: 'a', label: LABEL } }), order(9520))
+    for (const text of ['<b>Q01</b>', '<b>C48</b>', '<b>PRIORITY</b>', 'Mode: <b>AR</b>', 'Weight: <b>1.2/1.584</b>', '<strong>110030</strong>', '<b>X1011849386</b>', '<i>X</i>', 'Don&#39;t collect money', 'Ref. No: Qimati9520', 'Ship value: 1365.40', 'PIN:302004', 'svg class=tbar', 'svg class=bar']) expect(block).toContain(text)
+    expect(labelBlock(strip({ tracking: { number: 'X1011849386', addressKey: 'a' } }), order(1))).toBe(''); expect(labelBlock(strip({ tracking: { number: '', addressKey: 'a', label: LABEL } }), order(1))).toBe('')
+    const html = renderSlipDocument({ rows: [stored(1, strip({ tracking: { number: 'X1011849386', addressKey: 'a', label: LABEL } })), stored(2, strip({ tracking: { number: 'X1011849387', addressKey: 'a' } }))], orders: [order(1), order(2)], title: 't', printedBy: 'me', printedAt: '2026-12-02T06:00:00Z', backHref: '/' })
+    const first = html.slice(html.indexOf('data-order="Qimati1"'), html.indexOf('data-order="Qimati2"')), second = html.slice(html.indexOf('data-order="Qimati2"'))
+    expect(first).toContain('class=dl-main'); expect(first).not.toContain('Ship to'); expect(first).not.toContain('class=shop'); expect(second).toContain('Ship to'); expect(second).toContain('class=track'); expect(second).not.toContain('class=dl-main')
   })
 })

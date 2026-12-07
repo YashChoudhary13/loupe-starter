@@ -100,6 +100,13 @@ async function courierAfterRefusal(row: SlipRow, error: string, deps: Pick<Print
   row.strip.carrier = serves === null ? null : serves ? 'Delhivery' : 'Speed Post'
 }
 
+/** Reads DTDC's label for a number just booked, so the slip prints the label's content (D190). A label that cannot be
+ * read never costs the number: the slip then prints its old header with the number in the middle. */
+async function addLabel(tracking: NonNullable<SlipStrip['tracking']>, dtdc: DtdcClient): Promise<void> {
+  if (!tracking.number || !dtdc.label) return
+  try { tracking.label = await dtdc.label(tracking.number) } catch (cause) { console.error('DTDC label not read', tracking.number, cause) }
+}
+
 /** Books DTDC for the rows just stored and writes each number on its strip (D184). Runs after the rows exist, so a
  * second click that lost the race books nothing. The same customer's newest order carries the parcel (owner,
  * 2026-12-02): among club orders printed together only the newest is booked, and a number an older order of the
@@ -132,6 +139,7 @@ export async function bookTracking(rows: readonly SlipRow[], deps: Pick<PrintDep
     const tracking = { number: '', addressKey: addressKey(row.order), ...(row.strip.tracking?.cancelled ? { cancelled: row.strip.tracking.cancelled } : {}) } as NonNullable<SlipStrip['tracking']>
     try { tracking.number = await dtdc.book(row.order); outcome.booked++; outcome.numbers[row.order.name] = tracking.number }
     catch (cause) { tracking.error = why(cause); outcome.failed.push({ name: row.order.name, error: tracking.error }); await courierAfterRefusal(row, tracking.error, deps) }
+    await addLabel(tracking, dtdc)
     row.strip.tracking = tracking
     await save(row.order.id, row.strip)
   }
@@ -170,6 +178,7 @@ export async function reprintOne(orderNumber: number, deps: ReprintDeps): Promis
       const next: NonNullable<SlipStrip['tracking']> = { number: '', addressKey: addressKey(order), ...(tracking?.cancelled ? { cancelled: tracking.cancelled } : {}) }
       try { next.number = await deps.dtdc.book(order) } catch (cause) { next.error = why(cause); await courierAfterRefusal(row, next.error, deps) }
       tracking = next
+      await addLabel(tracking, deps.dtdc)
     }
     if (tracking) row.strip.tracking = tracking
   }

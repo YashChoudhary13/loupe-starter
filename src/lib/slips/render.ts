@@ -1,4 +1,5 @@
 import bwipjs from 'bwip-js/node'
+import { ORIGIN } from './dtdc'
 import { MISSING, fmtWhen, lines, num } from './plan'
 import { NEED_ADDRESS, type SlipAddress, type SlipCarrier, type SlipDocumentRow, type SlipOrder, type SlipStrip } from './types'
 
@@ -48,6 +49,30 @@ export function trackingBlock(strip: SlipStrip): string {
   if (!modules) return ''
   return `<div class=track><small>DTDC</small>${svg.replace('<svg ', `<svg class=tbar preserveAspectRatio="none" style="width:${(modules * 0.4).toFixed(1)}mm" `)}<b>${esc(number)}</b></div>`
 }
+/** DTDC's own label, redrawn across the slip in the room the shop name, the order block and the two addresses took
+ * (D190; owner, 2026-12-07: the slip carries the label's content, not only the number). Everything DTDC prints on its
+ * 4x6 label is here: receiver and big pincode, the number as a barcode and in type with its series letter, the ORG and
+ * DST branch codes, prepaid, service, mode, pieces, weight, contents, sender, ship and invoice lines, and the reference.
+ * The order barcode for the QC gun (D180) stays, beside the reference. Nothing without a live number and its label:
+ * the slip then prints the old header. */
+export function labelBlock(strip: SlipStrip, order: SlipOrder): string {
+  const number = strip.tracking?.number, label = strip.tracking?.label
+  if (!number || !label || !/^[A-Z0-9]{8,16}$/.test(number)) return ''
+  const svg = bwipjs.toSVG({ bcid: 'code128', text: number, scale: 1, height: 10, includetext: false })
+  const modules = Number(/viewBox="0 0 (\d+) /.exec(svg)?.[1])
+  if (!modules) return ''
+  const a = order.shippingAddress, pin = (a?.zip ?? '').replace(/\D/g, '')
+  const to = [a?.address1, a?.address2, [a?.city, a?.provinceCode, a?.country].filter(Boolean).join(', '), a?.phone ?? order.phone].filter(Boolean).map(row => `<div>${esc(row)}</div>`).join('')
+  const cell = (name: string, value: string) => `<span>${name} <b>${esc(value)}</b></span>`
+  return `<div class=dl><div class=dl-main>
+<div class=dl-to><h6>To</h6><b>${esc(a?.name || MISSING)}</b>${to}<strong>${esc(pin)}</strong></div>
+<div class=dl-no><small>DTDC</small>${svg.replace('<svg ', `<svg class=tbar preserveAspectRatio="none" style="width:${(modules * 0.4).toFixed(1)}mm" `)}<b>${esc(number)}</b><i>${esc(number[0])}</i></div>
+<div class=dl-codes><div><small>ORG</small><b>${esc(label.org)}</b></div><div><small>DST</small><b>${esc(label.dst)}</b></div><div class=dl-pp>Prepaid<b>Don&#39;t collect money</b></div></div>
+</div><div class=dl-line><b>${esc(label.service)}</b>${cell('Mode:', label.mode)}${cell('Pcs:', '001 OF 001')}${cell('Weight:', label.weight)}<span>Artificial Jewellery</span></div>
+<div class=dl-foot><div><h6>From</h6>${esc(ORIGIN.name)}, ${esc(ORIGIN.address_line_1)}, ${esc(ORIGIN.address_line_2)}<br>${esc(ORIGIN.city.toUpperCase())}, PIN:${esc(ORIGIN.pincode)}, ${esc(ORIGIN.state.toUpperCase())}, IN</div>
+<div>${label.date ? `Ship Date: ${esc(label.date)}<br>` : ''}Ship value: ${esc(order.total.toFixed(2))}<br>Inv Date: ${esc(order.createdAt.slice(0, 10))}</div>
+<div class=dl-ref>${orderBarcode(order.name)}<b>Ref. No: ${esc(order.name)}</b></div></div></div>`
+}
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
   if (!order) return `<section class="slip PACK"><div class=mark>${strip(row.mark, row.strip)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
   const items = lines(order).map(line => {
@@ -55,9 +80,10 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
     return `<tr><td class=pic>${line.imageUrl ? `<img src="${esc(line.imageUrl)}" alt="" loading="eager">` : '<i></i>'}</td><td><div>${esc(line.title)}</div>${variant}<div>${esc(line.sku || MISSING)}</div></td><td class=q>${line.unfulfilledQuantity} of ${line.quantity}</td></tr>`
   }).join('')
   const note = (order.note ?? '').split(/\s+/).filter(Boolean).join(' ')
+  const top = labelBlock(row.strip, order) || `<header><div class=shop>QIMATI</div>${trackingBlock(row.strip)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
+<div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>`
   return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}"><div class=mark>${strip(row.mark, row.strip)}</div>
-<header><div class=shop>QIMATI</div>${trackingBlock(row.strip)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
-<div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>
+${top}
 <table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}
 </section>`
 }
@@ -93,6 +119,13 @@ body{font:10px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#000;margi
 .PACK .mark{border-color:#b5b5b5;color:#555}.PACK .l>b{font-size:11px}.PACK .c,.PACK .mark em{color:#000}.HOLD .mark,.CLUBHOLD .mark{background:#000;color:#fff}
 header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:9mm}.shop{font-size:19px;letter-spacing:.02em}.right{text-align:right}.bar{display:block;height:10mm;margin:0 0 2mm auto}
 .track{text-align:center;line-height:1.2}.track small{display:block;font-size:9px;font-weight:700;letter-spacing:.08em}.tbar{display:block;height:13mm;margin:1mm auto}.track b{font-size:13px;letter-spacing:.06em}
+.dl{border:1.5px solid #000;margin-bottom:7mm;break-inside:avoid;font-size:9px;line-height:1.3}.dl h6{margin:0 0 2px}.dl small{display:block;font-size:8px;font-weight:700;letter-spacing:.08em}
+.dl-main{display:grid;grid-template-columns:1fr 60mm 25mm}.dl-main>div{padding:2mm 2.5mm}.dl-main>div+div{border-left:1.5px solid #000}
+.dl-to{font-size:11px;font-weight:700;line-height:1.25;display:flex;flex-direction:column}.dl-to h6{font-size:9px}.dl-to strong{font-size:27px;line-height:1;margin-top:auto;padding-top:1.5mm;letter-spacing:.02em}
+.dl-no{text-align:center}.dl-no .tbar{height:12mm;margin:1mm auto}.dl-no b{display:block;font-size:14px;letter-spacing:.05em}.dl-no i{display:inline-block;font-style:normal;font-weight:700;font-size:24px;line-height:1;border:2.5px solid #000;padding:1mm 4mm;margin-top:1.5mm}
+.dl-codes{padding:0!important;display:flex;flex-direction:column;text-align:center}.dl-codes>div{flex:1;display:flex;flex-direction:column;justify-content:center;padding:1mm}.dl-codes>div+div{border-top:1.5px solid #000}.dl-codes b{font-size:19px;line-height:1}.dl-pp b{font-size:9px;line-height:1.2;display:block}
+.dl-line{display:flex;justify-content:space-between;align-items:baseline;gap:3mm;padding:1mm 2.5mm;border-top:1.5px solid #000;border-bottom:1.5px solid #000;font-size:10px}.dl-line>b{font-size:13px}
+.dl-foot{display:grid;grid-template-columns:1fr auto auto;gap:4mm;padding:1.5mm 2.5mm;align-items:center}.dl-ref{text-align:right}.dl-ref .bar{height:7mm;margin:0 0 1mm auto}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:7mm}h6{margin:0 0 7px;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
 table{width:100%;border-collapse:collapse;border-top:2px solid #000;border-bottom:2px solid #000}
 th{font-size:8.5px;text-transform:uppercase;letter-spacing:.03em;text-align:left;padding:14px 0 10px}th.q,td.q{text-align:right;white-space:nowrap}

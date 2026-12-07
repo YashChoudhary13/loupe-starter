@@ -22,7 +22,11 @@ export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
  * booking was not made (the slip then prints without a number and the packer uses a sticker from the roll), `cancelled`
  * lists numbers this order carried that were cancelled at DTDC (a newer order of the customer took the parcel, or the
  * address changed). `addressKey` is what the live number was booked for. */
-export interface SlipTracking { number: string; addressKey: string; cancelled?: string[]; error?: string }
+export interface SlipTracking { number: string; addressKey: string; cancelled?: string[]; error?: string; label?: SlipLabel }
+/** What only DTDC's own label knows about a booked parcel (D190): the sorting codes of the origin and destination
+ * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
+ * With it the slip prints the label's content in place of its header and addresses. */
+export interface SlipLabel { org: string; dst: string; mode: string; service: string; weight: string; date: string }
 export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

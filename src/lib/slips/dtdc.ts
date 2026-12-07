@@ -1,5 +1,6 @@
+import { inflateSync } from 'node:zlib'
 import { norm, units } from './plan'
-import type { SlipOrder } from './types'
+import type { SlipLabel, SlipOrder } from './types'
 
 /**
  * DTDC bookings for packing slips (D184). A parcel that goes by DTDC is booked through DTDC's Shipsy API when its slip
@@ -9,12 +10,12 @@ import type { SlipOrder } from './types'
  * and books a new one, because DTDC has no proven edit. Pure builders here; `dtdcClient` is the only I/O.
  */
 export interface DtdcConfig { apiKey: string; customerCode: string; serviceType: string; senderPhone: string }
-export interface DtdcClient { book(order: SlipOrder): Promise<string>; cancel(number: string): Promise<void> }
+export interface DtdcClient { book(order: SlipOrder): Promise<string>; cancel(number: string): Promise<void>; /** What DTDC's label says for a booked number (D190). */ label?(number: string): Promise<SlipLabel> }
 const BASE = 'https://dtdcapi.shipsy.io/api/customer/integration/consignment'
 const TIMEOUT_MS = 30_000
 const COMMODITY_ARTIFICIAL_JEWELLERY = '17' // DTDC's commodity sheet
 /** The sender on every consignment: the shop's own address, as on Shopify's packing slip. */
-const ORIGIN = { name: 'Qimati', address_line_1: '302, A-6, SV Tower, Acharya Kriplani Marg', address_line_2: 'Adarsh Nagar', pincode: '302004', city: 'Jaipur', state: 'Rajasthan' }
+export const ORIGIN = { name: 'Qimati', address_line_1: '302, A-6, SV Tower, Acharya Kriplani Marg', address_line_2: 'Adarsh Nagar', pincode: '302004', city: 'Jaipur', state: 'Rajasthan' }
 
 /** Delhi, Delhi NCR and Rajasthan parcels are booked as GROUND EXPRESS, which issues the D-series numbers; everything
  * else goes by the account's default service (PRIORITY, the X series). Owner, 2026-12-02; the service name was found
@@ -78,6 +79,29 @@ export function readCancel(json: unknown, number: string): void {
   throw new Error(`DTDC did not cancel ${number}: ${answer?.error?.message || 'unexpected answer'}`.slice(0, 200))
 }
 
+/** Reads DTDC's 4x6 label PDF for what the booking answer does not carry (D190). The label is a JasperReports page whose
+ * text sits as plain `(…) Tj` strings in one deflated stream, so no PDF library is needed. The two letter-and-two-digit
+ * codes are the origin and destination branches, in that order; the mode is the last two-letter word (an address can
+ * wrap a lone "IN" earlier on the page). Throws when the codes are not there: the slip then keeps its old header.
+ * ponytail: reads text order, not positions; if DTDC redraws its label and the codes move, read positions instead. */
+export function readLabel(pdf: Uint8Array): SlipLabel {
+  const bytes = Buffer.from(pdf), texts: string[] = []
+  for (let at = bytes.indexOf('stream'); at !== -1 && !texts.length; at = bytes.indexOf('stream', at + 6)) {
+    const start = at + (bytes[at + 6] === 13 ? 8 : 7), end = bytes.indexOf('endstream', start)
+    if (end === -1) break
+    let page = ''
+    try { page = inflateSync(bytes.subarray(start, end)).toString('latin1') } catch { continue } // not a deflated stream (or the word inside one)
+    for (const match of page.matchAll(/\(((?:[^()\\]|\\.)*)\)\s*Tj/g)) texts.push(match[1]!.replace(/\\(.)/g, '$1').trim())
+  }
+  const codes = texts.filter(text => /^[A-Z]\d{2}$/.test(text))
+  if (codes.length < 2) throw new Error('DTDC label without its ORG and DST codes')
+  return {
+    org: codes[0]!, dst: codes[1]!, mode: texts.filter(text => /^[A-Z]{2}$/.test(text)).pop() ?? '',
+    service: texts.find(text => /^(PRIORITY|GROUND EXPRESS|EXPRESS)$/.test(text)) ?? '',
+    weight: /Weight:\s*([\d./]+)/.exec(texts.join('\n'))?.[1] ?? '', date: /\b\d{2}-\d{2}-\d{4}\b/.exec(texts.join('\n'))?.[0] ?? '',
+  }
+}
+
 export function dtdcClient(config: DtdcConfig, send: typeof fetch = fetch): DtdcClient {
   const post = async (path: string, body: unknown): Promise<unknown> => {
     const response = await send(BASE + path, { method: 'POST', headers: { 'api-key': config.apiKey, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS) })
@@ -93,5 +117,10 @@ export function dtdcClient(config: DtdcConfig, send: typeof fetch = fetch): Dtdc
       return readBooking(await post('/softdata', { consignments: [consignment(order, config)] }))
     },
     cancel: async number => readCancel(await post('/cancel', { AWBNo: [number], customerCode: config.customerCode }), number),
+    label: async number => {
+      const response = await send(`${BASE}/shippinglabel/stream?reference_number=${encodeURIComponent(number)}&label_code=SHIP_LABEL_4X6&label_format=pdf`, { headers: { 'api-key': config.apiKey }, signal: AbortSignal.timeout(TIMEOUT_MS) })
+      if (!response.ok) throw new Error(`DTDC answered ${response.status} for the label.`)
+      return readLabel(new Uint8Array(await response.arrayBuffer()))
+    },
   }
 }
