@@ -4293,7 +4293,11 @@ not guessed from today's orders). Not built yet: the Dispatch screens (package F
 10. **The office PC prints it by itself** (second half). The Print slips auto page asks `holdListDueToday()` on each
     read (after 16:31, list not made or made with orders and the PC's copy not out; never throws, reads nothing before
     16:31) and `useHoldListPrint` (`src/components/hold-list/`) posts `/api/slips/hold-list` with `auto=1` at most once
-    per read and never while the page prints something else; a try that did not print is made on the next read.
+    per read and never while the page prints something else; a try that did not print is made on the next read. It
+    waits a second first: the page's own auto print (B's unacknowledged batches, at any hour) starts in the same
+    commit and sees the same idle stage, and two prints at once lose one frame; within the wait the page turns busy and
+    the pending print is dropped until the page is idle again (otherwise the hold list could lose that race after
+    claiming the PC's copy, and never be retried).
     Package B's files carry only the two calls. **One PC copy a day** (review of the second half): `auto_printed_at` is
     set only by the request that claims it, so a second tab or PC is answered "already printed", and the PC's "due" keys
     on it alone, so a Dispatch print (a phone whose dialog was cancelled) never stops the PC; a Dispatch print is at
