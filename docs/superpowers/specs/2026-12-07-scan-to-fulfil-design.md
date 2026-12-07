@@ -125,6 +125,13 @@ gives up after 20 s with an amber "No answer … scan it again" (safe: idempoten
 table has been quiet for 4 s, not once per parcel. The field keeps focus for a handheld scanner, except while the camera
 runs. Messages at the table say "scan again", never the list's "push again" (`pushRow` takes the wording).
 
+Keys (`src/components/dispatch/scannerKeys.ts`): a desk scanner's characters typed while a button has focus go to the
+scan field, and its Enter or Tab submits them, so a focused button is never pressed by a scan. A club's "Send N orders"
+answers only a tap or a mouse click: a click raised by Enter or Space has `detail` 0 and is ignored, and nothing gives the
+button focus. A screen reader's activation (VoiceOver, TalkBack) also arrives with `detail` 0, so it cannot send a club;
+that is the rule's cost, not a bug. Live test: scan with the real desk scanner while Stop and while Send has focus (it
+may end a scan with Enter or Tab, both submit), and send one club by tap on the phone and by click at the desk.
+
 Not built from the screen draft's "feels instant" list (`fulfilment-ux/notes.md` section 7): today's slip index on the
 phone (naming the order at 0 ms), answering the order barcode and D pattern on the phone without the server (the server
 answers them in one database read and records them in `events`), a request id kept in IndexedDB across reloads and

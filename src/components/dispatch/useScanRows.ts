@@ -3,7 +3,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { normalizeTracking } from '@/lib/dispatch/carrier'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
-import { admits, confirming, dismissed, GIVE_UP_MS, noAnswer, refused, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
+import { lookOf } from '@/lib/dispatch/scan-look'
+import { admits, CLUB_SENT, confirming, dismissed, GIVE_UP_MS, noAnswer, READ_TICK, refused, repeated, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { playQcTone } from '@/lib/qc/sound'
 
 /** One scan or confirm against `/api/dispatch/scan`. A route, so several run at once (server actions queue per page). */
@@ -17,7 +18,8 @@ async function ask(code: string, confirm?: ScanOutcome['confirm']): Promise<Scan
 }
 
 function signal(outcome: ScanOutcome): void {
-  const { buzz, sound } = SIGNAL[outcome.tone]
+  const tone = lookOf(outcome).tone // an answer the screen does not know sounds as a stop
+  const { buzz, sound } = tone === 'green' && outcome.fulfilled > 1 ? CLUB_SENT : SIGNAL[tone]
   try { navigator.vibrate?.(buzz) } catch { /* unsupported */ }
   void playQcTone(sound)
 }
@@ -39,7 +41,9 @@ export function useScanRows(onFulfilled: () => void) {
   /** Takes one code. A code that is not taken is the same parcel scanned twice, which is harmless. */
   const scan = useCallback((raw: string) => {
     const code = normalizeTracking(raw)
-    if (!code || !admits(current.current, code, Date.now())) return
+    if (!code) return
+    if (!admits(current.current, code, Date.now())) { update(repeated(current.current, code)); return }
+    try { navigator.vibrate?.(READ_TICK) } catch { /* unsupported */ }
     const id = `scan-${++seq.current}` // not crypto.randomUUID: a phone on the office Wi-Fi over plain http has none
     update(started(current.current, id, code))
     void answer(id, code)
