@@ -295,6 +295,18 @@ describe('watch: the loop around react', () => {
     expect(w.alerts.size).toBe(0)
   })
 
+  it('a one-time pass cut short by the lease clock is not stamped done; the next tick finishes it (review-e)', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => row(9801 + i, '', { mark: 'HOLD', strip: { ...row(9801).strip, tracking: undefined } }))
+    const w = world(rows.map(r => hold(order(r.order_number))), rows)
+    let calls = 0
+    await watch(t(0), w.deps, { clock: () => (calls++ < 2 ? 0 : 9 * 60_000) }) // past the stop line after the first batch
+    expect(w.state.get(KEYS.holds)).toBeUndefined()
+    expect([...w.slips.values()].filter(r => r.held_at).length).toBe(25)
+    await watch(t(3), w.deps)
+    expect(w.state.get(KEYS.holds)).toBe(t(3).toISOString())
+    expect([...w.slips.values()].every(r => r.held_at === t(-120).toISOString())).toBe(true)
+  })
+
   it('R5.2: a cancelled order is cancelled, its pages dropped, the row settled and not read again', async () => {
     const w = world([order(9801)], [row(9801)])
     w.pages.add('9801:address')

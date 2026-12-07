@@ -136,7 +136,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
       // empty held_at for a new hold (a wrong alert, today's time); the next tick's pass tries it again (review-e).
       done.clear()
       missed.forEach(id => done.add(id))
-      if (!missed.length) await deps.setStamp(KEYS.holds, at)
+      if (!missed.length && !outOfTime) await deps.setStamp(KEYS.holds, at)
     }
     // A failed read of the changed orders is recorded and the sweep still runs: the backstop must not fall with it.
     try {
