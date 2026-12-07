@@ -7,8 +7,8 @@ import type { SlipCarrier } from './types'
  * goes by Tirupati Courier, even where DTDC serves; elsewhere whatever DTDC serves goes by DTDC, flagged pins (special
  * destination, remote area) included since 2026-12-02; a pin DTDC does not serve, or a parcel DTDC refuses to book
  * (D184), goes by Delhivery when Delhivery serves it; a pin neither serves (Manipur) goes
- * by India Post Speed Post from the office. Nothing is guessed: a check that fails prints CHECK COURIER. Pure rules and
- * parsers here; the two lookups below are the only I/O.
+ * by India Post Speed Post from the office. Nothing is guessed: a check that fails leaves the parcel without a courier,
+ * and since D192 its page waits red and is tried again (R1.9). Pure rules and parsers here; the two lookups below are the only I/O.
  */
 export type DtdcFlag = 'special destination' | 'remote area' | 'no B2C'
 export interface DtdcVerdict { serviceable: boolean; flag: DtdcFlag | null }
@@ -27,6 +27,16 @@ export function chooseCarrier(dtdc: DtdcVerdict | null, delhivery: boolean | nul
   if (dtdc.serviceable) return 'DTDC'
   if (delhivery === null) return null // Delhivery not asked (no key) or no answer
   return delhivery ? 'Delhivery' : 'Speed Post'
+}
+/** An order the owner tagged `india-post` (or `India Post`, `indiapost`) goes by India Post (D189 on the second Mac, rebuilt
+ * in D192 from the design's courier choice). */
+export const indiaPostTag = (order: { tags: readonly string[] }): boolean => order.tags.some(tag => /^india[\s-]?post$/i.test(tag.trim()))
+/** R1.8: a shipping address outside India. The country code decides; an address read before D192 has only the name. */
+export function international(order: { shippingAddress: { country: string | null; countryCode?: string | null } | null }): boolean {
+  const a = order.shippingAddress
+  if (!a) return false
+  if (a.countryCode) return a.countryCode.trim().toUpperCase() !== 'IN'
+  return !!a.country?.trim() && a.country.trim().toLowerCase() !== 'india'
 }
 /** All Gujarat parcels go by Tirupati Courier (owner, 2026-10-29): the state code, or a pin in Gujarat's 36xxxx to 39xxxx band. */
 export function gujarat(order: { shippingAddress: { provinceCode: string | null; zip: string | null } | null }): boolean {
@@ -108,7 +118,7 @@ const cache = new Map<string, { check: CarrierCheck; until: number }>()
 const fail = (error: unknown) => { console.error('courier check:', error instanceof Error ? error.message : error) }
 /** One pin's courier: DTDC first, Delhivery only when DTDC does not serve the pin. Only a DTDC verdict is
  * remembered, for a day; anything that moves a parcel off DTDC is asked afresh on every print. Never throws: a failed check is a null
- * carrier, which prints as CHECK COURIER, and the reason goes to the server log. */
+ * carrier (the page waits red, D192), and the reason goes to the server log. */
 export function carrierLookup(delhiveryKey: string, now: () => number = Date.now): (pin: string) => Promise<CarrierCheck> {
   return async pin => {
     const hit = cache.get(pin)

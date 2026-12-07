@@ -39,7 +39,7 @@ const address = (raw: RawAddress | null): SlipAddress | null => {
 /** A raw order to the slips' shape. `lines` defaults to the first page the fragment read; `allLines` reads the rest. */
 export function toOrder(raw: RawOrder, lines: RawLine[] = raw.lineItems.nodes): SlipOrder {
   return {
-    id: raw.id, name: raw.name, createdAt: raw.createdAt, note: raw.note, tags: raw.tags ?? [], email: raw.email, phone: raw.phone,
+    id: raw.id, name: raw.name, createdAt: raw.createdAt, cancelledAt: raw.cancelledAt ?? null, note: raw.note, tags: raw.tags ?? [], email: raw.email, phone: raw.phone,
     financialStatus: raw.displayFinancialStatus, fulfillmentStatus: raw.displayFulfillmentStatus, total: Number(raw.currentTotalPriceSet?.shopMoney?.amount ?? 0),
     customer: raw.customer ? { id: raw.customer.id, displayName: raw.customer.displayName, email: raw.customer.defaultEmailAddress?.emailAddress ?? null, phone: raw.customer.defaultPhoneNumber?.phoneNumber ?? null } : null,
     shippingAddress: address(raw.shippingAddress), billingAddress: address(raw.billingAddress),

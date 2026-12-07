@@ -43,6 +43,9 @@ create table public.slip_pages (
   -- The reference of a booking sent for this page. Written before the courier is called; a claimed page that has one
   -- and no number on its row with that reference may already be booked, so it is never booked blindly again.
   booking_ref    text,
+  -- The number this page booked (a first slip, a re-booking, a box, a re-send): the audit trail and what a reprint of a
+  -- box or re-send page prints.
+  booked_number  text,
   claim_token    uuid,
   claimed_at     timestamptz,
   batch_id       uuid references public.slip_batches(id) on delete restrict,
@@ -104,9 +107,9 @@ comment on table public.number_cancels is 'D192: tracking numbers to cancel at t
 comment on table public.order_flow_state is 'D192: courier health, the watcher cursor and other small order-flow facts, one value per key.';
 
 -- New orders of a print request: their slip rows and their first pages, in one transaction, so a crash never leaves a
--- row without its page. The page is claimed by the caller at once. Two requests at once split the orders on the row's
--- unique (shop_domain, order_id). Returns the order ids this call inserted.
-create function public.slip_claim(p_shop text, p_batch uuid, p_rows jsonb, p_token uuid, p_by text)
+-- row without its page. The pages are queued; the caller's claim takes them with every other due page. Two requests at
+-- once split the orders on the row's unique (shop_domain, order_id). Returns the order ids this call inserted.
+create function public.slip_claim(p_shop text, p_batch uuid, p_rows jsonb, p_by text)
 returns setof text
 language sql volatile security invoker set search_path = public, pg_temp
 as $$
@@ -117,8 +120,8 @@ as $$
     on conflict (shop_domain, order_id) do nothing
     returning slip_prints.order_id, slip_prints.order_number, slip_prints.mark
   ), paged as (
-    insert into public.slip_pages (shop_domain, order_id, order_number, kind, state, tries, claim_token, claimed_at, created_by)
-    select p_shop, i.order_id, i.order_number, 'slip', 'working', 1, p_token, now(), p_by from inserted i where i.mark <> 'BASELINE'
+    insert into public.slip_pages (shop_domain, order_id, order_number, kind, created_by)
+    select p_shop, i.order_id, i.order_number, 'slip', p_by from inserted i where i.mark <> 'BASELINE'
     returning 1
   )
   select i.order_id from inserted i;
@@ -156,7 +159,8 @@ as $$
   returning strip;
 $$;
 
--- strip.tracking takes the given keys; the numbers cancelled before stay cancelled (the union of both lists).
+-- strip.tracking takes the given keys (a key given as null is removed: a stale label, D184's error); the numbers
+-- cancelled before stay cancelled (the union of both lists).
 create function public.flow_set_tracking(p_shop text, p_order_id text, p_tracking jsonb)
 returns jsonb
 language sql volatile security invoker set search_path = public, pg_temp
@@ -164,7 +168,7 @@ as $$
   update public.slip_prints s
      set strip = jsonb_set(s.strip, '{tracking}', t.merged - (case when t.cancelled = '[]'::jsonb then 'cancelled' else '' end)
                                                    || (case when t.cancelled = '[]'::jsonb then '{}'::jsonb else jsonb_build_object('cancelled', t.cancelled) end))
-    from (select coalesce(x.strip->'tracking', '{}'::jsonb) || p_tracking as merged,
+    from (select (coalesce(x.strip->'tracking', '{}'::jsonb) || p_tracking) - coalesce((select array_agg(k) from jsonb_each(p_tracking) e(k, v) where v = 'null'::jsonb), '{}'::text[]) as merged,
                  (select coalesce(jsonb_agg(n order by n), '[]'::jsonb) from (select distinct n from jsonb_array_elements_text(coalesce(x.strip->'tracking'->'cancelled', '[]'::jsonb) || coalesce(p_tracking->'cancelled', '[]'::jsonb)) n) u) as cancelled
             from public.slip_prints x where x.shop_domain = p_shop and x.order_id = p_order_id) t
    where s.shop_domain = p_shop and s.order_id = p_order_id
@@ -226,14 +230,14 @@ as $$
   returning c.*;
 $$;
 
-revoke all on function public.slip_claim(text, uuid, jsonb, uuid, text) from public, anon, authenticated;
+revoke all on function public.slip_claim(text, uuid, jsonb, text) from public, anon, authenticated;
 revoke all on function public.slip_claim_due(text, uuid, integer) from public, anon, authenticated;
 revoke all on function public.flow_patch_strip(text, text, jsonb) from public, anon, authenticated;
 revoke all on function public.flow_set_tracking(text, text, jsonb) from public, anon, authenticated;
 revoke all on function public.flow_move_riders(text, integer, text, text) from public, anon, authenticated;
 revoke all on function public.flow_request_cancel(text, text, integer, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.flow_claim_cancels(text, uuid, integer, integer) from public, anon, authenticated;
-grant execute on function public.slip_claim(text, uuid, jsonb, uuid, text) to service_role;
+grant execute on function public.slip_claim(text, uuid, jsonb, text) to service_role;
 grant execute on function public.slip_claim_due(text, uuid, integer) to service_role;
 grant execute on function public.flow_patch_strip(text, text, jsonb) to service_role;
 grant execute on function public.flow_set_tracking(text, text, jsonb) to service_role;

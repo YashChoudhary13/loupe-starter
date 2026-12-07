@@ -11,13 +11,15 @@ export type PageState = 'queued' | 'working' | 'printed' | 'red' | 'question' | 
 /** account: the courier's account or system (R2.1) · check: no courier answer (R1.9) · answer_lost: a booking may exist
  * (never tried by itself) · wait: rides in a parcel whose carrying order is red. */
 export type RedKind = 'account' | 'check' | 'answer_lost' | 'wait'
+/** `roll` (R2.4): the owner chose "Print with roll sticker" for this page; P0's PageDetail has no field for it yet. */
+export type SlipPageDetail = PageDetail & { roll?: true }
 export interface SlipPage {
-  id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; state: PageState
+  id: string; order_id: string; order_number: number; kind: PageKind; detail: SlipPageDetail; state: PageState
   red_kind: RedKind | null; red_reason: string | null; red_code: string | null; tries: number; next_try_at: string | null; red_since: string | null
-  booking_ref: string | null; claim_token: string | null; claimed_at: string | null; batch_id: string | null
+  booking_ref: string | null; booked_number: string | null; claim_token: string | null; claimed_at: string | null; batch_id: string | null
   created_by: string; created_at: string; printed_by: string | null; printed_at: string | null; dropped_reason: string | null
 }
-export const PAGE_FIELDS = 'id,order_id,order_number,kind,detail,state,red_kind,red_reason,red_code,tries,next_try_at,red_since,booking_ref,claim_token,claimed_at,batch_id,created_by,created_at,printed_by,printed_at,dropped_reason'
+export const PAGE_FIELDS = 'id,order_id,order_number,kind,detail,state,red_kind,red_reason,red_code,tries,next_try_at,red_since,booking_ref,booked_number,claim_token,claimed_at,batch_id,created_by,created_at,printed_by,printed_at,dropped_reason'
 const WAITING = ['queued', 'working', 'red', 'question'] as const
 const shop = () => new ShopifyClient().config.storeDomain
 const db = () => supabaseServer()
@@ -56,6 +58,8 @@ export async function openPages(): Promise<SlipPage[]> {
   if (error) throw new Error('The waiting pages could not be read. Reload and try again.')
   return ((data ?? []) as unknown as SlipPage[]).filter(page => page.state !== 'working' || Date.parse(page.claimed_at ?? '') < Date.now() - 5 * 60_000)
 }
+/** Red for 2 days: no longer tried by itself, it waits for Retry (hard rule 4). */
+export const givenUp = (page: Pick<SlipPage, 'state' | 'red_since'>, now = Date.now()): boolean => page.state === 'red' && !!page.red_since && Date.parse(page.red_since) < now - 2 * 86_400_000
 /** How many pages a print request would take now: the office PC's page prints when this is above zero (R4.5, R5.1). */
 export async function duePageCount(now = new Date()): Promise<number> {
   const twoDaysAgo = new Date(now.getTime() - 2 * 86_400_000).toISOString(), stale = new Date(now.getTime() - 5 * 60_000).toISOString()
@@ -88,5 +92,16 @@ export async function answerPage(pageId: string, answer: 'here' | 'left', by: st
   const { error } = await db().from('slip_pages').update({ state: 'queued', detail: { ...page.detail, answer } }).eq('id', pageId).eq('state', 'question')
   if (error) throw new Error('The answer could not be saved. Try again.')
   await recordPage(pageId, 'page.answered', { order: page.order_number, older: page.detail.older ?? null, answer }, by)
+  return page
+}
+/** R2.4, the owner only (the caller checks): the page prints on the next print without a number; the desk uses a sticker
+ * from the roll. A booking whose answer was lost is forgotten, as with Retry. */
+export async function rollPage(pageId: string, by: string): Promise<SlipPage> {
+  const page = await onePage(pageId)
+  if (!page || !['red', 'working'].includes(page.state)) throw new Error('This page is not waiting any more. Reload Print slips.')
+  const { error } = await db().from('slip_pages').update({ state: 'queued', detail: { ...page.detail, roll: true }, red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, booking_ref: null, claim_token: null })
+    .eq('id', pageId).eq('state', page.state)
+  if (error) throw new Error('The page could not be put back. Try again.')
+  await recordPage(pageId, 'page.roll_sticker', { order: page.order_number, kind: page.kind, was: page.state, red: page.red_kind, reason: page.red_reason, lostRef: page.booking_ref }, by)
   return page
 }

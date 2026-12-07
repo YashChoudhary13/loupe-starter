@@ -48,9 +48,9 @@ export function sendFailure(cause: unknown): CourierError {
 export function trackedState(raw: string): Tracked['state'] {
   const word = raw.toLowerCase()
   if (!word) return 'unknown'
+  if (/rto|return/.test(word)) return 'returned' // rto_delivered is back at the shop, not delivered
   if (/deliver/.test(word) && !/undeliver|out_for|out for/.test(word)) return 'delivered'
   if (/cancel/.test(word)) return 'cancelled'
-  if (/rto|return/.test(word)) return 'returned'
   if (/softdata|created|not_picked|not picked|pickup_scheduled|pickup_awaited|booked/.test(word)) return 'booked'
   if (/pick|transit|hub|manifest|inscan|bag|out_for|out for|dispatch|rtb/.test(word)) return 'picked_up'
   return 'unknown'

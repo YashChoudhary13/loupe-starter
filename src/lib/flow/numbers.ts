@@ -10,10 +10,13 @@ export function liveNumbers(strip: SlipStrip): HeldNumber[] {
   return [...(tracking?.number ? [tracking.number] : []), ...(tracking?.boxes ?? []).map(box => box.number)].filter(Boolean).map(number => ({ courier, number }))
 }
 
-/** R6.3: the number the order's parcel travels on: its own live number, or the number of the order it rides on (R3.3).
- * null = Loupe assigned none (D tracking, Tirupati, India Post, International, roll sticker, a held or red slip). */
+/** R6.3: the number the order's parcel travels on: the latest re-send (R5.6), its own live number, or the number of the
+ * order it rides on (R3.3). null = Loupe assigned none (D tracking, Tirupati, India Post, International, roll sticker,
+ * a held or red slip). */
 export function assignedNumber(strip: SlipStrip): HeldNumber | null {
-  if (strip.tracking?.number) return { courier: strip.tracking.courier ?? 'DTDC', number: strip.tracking.number }
+  const courier = strip.tracking?.courier ?? 'DTDC', resent = strip.tracking?.resent?.at(-1)
+  if (resent) return { courier, number: resent.number }
+  if (strip.tracking?.number) return { courier, number: strip.tracking.number }
   return strip.ridesOn ? { courier: strip.ridesOn.courier, number: strip.ridesOn.number } : null
 }
 

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
-vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn() }))
+vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn(), retryPageAction: vi.fn(), printWithRollStickerAction: vi.fn(), answerStillHereAction: vi.fn() }))
 import { PrintScreen, type PrintScreenProps } from '@/components/slips/PrintScreen'
 
 const row = (n: number, mark: PrintScreenProps['rows'][number]['mark'] = 'PACK', detail = '') => ({ id: `gid://shopify/Order/${n}`, number: n, name: `Qimati${n}`, mark, detail, flags: [], how: [], customer: `Buyer ${n}`, phone: '98475 44749', city: 'Jaipur', units: 3, status: 'unfulfilled' })
@@ -22,5 +22,20 @@ describe('Print slips screen', () => {
   it('turns Print off on an incomplete list or when nothing is left', () => {
     expect(render(props({ truncated: true }))).toMatch(/<button type="submit"[^>]*disabled=""/)
     expect(render(props({ rows: [], leftOut: [], unprinted: 0, oldest: null }))).toContain('Every open paid order has a slip.')
+  })
+  it('lists the pages that did not print with their reason, Retry, the roll sticker for the owner only, and the R3.6 question', () => {
+    const waiting: NonNullable<PrintScreenProps['waiting']> = [
+      { id: 'p1', name: 'Qimati7', kind: 'slip', state: 'red', red: 'account', reason: 'DTDC has no X numbers left (NO_SERIES_AVAILABLE). Ask DTDC for a new series.', since: '2026-12-07T05:00:00Z', older: null, stopped: false },
+      { id: 'p2', name: 'Qimati8', kind: 'released', state: 'red', red: 'answer_lost', reason: 'Look Qimati8 up on DTDC\'s site.', since: '2026-12-04T05:00:00Z', older: null, stopped: true },
+      { id: 'p3', name: 'Qimati9', kind: 'slip', state: 'question', red: null, reason: '', since: null, older: 5, stopped: false },
+    ]
+    const owner = render(props({ waiting, due: 2, needAddress: ['Qimati11'], pairs: [['Qimati12', 'Qimati13']], admin: true }))
+    for (const text of ['Waiting · 3 pages', 'Courier not booking', 'NO_SERIES_AVAILABLE', 'Hold -&gt; In progress', 'Answer lost', 'Red for 2 days, so Loupe stopped trying', 'Is Qimati5 still in the office?', '>Still here</button>', '>It has left</button>', '>Retry</button>', '>Print with roll sticker</button>', 'Need Address:</span> Qimati11', 'Qimati12 + Qimati13', 'Print 3 slips and 2 waiting pages']) expect(owner).toContain(text)
+    const staff = render(props({ waiting, admin: false }))
+    expect(staff).not.toContain('Print with roll sticker'); expect(staff).toContain('>Retry</button>')
+    expect(render(props({ waiting, due: 1 }))).not.toMatch(/CHECK COURIER/i)
+  })
+  it('keeps Print on when only waiting pages are due', () => {
+    expect(render(props({ rows: [], leftOut: [], unprinted: 0, oldest: null, due: 1 }))).toMatch(/<button type="submit"[^>]*>Print 0 slips and 1 waiting page<\/button>/)
   })
 })
