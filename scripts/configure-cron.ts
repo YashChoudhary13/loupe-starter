@@ -60,6 +60,14 @@ const JOBS: readonly CronJob[] = [
     timeoutMilliseconds: 120_000,
   },
   {
+    // D198: order-flow alerts that did not go are sent again (after 1, 2 and 5 minutes, then failed and shown).
+    name: 'loupe-alerts',
+    schedule: '*/5 * * * *',
+    path: '/api/cron/alerts',
+    // A run is at most 10 alerts × (8 + 20) s; the alerts' lease (5 min) is longer than that.
+    timeoutMilliseconds: 285_000,
+  },
+  {
     // 16:31 Asia/Kolkata, after the 4:30 pm cutoff (D197, R4.8): makes the day's hold list, or "Hold list: none today".
     name: 'loupe-hold-list',
     schedule: '1 11 * * *',

@@ -3,7 +3,7 @@ import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { carryingLine, expectationOf, LIFTED, nextStep, packedStatuses, partnerLine, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { carryingLine, expectationOf, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelOrderStatus } from './types'
 
 /**
@@ -35,8 +35,13 @@ export interface ScanDeps extends PushDeps {
   /** Slip rows holding a live number whose `with` lists this order number. */
   slipsListing(orderNumber: number): Promise<SlipPrintRow[]>
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
+  /** Slip rows riding on this number or on this carrying order (`strip.ridesOn.number` / `.order`, R3.3): partners the
+   * carrying slip's `with` cannot name. Returned as stored, whether or not `ridesOn` reads cleanly. */
+  ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
   /** Every Dispatch row of these orders, any status, with its parcel's number and carrier. */
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
+  /** Every open (not fulfilled) Dispatch row in any parcel carrying this number. */
+  openRowsWithNumber(number: string): Promise<{ order_id: string; order_name: string; parcel_id: string }[]>
   /** The carrying order's parcel for this number, created with its row when there is none. */
   openParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<string>
   /** The order's row in this parcel, added when missing; null when the order is open in another parcel. */
@@ -96,9 +101,12 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (!live.length) {
     const [gone] = await deps.cancelledSlips(number)
     if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number against the order in the list below.`, number) }
-    const [now] = (await deps.slipsListing(gone.order_number)).filter(row => row.order_id !== gone.order_id)
-    const travels = now ? ` ${gone.order_name} now travels with ${now.order_name} (${now.strip.tracking!.number}).` : ''
-    return { code: 'cancelled_number', detail: { order: gone.order_name, travels_with: now?.order_name ?? null }, outcome: stop('This number was cancelled. Do not send this parcel with this slip.', number, gone.order_name, [{ orderName: gone.order_name, tone: 'red', say: `It was ${gone.order_name}'s number.${travels}` }]) }
+    // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
+    const rides = ridesOnOf(gone)
+    const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)
+    const now = rides ? { name: carrier?.order_name ?? `Order ${rides.order}`, number: rides.number } : carrier ? { name: carrier.order_name, number: carrier.strip.tracking!.number } : null
+    const travels = now ? ` ${gone.order_name} now travels with ${now.name} (${now.number}).` : ''
+    return { code: 'cancelled_number', detail: { order: gone.order_name, travels_with: now?.name ?? null }, outcome: stop('This number was cancelled. Do not send this parcel with this slip.', number, gone.order_name, [{ orderName: gone.order_name, tone: 'red', say: `It was ${gone.order_name}'s number.${travels}` }]) }
   }
   if (live.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${live.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
   const slip = live[0], tracking = slip.strip.tracking!, name = slip.order_name
@@ -108,12 +116,22 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }
   const [claimed] = (await deps.slipsListing(slip.order_number)).filter(row => row.order_id !== slip.order_id && row.strip.tracking!.number !== number)
   if (claimed) return { code: 'two_parcels', outcome: stop(`${name} is also on ${claimed.order_name}'s slip, which carries ${claimed.strip.tracking!.number}. Do not send this parcel until the owner says which parcel it is in.`, number, name) }
+  const ridingElsewhere = ridesOnOf(slip)
+  if (ridingElsewhere) return { code: 'two_parcels', outcome: stop(`${name}'s slip says it rides on order ${ridingElsewhere.order}'s parcel (${ridingElsewhere.number}), yet it carries this number. Do not send this parcel; ask the owner.`, number, name) }
 
-  // Partners: the orders this slip recorded, and nothing else. Each got a slip or a baseline row in the same print.
-  const partners = slip.strip.with ?? []
-  const partnerSlips = partners.length ? await deps.slipsByNumbers(partners.map(item => item.number)) : []
-  const slipOf = (n: number) => partnerSlips.filter(row => row.order_number === n)
-  const ids = [slip.order_id, ...partners.flatMap(item => (slipOf(item.number).length === 1 ? [slipOf(item.number)[0].order_id] : []))]
+  // Partners: the orders this slip recorded, and the riders that joined it after it printed (R3.3); nothing else. Each
+  // order in `with` got a slip or a baseline row in the same print; a rider is its own slip row.
+  const listed = slip.strip.with ?? []
+  const listedSlips = listed.length ? await deps.slipsByNumbers(listed.map(item => item.number)) : []
+  const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...listed.filter(item => item.status === 'HOLD').map(item => item.number)])
+  // Every row the database says rides on this number or on this order, readable or not: a rider is never dropped
+  // silently, because its items are in the box. One that does not fit this parcel exactly is shown amber below.
+  const riders = (await deps.ridersOf(number, slip.order_number)).filter((row, i, all) => row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
+  const partners: { number: number; rows: SlipPrintRow[]; heldAtPrint: boolean; rider: boolean }[] = [
+    ...listed.map(item => ({ number: item.number, rows: listedSlips.filter(row => row.order_number === item.number), heldAtPrint: heldAtPrint.has(item.number), rider: false })),
+    ...riders.map(row => ({ number: row.order_number, rows: [row], heldAtPrint: false, rider: true })),
+  ]
+  const ids = [slip.order_id, ...partners.flatMap(item => (item.rows.length === 1 ? [item.rows[0].order_id] : []))]
 
   // A number typed by hand in the list below is never pushed over or overwritten: the scan stops until it is cleared.
   const rows = await deps.parcelRowsOf(ids)
@@ -123,19 +141,17 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const anchorId = open && open.tracking_number === number && open.carrier === carrier ? open.parcel_id : open ? null : mine.find(row => row.tracking_number === number)?.parcel_id ?? null
   const clear = (orderName: string, row: ScanParcelRow) => `${orderName} has ${row.tracking_number ? `${row.tracking_number} typed` : 'a parcel without a number'} in the list below. Clear it there first, then scan again.`
   if (open && !anchorId) return { code: 'typed_elsewhere', outcome: stop(clear(name, open), number, name) }
-  if (anchorId) {
-    const parcel = await deps.store.loadParcel(anchorId)
-    const foreign = (parcel?.orders ?? []).filter(row => row.status !== 'fulfilled' && !ids.includes(row.order_id))
-    if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${foreign.map(row => row.order_name).join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
-  }
+  // The scanned number typed against any other order, in any open parcel: once this parcel leaves, that row would push the
+  // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
+  const foreign = (await deps.openRowsWithNumber(number)).filter(row => !ids.includes(row.order_id))
+  if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
   const fresh = new Map((await Promise.all(ids.map(id => deps.readOrder(id)))).map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
   const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '')]
   const parcelAddress = addressKey(carryingOrder)
-  const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...partners.filter(item => item.status === 'HOLD').map(item => item.number)])
   for (const item of partners) {
-    const found = slipOf(item.number)
+    const found = item.rows
     if (found.length !== 1) {
       lines.push({ orderId: `missing:${item.number}`, orderName: `Order ${item.number}`, carrying: false, kind: 'skip', say: `Order ${item.number} is on the slip, but Loupe has ${found.length ? 'two slips' : 'no slip'} for it. Loupe leaves it unfulfilled; ask the owner.` })
       continue
@@ -143,8 +159,18 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const partner = found[0], order = fresh.get(partner.order_id)!
     const elsewhere = typed(partner.order_id, anchorId)
     if (elsewhere) { lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'block', say: clear(order.name, elsewhere) }); continue }
+    // A partner rides on exactly this parcel, or on no parcel at all: one recorded as riding elsewhere (another order, or
+    // an older number of this one) must never leave on this number, and a record that cannot be read is not guessed.
+    const skip = (say: string) => lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'skip', say: `${say} Loupe leaves it unfulfilled; ask the owner.` })
+    const rides = ridesOnOf(partner)
+    if (item.rider && !rides) { skip(`${order.name}'s slip record of this parcel cannot be read.`); continue }
+    if (rides && (rides.order !== slip.order_number || rides.number !== number)) { skip(`${order.name}'s slip says it rides on order ${rides.order}'s parcel (${rides.number}).`); continue }
+    if (item.rider) {
+      const other = (await deps.slipsListing(partner.order_number)).find(row => row.order_id !== slip.order_id && row.strip.tracking?.number !== number)
+      if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
+    }
     const own = partner.strip.tracking?.number
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: heldAtPrint.has(item.number), older: item.number < slip.order_number, parcelAddress, ...(own && own !== number ? { ownNumber: own } : {}) }))
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   return { number, carrier, anchorId, lines }
 }
@@ -165,20 +191,21 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   results.set(carrying.orderId, await sendLine(parcelId, carrying, null, p, by, deps))
   const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
   if (carried) for (const line of partners) if (SENDS.includes(line.kind)) results.set(line.orderId, await sendLine(parcelId, line, line.kind === 'lifted' ? LIFTED : ['IN_PROGRESS'], p, by, deps))
-  const sent = [...results.values()]
+  // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
+  const sent = p.lines.filter(line => SENDS.includes(line.kind) && results.has(line.orderId)).map(line => results.get(line.orderId)!)
   if (sent.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier: p.carrier, number: p.number }))
   await audit(deps, parcelId, sent.every(result => result.status === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { origin: 'scan', tracking: p.number, carrier: p.carrier, orders: p.lines.map(line => ({ order: line.orderName, kind: line.kind, status: results.get(line.orderId)?.status ?? null })) }, by)
 
   const lines: ScanOutcomeLine[] = p.lines.map(line => {
-    const result = results.get(line.orderId)
+    const result = SENDS.includes(line.kind) ? results.get(line.orderId) : undefined
     if (!result) return SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'amber', say: `Not sent: ${carrying.orderName} was not fulfilled first.` } : { orderName: line.orderName, tone: toneOf[line.kind], say: line.say }
-    if (result.status === 'busy') return { orderName: line.orderName, tone: 'amber', say: `Another phone is fulfilling ${line.orderName} right now. Wait a moment, then scan again.` }
+    if (result.status === 'busy') return { orderName: line.orderName, tone: 'amber', say: `An earlier scan is fulfilling ${line.orderName} right now. Wait a moment, then scan again.` }
     return { orderName: line.orderName, tone: result.status === 'fulfilled' ? 'green' : 'red', say: result.message }
   })
   const fulfilled = sent.filter(result => result.status === 'fulfilled').length
   const todo = p.lines.filter(line => SENDS.includes(line.kind)).length
   if (sent.some(result => result.status === 'failed')) return { ...card('red', 'Not finished', `${fulfilled} of ${todo} order${todo === 1 ? '' : 's'} fulfilled with ${p.number}. Read each order below.`, p.number, carrying.orderName, lines), fulfilled }
-  if (sent.some(result => result.status === 'busy')) return { ...card('amber', 'Busy', 'Another phone is fulfilling this parcel. Wait a moment, then scan again.', p.number, carrying.orderName, lines), fulfilled }
+  if (sent.some(result => result.status === 'busy')) return { ...card('amber', 'Busy', 'An earlier scan, on this phone or another, is fulfilling this parcel. Wait a moment, then scan again.', p.number, carrying.orderName, lines), fulfilled }
   const notes = lines.some(line => line.tone === 'red' || line.tone === 'amber')
   return { ...card(notes ? 'amber' : 'green', 'Fulfilled', `${fulfilled} order${fulfilled === 1 ? '' : 's'} fulfilled with DTDC ${p.number}. Shopify tells the customer.`, p.number, carrying.orderName, lines), fulfilled }
 }
