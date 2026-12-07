@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { react, type FlowOrder, type WatchRow } from '@/lib/flow/react'
+import { handRows } from '@/lib/flow/summary'
 import { decideParcel } from '@/lib/slips/club'
 import { addressKey } from '@/lib/slips/dtdc'
 import { num } from '@/lib/slips/plan'
 import { printSlips } from '@/lib/slips/print'
 import type { SlipCarrier, SlipOrder } from '@/lib/slips/types'
-import { X1, X2, as, cancelled, onHold, print, rows, scan, swap, words, type World } from './helpers/club-world'
+import { ON_HOLD, X1, X2, as, cancelled, fo, onHold, print, rows, scan, swap, words, type World } from './helpers/club-world'
 import { gid, order, printWorld, seedRow, T0 } from './helpers/print-world'
 
 /**
@@ -180,5 +181,73 @@ describe('item G (review-c\'s seed 690): an order that leaves a parcel numbered 
     swap(w, 7401, () => tirupati(7401)); await w.store.queuePage({ orderId: gid(7401), orderNumber: 7401, kind: 'released', by: 'watcher' })
     w.advance(3_600_000); await print(w)
     expect(words(w, 7401)).toBe('Goes in 7402\'s parcel.')
+  })
+})
+
+describe('H3 (review-c\'s seeds 401 and 703; the lead): the papers of a parcel numbered by hand name it as the request leaves it', () => {
+  const GJ = { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }
+  const couriers: { name: string; place: typeof GJ; carriers?: Record<string, SlipCarrier> }[] = [{ name: 'Tirupati', place: GJ },
+    { name: 'India Post', place: { city: 'Bengaluru', provinceCode: 'KA', zip: '560068' }, carriers: { 560068: 'Speed Post' } }, { name: 'D tracking', place: { city: 'New Delhi', provinceCode: 'DL', zip: '110001' } }]
+  type Courier = (typeof couriers)[number]
+  const person = (c: Courier) => { const base = order(7400, {}, c.place); return (n: number): SlipOrder => ({ ...order(n), phone: base.phone, shippingAddress: base.shippingAddress }) }
+  const world = (c: Courier, open: SlipOrder[]) => printWorld({ open, decide: decideParcel, carriers: c.carriers })
+  const release = async (w: World, mk: (n: number) => SlipOrder, n: number) => {
+    swap(w, n, () => mk(n)); Object.assign(w.row(n), { held_at: w.row(n).held_at ?? w.state.now.toISOString() })
+    await w.store.queuePage({ orderId: gid(n), orderNumber: n, kind: 'released', by: 'watcher' })
+  }
+  const hand = (w: World) => handRows(w.state.open, rows(w) as never, [...w.state.pages.values()] as never, w.state.now).map(h => [h.orderName, [...h.travelsWith, ...h.waiting], h.held])
+  /** 7401 prints HOLD; 7402 carries (with `more` in its box); 7402 and `held` are put on hold; both holds are lifted, and
+   * the two released pages print in one request (with a new 7403 when `add`). */
+  const flip = async (c: Courier, { more = [] as number[], held = [] as number[], add = true } = {}) => {
+    const mk = person(c), w = world(c, [onHold(mk(7401))])
+    await print(w); w.advance(60_000); w.state.open.push(mk(7402), ...more.map(mk)); await print(w)
+    for (const n of [...held, 7402]) swap(w, n, onHold)
+    w.advance(60_000); await release(w, mk, 7401); await release(w, mk, 7402)
+    if (add) w.state.open.push(mk(7403))
+    w.advance(60_000)
+    expect((await print(w)).rows.map(row => row.order_number)).toEqual(add ? [7401, 7402, 7403] : [7401, 7402])
+    expect(w.row(7401).strip.carrier).toBe(c.name === 'India Post' ? 'Speed Post' : c.name === 'Tirupati' ? 'Tirupati' : 'DTDC')
+    return w
+  }
+  for (const c of couriers) it(`two releases and a new order in one request: 7401 carries, the others name it, the hand list agrees (${c.name})`, async () => {
+    const w = await flip(c)
+    expect([7401, 7402, 7403].map(n => words(w, n))).toEqual(['Carries the parcel. Also in this parcel: 7402, 7403.', 'Goes in 7401\'s parcel. Also in it: 7403.', 'Goes in 7401\'s parcel. Also in it: 7402.'])
+    expect(hand(w)).toEqual([['Qimati7401', ['Qimati7402', 'Qimati7403'], []]])
+  })
+  for (const c of couriers) it(`the two released pages alone (${c.name})`, async () => {
+    const w = await flip(c, { add: false })
+    expect([words(w, 7401), words(w, 7402), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7402.', 'Goes in 7401\'s parcel.', [['Qimati7401', ['Qimati7402'], []]]])
+  })
+  it('an order held since the old carrier\'s slip put it in its box is taken out of the parcel it now joins, with the mark', async () => {
+    const w = await flip(couriers[0], { more: [7404], held: [7404] })
+    expect([words(w, 7401), words(w, 7402), mark(w, 7404)]).toEqual(['Carries the parcel. Also in this parcel: 7402, 7403. Stays out until staff lift its hold: 7404 (take it out of this parcel).',
+      'Goes in 7401\'s parcel. Also in it: 7403. Stays out until staff lift its hold: 7404 (take it out of 7401\'s parcel).', [{ order: 7401, number: null }, true]])
+    expect(hand(w)).toEqual([['Qimati7401', ['Qimati7402', 'Qimati7403'], ['Qimati7404']]])
+  })
+  it('item E by hand: a carrier released after its own hold takes out an order its box holds, held since its slip went', async () => {
+    const mk = person(couriers[0]), w = world(couriers[0], [mk(7401), mk(7402)])
+    await print(w) // 7401 carries 7402
+    swap(w, 7402, onHold); swap(w, 7401, onHold); w.advance(60_000); await release(w, mk, 7401); w.advance(60_000); await print(w)
+    expect([words(w, 7401), mark(w, 7402)]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7402 (take it out of this parcel).', [{ order: 7401, number: null }, true]])
+  })
+  it('a HOLD slip printed with the new order that carries names its parcel (before: no words, the carrier\'s slip came later)', async () => {
+    const mk = person(couriers[0]), w = world(couriers[0], [onHold(mk(7401)), mk(7402)])
+    expect((await print(w)).rows.map(row => row.order_number)).toEqual([7401, 7402])
+    expect([words(w, 7401), words(w, 7402)]).toEqual([`${ON_HOLD} Stays out of 7402's parcel until staff lift its hold.`, 'Carries the parcel. Stays out until staff lift its hold: 7401.'])
+  })
+  it('booked too: an older order on a hold the scan does not release names the parcel booked after it in the same request', async () => {
+    const address = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: fo(o, 'ON_HOLD', ['incorrect_address'], ['INCORRECT_ADDRESS']) })
+    const w = printWorld({ open: [address(as(7321)), as(7322)], decide: decideParcel })
+    await print(w)
+    expect([words(w, 7321), w.row(7322).strip.tracking?.number]).toEqual(['On hold in Shopify (incorrect_address). Stays out of 7322\'s parcel until its hold is lifted.', X1])
+  })
+  for (const c of couriers) it(`a release and the carrier's edit page in one request: the edit page names the parcel as it now is (${c.name})`, async () => {
+    const mk = person(c), w = world(c, [onHold(mk(7401))])
+    await print(w); w.advance(60_000); w.state.open.push(mk(7402)); await print(w) // 7401: HOLD slip; 7402 carries
+    expect(words(w, 7402)).toBe('Carries the parcel. Stays out until staff lift its hold: 7401.')
+    await release(w, mk, 7401); swap(w, 7402, lines); await w.store.queuePage({ orderId: gid(7402), orderNumber: 7402, kind: 'added', by: 'watcher' })
+    w.advance(60_000)
+    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7401, 'released'], [7402, 'added']])
+    expect([words(w, 7401), words(w, 7402), hand(w)]).toEqual(['Goes in 7402\'s parcel.', 'Carries the parcel. Also in this parcel: 7401.', [['Qimati7402', ['Qimati7401'], []]]])
   })
 })
