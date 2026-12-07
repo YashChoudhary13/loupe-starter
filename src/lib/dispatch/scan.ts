@@ -51,11 +51,11 @@ export interface ScanDeps extends PushDeps {
   /** The carrying order's parcel for this number and its row there, created now (the scan found no row of it with this
    * number); a scan creating it at the same moment wins and its parcel is adopted. */
   openParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<WrittenRow & { parcelId: string }>
-  /** The order's row added to this parcel (the scan found none there); another scan's row there if it just won; null when
-   * the order is open in another parcel. */
-  addRow(parcelId: string, order: { id: string; name: string }, by: string, at: { position: number; parcelOf: string; tracking: string }): Promise<WrittenRow | null>
-  /** Releases every hold on these fulfilment orders (R7.8). Single attempt; only a re-read says whether they are free. */
-  releaseHolds(fulfillmentOrderIds: readonly string[]): Promise<void>
+  /** The order's row in this parcel, open first (another scan's, sent or not), else added after the parcel's last row; null
+   * when the order is open in another parcel. */
+  addRow(parcelId: string, order: { id: string; name: string }, by: string, at: { parcelOf: string; tracking: string }): Promise<WrittenRow | null>
+  /** Releases the named holds of these fulfilment orders (R7.8). Single attempt; only a re-read says whether they are free. */
+  releaseHolds(holds: readonly { fulfillmentOrderId: string; holdIds: readonly string[] }[]): Promise<void>
   /** The time so far per stage, written into the scan's events row (absent in tests). */
   timing?: () => ScanTiming
 }
@@ -244,15 +244,13 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
     return audit(deps, parcelId, sent.every(item => item === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { origin: 'scan', tracking: p.number, carrier: p.carrier, orders: p.lines.map((line, i) => ({ order: line.orderName, kind: line.kind, status: statuses[i] })), ...took(deps) }, by)
   }
   const going = partners.filter(line => SENDS.includes(line.kind))
-  let next = Math.max(carryingRow.position, ...[...p.rows.values()].map(row => row.position)) + 1
-  const place = new Map(going.filter(line => !p.rows.has(line.orderId)).map(line => [line.orderId, next++]))
   let partnersRun: Promise<unknown> | null = null
   /** The partners, side by side, each under its own claim; started once, as soon as the carrying order is known fulfilled. */
   const sendPartners = () => (partnersRun ??= Promise.all(going.map(async line => {
     let row: ParcelOrderRow | undefined = p.rows.get(line.orderId)
     if (!row) {
       let added: WrittenRow | null
-      try { added = await deps.addRow(parcelId, { id: line.orderId, name: line.orderName }, by, { position: place.get(line.orderId)!, parcelOf: carrying.orderName, tracking: p.number }) }
+      try { added = await deps.addRow(parcelId, { id: line.orderId, name: line.orderName }, by, { parcelOf: carrying.orderName, tracking: p.number }) }
       catch { results.set(line.orderId, { orderId: line.orderId, orderName: line.orderName, status: 'failed', message: `Loupe could not add ${line.orderName} to this parcel, so nothing was sent for it. Scan again.` }); return }
       if (!added) { results.set(line.orderId, { orderId: line.orderId, orderName: line.orderName, status: 'failed', message: `${line.orderName} has another number typed in the list below, so nothing was sent for it. Clear it there first.` }); return }
       row = added.row
@@ -311,7 +309,8 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   const failRow = async (message: string) => { await guard('dispatch fail write failed', () => deps.store.fail(row.id, message)); return result('failed', message) }
   let order = p.orders.get(line.orderId)!
   let releasedNow = false
-  const held = line.kind === 'release' ? order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').map(item => item.id) : []
+  const onHold = line.kind === 'release' ? order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD') : []
+  const held = onHold.map(item => item.id)
   if (held.length) {
     // Only a hold whose reason is OTHER is ever released (R7.8), checked again on the order this send uses.
     const reasons = unreleasable(order)
@@ -319,7 +318,9 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
     // A hold that is only a note word or a tag has nothing to release in Shopify. A lost answer is normal: the re-read decides,
     // and a rescan finds the order released (lifted) and finishes it.
     let refusal = ''
-    try { await deps.releaseHolds(held) } catch (cause) { refusal = why(cause) }
+    // Only the OTHER holds read a moment ago are named: a hold of another reason placed since is never freed, and leaves the
+    // order on hold, so nothing is sent for it.
+    try { await deps.releaseHolds(onHold.map(item => ({ fulfillmentOrderId: item.id, holdIds: (item.holds ?? []).filter(hold => hold.reason === 'OTHER').map(hold => hold.id) }))) } catch (cause) { refusal = why(cause) }
     try { order = await deps.readOrder(line.orderId) }
     catch {
       await audit(deps, parcelId, 'dispatch.hold_release_failed', { origin: 'scan', order_id: line.orderId, order: name, tracking: p.number, fulfillment_orders: held, error: refusal || null, checked: false }, by)

@@ -45,7 +45,7 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
     const { reader, writer } = shopifyClients()
     const store = timed(supabasePushStore(), timer, { loadParcel: 'lookup', claim: 'save', fail: 'save', finish: 'save', markPushed: 'save', record: 'save' })
     const deps: ScanDeps = timed<ScanDeps>({
-      store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: ids => releaseHolds(writer, ids), now: () => new Date(), newId: randomUUID,
+      store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: holds => releaseHolds(writer, holds), now: () => new Date(), newId: randomUUID,
       liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
       timing: () => timer.snapshot(),
     }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', liveSlips: 'lookup', cancelledSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })

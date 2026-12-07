@@ -6,7 +6,7 @@ import type { DispatchOrderDetail, DispatchFulfillmentOrder } from '@/lib/dispat
 
 const N = 'X1234567'
 const fo = (changes: Partial<DispatchFulfillmentOrder> = {}): DispatchFulfillmentOrder => ({ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 3, locationId: 'loc1', complete: true, ...changes })
-const heldFo = fo({ status: 'ON_HOLD', canFulfil: false, holds: ['OTHER'] })
+const heldFo = fo({ status: 'ON_HOLD', canFulfil: false, holds: [{ id: 'h1', reason: 'OTHER' }] })
 const openFo = fo({ status: 'OPEN' })
 const order = (changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail => ({
   id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo()],
@@ -64,9 +64,9 @@ describe('a partner (R7.7 to R7.9)', () => {
     ['older, held at print by a tag, In progress: goes with the parcel', { tags: ['HOLD'] }, lifted, 'release', /Goes with this parcel/],
     ['older, held at print, not fully paid: red, its items out (R7.7)', { financialStatus: 'PARTIALLY_PAID', fulfillmentOrders: [openFo] }, lifted, 'out', /^Qimati1 is no longer fully paid \(partially paid\)\. Take its items out of the parcel\.$/],
     ['older, held at print, still held, not fully paid: never released, its items out', { financialStatus: 'PENDING', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /no longer fully paid \(pending\)/],
-    ['older, held at print, held for fraud risk: never released, its items out (R7.8)', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: ['HIGH_RISK_OF_FRAUD'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /^Qimati1 is on hold in Shopify for high risk of fraud\. Take its items out of the parcel; ask the owner\.$/],
-    ['older, held at print, OTHER beside an incorrect-address hold: never released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: ['OTHER', 'INCORRECT_ADDRESS'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for incorrect address\./],
-    ['older, held at print, awaiting payment on a second fulfilment: never released', { fulfillmentOrders: [heldFo, fo({ id: 'fo2', status: 'ON_HOLD', canFulfil: false, holds: ['AWAITING_PAYMENT'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for awaiting payment\./],
+    ['older, held at print, held for fraud risk: never released, its items out (R7.8)', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: [{ id: 'h1', reason: 'HIGH_RISK_OF_FRAUD' }] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /^Qimati1 is on hold in Shopify for high risk of fraud\. Take its items out of the parcel; ask the owner\.$/],
+    ['older, held at print, OTHER beside an incorrect-address hold: never released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: [{ id: 'h1', reason: 'OTHER' }, { id: 'h2', reason: 'INCORRECT_ADDRESS' }] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for incorrect address\./],
+    ['older, held at print, awaiting payment on a second fulfilment: never released', { fulfillmentOrders: [heldFo, fo({ id: 'fo2', status: 'ON_HOLD', canFulfil: false, holds: [{ id: 'h1', reason: 'AWAITING_PAYMENT' }] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for awaiting payment\./],
     ['older, held at print, a hold whose reason was not read: never released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for a reason Loupe could not read/],
     ['older, held at print by its note, a Shopify OTHER hold added since: released with it', { note: 'hold', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'release', /Goes with this parcel/],
     ['older, held at print, still held, another address: never released', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD', shippingAddress: { ...order().shippingAddress!, zip: '302002' } }, lifted, 'skip', /address differs from the parcel/],

@@ -43,10 +43,10 @@ describe('reading one order for a push', () => {
     expect(order.fulfillments).toEqual([{ id: 'gid://shopify/Fulfillment/5', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1' }] }])
   })
   it('reads the reasons of each fulfilment\'s Shopify holds (R7.8: only OTHER is ever released)', async () => {
-    const graphql = vi.fn().mockResolvedValue({ order: { id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillments: [], fulfillmentOrders: { nodes: [fo({ status: 'ON_HOLD', supportedActions: [], fulfillmentHolds: [{ reason: 'OTHER' }, { reason: 'HIGH_RISK_OF_FRAUD' }] })], pageInfo: { hasNextPage: false } } } })
+    const graphql = vi.fn().mockResolvedValue({ order: { id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillments: [], fulfillmentOrders: { nodes: [fo({ status: 'ON_HOLD', supportedActions: [], fulfillmentHolds: [{ id: 'h1', reason: 'OTHER' }, { id: 'h2', reason: 'HIGH_RISK_OF_FRAUD' }] })], pageInfo: { hasNextPage: false } } } })
     const order = await readDispatchOrder(client(graphql), '1')
-    expect(graphql.mock.calls[0][0]).toContain('fulfillmentHolds { reason }')
-    expect(order.fulfillmentOrders[0].holds).toEqual(['OTHER', 'HIGH_RISK_OF_FRAUD'])
+    expect(graphql.mock.calls[0][0]).toContain('fulfillmentHolds { id reason }')
+    expect(order.fulfillmentOrders[0].holds).toEqual([{ id: 'h1', reason: 'OTHER' }, { id: 'h2', reason: 'HIGH_RISK_OF_FRAUD' }])
   })
   it('fails clearly when the order is gone', async () => { await expect(readDispatchOrder(client(vi.fn().mockResolvedValue({ order: null })), '1')).rejects.toThrow(/unavailable/) })
 })
@@ -65,13 +65,15 @@ describe('the fulfilment mutation', () => {
 })
 
 describe('releasing a hold (D191, R7.8)', () => {
-  it('releases every hold of each fulfilment order, one mutation each, with no hold ids (all of them)', async () => {
+  it('releases only the named holds of each fulfilment order, one mutation each', async () => {
     const graphql = vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: { fulfillmentOrder: { id: 'x', status: 'OPEN' }, userErrors: [] } })
-    await releaseHolds(client(graphql), ['gid://shopify/FulfillmentOrder/1', 'gid://shopify/FulfillmentOrder/2'])
-    expect(graphql.mock.calls.map(([query, variables]) => [query.includes('fulfillmentOrderReleaseHold(id: $id)'), variables])).toEqual([[true, { id: 'gid://shopify/FulfillmentOrder/1' }], [true, { id: 'gid://shopify/FulfillmentOrder/2' }]])
+    await releaseHolds(client(graphql), [{ fulfillmentOrderId: 'gid://shopify/FulfillmentOrder/1', holdIds: ['gid://shopify/FulfillmentHold/7'] }, { fulfillmentOrderId: 'gid://shopify/FulfillmentOrder/2', holdIds: ['gid://shopify/FulfillmentHold/8'] }])
+    expect(graphql.mock.calls.map(([query, variables]) => [query.includes('fulfillmentOrderReleaseHold(id: $id, holdIds: $holdIds)'), variables])).toEqual([
+      [true, { id: 'gid://shopify/FulfillmentOrder/1', holdIds: ['gid://shopify/FulfillmentHold/7'] }], [true, { id: 'gid://shopify/FulfillmentOrder/2', holdIds: ['gid://shopify/FulfillmentHold/8'] }]])
   })
   it("throws Shopify's own words on a refusal, and when Shopify does not answer", async () => {
-    await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: { userErrors: [{ field: ['id'], message: 'The fulfillment order is not on hold.' }] } })), ['x'])).rejects.toThrow('The fulfillment order is not on hold.')
-    await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: null })), ['x'])).rejects.toThrow('Shopify did not answer the hold release.')
+    const one = [{ fulfillmentOrderId: 'x', holdIds: ['h'] }]
+    await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: { userErrors: [{ field: ['id'], message: 'The fulfillment order is not on hold.' }] } })), one)).rejects.toThrow('The fulfillment order is not on hold.')
+    await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: null })), one)).rejects.toThrow('Shopify did not answer the hold release.')
   })
 })

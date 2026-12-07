@@ -4208,7 +4208,9 @@ rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-t
    a hold tag, scheduled): one definition. A held carrying order stops. An older partner the slip recorded as held goes
    out with the parcel: the confirm sheet shows "Was on hold. Goes with this parcel." and counts it on the Send button;
    at the tap, once the carrying order is fulfilled, its Shopify hold is released (`fulfillmentOrderReleaseHold` on each
-   held fulfilment, `write_merchant_managed_fulfillment_orders`, which the app holds) and it is fulfilled although not In
+   held fulfilment, only its OTHER holds by id (`holdIds`, present in the pinned 2026-07 with `FulfillmentHold.id`), so
+   a hold of another reason placed in the seconds before is never freed; `write_merchant_managed_fulfillment_orders`,
+   which the app holds) and it is fulfilled although not In
    progress; one already lifted by staff goes the same way. It is never released or sent when it is no longer fully
    paid, at another address, archived, cancelled or carries its own number. Only a hold whose Shopify reason is OTHER,
    the one staff use, is released (lead, 7 Dec evening; all 23 holds on open orders that day were OTHER): one with any

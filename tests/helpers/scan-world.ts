@@ -15,7 +15,7 @@ const address = { name: 'R. Sharma', phone: '+919800000001', address1: '12 MI Ro
 export const KEY = addressKey({ shippingAddress: address, phone: null })
 
 export function shopOrder(n: number, status = 'IN_PROGRESS', changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail {
-  const fo: DispatchFulfillmentOrder = { id: `fo${n}`, status, canFulfil: status === 'OPEN' || status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true, ...(status === 'ON_HOLD' ? { holds: ['OTHER'] } : {}) }
+  const fo: DispatchFulfillmentOrder = { id: `fo${n}`, status, canFulfil: status === 'OPEN' || status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true, ...(status === 'ON_HOLD' ? { holds: [{ id: 'h1', reason: 'OTHER' }] } : {}) }
   return { id: gid(n), name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo], financialStatus: 'PAID', fulfillmentStatus: status === 'ON_HOLD' ? 'ON_HOLD' : status, note: null, tags: [], phone: null, shippingAddress: address, ...changes }
 }
 export function slip(n: number, tracking: Partial<NonNullable<SlipStrip['tracking']>> | null, withOrders: [number, string][] = [], carrier: SlipStrip['carrier'] = 'DTDC'): SlipPrintRow {
@@ -38,9 +38,11 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   let ids = 0
   const next = (prefix: string) => `${prefix}${++ids}`
   const open = (orderId: string) => rows.find(row => row.order_id === orderId && row.status !== 'fulfilled')
-  const insertRow = (parcelId: string, order: { id: string; name: string }) => {
+  /** The database's two uniques: one open row per order, and one row per place in a parcel (`unique (parcel_id, position)`). */
+  const insertRow = (parcelId: string, order: { id: string; name: string }, at?: number) => {
     if (open(order.id)) throw Object.assign(new Error('duplicate key'), { code: '23505' })
-    const position = Math.max(-1, ...rows.filter(row => row.parcel_id === parcelId).map(row => row.position)) + 1
+    const position = at ?? Math.max(-1, ...rows.filter(row => row.parcel_id === parcelId).map(row => row.position)) + 1
+    if (rows.some(row => row.parcel_id === parcelId && row.position === position)) throw Object.assign(new Error('duplicate key'), { code: '23505' })
     const row = { id: next('row'), parcel_id: parcelId, order_id: order.id, order_name: order.name, position, status: 'staged' as const, fulfillment_id: null, error: null, push_started_at: null, finished_at: null, request_id: null }
     rows.push(row)
     return row
@@ -74,12 +76,17 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   })
   /** Staff lifting a hold by hand in Shopify, or Shopify releasing it: the held items read open again. */
   const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true, holds: [] }) }
-  const releaseHolds = vi.fn(async (ids: readonly string[]) => {
-    calls.push(`release ${ids.join(',')}`)
+  /** Releases only the named holds; a fulfilment with none left is open again (Shopify's answer). */
+  const releaseHolds = vi.fn(async (list: readonly { fulfillmentOrderId: string; holdIds: readonly string[] }[]) => {
+    calls.push(`release ${list.map(item => item.fulfillmentOrderId).join(',')}`)
     await tick()
     if (behaviour.release === 'fails') throw new Error('The fulfillment order is not on hold.')
-    const order = [...shop.values()].find(item => item.fulfillmentOrders.some(fo => ids.includes(fo.id)))!
-    lift(Number(order.id.split('/').pop()))
+    for (const { fulfillmentOrderId, holdIds } of list) {
+      const order = [...shop.values()].find(item => item.fulfillmentOrders.some(fo => fo.id === fulfillmentOrderId))!
+      const fo = order.fulfillmentOrders.find(item => item.id === fulfillmentOrderId)!
+      fo.holds = (fo.holds ?? []).filter(hold => !holdIds.includes(hold.id))
+      if (!fo.holds.length) { Object.assign(fo, { status: 'OPEN', canFulfil: true }); if (!order.fulfillmentOrders.some(item => item.status === 'ON_HOLD')) order.fulfillmentStatus = 'UNFULFILLED' }
+    }
     if (behaviour.release === 'lostResponse') throw new Error('The connection was reset.')
   })
   const loadParcel = async (parcelId: string): Promise<ParcelRow | null> => {
@@ -144,7 +151,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     },
   }
   const gate = (n: number) => { gateSize = n }
-  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, lift, gate, stage: (number: string, orderIds: number[]) => {
+  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, lift, gate, insertRow, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })
