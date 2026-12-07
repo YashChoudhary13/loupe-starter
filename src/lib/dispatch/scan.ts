@@ -199,7 +199,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const mine = rows.filter(row => row.order_id === slip.order_id)
   const open = mine.find(row => row.status !== 'fulfilled')
   const anchorId = open && open.tracking_number === number && open.carrier === carrier ? open.parcel_id : open ? null : mine.find(row => row.tracking_number === number)?.parcel_id ?? null
-  const clear = (orderName: string, row: ScanParcelRow) => `${orderName} has ${row.tracking_number ? `${row.tracking_number} typed` : 'a parcel without a number'} in the list below. Clear it there first, then scan again.`
+  // A row without a number has one way out that always works: the card's "Remove this row" link (F3, 8 Dec).
+  const clear = (orderName: string, row: ScanParcelRow) => row.tracking_number
+    ? `${orderName} has ${row.tracking_number} typed in the list below. Clear it there first, then scan again.`
+    : `${orderName} has a row without a number in the list below. Press "Remove this row" on it there, then scan again.`
   if (open && !anchorId) return { code: 'typed_elsewhere', outcome: stop(clear(name, open), number, name) }
   // The scanned number typed against any other order, in any open parcel: once this parcel leaves, that row would push the
   // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
