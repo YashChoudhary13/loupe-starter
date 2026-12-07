@@ -70,7 +70,9 @@ export async function scanParcel(code: string, by: string, deps: ScanDeps, confi
   }
   if (step === 'stop') {
     const blocking = lines.find(line => line.kind === 'stop' || line.kind === 'block')!
-    return scanned(stop(blocking.say, number, order, shown(lines.filter(line => line !== blocking))), 'stop', anchorId, { orders })
+    // Nothing in a stopped parcel is sent, so no line may still read "will be fulfilled".
+    const rest = lines.filter(line => line !== blocking).map((line): ScanOutcomeLine => (SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'plain', say: 'Not sent: this parcel waits.' } : shown([line])[0]))
+    return scanned(stop(blocking.say, number, order, rest), 'stop', anchorId, { orders })
   }
   if (step === 'nothing') {
     const notes = lines.some(line => line.kind !== 'already')
@@ -93,7 +95,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const live = await deps.liveSlips(number)
   if (!live.length) {
     const [gone] = await deps.cancelledSlips(number)
-    if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels: ${HAND_LIST}`, number) }
+    if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number against the order in the list below.`, number) }
     const [now] = (await deps.slipsListing(gone.order_number)).filter(row => row.order_id !== gone.order_id)
     const travels = now ? ` ${gone.order_name} now travels with ${now.order_name} (${now.strip.tracking!.number}).` : ''
     return { code: 'cancelled_number', detail: { order: gone.order_name, travels_with: now?.order_name ?? null }, outcome: stop('This number was cancelled. Do not send this parcel with this slip.', number, gone.order_name, [{ orderName: gone.order_name, tone: 'red', say: `It was ${gone.order_name}'s number.${travels}` }]) }

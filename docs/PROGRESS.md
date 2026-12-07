@@ -32,29 +32,31 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
-parcel, club orders together, a held or cancelled parcel stopped first.
+parcel under the owner's final rules (order-flow RULES.md section 7): club orders together, Loupe never lifts a hold, a
+held or cancelled parcel stopped first, the next parcel scanned without waiting.
 
 **Built:**
-- `src/lib/dispatch/scan-plan.ts` → pure verdicts for the carrying order and each partner, the plain/confirm/stop step, the confirm comparison.
-- `src/lib/dispatch/scan.ts` → resolve (slip by live number, cancelled number, partners from `strip.with`, hand-staged conflicts), classify, send (carrying first, hold released after a recorded intent, `pushRow`), events.
-- `src/lib/dispatch/push.ts` → `pushRow` extracted from `pushParcel` (unchanged behaviour); `plan.ts` → `planPush` takes the statuses it may fulfil.
-- `src/lib/shopify/dispatch-orders.ts` → the order read adds payment, note, tags, phone, shipping address; `releaseHolds`.
-- `src/lib/slips/store.ts` (`liveSlips`, `cancelledSlips`, `slipsListing`), `src/lib/dispatch/store.ts` (`parcelRowsOf`, `releasedIn`, `openScanParcel`, `addScanRow`).
-- `src/app/(shell)/dispatch/actions.ts` → `scanParcelAction`; `src/components/dispatch/ScanPanel.tsx` at the top of `DispatchScreen`.
+- `src/lib/dispatch/scan-plan.ts` → pure verdicts for the carrying order and each partner, the plain / confirm / stop step, the confirm comparison.
+- `src/lib/dispatch/scan.ts` → resolve (live X number, cancelled number, partners from `strip.with`, numbers typed in the list), classify, send (carrying first, then partners, through `pushRow`), events.
+- `src/lib/dispatch/push.ts` → `pushRow` extracted from `pushParcel` (behaviour unchanged); `plan.ts` → `planPush` takes the statuses it may fulfil, default In progress.
+- `src/lib/shopify/dispatch-orders.ts` → the order read adds payment, fulfilment status, note, tags, phone, shipping address. `src/lib/slips/plan.ts` → `holdReason` reads that read too (type widened only).
+- `src/lib/slips/store.ts` (`liveSlips`, `cancelledSlips`, `slipsListing`), `src/lib/dispatch/store.ts` (`parcelRowsOf`, `openScanParcel`, `addScanRow`).
+- `src/lib/dispatch/scan-server.ts` + `src/app/api/dispatch/scan/route.ts` → the scan as the signed-in operator over a route; `src/lib/dispatch/scan-rows.ts`, `src/components/dispatch/useScanRows.ts`, `src/components/dispatch/ScanPanel.tsx` at the top of `DispatchScreen`.
 - Spec `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`, D191.
 
 **Verified:**
-- `npx vitest run tests/dispatch-*.test.ts`: all pass, including `dispatch-scan.test.ts` (24) with parallel scans and confirms against an in-memory world counting `fulfil` calls; repeated 20 times; the parallel tests fail when the fake claim is made to always succeed.
-- Full `npm test`: 993 passed, 2 failed in 23 failing files, the same 23 files that fail on `dcbd643` without `.env` (database and Shopify-secret tests). `tsc --noEmit`, `npm run lint`, `npm run build`: clean.
-- Twin (`./up.sh loupe-scan-fulfil --dev`, phone viewport 390×844): slips printed through Print slips, DTDC bookings written into the strips by SQL (the twin has no booking API); held order → STOP; unknown number → amber; cancelled number → STOP naming `#7319 (X40000731901)`; plain parcel blocked by a hand-staged number, then fulfilled; same parcel again → ignored within 2.5 s, then "Already fulfilled"; club `#7319` + held `#7315` → sheet → carrying fulfilled, hold released, partner fulfilled (fake Shopify log in that order). Raw jsonb filters proven with curl against the twin's PostgREST. Screenshots and the SQL under the session scratchpad `scan-fulfil/`.
+- `npx vitest run tests/dispatch-*.test.ts tests/slips-*.test.ts`: all pass (scan-plan 53, scan 31 with parallel scans and confirms counting `fulfil` calls, scan-rows, route). The scan file repeated 15 times; two of the three concurrency tests fail when the fake claim always succeeds.
+- Full `npm test`: the same 23 files fail as on `dcbd643` without `.env` (database and Shopify-secret tests), everything else passes. `tsc --noEmit`, `npm run lint`, `npm run build`: clean.
+- Twin (`./up.sh loupe-scan-fulfil --dev`, Fulfilment face :7004, phone 390×844): slips printed through Print slips, bookings written into the strips by SQL (no pretend DTDC booking API). Two scans checking side by side; held order STOP; D-series STOP; unknown number; cancelled number naming `#7319 (X40000731901)`; club with an older partner still held → whole parcel STOP; staff lifted the hold in the pretend Shopify → one tap → both fulfilled (the pretend Shopify's log shows Loupe made no release); a number typed in the list against a partner → STOP, cleared → partner put on hold after print shown red → the parcel went without it; plain parcel; the same parcel again → ignored at once, "Already fulfilled" later. The jsonb filters were also proven by curl against the twin's PostgREST.
 
 **Not finished / known broken:**
 - Not proven on a real phone camera or a real handheld scanner; the twin run typed into the field.
-- A partner whose fulfilment fails after its hold was released is covered by tests, not shown on the twin.
+- That Shopify fulfils an open (released) item is not documented; the code fulfils it only when Shopify lists the create-fulfilment action, otherwise the partner stays amber. The first real club with a lifted partner proves it.
 
-**Surprises:** after the confirm sheet closed, Chrome gave the field focus but typed keys inserted nothing until it was
-focused afresh; fixed by blur and refocus on close. On `main` Delhi, NCR and Rajasthan are still booked as D-series
-(D186 is on a branch); the scan treats every live number alike.
+**Surprises:** after a modal sheet closed, Chrome gave the field focus but typed keys inserted nothing; the modal is gone
+now (the confirm is a tap on the row). On `main` Delhi, NCR and Rajasthan are still booked as D-series (D186 is on a
+branch); the scan stops those numbers. Print slips on the twin's Fulfilment face (:7004) is refused by the origin check
+of `/api/slips` (the twin's AUTH_BASE_URL is :7002); printing from :7002 works. Not changed.
 
 **Next session should start with:** the owner's answers on the open questions in the D191 report, then deploy.
 

@@ -4192,42 +4192,44 @@ only reads them.
 ### D191 — Scan to fulfil: one scan of the slip's tracking barcode fulfils the parcel, found by the number Loupe booked (2026-12-07)
 
 The owner approved Loupe's own scan at the fulfilment station on 7 Dec 2026 ("I do not want any mistakes arising in our
-fulfilment process"); staff had fulfilled order by order in the Shopify app. Spec: `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`.
+fulfilment process"); staff had fulfilled order by order in the Shopify app. The rules are section 7 of the order-flow
+rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`.
 
 1. **The number finds the order.** A scan is looked up in `slip_prints` by live number (`strip->tracking->>number`); the
-   carrying order is that row's, the partners are exactly the orders its `strip.with` lists (by order number, each with
-   its own slip row). Nothing is guessed in. A number in some row's `cancelled` list is a STOP naming the order and the
-   slip it now travels with; the order barcode and a number Loupe did not assign say so and send nothing. D, Tirupati
-   and India Post parcels stay on the type-and-push list.
-2. **Fresh reads decide, in one pure module** (`src/lib/dispatch/scan-plan.ts`). Carrying order: cancelled, archived,
-   held in Shopify or by the packing-list note and tag words, unpaid, fulfilled with another number, an address changed
-   since booking (D184 `addressKey`), not In progress (`packedStatuses`, the one place the owner's pending rule for
-   manually created orders will change), too large or at two locations → STOP; fulfilled with this number → already.
-   Partners: held in Shopify → release the hold, then fulfil (owner, 7 Dec: a customer's held older orders leave with the
-   new parcel unless it is itself held); cancelled → red, take its items out; anything doubtful → amber, left unfulfilled.
-   "Already fulfilled with this number" is checked before "archived", so a rescan of a sent parcel never reads as a STOP.
-3. **Plain parcels go on the scan; everything else is confirmed.** A plain parcel (carrying order to fulfil, every
-   partner already fulfilled) is fulfilled at once. Otherwise a sheet shows each order and its verdict; the confirm sends
-   the verdicts back and the server classifies again and refuses any difference.
-4. **The Dispatch machinery, not a parallel path.** `pushRow` (the loop body of `pushParcel`, extracted) claims the row,
-   sends `fulfillmentCreate` once through the single-attempt client and lets a re-read decide. The parcel is the carrying
-   order's own `dispatch_parcels` row for this number (created by the scan, `dispatch.staged` origin scan); partners join
-   it (`dispatch.grouped`); `markPushed` puts it in "Pushed in the last 30 days". At most one fulfilment per order per
-   number rests on the unique open row per order, the claim, and `sendPlan` treating any fulfilment with this number as
-   done. No schema change.
-5. **Order of writes.** The carrying order first; partners only once it is fulfilled (now, or earlier with this number).
-   A held partner: `dispatch.hold_releasing` is written first (no release when it cannot be written),
-   `fulfillmentOrderReleaseHold`, a re-read, then the fulfilment from its open items. **A released partner whose
-   fulfilment failed** is shown red ("scan this parcel again to finish it"); the rescan classifies an open partner with
-   that record for this parcel as `finish` and fulfils it. The record is the positive proof that Loupe released it.
-6. **Every scan is in `events`:** `dispatch.scanned` with its outcome for anything that sends nothing (refusals included),
-   `dispatch.pushed` / `dispatch.failed` with `origin: 'scan'` and each order's verdict and result otherwise.
-7. **Screen:** "Scan a parcel" at the top of `/dispatch` (Fulfilment face), a field that keeps focus for a handheld
-   scanner, the QC `CameraScan`, a large green / red / amber card with vibration and the QC tones, the session's last
-   scans. The same code within 2.5 s is ignored on the phone; any later rescan is answered by the server.
+   carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row).
+   Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
+   `strip.carrier`; a D-series number on a slip stops ("numbered by hand at the desk"). A cancelled number stops and
+   names the parcel the order now travels with. Two slips with one live number stop.
+2. **Loupe never lifts a hold** (owner, R4.4). "Held" is `holdReason` from `src/lib/slips/plan.ts` applied to a fresh
+   read (Shopify hold on any part, a hold word in the note, a hold tag, scheduled): one definition. A held carrying order
+   stops. An older partner the slip recorded as held stops the whole parcel while it is still held (or not fully paid)
+   ("lift its hold in Shopify, then scan again"; `HELD_PARTNER_STOPS_PARCEL`, the lead's default); once staff lifted it
+   by hand it leaves with the parcel although it is not In progress: the only exception to "fulfil only In progress",
+   from the confirm tap only, and only when Shopify lists the create-fulfilment action. A partner held now but not at
+   print is red ("take its items out"); a held partner newer than the carrying order is amber and does not stop it.
+3. **Fresh reads decide, in one pure module** (`src/lib/dispatch/scan-plan.ts`): cancelled, archived, unpaid, fulfilled
+   with another number, an address changed since booking (`tracking.error`, or D184 `addressKey` differing) stop the
+   carrying order; `packedStatuses` is the one place the owner's pending rule for manually created orders will change.
+   A partner at another address (same person = same name, address, pincode and phone) or no longer paid is amber.
+   "Already fulfilled with this number" is checked before "archived", so a rescan of a sent parcel never reads as a stop.
+4. **A number typed by hand is never pushed over.** If the carrying order or a partner has a number typed in the list
+   below (an open row in another parcel), the scan stops: "Clear it there first, then scan again." The hand list itself
+   is unchanged and keeps refusing anything not In progress (R7.12); `planPush` defaults to In progress.
+5. **The Dispatch machinery, not a parallel path.** `pushRow` (the loop body of `pushParcel`, extracted) claims the row,
+   sends `fulfillmentCreate` once through the single-attempt client and lets a re-read decide. The carrying order goes
+   first; partners only once it is fulfilled. The parcel is the carrying order's own `dispatch_parcels` row for this
+   number (`dispatch.staged` / `dispatch.grouped` with origin scan), and `markPushed` puts it in the 30-day history. At
+   most one fulfilment per order per number rests on the unique open row, the claim, and `sendPlan` treating a
+   fulfilment with this number as done. No schema change.
+6. **Plain parcels go on the scan; anything else takes one tap**, which sends back every order's verdict; the server
+   classifies again and refuses any difference. Every scan is in `events` (`dispatch.scanned` with its outcome for
+   anything that sends nothing; `dispatch.pushed` / `dispatch.failed` with `origin: 'scan'` otherwise).
+7. **No waiting at the table.** Scans go to `POST /api/dispatch/scan`, a route (server actions queue per page), taking
+   the page's own origin and JSON only. Each scan is its own row at once and settles to green, amber or red with a word,
+   a sound and a vibration. Row states (`scan-rows.ts`), behaviour (`useScanRows`) and markup (`ScanPanel`) are separate
+   so the fulfilment screen design can restyle it.
 
-Rejected: a guessed partner by customer match at scan time (a wrong one tells a customer their order shipped); a
-schema change for a scan table (the parcel tables carry it); marking a released partner In progress before fulfilling it
-(one more write, and the rescan record covers the gap). Not built: the check of fulfilments made elsewhere against the
-assigned number, Delhivery booking, the new club booking rule, cancelling a number when an order goes on hold, the
-Dispatch day summary.
+Rejected: Loupe releasing a held partner's hold (built first, removed on the owner's word: staff lift holds by hand); a
+partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
+built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
+number when an order goes on hold (R4.1), the Dispatch day summary (R8).

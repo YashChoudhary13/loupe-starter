@@ -143,6 +143,7 @@ describe('a club parcel', () => {
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
     const outcome = await scanParcel(X, by, w.deps)
     expect(outcome).toMatchObject({ tone: 'red', title: 'Stop', say: expect.stringMatching(/^Qimati1 in this parcel is still on hold[\s\S]*Lift its hold in Shopify, then scan again\.$/) })
+    expect(outcome.lines).toEqual([{ orderName: 'Qimati2', tone: 'plain', say: 'Not sent: this parcel waits.' }])
     expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toHaveLength(0)
   })
   it('once staff lifted that hold, the partner leaves with the parcel although it is not In progress', async () => {
