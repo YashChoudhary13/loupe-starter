@@ -239,8 +239,9 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
   if (out) return [[order, { words: `Stays out of ${out.order}'s parcel: its next slip says where it goes.` }]]
   const carrying = strip.ridesOn && [...ctx.open.values()].find(o => mine(o) && num(o.name) === strip.ridesOn!.order)
   if (strip.ridesOn && carrying && ctx.strips.get(carrying.id)?.tracking?.number === strip.ridesOn.number) return [[order, { words: riderPaper(ctx, order, carrying, []).words }], ...marks(ctx, order)]
-  // The lead (seeds 705, 778, 876): its carrier held since its slip printed, the number cancelled; it waits for the release.
-  if (strip.ridesOn) return carrying && heldNow(carrying) ? [[order, { words: `Waits in ${num(carrying.name)}'s parcel: ${num(carrying.name)} is on hold and its number is cancelled. Its next slip says where it goes.` }]] : []
+  // The lead and flow-c (seeds 705, 778, 876): its carrier held since its slip printed, the number cancelled. The slip that
+  // settles it may be another order's (the carrier's release, a new order's booking), so "a new slip", not "its next slip".
+  if (strip.ridesOn) return carrying && heldNow(carrying) ? [[order, { words: `Waits in ${num(carrying.name)}'s parcel: ${num(carrying.name)} is on hold and its number is cancelled. Do not send it; a new slip will say where it goes.` }]] : []
   const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => mayTravel(o) && !takenOut(ctx, o))
   return [[order, { words: carrierPaper(ctx, order, going, riders.filter(o => why(o) && !going.includes(o))).words }], ...marks(ctx, order)]
 }

@@ -459,7 +459,7 @@ describe('NA (lead): a page that decides nothing names its order\'s parcel as th
     await print(w) // 7301 books X1, 7302 rides
     swap(w, 7301, onHold); cancelled(w, 7301); Object.assign(w.row(7301), { held_at: w.state.now.toISOString() })
     await edit(w, 7302)
-    expect([words(w, 7302), w.row(7302).strip.ridesOn?.order]).toEqual(['Waits in 7301\'s parcel: 7301 is on hold and its number is cancelled. Its next slip says where it goes.', 7301])
+    expect([words(w, 7302), w.row(7302).strip.ridesOn?.order]).toEqual(['Waits in 7301\'s parcel: 7301 is on hold and its number is cancelled. Do not send it; a new slip will say where it goes.', 7301])
   })
   it('a later edit page of the carrier says the parcel as it is, and does not move a box that the last paper moved already', async () => {
     const released = as(7301), w = printWorld({ open: [released, as(7302)], decide: decideParcel }), at = new Date(T0.getTime() - 3_600_000).toISOString()
