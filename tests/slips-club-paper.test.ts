@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { CourierError } from '@/lib/couriers/types'
 import { scanParcel, type ScanOutcome } from '@/lib/dispatch/scan'
+import { partnerLine } from '@/lib/dispatch/scan-plan'
+import type { DispatchOrderDetail } from '@/lib/dispatch/types'
+import { holdList } from '@/lib/flow/hold-list'
+import { toOrder, type RawOrder } from '@/lib/shopify/slip-orders'
 import { handRows, paperTravellers } from '@/lib/flow/summary'
 import { decideParcel } from '@/lib/slips/club'
 import { addressKey } from '@/lib/slips/dtdc'
@@ -23,8 +27,8 @@ type World = ReturnType<typeof printWorld>
 type Lists = Pick<SlipStrip, 'with' | 'heldWith'>
 const P = 7315 // the one customer of a case (R0)
 const as = (m: number, changes: Partial<SlipOrder> = {}) => sameAs(P, m, changes)
-const fo = (o: SlipOrder, status: string, holdReasons: string[] = []) => [{ id: `fo${num(o.name)}`, status, holdReasons }]
-const onHold = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: fo(o, 'ON_HOLD', ['other']) })
+const fo = (o: SlipOrder, status: string, holdReasons: string[] = [], holdCodes: string[] = []) => [{ id: `fo${num(o.name)}`, status, holdReasons, holdCodes }]
+const onHold = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: fo(o, 'ON_HOLD', ['other'], ['OTHER']) })
 const packing = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: fo(o, 'IN_PROGRESS') })
 const swap = (w: World, n: number, change: (o: SlipOrder) => SlipOrder) => { w.state.open = w.state.open.map(o => (num(o.name) === n ? change(o) : o)) }
 
@@ -151,6 +155,18 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
       words: 'Goes in 7300\'s parcel, under 7300\'s number. Also in it: 7310 (its own number is cancelled: move its parcel into this one), 7312 (its own number is cancelled: move its parcel into this one).' })
     const { shown, sent } = await scan(w, X0, rows(w), true)
     expect(shown).toEqual(['7300 fulfil', '7310 fulfil', '7312 fulfil', '7320 fulfil']); expect(sent).toEqual([7300, 7310, 7312, 7320])
+  })
+
+  it('R7.9: a newer held order riding on a dead number is moved to the new carrier, and its paper says it stays out', async () => {
+    const released = as(7322), riding = onHold(as(7326)), X5 = 'X1000000005', at = new Date(T0.getTime() - 3_600_000).toISOString()
+    const w = printWorld({ open: [released, riding], decide: decideParcel }) // 7325, the carrier 7326 rode on, was cancelled
+    seedRow(w, released, { carrier: 'DTDC' }, at, 'HOLD')
+    seedRow(w, riding, { carrier: 'DTDC', ridesOn: { order: 7325, number: X5, courier: 'DTDC' } }, at, 'CLUB')
+    await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'released', by: 'watcher' }) // 7322's hold was lifted (R4.5)
+    await print(w)
+    expect(w.row(7322).strip).toMatchObject({ with: [], heldWith: [], words: 'Carries the number. Stays out: 7326 (on hold).' })
+    expect([w.row(7326).strip.ridesOn?.order, w.dtdc!.calls.book[0].pieces]).toEqual([7322, 2]) // pointed at the live number, not counted
+    expect((await scan(w, X1, rows(w), true)).sent).toEqual([7322])
   })
 
   it('6. R0, R3.11: the same customer at another address: each order books and goes alone, no words', async () => {
@@ -315,4 +331,64 @@ describe('a page that decides nothing never rewrites the parcel\'s lines; the wo
     await printSlips('staff', null, w.deps)
     expect(words(w, 7319)).toBe('Carries the number. Stays out: 7330 (on hold).')
   })
+})
+
+describe('an older held order travels only when A\'s scan would send it (review-c; lead: one may-travel rule, R3.4 with R7.8)', () => {
+  type RawFo = RawOrder['fulfillmentOrders']['nodes'][number]
+  /** One Shopify answer for 7315, read the way the print reads it (`toOrder`) and the way the scan reads it
+   * (`readDispatchOrder` keeps each hold's id and reason), so the two rules meet on the same data. */
+  const shopify = (status: string, fos: Omit<RawFo, 'id'>[], changes: { note?: string; tags?: string[] } = {}) => {
+    const base = as(7315), a = base.shippingAddress!
+    const nodes: RawFo[] = fos.map((fo, i) => ({ ...fo, id: `fo7315-${i}` }))
+    const print = toOrder({ id: base.id, name: base.name, createdAt: base.createdAt, cancelledAt: null, note: changes.note ?? null, tags: changes.tags ?? [], email: null, phone: base.phone,
+      displayFinancialStatus: 'PAID', displayFulfillmentStatus: status, currentTotalPriceSet: { shopMoney: { amount: '1000' } }, customer: null, billingAddress: null,
+      shippingAddress: { name: a.name, phone: a.phone, address1: a.address1, address2: a.address2, city: a.city, provinceCode: a.provinceCode, zip: a.zip, country: a.country, countryCodeV2: 'IN' },
+      fulfillmentOrders: { nodes }, lineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ title: 'Ring', variantTitle: null, sku: 'RS7315', quantity: 2, unfulfilledQuantity: 2, requiresShipping: true, image: null }] } })
+    const scan: DispatchOrderDetail = shopOrder(7315, 'OPEN', { phone: base.phone, note: changes.note ?? null, tags: changes.tags ?? [], fulfillmentStatus: status, shippingAddress: { ...a, address2: a.address2 ?? null, provinceCode: a.provinceCode ?? null },
+      fulfillmentOrders: nodes.map(fo => ({ id: fo.id, status: fo.status, canFulfil: fo.status === 'OPEN' || fo.status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true, holds: (fo.fulfillmentHolds ?? []).map((hold, i) => ({ id: `${fo.id}-h${i}`, reason: hold.reason })) })) })
+    return { print, scan }
+  }
+  const hold = (...reasons: string[]) => ({ status: 'ON_HOLD', fulfillmentHolds: reasons.map(reason => ({ reason, reasonNotes: null })) })
+  const cases: [string, ReturnType<typeof shopify>, boolean][] = [
+    ['Other', shopify('ON_HOLD', [hold('OTHER')]), true],
+    ['Other with a typed note', shopify('ON_HOLD', [{ status: 'ON_HOLD', fulfillmentHolds: [{ reason: 'OTHER', reasonNotes: 'customer asked to wait' }] }]), true],
+    ['incorrect address', shopify('ON_HOLD', [hold('INCORRECT_ADDRESS')]), false],
+    ['high risk of fraud', shopify('ON_HOLD', [hold('HIGH_RISK_OF_FRAUD')]), false],
+    ['reasons not read', shopify('ON_HOLD', [{ status: 'ON_HOLD', fulfillmentHolds: null }]), false],
+    ['on hold, its fulfilment orders not read', shopify('ON_HOLD', []), false],
+    ['scheduled in Shopify', shopify('SCHEDULED', [{ status: 'SCHEDULED', fulfillmentHolds: [] }]), false],
+    ['a note word only', shopify('UNFULFILLED', [{ status: 'OPEN', fulfillmentHolds: [] }], { note: 'hold till Monday' }), true],
+    ['a tag only', shopify('UNFULFILLED', [{ status: 'OPEN', fulfillmentHolds: [] }], { tags: ['hold'] }), true],
+    ['Other, and another reason on a second fulfilment order', shopify('ON_HOLD', [hold('OTHER'), hold('INVENTORY_OUT_OF_STOCK')]), false],
+  ]
+  it('a rider\'s slip names an older held order its carrier recorded as staying out when the scan would take it out (a slip printed before)', async () => {
+    const carrier = packing(as(7319)), wrong = { ...as(7315), fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: 'fo7315', status: 'ON_HOLD', holdReasons: ['incorrect address'], holdCodes: ['INCORRECT_ADDRESS'] }] }
+    const w = printWorld({ open: [wrong, carrier, as(7327)], decide: decideParcel }), at = new Date(T0.getTime() - 3_600_000).toISOString()
+    seedRow(w, wrong, { carrier: 'DTDC' }, at, 'HOLD')
+    seedRow(w, carrier, { carrier: 'DTDC', with: [{ number: 7315, status: 'HOLD' }], heldWith: [7315], tracking: { number: 'X1000000001', addressKey: addressKey(carrier), courier: 'DTDC', ref: 'Qimati7319' } }, at, 'CLUB')
+    await print(w)
+    expect(words(w, 7327)).toBe('Goes in 7319\'s parcel, under 7319\'s number. Stays out: 7315 (on hold).')
+  })
+
+  for (const [name, order7315, goes] of cases) {
+    it(`${name}: ${goes ? 'brought from hold and released at the scan' : 'stays out, and the scan never meets it'}`, async () => {
+      const w = printWorld({ open: [order7315.print], decide: decideParcel })
+      await print(w) // 7315's HOLD slip
+      w.advance(3_600_000); w.state.open.push(as(7319))
+      await print(w)
+      expect(words(w, 7319)).toBe(goes ? 'Carries the number. Also in this parcel: 7315 (bring it from hold).' : 'Carries the number. Stays out: 7315 (on hold).')
+      expect([w.row(7319).strip.heldWith, w.row(7315).strip.ridesOn?.order, w.dtdc!.calls.book[0].pieces]).toEqual(goes ? [[7315], 7319, 4] : [[], undefined, 2])
+      // The scan's own verdict on 7315 had the paper put it in, held at print and older: the paper brings it exactly then.
+      const line = partnerLine(order7315.scan, X1, 'DTDC', { heldAtPrint: true, older: true, parcelAddress: addressKey(order7315.scan) })
+      expect(['release', 'lifted'].includes(line.kind)).toBe(goes)
+      const shop = scanWorld([shopOrder(7319, 'IN_PROGRESS', { phone: as(7319).phone, shippingAddress: { ...as(7319).shippingAddress!, address2: null, provinceCode: 'MH' } }), order7315.scan], rows(w))
+      const first = await scanParcel(X1, 'desk', shop.deps), out = first.confirm ? await scanParcel(X1, 'desk', shop.deps, first.confirm) : first
+      expect(kinds(first)).toEqual(goes ? ['7319 fulfil', `7315 ${line.kind}`] : ['7319 green']) // staying out, 7319 is a plain parcel: sent on the scan
+      expect([...shop.shop.values()].filter(o => o.fulfillments.length).map(o => num(o.name)).sort()).toEqual(goes ? [7315, 7319] : [7319])
+      expect(out.lines.some(l => num(l.orderName) === 7315 && l.tone === 'red')).toBe(false) // never "take its items out" of a parcel it was never put in
+      // R4.7: an order that goes leaves the hold list; one that stays out is on it.
+      const slips = rows(w).map(row => ({ orderId: row.order_id, orderNumber: row.order_number, mark: row.mark, strip: row.strip, heldAt: (row as { held_at?: string | null }).held_at ?? null }))
+      expect(holdList('2026-12-07', w.state.open, slips).map(row => row.orderName)).toEqual(goes ? [] : ['Qimati7315'])
+    })
+  }
 })

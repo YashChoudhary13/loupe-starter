@@ -1,7 +1,7 @@
 import { paperTravellers } from '@/lib/flow/summary'
 import type { Ctx } from './book'
 import { personKey } from './club'
-import { holdReason, isHeld, num, paid, status } from './plan'
+import { holdReason, isHeld, mayTravel, num, paid, status } from './plan'
 import type { Mark, SlipOrder, SlipStrip } from './types'
 
 /**
@@ -51,12 +51,12 @@ export const carrierPaper = (ctx: Read, order: SlipOrder, members: readonly Slip
   parcelPaper('booked', num(order.name), '', num(order.name), [order, ...members].map(member), heldOf(ctx, order))
 /** C decided `ride`: this order goes in `carrying`'s parcel, with `moved` (the travellers the ride moves there, R3.7). Its
  * other orders as A's scan sends them: the orders riding on it, and a held one only when the carrier's slip recorded it as
- * held and it is older (R7.8); a held rider the slip did not record is taken out at the scan (R7.9) and stays out here.
+ * held and older and its hold is one the scan releases (R7.8, `mayTravel`); any other held one stays out here (R7.9).
  * Call it once the orders that move with this one ride. */
 export function riderPaper(ctx: Read, order: SlipOrder, carrying: SlipOrder, moved: readonly SlipOrder[]): Paper {
   const k = num(carrying.name), kept = ctx.strips.get(carrying.id)
   const recorded = (n: number) => n < k && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD'))
-  const inParcel = others(ctx, order).filter(o => o.id !== carrying.id && (holdReason(o) ? recorded(num(o.name)) : ctx.strips.get(o.id)?.ridesOn?.order === k))
+  const inParcel = others(ctx, order).filter(o => o.id !== carrying.id && (holdReason(o) ? recorded(num(o.name)) && mayTravel(o) : ctx.strips.get(o.id)?.ridesOn?.order === k))
   return parcelPaper('booked', num(order.name), '', k, [carrying, order, ...inParcel].map(o => ({ ...member(o), moved: moved.includes(o) })), heldOf(ctx, order))
 }
 

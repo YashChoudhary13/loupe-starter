@@ -30,7 +30,7 @@ export interface RawOrder {
 }
 
 const line = (raw: RawLine): SlipLine => ({ title: raw.title, variantTitle: raw.variantTitle, sku: raw.sku, quantity: raw.quantity, unfulfilledQuantity: raw.unfulfilledQuantity, requiresShipping: raw.requiresShipping, imageUrl: raw.image?.url ?? null })
-const fulfillmentOrder = (raw: RawOrder['fulfillmentOrders']['nodes'][number]): SlipFulfillmentOrder => ({ id: raw.id, status: raw.status, holdReasons: (raw.fulfillmentHolds ?? []).map(hold => hold.reasonNotes || hold.reason.replace(/_/g, ' ').toLowerCase()) })
+const fulfillmentOrder = (raw: RawOrder['fulfillmentOrders']['nodes'][number]): SlipFulfillmentOrder => ({ id: raw.id, status: raw.status, holdReasons: (raw.fulfillmentHolds ?? []).map(hold => hold.reasonNotes || hold.reason.replace(/_/g, ' ').toLowerCase()), holdCodes: (raw.fulfillmentHolds ?? []).map(hold => hold.reason) })
 const address = (raw: RawAddress | null): SlipAddress | null => {
   if (!raw) return null
   const { countryCodeV2, ...rest } = raw

@@ -5,7 +5,10 @@ import type { PageDetail, PageKind } from '@/lib/flow/types'
  * `countryCode` (D192): ISO code of the country, read since the print queue; absent on older fixtures, then `country` decides. */
 export interface SlipAddress { name: string | null; phone: string | null; address1: string | null; address2: string | null; city: string | null; provinceCode: string | null; zip: string | null; country: string | null; countryCode?: string | null }
 export interface SlipLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; imageUrl: string | null }
-export interface SlipFulfillmentOrder { id: string; status: string; holdReasons: string[] }
+/** `holdReasons`: each Shopify hold as the page shows it (its note, else its reason in words). `holdCodes`: the same holds'
+ * reasons as Shopify names them (`OTHER`, `INCORRECT_ADDRESS`, …), compared as the scan compares them; absent on a
+ * fixture that never read them, which counts as not read. */
+export interface SlipFulfillmentOrder { id: string; status: string; holdReasons: string[]; holdCodes?: string[] }
 /** One open Shopify order as the rules see it. Read fresh on every print; never stored. */
 export interface SlipOrder {
   id: string; name: string; createdAt: string; note: string | null; tags: string[]; email: string | null; phone: string | null
