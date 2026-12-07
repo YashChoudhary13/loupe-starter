@@ -11,6 +11,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   return builder
 } }) }))
 import { addScanRow, openScanParcel, parcelRowsOf } from '@/lib/dispatch/store'
+import { takenOutMarks } from '@/lib/dispatch/scan-slips'
 
 const row = (id: string, parcel = 'p1', status = 'staged') => ({ id, parcel_id: parcel, order_id: 'gid://shopify/Order/1', order_name: 'Qimati1', position: 0, status, fulfillment_id: null, error: null, push_started_at: null, finished_at: null })
 const calls = () => db.calls.filter(call => ['insert', 'select', 'delete'].includes(call.method)).map(call => `${call.table} ${call.method}`)
@@ -67,5 +68,20 @@ describe('the scan\'s Dispatch writes (D191): one round trip where the row is kn
   it('reads each row whole, with its parcel\'s number and carrier', async () => {
     db.queue.push({ data: [{ ...row('r1'), parcel: { tracking_number: 'X1', carrier: 'DTDC' } }] })
     expect(await parcelRowsOf(['gid://shopify/Order/1'])).toEqual([{ ...row('r1'), tracking_number: 'X1', carrier: 'DTDC' }])
+  })
+})
+
+describe('the hand list\'s slip read (B3)', () => {
+  it('reads each order\'s takenOut mark from its own slip row; no row or no mark is absent', async () => {
+    db.queue.push({ data: [{ order_id: 'gid://shopify/Order/2', takenOut: { order: 1, number: 'X1' } }, { order_id: 'gid://shopify/Order/3', takenOut: null }] })
+    const marks = await takenOutMarks(['gid://shopify/Order/2', 'gid://shopify/Order/3', 'gid://shopify/Order/4'])
+    expect([...marks]).toEqual([['gid://shopify/Order/2', { order: 1, number: 'X1' }]])
+    expect(db.calls.find(call => call.method === 'select')!.args[0]).toBe('order_id,takenOut:strip->takenOut')
+    expect(db.calls.find(call => call.method === 'in')!.args).toEqual(['order_id', ['gid://shopify/Order/2', 'gid://shopify/Order/3', 'gid://shopify/Order/4']])
+  })
+  it('a failed read throws, so the push sends nothing', async () => {
+    db.queue.push({ error: { message: 'down' } })
+    await expect(takenOutMarks(['gid://shopify/Order/2'])).rejects.toThrow('Printed slips could not be read, so nothing was pushed. Reload and try again.')
+    expect(await takenOutMarks([])).toEqual(new Map())
   })
 })

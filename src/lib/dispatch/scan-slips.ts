@@ -23,3 +23,17 @@ export async function ridersOf(number: string, carryingOrderNumber: number): Pro
   if (byNumber.error || byOrder.error) throw new Error('Printed slips could not be read. Reload and try again.')
   return [...(byNumber.data ?? []), ...(byOrder.data ?? [])] as unknown as SlipPrintRow[]
 }
+
+/** B3 at the hand list's door: each order's `takenOut` mark from its own slip row (one row per order), for the orders that
+ * carry one. An order with no slip row, or no mark, is absent. A failed read throws: the push must not go blind. */
+export async function takenOutMarks(orderIds: readonly string[]): Promise<Map<string, { order: number; number: string | null }>> {
+  if (!orderIds.length) return new Map()
+  const { data, error } = await supabaseServer().from('slip_prints').select('order_id,takenOut:strip->takenOut').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
+  if (error) throw new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.')
+  const marks = new Map<string, { order: number; number: string | null }>()
+  for (const row of (data ?? []) as { order_id: string; takenOut: { order?: unknown; number?: unknown } | null }[]) {
+    const mark = row.takenOut
+    if (mark && typeof mark === 'object') marks.set(row.order_id, { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null })
+  }
+  return marks
+}
