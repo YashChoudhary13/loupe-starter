@@ -4372,18 +4372,25 @@ ran out, D184 printed parcels as DELHIVERY because it read DTDC's `NO_SERIES_AVA
    as `D tracking - DTDC`; Delhivery; India Post. No answer, or no six-digit pincode: the page waits red (R1.9). The words
    CHECK COURIER no longer appear anywhere, also not on reprints of older slips.
 3. **R2.1, classified in `couriers/dtdc.ts`** from the answers saved on the Mac: `NO_SERIES_AVAILABLE` (it arrives with
-   reason `WRONG_INPUT`), HTTP 401/403, any other HTTP error, 5xx, an error object and no connection are the account: the
-   page waits red at the same courier and an alert goes to the owner (key `courier_down:<courier>:<code>:<IST day>`).
-   Any other `success: false` (TAT, service, special destination) refuses this parcel: DTDC X → Delhivery where it serves
-   the pincode → India Post; Delhivery → India Post; Delhivery not askable → red. A timeout or a broken connection after
-   sending is unknown.
-4. **R2.2 and R2.3:** an account failure is tried once more after 10 seconds, other customers' pages going on meanwhile.
-   Three failed orders in a row with the same code mark the courier down (`order_flow_state`, `courier:<id>`): its other
+   reason `WRONG_INPUT`), HTTP 401/403/500/503, any other HTTP error, an error object and no connection are the account:
+   the page waits red at the same courier and an alert goes to the owner (key `courier_down:<courier>:<code>:<IST day>`).
+   Only a refusal on a short list moves the parcel (design 2.4 point 32): `SERVICE TYPE … NOT APPLICABLE`, `TAT data not
+   found`, `Special destination not enabled`, or a refusal naming the destination's pincode: DTDC X → Delhivery where it
+   serves the pincode → India Post; Delhivery → India Post; Delhivery not askable → red. Any other refusal is `REFUSED`:
+   red "check" at the same courier with DTDC's own words, one alert per courier, message and IST day (the key carries a
+   hash of the message), never a move. A timeout, HTTP 502 or 504 (point 33) or a broken connection after sending is
+   unknown: answer-lost. One booking call waits at most 20 s (point 35). Loupe's own missing data (no name or street, no
+   ten-digit phone, no six-digit pincode) is checked before any courier is called: red "check" with what to correct in
+   Shopify, no alert, never another courier (point 34).
+4. **R2.2 and R2.3:** an account failure is tried once more after 10 seconds, other customers' pages going on meanwhile
+   (not a `REFUSED` or `OUR_DATA`: those are answers, not an outage). Three failed orders in a row with the same code mark
+   the courier down (three unknown answers count as `NO_ANSWER`, point 35; three unknown refusals as `REFUSED`, point 32) (`order_flow_state`, `courier:<id>`): its other
    pages wait red without a call, other couriers print. The next request asks one probe first (the oldest page); the
    other pages of that courier wait for its answer and book in the same request when it books. Red pages are tried every
    5 minutes by print requests, in office time only; a page red for 2 days waits for Retry (hard rule 4). R2.4: the owner
    (`admin`) sends a red page with a roll sticker; it prints ROLL STICKER in the courier cell and no number.
-5. **Never booked blindly twice.** A booking's reference (Qimati9801, then -2, -3; -B2 for a box, -R1 for a re-send) is
+5. **Never booked blindly twice.** A booking's reference (Qimati9801, then -2, -3; -B2 for a box, -R1 for a re-send;
+   Delhivery's own space -L, -L2, -LB2, -LR1, point 22) is
    written on the page before the courier is called and the number on the row after. A page claimed with a reference and
    no number of that reference: Delhivery is asked by reference; DTDC, which has no proven look-up, waits red as "answer
    lost" for a person, never retried by itself (design §5, risk 3), and the reference is kept so the next booking takes a
@@ -4392,8 +4399,9 @@ ran out, D184 printed parcels as DELHIVERY because it read DTDC's `NO_SERIES_AVA
    (R3.3; with R3.7 the other older numbers are cancelled and their orders ride too; with R3.9 a "Club, new number" page
    is queued for the carrying order), `ask` keeps the page as a question on Print slips (R3.6), `wait` keeps a rider red
    with its carrier, `book` books with the pieces of every order travelling in the parcel, held ones too (R3.4, R3.5).
-   Each customer's pages are worked one by one in order number, four customers at a time, so the decision sees the number
-   an older order got a moment before. A page that replaces the parcel's number (released, address, courier, club)
+   Each customer's pages are worked one by one in order number under the customer's claim (`flow_lock`, point 7), three
+   customers at a time, so the decision sees the number an older order got a moment before; after every book or ride C's
+   `travellers` are pointed at the parcel (point 4). A page that replaces the parcel's number (released, address, courier, club)
    cancels a live one first; a re-booked carrying order moves its riders to the new number (`flow_move_riders`).
 7. **Numbers that must not travel leave the slip at once.** `requestCancel` (`flow_request_cancel`) moves the number from
    `tracking.number` or a box to `tracking.cancelled` in the same SQL call that queues its cancel; `/api/cron/number-cancels`
@@ -4405,7 +4413,9 @@ ran out, D184 printed parcels as DELHIVERY because it read DTDC's `NO_SERIES_AVA
    overwrite each other. Courier abstraction `couriers/{types,dtdc,fake,index}.ts`; `fakeCourier` serves every package's tests.
 9. **Reprint never books.** Reprint one order renders the slip as stored; a slip whose address arrived or changed since it
    printed is not reprinted: its old number is cancelled and an "Address changed, new slip" page is queued. A batch
-   reprint renders the pages that batch printed.
+   reprint renders the pages that batch printed. Neither prints an order with a new slip waiting (a first slip, release,
+   address, club or courier page queued, red or a question) nor a slip whose number is gone; the toolbar names what was left
+   out (point 37).
 10. **Pages that drop** (with the reason, in `events`): the order is cancelled, fulfilled, no longer open, held again (any
     page but a first slip, which prints HOLD), or not fully paid (R1.3; the watcher queues its release when it is paid).
 
@@ -4416,3 +4426,28 @@ Address included. `PageDetail` (P0) has no `roll`: the owner's choice is stored 
 as `strip.roll`. Not handled: a carrying order whose own address changes leaves its riders on the cancelled number (the
 scan stops them; the owner decides). Rejected: a PDF on the server (D146); re-classifying with Delhivery's pin API on
 every account failure; retries by cron at night (nothing can print then).
+
+**Amended by design 2.4 points 1 to 37 (7 Dec, `ca4867f` and the commit after it).** One claim per customer
+(`person:<sha256>` in `order_flow_state`, 5 minutes; a second request leaves that customer's pages queued). `printedAt` for
+C is the first page that could leave (`printed_mark`), never a HOLD slip. The group a page is decided with: the same
+customer on the same bookable courier or none yet, a held order only by its own courier. `held_at` is written in
+`slip_claim`'s own insert for HOLD rows and cleared in the write that records a printed release; a second release drops.
+One first page per order (the others drop when one prints). An "added" page is worked out at print from the stored lines
+(E's `slipLines`/`lineChanges` in `flow/numbers.ts`, word for word); nothing added or removed, nothing prints. A dropped
+club page passes to the next rider of the same cancelled number. A cancel is followed by one tracking read (three tries).
+The paper names only the same customer's orders as a club. Delhivery books only with `DELHIVERY_BOOKING=on`
+(`canBook`, D's shape); with it off a Delhivery parcel prints named and unbooked. Alerts go through H's `raiseAlert`,
+never awaited in a print. Point 36: a request works at most 60 s from its start; customers not started stay queued and
+the answer's `X-Loupe-Left` makes the page post again (at most 20 rounds); a customer once started is finished, never
+split, since the club rules decide a customer's orders together. Point 37: `slip_batches.acked_at`, posted by the page as
+it hands a document to the print (before the dialog, so a slow dialog never prints twice); a batch with slips not
+acknowledged 2 minutes after it was made is "Not on paper", printed by the office PC at its next read at any hour and
+shown with a Print now button; a batch reprint that may print nothing acknowledges it so the PC stops trying. Every batch
+before this build is acknowledged by the migration.
+Two choices B made and the lead accepted, with their reasons: the red kind `wait` (a rider whose carrier is not booked
+yet is decided again the moment the carrier books, by `slip_claim_waiting`, not on the 5-minute schedule) and `booking_ref`
+on the page (written before the courier is called, so a crash or a lost answer is settled by reference and never booked
+twice). Need Address is checked first (confirmed). Readings where the amended design was open: "a refusal that names the
+pincode" means the destination's six digits (the word alone could be the shop's pickup pincode, an account matter); an
+added, box or re-send page does not stop a reprint (the slip it adds to stays right); a slip printed before the queue
+(no tracking, or a failed D184 booking) reprints as it did, with the roll-sticker note.

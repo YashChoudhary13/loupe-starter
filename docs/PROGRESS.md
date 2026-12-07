@@ -29,6 +29,45 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D192 amended: design 2.4 points 1 to 37 in the print queue (branch `claude/flow-b`, not pushed)
+
+**Goal this session:** carry out the amended design (points 1 to 31 from the club, watcher, scan, Delhivery and hold-list
+packages; 32 to 37 from review round 1) in package B, with a test per rule.
+
+**Built:**
+- `ca4867f` points 1 to 31: one claim per customer (`flow_lock`/`flow_unlock`), C's `travellers`, `printedAt` per point 2,
+  the group rule, `held_at` in `slip_claim`'s insert, one first page per order, added pages worked out at print, club pages
+  passed on, a second release dropped, Delhivery's `-L` references, a cancel followed by a tracking read, same-customer
+  paper, `canBook`/`DELHIVERY_BOOKING`, H's `raiseAlert` not awaited, E's `addressHash`/`slipLines`/`lineChanges` word for word.
+- `42fe547` merge of `claude/order-flow` at `0d092fb` (no conflict).
+- `4850a2f` points 32 to 37: DTDC's order refusals narrowed to a list (anything else `REFUSED`, red at DTDC with an alert
+  per message and day); 502/504 unknown; our own missing data red before any call; three lost answers mark the courier
+  down; a booking call waits 20 s; a print works 60 s, three customers at a time, and says how many pages are left; the
+  page posts again; `slip_batches.acked_at`, `/api/slips/<batch>/ack`, "Not on paper" with Print now, reprints that leave
+  out waiting orders and lost numbers.
+
+**Verified:**
+- `npx vitest run tests/slips-*.test.ts tests/dispatch-*.test.ts tests/flow-*.test.ts`: 35 files, 540 tests pass. The full
+  suite: 1283 pass; the 23 files that fail need a database or the webhook secret, the same files as on `claude/order-flow`.
+- `npx tsc --noEmit` and `npx eslint src tests` clean; `npm run build` passes (the ack route is in the route list).
+- Nine mutations of points 32 to 37 each fail a test (no narrowed list, no hash in the key, REFUSED shown as account, a 10 s
+  retry of an answer, no own-data check, unknowns not counted, three customers at a time, no time bound, no reprint rule).
+- On my own scratch Postgres (all migrations, not the twin), through PostgREST and supabase-js: two print requests,
+  riders, a release, the cancel worker, A's lookups, and the paper calls (`unackedBatches` lists the batch only after two
+  minutes, `ackBatch` once, `waitingOrders`); `acked_at` defaults for an older build's insert and stays null for this one.
+
+**Not finished / known broken:**
+- Twin proofs (the twin is mine since this afternoon): the pretend DTDC API, the auto page printing a queued page, 503 then
+  back, two requests at once, riders, a release, Delhivery's switch off.
+- flow-g's hold-list hook waits for G's files on `claude/order-flow`.
+- Delhivery's adapter (package D) must classify its own 502/504 as unknown and wait at most 20 s per booking (points 33, 35).
+
+**Surprises:** none.
+
+**Next session should start with:** review-b's findings on `05ae37d..4850a2f`, then the twin proofs.
+
+---
+
 ## 2026-12-07 — D192: The print queue and booking, order-flow package B (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** "no label, no print" (R1.6): slips print only once their courier booked them, failures wait red
