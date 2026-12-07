@@ -4265,5 +4265,5 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
 6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
    is never alone.
 
-`QcOrder.hold` is declared from `qc-orders.ts` by module augmentation because package K does not own `qc/types.ts`; the
-lead moves the line there at merge. Loupe writes nothing to Shopify here and never lifts a hold (R4.4).
+`QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
+reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).

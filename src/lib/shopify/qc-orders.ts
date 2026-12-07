@@ -1,18 +1,10 @@
 import type { ShopifyClient } from './client'
-import type { QcLine, QcOrder } from '@/lib/qc/types'
+import type { QcHold, QcLine, QcOrder } from '@/lib/qc/types'
 import { orderGid } from '@/lib/qc/validation'
 import { holdReason, PAID as FULLY_PAID, type HoldFacts } from '@/lib/slips/plan'
 
-/**
- * What Order QC says before a piece is packed (D201): held (R4.2, the one hold rule `holdReason`, and an order not fully
- * paid, RULES section 0) or cancelled (R5.2: cancelled or refunded; a part refund is not). Read fresh with the order.
- * `why` holds fixed words only: the hold rule's own text quotes the note, which can carry a phone number.
- */
-export interface QcHold { state: 'clear' | 'held' | 'cancelled'; why: string[] }
-// ponytail: declared here until the lead moves the field into qc/types.ts (a file package K does not own).
-declare module '@/lib/qc/types' { interface QcOrder { hold?: QcHold } }
-
-// The same words as the hold list's paper (G, `reasonWord`).
+// The same words as the hold list's paper (G, `reasonWord`). `holdReason`'s own text quotes the note, which can carry a
+// phone number, so only these words leave this file. A part refund is not a cancel (R5.2).
 const WHY: readonly [RegExp, string][] = [[/(^|; )on hold in Shopify/, 'on hold in Shopify'], [/(^|; )scheduled in Shopify/, 'scheduled in Shopify'], [/(^|; )note says/, 'hold word in note'], [/(^|; )tag /, 'hold tag']]
 export function qcHold(o: HoldFacts & { cancelledAt: string | null; financialStatus: string }): QcHold {
   if (o.cancelledAt) return { state: 'cancelled', why: ['cancelled'] }

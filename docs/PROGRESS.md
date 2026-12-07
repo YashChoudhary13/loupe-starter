@@ -35,6 +35,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 hold before any piece is scanned and does not go to packing; a cancelled or refunded order shows "Cancelled, do not send".
 
 **Built:**
+- `src/lib/qc/types.ts` → `QcHold`, `QcOrder.hold?` (outside the fingerprint).
 - `src/lib/shopify/qc-orders.ts` → `qcHold` (one hold rule plus not fully paid; cancelled or full refund), fixed reason words; `readQcOrder` and `listQcOrders` read note, tags, financial status (and fulfilment orders for one order); a cancel locks through `blockedReason`.
 - `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
 - `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
@@ -47,7 +48,6 @@ hold before any piece is scanned and does not go to packing; a cancelled or refu
 - Twin (`./up.sh loupe-flow-k --dev`, pretend store: a hold word put in #7317's note, #7320 cancelled through a new twin-only `orderCancel`), screenshots at 1180x820 and 820x1180 in `/private/tmp/claude-501/s/618882375075/scratchpad/flow-k/`: list with Hold badges (01), note-word hold (02, 08), club 7315 + 7319 with #7315 held (03, 09), cancelled #7320 (04, 10), unpaid #7318 searched (05, 11), Shopify set to 503 then Refresh → "Could not check the hold state" and back to clear when it answered (06), a hold tag added while the screen was open shows on Refresh (07). The note's invented phone number appears nowhere on screen.
 
 **Not finished / known broken:**
-- `QcOrder.hold` is declared by module augmentation in `qc-orders.ts`; it belongs in `src/lib/qc/types.ts` (not K's file).
 - The list read has no fulfilment orders, so a hold on part of an order shows only when the order opens.
 - Club scans still count a piece in the oldest order that needs it, a held one included (`pickScanTarget`, `qc/club.ts`, not K's file).
 
