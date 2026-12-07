@@ -4248,19 +4248,29 @@ books, cancels and prints what it answers.
 2. **Held orders are never carried on and never cancelled here.** A held new order is never asked about (R3.1: the call
    throws). A held member is left out of every choice: it travels in whichever parcel is booked (R3.4), and its own
    number is the watcher's to cancel (R4.1, R3.8). A member the desk said has left counts as gone (R3.2).
-3. **Order of checks:** ask (R3.6: any member not held, printed strictly more than 3 days ago, unanswered; the oldest
-   first) → ride (any not-held member with a live number, older or newer, since R4.5 rides on a newer carrier booked
-   under R3.4; the oldest number is kept and the others go in `cancel`, R3.7) → otherwise the oldest not-held order with
-   no paper yet and not riding carries: this order → `book`; another → `wait` on it (R3.5, and one parcel, one fate when
-   that order is red). No such order (a released order alone) → `book` (R4.5).
+3. **Order of checks:** ask (R3.6: any member not held and not riding, printed strictly more than 3 days ago,
+   unanswered; the oldest first; a rider shares its carrying order's answer) → ride (any not-held member with a live
+   number, older or newer, since R4.5 rides on a newer carrier booked under R3.4; the oldest number is kept and the others
+   go in `cancel`, R3.7) → otherwise the oldest not-held order with no slip that could leave carries: this order →
+   `book`; another → `wait` on it (R3.5, and one parcel, one fate when that order is red). None (a released order whose
+   slip printed before) → `book` (R4.5).
 4. **`rebook` (R3.9, lead) is one constant**, `REBOOK_DELHIVERY`: true when the kept number is Delhivery and pieces join
    that its booking did not count (the cancelled orders', or this order's when it is newer than a carrier printed before
-   this request). Setting it false keeps Delhivery numbers like DTDC's, if the owner answers question 2 that way.
-5. **What the caller must give** (told to B): pages decided and booked one at a time in ascending order number, each
-   member as it stands then; `printedAt` = first paper in an earlier request, null while none; a booking counts the
-   pieces of the order, its held and number-less older orders, and, for a first slip, the newer not-held orders printing
-   in the same request. `printingNow` and `roll` are not read: a printed slip without a live number is "printed without a
-   number" (R3.4) whatever the reason.
+   this request). It is read from order numbers and print times, so it is wrong both ways in rare cases (a `ponytail:`
+   note names them); the exact fix is the list of orders each booking counted, on `live`, a contract change worth making
+   only if the owner keeps R3.9's re-booking (question 2). Setting the constant false keeps Delhivery numbers like DTDC's.
+5. **What the caller must give** (told to B and the lead): one person's pages decided and booked one at a time in
+   ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
+   earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed
+   before this build, null while none; `group` holds only orders whose courier Loupe books or is not settled yet (never
+   D-series, Tirupati, India Post or International, section 3); `printingNow` and `roll` are not read.
+6. **`travellers(self, group, answers, decision)`** (review C, round 1) lists who else travels in the parcel a decision
+   settles, so B points their `ridesOn` at its carrying order and counts their pieces: after `ride`, the cancelled orders
+   and every order riding on this one or on them; after `book`, the older orders without a live number, held ones too
+   (R3.4), and newer orders riding on a dead number (a held one is pointed but not sent, R7.9). Without it a rider was
+   left on a cancelled number when its carrier itself became a rider. A fuzz of 2000 office days (holds, releases, a
+   courier down, scans) keeps one live number per person and settles every order with it.
 
-Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); waiting only on older
-orders (a released order and a newer first slip could both book).
+Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); a HOLD slip counting as
+paper (the order was asked about though it never left, and a released order waited instead of carrying); `move` in the
+answer (a contract change; `travellers` gives the same list).
