@@ -58,6 +58,10 @@ function otherNumber(order: DispatchOrderDetail, number: string): string | null 
 }
 const hasOpen = (order: DispatchOrderDetail, statuses: readonly string[]) => order.fulfillmentOrders.some(item => statuses.includes(item.status) && item.canFulfil && item.remaining > 0)
 const unsent = (order: DispatchOrderDetail) => order.fulfillmentOrders.some(item => item.remaining > 0 && item.status !== 'CLOSED' && item.status !== 'CANCELLED')
+/** Whether an order's own parcel can still leave: not cancelled, not archived, something left to send. Another slip that
+ * lists an order claims it only while this holds for that slip's order (lead, 7 Dec: a slip whose parcel left long ago
+ * names the customer's held order too, and must not stop that order's own parcel later). */
+export const canStillLeave = (order: DispatchOrderDetail): boolean => !order.cancelledAt && !order.closed && unsent(order)
 const pretty = (status: string) => status.replace(/_/g, ' ').toLowerCase() || 'unknown'
 /** Held, by the packing list's own rule (Shopify hold, a hold word in the note, a hold tag, scheduled): one definition. */
 const held = (order: DispatchOrderDetail) => holdReason(order)

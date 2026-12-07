@@ -3,7 +3,7 @@ import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow } from './types'
 
@@ -74,6 +74,15 @@ const took = (deps: ScanDeps) => (deps.timing ? { ms: deps.timing() } : {})
 /** A read started early and awaited only where today's order of checks needs it: an answer that ends the scan before
  * that point never waits for it, and its failure surfaces only there. */
 function early<T>(work: Promise<T>): Promise<T> { work.catch(() => undefined); return work }
+/** The slips that still claim an order: another slip lists it only while its own parcel can still leave. One whose number
+ * is cancelled claims nothing; otherwise its order is read fresh (Shopify, since an order fulfilled in the Shopify app has
+ * no Loupe row) and one fulfilled, cancelled or archived claims nothing. Read only when such a slip exists, side by side;
+ * a read that fails fails the scan before anything is written ("nothing was sent"), never a guess. */
+async function claiming(rows: readonly SlipPrintRow[], deps: ScanDeps): Promise<SlipPrintRow[]> {
+  const live = rows.filter(row => !row.strip.tracking?.cancelled?.includes(row.strip.tracking.number))
+  const orders = await Promise.all(live.map(row => deps.readOrder(row.order_id)))
+  return live.filter((_, i) => canStillLeave(orders[i]))
+}
 /** At the table the next step is a scan, never the list's Push. */
 const SCAN_STEP: NextStep = { again: 'Scan again.', check: 'Check the order in Shopify, then scan again.', unsaved: 'Shopify has it; ask the owner to check Dispatch.' }
 
@@ -167,7 +176,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       riderListings: new Map(partners.filter(item => item.rider).map(item => [item.number, early(deps.slipsListing(item.number))])),
     }
   }))
-  const [claimed] = (await listingP).filter(row => row.order_id !== slip.order_id && row.strip.tracking!.number !== number)
+  const [claimed] = await claiming((await listingP).filter(row => row.order_id !== slip.order_id && row.strip.tracking!.number !== number), deps)
   if (claimed) return { code: 'two_parcels', outcome: stop(`${name} is also on ${claimed.order_name}'s slip, which carries ${claimed.strip.tracking!.number}. Do not send this parcel until the owner says which parcel it is in.`, number, name) }
   const ridingElsewhere = ridesOnOf(slip)
   if (ridingElsewhere) return { code: 'two_parcels', outcome: stop(`${name}'s slip says it rides on order ${ridingElsewhere.order}'s parcel (${ridingElsewhere.number}), yet it carries this number. Do not send this parcel; ask the owner.`, number, name) }
@@ -207,7 +216,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     if (item.rider && !rides) { skip(`${order.name}'s slip record of this parcel cannot be read.`); continue }
     if (rides && (rides.order !== slip.order_number || rides.number !== number)) { skip(`${order.name}'s slip says it rides on order ${rides.order}'s parcel (${rides.number}).`); continue }
     if (item.rider) {
-      const other = (await riderListings.get(item.number)!).find(row => row.order_id !== slip.order_id && row.strip.tracking?.number !== number)
+      const [other] = await claiming((await riderListings.get(item.number)!).filter(row => row.order_id !== slip.order_id && row.strip.tracking?.number !== number), deps)
       if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
     }
     const own = partner.strip.tracking?.number

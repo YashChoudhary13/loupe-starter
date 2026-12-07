@@ -40,7 +40,10 @@ The code is normalised with `normalizeTracking`. Then, in order:
 5. Not an X number (a D-series number main still books): amber, nothing written, "Not fulfilled here. Send it as usual;
    its number goes in the hand list tomorrow." The parcel is meant to leave (R7.1).
 6. `tracking.error` beside the number: STOP, the address changed after the slip printed, reprint the slip.
-7. The carrying order also on another live slip's `with`: STOP until the owner says which parcel it is in.
+7. The carrying order also on another live slip's `with`: STOP until the owner says which parcel it is in, but only while
+   that slip's own parcel can still leave (lead, 7 Dec): a slip whose number is cancelled, or whose order Shopify shows
+   fulfilled, cancelled or archived (read fresh, only when such a slip exists), claims nothing. The same for a rider
+   another slip lists. A failed read fails the scan before anything is written.
 8. Partners: `strip.with`, each mapped by order number to its own `slip_prints` row (every order in `with` got a slip or
    a baseline row in the same print), plus the riders: every slip row whose `strip.ridesOn.number` is the scan
    (`src/lib/dispatch/scan-slips.ts`, `strip->ridesOn->>number`). A rider joined after the carrying slip printed (R3.3),
