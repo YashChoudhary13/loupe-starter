@@ -422,6 +422,40 @@ describe('an order a slip took out of the parcel (B3): never sent as a partner u
   })
 })
 
+describe('a listed partner whose own slip names another courier is never sent with this parcel (lead, 8 Dec)', () => {
+  // A courier follows the address and a club is one person at one address, so a partner's courier differs only when
+  // someone changed that one order's courier after it was listed: this parcel's number must not go out on it.
+  const OWN = 'Qimati7322 has its own courier (India Post) on its slip. Loupe leaves it unfulfilled.'
+  const noCourier = (row: SlipPrintRow): SlipPrintRow => { const strip = { ...row.strip }; delete strip.carrier; return { ...row, strip } }
+  it('India Post on its own slip, beside a DTDC X parcel: amber, not sent; the rest goes', async () => {
+    const w = world([shopOrder(7321), shopOrder(7322), shopOrder(7323)], [slip(7321, { number: X }, [[7322, 'In progress'], [7323, 'In progress']]), slip(7322, null, [], 'Speed Post'), slip(7323, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7322', tone: 'amber', say: OWN })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 }); expect(w.calls).toEqual(['fulfil fo7321', 'fulfil fo7323'])
+  })
+  it('the same partner riding on this parcel: sent as today', async () => {
+    const riding = { ...slip(7322, null, [], 'Speed Post'), strip: { ...slip(7322, null, [], 'Speed Post').strip, ridesOn: { order: 7321, number: X, courier: 'DTDC' as const } } }
+    const w = world([shopOrder(7321), shopOrder(7322)], [slip(7321, { number: X }, [[7322, 'In progress']]), riding])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.confirm?.lines[1]).toEqual({ orderId: gid(7322), kind: 'fulfil' })
+  })
+  it('a HOLD slip that names no courier, brought from hold (R7.8): sent as today', async () => {
+    const w = world([shopOrder(7321), shopOrder(7300, 'ON_HOLD')], [slip(7321, { number: X }, [[7300, 'HOLD']]), noCourier(slip(7300, null))])
+    expect((await scanParcel(X, by, w.deps)).confirm?.lines[1]).toEqual({ orderId: gid(7300), kind: 'release' })
+  })
+  it('D tracking beside DTDC X is one family: sent as today', async () => {
+    const d = { ...slip(7322, null), strip: { ...slip(7322, null).strip, dTracking: true } }
+    const w = world([shopOrder(7321), shopOrder(7322)], [slip(7321, { number: X }, [[7322, 'In progress']]), d])
+    expect((await scanParcel(X, by, w.deps)).confirm?.lines[1]).toEqual({ orderId: gid(7322), kind: 'fulfil' })
+  })
+  it('never weakens another verdict: unpaid stays red, cancelled stays red', async () => {
+    const unpaid = world([shopOrder(7321), shopOrder(7322, 'IN_PROGRESS', { financialStatus: 'PENDING' })], [slip(7321, { number: X }, [[7322, 'In progress']]), slip(7322, null, [], 'Speed Post')])
+    expect((await scanParcel(X, by, unpaid.deps)).lines[1]).toMatchObject({ tone: 'red', say: expect.stringMatching(/no longer fully paid/) })
+    const gone = world([shopOrder(7321), shopOrder(7322, 'IN_PROGRESS', { cancelledAt: '2026-12-08T05:00:00Z' })], [slip(7321, { number: X }, [[7322, 'In progress']]), slip(7322, null, [], 'Speed Post')])
+    expect((await scanParcel(X, by, gone.deps)).lines[1]).toMatchObject({ tone: 'red', say: expect.stringMatching(/is cancelled/) })
+  })
+})
+
 describe('a club parcel', () => {
   it('asks once, then fulfils the carrying order and its In-progress partner with the same number', async () => {
     const w = world([shopOrder(2), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])

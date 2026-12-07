@@ -87,6 +87,7 @@ Partner, first match wins:
 | cancelled | red: take its items out |
 | fulfilled with this number, or fully with another | already, skipped |
 | its own row carries `takenOut` (a slip took it out of a parcel; its own next page has not printed) | never sent as a partner (B3): red take-out line while held or not fully paid, else amber "was taken out of this parcel by a slip"; the hand list's paper travellers leave it out too |
+| listed, not riding on this parcel, its own slip naming a courier of another family (DTDC X, D tracking and a roll sticker are one) | amber, never sent (lead, 8 Dec); only stops a line that would send |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
 | held at print and newer, its own row now riding on exactly this number (its hold lifted while the carrier was still in the office, R4.5) | a rider: fulfilled when In progress, red when held now, every rider check (review M1) |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |

@@ -119,17 +119,26 @@ export interface PartnerFacts {
   /** A slip told the desk to take it out of a parcel (`strip.takenOut`, B3), and its own next page has not printed yet: its
    * pieces are in the office, so no parcel sends it. */
   takenOut?: boolean
+  /** Listed, not riding on this parcel, and its own slip names a courier of another family than this parcel's (lead, 8 Dec,
+   * defence in depth): its courier diverged after it was listed, and this parcel's number must never go out on it. */
+  ownCourier?: string
 }
 const LEFT = 'Loupe leaves it unfulfilled'
 export function partnerLine(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
   const line = partnerVerdict(order, number, carrier, facts)
-  if (!facts.takenOut || !SENDS.includes(line.kind)) return line
+  if (!facts.takenOut || !SENDS.includes(line.kind)) return stopSending(line, order, facts)
   // Taken out by a slip (B3): never sent as a partner. Held now (a release would send it), it is the red take-out line;
   // otherwise amber, left for its own next page.
   const hold = held(order)
   return hold
     ? { ...line, kind: 'out', say: `${order.name} does not go with this parcel: ${hold}. If its pieces are in the box, take them out.` }
     : { ...line, kind: 'skip', say: `${order.name} was taken out of this parcel by a slip. Its new slip has not printed yet. ${LEFT}.` }
+}
+/** The verdict, then the two rules that only ever stop a line that would send: the take-out mark (B3), and a courier of its
+ * own (a wrong tracking number is the worst outcome there is). Neither weakens another verdict. */
+function stopSending(line: ScanLine, order: DispatchOrderDetail, facts: PartnerFacts): ScanLine {
+  if (facts.ownCourier && SENDS.includes(line.kind)) return { ...line, kind: 'skip', say: `${order.name} has its own courier (${facts.ownCourier}) on its slip. ${LEFT}.` }
+  return line
 }
 function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
   const n = order.name, line = (kind: ScanKind, say: string): ScanLine => ({ orderId: order.id, orderName: n, carrying: false, kind, say })

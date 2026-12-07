@@ -1,6 +1,7 @@
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
+import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
 import { canStillLeave, carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
@@ -229,7 +230,12 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
     }
     const own = partner.strip.tracking?.number
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(own && own !== number ? { ownNumber: own } : {}) }))
+    // A listed partner not riding on this parcel whose own slip names another courier family (DTDC X, D tracking and a roll
+    // sticker are one): its courier diverged after it was listed (lead, 8 Dec). A slip that names none is untouched.
+    const ridesHere = !!rides && rides.order === slip.order_number && rides.number === number
+    const itsCourier = ridesHere ? null : handCourier(partner.strip)
+    const ownCourier = itsCourier && family(itsCourier) !== (carrier === 'Delhivery' ? 'Delhivery' : 'DTDC') ? itsCourier : undefined
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)
