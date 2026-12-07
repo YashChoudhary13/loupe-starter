@@ -22,8 +22,9 @@ const ORDER_REFUSALS = /SERVICE TYPE\b.*\bNOT APPLICABLE|TAT data not found|Spec
  * would get the same phone or name. One that names the shop's side is an account matter. */
 const PERSON = /phone|mobile|\bname\b|e-?mail/i
 const OUR_SIDE = /origin|pickup|source|customer code|client/i
-/** review-b N3: a courier's words are stored and shown; a run of ten or more digits (a phone) never is. */
-export const masked = (text: string) => text.replace(/\+?\d[\d\s-]{8,}\d/g, run => (run.replace(/\D/g, '').length >= 10 ? '[number hidden]' : run))
+/** review-b N3: a courier's words are stored and shown; a run of ten or more digits (a phone) never is. A run straight
+ * after a letter is a DTDC number (X or D and digits) and stays readable. */
+export const masked = (text: string) => text.replace(/(?<![A-Za-z0-9])\+?\d[\d\s-]{8,}\d/g, run => (run.replace(/\D/g, '').length >= 10 ? '[number hidden]' : run))
 /** Point 35: one booking call waits at most 20 seconds; labels, cancels and tracking keep the 30 of D184. */
 const BOOK_TIMEOUT_MS = 20_000
 /** Connection failures that happen before the request leaves: DTDC cannot have the booking. */

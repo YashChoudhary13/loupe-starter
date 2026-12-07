@@ -61,16 +61,56 @@ describe('no paper with a dead number (review-b B4a, B4b)', () => {
     expect(outcome.rows.map(row => row.mark)).toEqual(['HOLD']); expect(doc(outcome)).not.toContain('X1000000001')
     expect(w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000000001', reason: 'hold' })]); expect(w.dtdc!.calls.book).toEqual([])
   })
-  it('a HOLD slip whose booking was sent without an answer keeps that reference on the row, so the release books the next one', async () => {
+  it('a HOLD slip whose booking was sent without an answer waits on the Waiting list for a person to look it up; Retry prints it, and the release books the next reference', async () => {
     const w = printWorld({ open: [held(1)] })
     seedRow(w, held(1), { carrier: 'DTDC' }, T0.toISOString(), 'PACK')
     stuck(w.pagesOf(1)[0]!, { booking_ref: 'Qimati1' })
-    await print(w)
+    await expect(print(w)).resolves.toMatchObject({ printed: 0 })
+    expect(w.pagesOf(1)[0]).toMatchObject({ state: 'red', red_kind: 'answer_lost', next_try_at: null, red_reason: expect.stringMatching(/^DTDC may hold a booking with reference Qimati1 .*Look Qimati1 up .*press Retry: the HOLD slip prints\.$/) })
     expect(w.row(1).strip.tracking).toMatchObject({ number: '', ref: 'Qimati1' })
+    retry(w.pagesOf(1)[0]!)
+    await expect(print(w)).resolves.toMatchObject({ printed: 1, rows: [expect.objectContaining({ mark: 'HOLD' })] })
     w.state.open = [order(1)]
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'watcher' })
     await print(w)
     expect(w.dtdc!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1-2'])
+  })
+})
+
+describe('review-b round 4', () => {
+  const dl = (n: number) => order(n, {}, { phone: `+91 98765 0000${n}` })
+  const phones = (...ns: number[]) => ns.map(n => `91987650000${n}`)
+  it('a stale request whose late Delhivery answer is the waybill the claim holder already adopted cancels nothing', async () => {
+    const w = printWorld({ open: [dl(1)], delhivery: { book: ['53190000000751'] }, delhiveryPhones: phones(1) })
+    const book = w.delhivery!.book.bind(w.delhivery)
+    Object.assign(w.delhivery!, { book: async (parcel: Parameters<typeof book>[0]) => {
+      // While Delhivery is slow, another request takes the claim, finds the waybill under the reference, adopts it and prints it.
+      Object.assign(w.pagesOf(1)[0]!, { claim_token: 'the request that adopted it', booked_number: '53190000000751' })
+      w.row(1).strip = { ...w.row(1).strip, tracking: { number: '53190000000751', ref: 'Qimati1-L', courier: 'Delhivery', addressKey: 'k' } }
+      return book(parcel)
+    } })
+    await print(w)
+    expect(w.state.cancels).toEqual([]); expect(w.row(1).strip.tracking).toMatchObject({ number: '53190000000751' }); expect(w.row(1).strip.tracking?.cancelled).toBeUndefined()
+  })
+  it('after Loupe cancelled the waybill under a reference, the page says it asks again until a person presses Retry', async () => {
+    const w = printWorld({ open: [dl(1)], delhivery: { book: [new CourierError('unknown', 'Duplicate order id', 'REFERENCE_TAKEN')], references: { 'Qimati1-L': '53190000000751' } }, delhiveryPhones: phones(1) })
+    seedRow(w, dl(1), { carrier: 'Delhivery', tracking: { number: '', addressKey: 'k', courier: 'Delhivery', cancelled: ['53190000000751'] } }, T0.toISOString(), 'PACK', { held_at: T0.toISOString() })
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'watcher' })
+    stuck(w.pagesOf(1).find(page => page.kind === 'released')!, { booking_ref: 'Qimati1-L' }) // its own -L booking, cancelled by Loupe as stale
+    await print(w)
+    expect(w.delhivery!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1-L'])
+    expect(w.pagesOf(1).find(page => page.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'answer_lost', red_reason: 'Delhivery still holds Qimati1-L as 53190000000751, a booking Loupe cancelled. Loupe asks again with the same reference until a person presses Retry, which books the next reference.' })
+  })
+  it('a batch is closed only after every page settled and every In-progress mark was made', async () => {
+    const w = printWorld({ open: [order(1), order(2)] })
+    const order_: string[] = []
+    const settle = w.store.settle, report = w.deps.reportProgress
+    w.store.settle = async (page, token, outcome) => { order_.push(`settle ${page.order_number}`); return settle(page, token, outcome) }
+    w.deps.reportProgress = async (id, note) => { order_.push('mark'); return report(id, note) }
+    const close = w.store.closeBatch
+    w.store.closeBatch = async id => { order_.push('close'); return close(id) }
+    await print(w)
+    expect(order_.at(-1)).toBe('close'); expect(order_.filter(step => step === 'close')).toHaveLength(1); expect(w.state.batches.at(-1)).toMatchObject({ finished: true, count: 2 })
   })
 })
 

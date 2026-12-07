@@ -129,6 +129,7 @@ describe('points 6, 12 and 29: riders and live numbers', () => {
     seedRow(w, sameAs(1, 2), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } })
     seedRow(w, order(5), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } }) // its address changed: another customer now
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'courier', detail: { courier: 'DTDC' }, by: 'owner' })
+    await w.store.queuePage({ orderId: gid(5), orderNumber: 5, kind: 'box', by: 'owner' }) // 5 prints in the same request, so its row is read too
     const book = vi.spyOn(w.store, 'book')
     await print(w)
     expect(book).toHaveBeenCalledWith(expect.objectContaining({ orderId: gid(1), number: 'X9000000001', riders: [gid(2)], rides: { order: 1, number: 'X9000000001', courier: 'DTDC' } }))

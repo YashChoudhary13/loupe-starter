@@ -101,9 +101,16 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   if (page.kind === 'slip' && isHeld(mark)) {
     if (choice.carrier) await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
     // review-b B4b: a HOLD slip never carries a number. One booked before a stop is cancelled; a reference sent without an
-    // answer is kept on the row, so no later booking of the order reuses it.
-    if (ctx.strips.get(order.id)?.tracking?.number) await cancelOwn(ctx, order, 'hold')
+    // answer is kept on the row, so no later booking of the order reuses it, and the Waiting list asks a person to look it
+    // up first (review-b round 4): Retry then prints the HOLD slip.
+    const t = ctx.strips.get(order.id)?.tracking
+    const unanswered = page.booking_ref && !page.booked_number && !(t?.ref === page.booking_ref && t.number) ? page.booking_ref : null
+    if (t?.number) await cancelOwn(ctx, order, 'hold')
     if (page.booking_ref) await rememberRef(ctx, order, page.booking_ref)
+    if (unanswered) {
+      const who = choice.carrier === 'DTDC' || choice.carrier === 'Delhivery' ? choice.carrier : 'The courier'
+      return red(ctx, page, 'answer_lost', `${who} may hold a booking with reference ${unanswered} from before ${order.name} was held. Look ${unanswered} up on the courier's site and cancel it if it is there, then press Retry: the HOLD slip prints.`, 'ANSWER_LOST', false)
+    }
     return ready()
   }
   if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
@@ -293,9 +300,12 @@ async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     // Point 38: a taken reference is looked up first, whatever came before (a 500 can follow a saved booking). The page's
     // own booking is adopted; nothing found, the page waits red and asks again with the same reference on the red
     // schedule, then a person decides. The next reference is never booked by itself while this one is taken.
-    const found = await adoptable(ctx, courier, ref, order)
-    if (found) return booked(ctx, page, order, courier, kind, found, ref, riders)
-    return red(ctx, page, 'answer_lost', `${id} holds a booking under ${ref} that it does not show yet; Loupe asks again with the same reference in 5 minutes.`, answer.code)
+    const found = await courier.findByReference(ref).catch(() => null)
+    if (found && !(ctx.strips.get(order.id)?.tracking?.cancelled ?? []).includes(found)) return booked(ctx, page, order, courier, kind, found, ref, riders)
+    // A waybill Loupe cancelled itself stays under the reference for good: only a person's Retry, which books the next
+    // reference, gets the page out (review-b round 4).
+    return red(ctx, page, 'answer_lost', found ? `${id} still holds ${ref} as ${found}, a booking Loupe cancelled. Loupe asks again with the same reference until a person presses Retry, which books the next reference.`
+      : `${id} holds a booking under ${ref} that it does not show yet; Loupe asks again with the same reference in 5 minutes.`, answer.code)
   }
   if (answer.kind === 'unknown') {
     // Point 35: three answers lost in a row mark the courier down like three account failures; each is answer-lost.

@@ -24,6 +24,10 @@ comment on column public.slip_prints.settled_at is 'Set by the watcher when noth
 -- office PC's page prints it by itself. The default stamps every batch made before this build, and any batch an older
 -- Loupe makes between this migration and the deploy, as on paper; this build inserts null itself (`createBatch`).
 alter table public.slip_batches add column acked_at timestamptz default now();
+-- review-b round 4: a batch is "not on paper" only once its request has finished (finished_at, two minutes on) or, after
+-- a restart that never finished it, once it is 10 minutes old; the office PC never acknowledges part of a batch.
+alter table public.slip_batches add column finished_at timestamptz;
+comment on column public.slip_batches.finished_at is 'When the print request that made this batch finished (D192). Null: still printing, or stopped by a restart.';
 comment on column public.slip_batches.acked_at is 'When the Print slips page handed this batch''s document to the browser''s print (D192, point 37). Null two minutes after printed_at = not on paper. Defaults to now() for a batch made by a Loupe before D192; D192 inserts null.';
 
 create table public.slip_pages (
@@ -215,6 +219,9 @@ begin
   select coalesce(strip->'tracking'->>'number', '') into v_live from public.slip_prints where shop_domain = p_shop and order_id = p_order_id for update;
   perform 1 from public.slip_pages where id = p_page and shop_domain = p_shop and claim_token = p_token and state = 'working' for update;
   if not found or v_live is null or (p_tracking ? 'number' and v_live not in ('', p_number)) then
+    -- review-b round 4: the claim holder already adopted and recorded this very number (Delhivery, found under the
+    -- page's reference): it is the row's live number, never cancelled here.
+    if v_live = p_number then return null; end if;
     insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by)
     values (p_shop, p_order_id, p_order_number, p_courier, p_number, 'stale', p_by)
     on conflict (shop_domain, courier, number) do nothing;
