@@ -105,8 +105,8 @@ describe('points 6, 12 and 29: riders and live numbers', () => {
     const w = printWorld({ open: [order(1)], decide: decideParcel })
     seedRow(w, order(1), { carrier: 'DTDC', ridesOn: { order: 9, number: 'X0000000009', courier: 'DTDC' } }, T0.toISOString(), 'PACK', { held_at: T0.toISOString() })
     const writes: Record<string, unknown>[] = []
-    const setTracking = w.store.setTracking
-    w.store.setTracking = async (id, tracking, patch) => { writes.push({ tracking, patch }); return setTracking(id, tracking, patch) }
+    const book = w.store.book
+    w.store.book = async input => { writes.push({ tracking: input.tracking, patch: input.patch }); return book(input) }
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'watcher' })
     await print(w)
     expect(writes).toEqual([{ tracking: expect.objectContaining({ number: 'X9000000001' }), patch: { ridesOn: null, roll: null } }])
@@ -123,14 +123,16 @@ describe('points 6, 12 and 29: riders and live numbers', () => {
     expect(w.dtdc!.calls.book).toEqual([]); expect(w.row(1).strip.ridesOn).toEqual({ order: 2, number: 'X1000000002', courier: 'DTDC' })
     invariants(w)
   })
-  it('the owner\'s courier change moves the riders to the new number in one statement (point 6)', async () => {
-    const w = printWorld({ open: [order(1), sameAs(1, 2)], decide: decideParcel })
+  it('the owner\'s courier change moves only the same customer\'s riders, in the booking\'s own statement (point 6, review-b N7)', async () => {
+    const w = printWorld({ open: [order(1), sameAs(1, 2), order(5)], decide: decideParcel })
     seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'], courier: 'DTDC', ref: 'Qimati1' } })
     seedRow(w, sameAs(1, 2), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } })
+    seedRow(w, order(5), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } }) // its address changed: another customer now
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'courier', detail: { courier: 'DTDC' }, by: 'owner' })
-    const moveRiders = vi.spyOn(w.store, 'moveRiders')
+    const book = vi.spyOn(w.store, 'book')
     await print(w)
-    expect(moveRiders).toHaveBeenCalledWith(1, 'X9000000001', 'DTDC'); expect(w.row(2).strip.ridesOn?.number).toBe('X9000000001')
+    expect(book).toHaveBeenCalledWith(expect.objectContaining({ orderId: gid(1), number: 'X9000000001', riders: [gid(2)], rides: { order: 1, number: 'X9000000001', courier: 'DTDC' } }))
+    expect(w.row(2).strip.ridesOn?.number).toBe('X9000000001'); expect(w.row(5).strip.ridesOn?.number).toBe('X1000000001')
   })
 })
 
@@ -247,11 +249,20 @@ describe('points 19, 22 and 31: Delhivery behind its switch, in its own referenc
     expect(outcome).toMatchObject({ printed: 1, red: [] }); expect(w.delhivery!.calls.book).toEqual([])
     expect(w.row(1).strip.carrier).toBe('Delhivery'); expect(doc(outcome)).toContain('<div class=c>DELHIVERY</div>')
   })
-  it('references -L, -L2; a reference taken after a definite failure books the next one; after an unanswered attempt it never does', async () => {
+  it('point 38: a taken reference is looked up first, whatever came before; the page\'s own booking is adopted; else it waits on the same reference, never the next', async () => {
     const taken = () => new CourierError('unknown', 'Duplicate order id', 'REFERENCE_TAKEN')
-    const definite = printWorld({ open: [dl(1)], delhivery: { book: [taken()] }, delhiveryPhones: phones(1) })
+    // A 500 that had saved the booking, then the duplicate on R2.2's try: one booking, adopted, no second reference (review-d).
+    const saved = printWorld({ open: [dl(1)], delhivery: { book: [new CourierError('account', 'Delhivery answered 500', 'HTTP_500'), taken()], references: { 'Qimati1-L': '53190000000077' } }, delhiveryPhones: phones(1) })
+    await print(saved)
+    expect(saved.delhivery!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1-L', 'Qimati1-L']); expect(saved.delhivery!.calls.find).toEqual(['Qimati1-L'])
+    expect(live(saved, 1)).toBe('53190000000077'); expect(saved.pagesOf(1)[0]).toMatchObject({ state: 'printed', booked_number: '53190000000077' })
+    // Taken and nothing found: red on the same reference, asked again on the red schedule, never -L2.
+    const definite = printWorld({ open: [dl(1)], delhivery: { book: [taken(), taken()] }, delhiveryPhones: phones(1) })
     await print(definite)
-    expect(definite.delhivery!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1-L', 'Qimati1-L2']); expect(live(definite, 1)).toBe('53190000000001')
+    expect(definite.pagesOf(1)[0]).toMatchObject({ state: 'red', red_kind: 'answer_lost', booking_ref: 'Qimati1-L', next_try_at: expect.any(String) })
+    definite.advance(5 * 60_000)
+    await print(definite)
+    expect(definite.delhivery!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1-L', 'Qimati1-L']); expect(live(definite, 1)).toBeNull()
     const unanswered = printWorld({ open: [dl(1)], delhivery: { book: [new CourierError('unknown', 'timeout', 'NO_ANSWER'), taken()] }, delhiveryPhones: phones(1) })
     await print(unanswered)
     expect(unanswered.pagesOf(1)[0]).toMatchObject({ state: 'red', red_kind: 'answer_lost', booking_ref: 'Qimati1-L', next_try_at: expect.any(String) })

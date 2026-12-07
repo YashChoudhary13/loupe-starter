@@ -100,6 +100,10 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   // hold list lists it beside the order, R4.7); a courier check with no answer does not hold up a HOLD slip.
   if (page.kind === 'slip' && isHeld(mark)) {
     if (choice.carrier) await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
+    // review-b B4b: a HOLD slip never carries a number. One booked before a stop is cancelled; a reference sent without an
+    // answer is kept on the row, so no later booking of the order reuses it.
+    if (ctx.strips.get(order.id)?.tracking?.number) await cancelOwn(ctx, order, 'hold')
+    if (page.booking_ref) await rememberRef(ctx, order, page.booking_ref)
     return ready()
   }
   if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
@@ -109,16 +113,24 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   // book, has no adapter for, or may not book yet (points 19 and 31) prints naming the courier, with no number. A number
   // the page replaces is cancelled first all the same.
   if (page.detail.roll) strip = await patch(ctx, order, { roll: true })
-  if (page.detail.roll || !courier || !ctx.deps.canBook(courier.id)) {
+  if (page.detail.roll || !courier) {
+    if (page.booking_ref) await rememberRef(ctx, order, page.booking_ref) // a booking that may exist under it is never reused
     if (replace && strip.tracking?.number) await cancelOwn(ctx, order, replace)
     return ready()
   }
-  // A reference sent before (the request died, or the answer was lost) is settled first: never booked blindly twice.
+  // A reference sent before (the request died, or the answer was lost) is settled first, the booking switch off or on
+  // (review-b N6): never booked blindly twice, never forgotten.
   let again = false
   if (page.booking_ref) {
     const settled = await recover(ctx, page, order, courier)
-    if (settled !== 'retry') return settled
-    again = true
+    if (settled === 'retry') again = true
+    else if (settled !== 'redo') return settled
+  }
+  if (!ctx.deps.canBook(courier.id)) {
+    // Point 31: a courier that may not book yet prints named and unbooked; an unanswered booking under its reference waits.
+    if (again) return red(ctx, page, 'answer_lost', `${courier.id} booking is switched off, and ${page.booking_ref} may hold a booking ${courier.id} has not shown yet; Loupe asks again in 5 minutes.`, 'BOOKING_OFF')
+    if (replace && strip.tracking?.number) await cancelOwn(ctx, order, replace)
+    return ready()
   }
   if (page.kind === 'box') return strip.tracking?.number ? book(ctx, page, order, courier, 'box', units(order), [], again) : drop(ctx, page, 'the parcel has no live number to add a box to')
   if (page.kind === 'resend') return book(ctx, page, order, courier, 'resend', units(order), [], again)
@@ -126,9 +138,10 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   // Point 29: the order being decided has no live number of its own; it is cancelled before its page is decided.
   if (replace && ctx.strips.get(order.id)?.tracking?.number) await cancelOwn(ctx, order, replace)
   if (page.kind === 'courier') {
-    // The owner's courier change books without the club rules; its riders follow the new number in one statement (point 6).
-    const riders = [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order))
-    return book(ctx, page, order, courier, 'parcel', units(order) + riders.reduce((sum, o) => sum + units(o), 0), [], again)
+    // The owner's courier change books without the club rules; the same customer's riders follow the new number in the
+    // booking's own statement (point 6, review-b N7).
+    const riders = ridersOn(ctx, order)
+    return book(ctx, page, order, courier, 'parcel', units(order) + riders.reduce((sum, o) => sum + units(o), 0), riders, again)
   }
   const decided = await decide(ctx, page, order, courier.id)
   if (decided.kind === 'settled') return decided.ready
@@ -137,7 +150,7 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
 
 /** C's `decideParcel`, carried out (design 2.4): ask, wait, ride (no booking; the cancelled numbers go to the cancel queue
  * and every traveller rides too), or book with the pieces of everyone in the parcel (point 3). */
-async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; travellers: SlipOrder[] }> {
+async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId) {
   const key = personKey(order), self = member(ctx, order)
   // Point 13: the same person's open orders with a slip row or printing now, on this courier or with none yet; a held
   // one only when its own courier, worked out as for a slip, is this one.
@@ -147,13 +160,27 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
   const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)
+  const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
+  return { self, orders, answers, decision, byNumber, named }
+}
+/** The orders a booking found under a page's reference carries (review-b N4): its riders for a courier page, else the
+ * travellers the club rules name for a parcel that books now; none when they would not book it. */
+async function carried(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<SlipOrder[]> {
+  if (page.kind === 'courier') return ridersOn(ctx, order)
+  const plan = await club(ctx, page, order, courier)
+  return plan.decision.kind === 'book' ? plan.named() : []
+}
+const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order))
+
+async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; travellers: SlipOrder[] }> {
+  const { self, orders, answers, decision, byNumber, named: travellersNamed } = await club(ctx, page, order, courier)
   if (decision.kind === 'ask') {
     await settleAs(ctx, page, { state: 'question', detail: { ...page.detail, older: decision.older, answers } }, `asks whether Qimati${decision.older} is still in the office`)
     ctx.out.questions.push(`Is Qimati${decision.older} still in the office? (for ${order.name})`)
     return { kind: 'settled', ready: null }
   }
   if (decision.kind === 'wait') return { kind: 'settled', ready: await red(ctx, page, 'wait', `Travels with Qimati${decision.on}, whose booking has not gone through; it is decided again when Qimati${decision.on} books.`, `WAIT:${decision.on}`) }
-  const named = travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
+  const named = travellersNamed()
   if (decision.kind === 'ride') {
     const carrying = byNumber(decision.on), live = carrying ? ctx.strips.get(carrying.id)?.tracking : undefined
     if (!carrying || !live?.number) return { kind: 'settled', ready: await red(ctx, page, 'wait', `Should travel with Qimati${decision.on}, which has no live number now.`, `WAIT:${decision.on}`) }
@@ -233,11 +260,10 @@ async function book(ctx: Ctx, page: SlipPage, order: SlipOrder, first: Courier, 
       if (!probe) ctx.probe.set(id, new Promise<boolean>(resolve => { probing = resolve })) // this page asks (R2.3)
       else if (!(await probe)) return red(ctx, page, 'account', `${id} is not booking (${health.code}); Loupe asks again in 5 minutes.`, health.code)
     }
-    let outcome: Ready | null | 'next' | 'again'
+    let outcome: Ready | null | 'next'
     try { outcome = await bookAt(ctx, page, order, courier, kind, pieces, riders, again) }
     finally { (probing as ((up: boolean) => void) | null)?.(!(ctx.health.get(id)?.down ?? false)) }
     again = false
-    if (outcome === 'again') continue // Delhivery: a reference taken after a definite failure; the next reference (point 22)
     if (outcome !== 'next') return outcome
     const next = await nextCourier(ctx, order, id)
     if (next === null) return red(ctx, page, 'check', `${id} refused this parcel, and Delhivery could not be asked whether it serves this pincode; Loupe tries again in 5 minutes.`, 'NO_COURIER')
@@ -250,7 +276,7 @@ async function book(ctx: Ctx, page: SlipPage, order: SlipOrder, first: Courier, 
 }
 
 /** One courier, one booking (and its one retry after 10 s, R2.2). 'next' = an order refusal: the parcel moves on. */
-async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, kind: Kind, pieces: number, riders: readonly SlipOrder[], again: boolean): Promise<Ready | null | 'next' | 'again'> {
+async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, kind: Kind, pieces: number, riders: readonly SlipOrder[], again: boolean): Promise<Ready | null | 'next'> {
   const { store } = ctx.deps, id = courier.id, strip = ctx.strips.get(order.id)!
   // Point 34: Loupe's own data must be whole before a courier is asked; no courier refused it, so it never moves courier.
   const problem = ownDataProblem(order)
@@ -264,19 +290,12 @@ async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
   if (answer instanceof CourierError && answer.kind === 'account' && !ANSWERED.has(answer.code ?? '') && !(await healthOf(ctx, id)).down) { await ctx.deps.sleep(RETRY_AFTER_MS); answer = await attempt(courier, parcel) }
   if (!(answer instanceof CourierError)) { noteHealth(ctx, id, null); return booked(ctx, page, order, courier, kind, answer, ref, riders) }
   if (answer.code === 'REFERENCE_TAKEN') {
-    // Point 22. After Loupe's own unanswered attempt with this reference: adopt what Delhivery holds under it, or wait red
-    // and ask with the same reference again, never the next (one parcel, two paid bookings). After a definite failure
-    // (the wallet's half-saved shipment) or for a reference Loupe never sent: adopt nothing, book the next reference.
-    if (again) {
-      const found = await adoptable(ctx, courier, ref, order)
-      if (found) return booked(ctx, page, order, courier, kind, found, ref, riders)
-      return red(ctx, page, 'answer_lost', `${id} holds a booking under ${ref} that it does not show yet; Loupe asks again with the same reference in 5 minutes.`, answer.code)
-    }
-    await store.markPage(page.id, ctx.token, { booking_ref: null })
-    page.booking_ref = null
-    if (kind !== 'parcel') return red(ctx, page, 'check', `${id} holds the reference ${ref} already; a person decides this ${kind === 'box' ? 'box' : 're-send'}.`, answer.code)
-    await rememberRef(ctx, order, ref)
-    return 'again'
+    // Point 38: a taken reference is looked up first, whatever came before (a 500 can follow a saved booking). The page's
+    // own booking is adopted; nothing found, the page waits red and asks again with the same reference on the red
+    // schedule, then a person decides. The next reference is never booked by itself while this one is taken.
+    const found = await adoptable(ctx, courier, ref, order)
+    if (found) return booked(ctx, page, order, courier, kind, found, ref, riders)
+    return red(ctx, page, 'answer_lost', `${id} holds a booking under ${ref} that it does not show yet; Loupe asks again with the same reference in 5 minutes.`, answer.code)
   }
   if (answer.kind === 'unknown') {
     // Point 35: three answers lost in a row mark the courier down like three account failures; each is answer-lost.
@@ -314,14 +333,17 @@ async function booked(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
   const tracking = kind === 'box' ? { boxes: [...(strip.tracking?.boxes ?? []), { number, ...(label ? { label } : {}) }] }
     : kind === 'resend' ? { resent: [...(strip.tracking?.resent ?? []), { number, at: ctx.now.toISOString(), ...(label ? { label } : {}) }] }
       : { number, ref, courier: courier.id, addressKey: addressKey(order), label, error: null }
-  const after = await store.setTracking(order.id, strip.tracking ? tracking : { number: '', addressKey: addressKey(order), ...tracking }, kind === 'parcel' ? { ridesOn: null, roll: null } : {})
-  if (after) ctx.strips.set(order.id, after)
-  await store.markPage(page.id, ctx.token, { booked_number: number })
-  if (kind === 'parcel') {
-    const rides = { order: num(order.name), number, courier: courier.id }
-    for (const rider of riders) await patch(ctx, rider, { ridesOn: rides })
-    if (page.kind === 'courier') await store.moveRiders(num(order.name), number, courier.id)
+  const rides = kind === 'parcel' ? { order: num(order.name), number, courier: courier.id } : null
+  const after = await store.book({ pageId: page.id, token: ctx.token, orderId: order.id, orderNumber: num(order.name), courier: courier.id, number, by: ctx.by,
+    tracking: strip.tracking ? tracking : { number: '', addressKey: addressKey(order), ...tracking }, patch: rides ? { ridesOn: null, roll: null } : {}, riders: rides ? riders.map(o => o.id) : [], rides })
+  if (!after) {
+    // Hard rule 6: this request's claim was taken over (or the row holds another number): the number never reaches the
+    // slip; flow_book listed it as cancelled and queued its cancel. The page belongs to the request that has it now.
+    ctx.out.pages.push({ page: page.id, order: order.name, stale: number, courier: courier.id })
+    return null
   }
+  ctx.strips.set(order.id, after)
+  if (rides) for (const rider of riders) { const was = ctx.strips.get(rider.id); if (was && !was.tracking?.number) ctx.strips.set(rider.id, { ...was, ridesOn: rides }) }
   ctx.out.booked[order.name] = number
   ctx.out.pages.push({ page: page.id, order: order.name, kind: page.kind, booked: number, courier: courier.id, ref, travellers: riders.map(o => o.name) })
   return { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip: ctx.strips.get(order.id)!, booked: number }
@@ -349,13 +371,21 @@ const rememberRef = async (ctx: Ctx, order: SlipOrder, ref: string) => {
 }
 
 /** A page claimed with a booking reference already sent: the request that sent it died, or the answer was lost. 'retry':
- * Delhivery has nothing under it yet, ask again with the same reference (point 22). */
-async function recover(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier): Promise<Ready | null | 'retry'> {
-  const ref = page.booking_ref!, strip = ctx.strips.get(order.id)!, kind = kindOf(page)
-  if (kind === 'parcel' && strip.tracking?.ref === ref && strip.tracking.number) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip, booked: strip.tracking.number }
-  if (page.booked_number) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip, booked: page.booked_number }
+ * Delhivery has nothing under it yet, ask again with the same reference (points 22, 38). 'redo': the number the page
+ * booked was cancelled since (review-b B4a), so it is decided again from the start, never printed with a dead number. */
+async function recover(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier): Promise<Ready | null | 'retry' | 'redo'> {
+  const ref = page.booking_ref!, strip = ctx.strips.get(order.id)!, kind = kindOf(page), t = strip.tracking
+  const ready = (number: string): Ready => ({ page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip, booked: number })
+  const live = (number: string) => (kind === 'box' ? !!t?.boxes?.some(box => box.number === number) : kind === 'resend' ? !!t?.resent?.some(sent => sent.number === number) : t?.number === number)
+  if (kind === 'parcel' && t?.ref === ref && t.number) return ready(t.number)
+  if (page.booked_number) {
+    if (live(page.booked_number)) return ready(page.booked_number)
+    await ctx.deps.store.markPage(page.id, ctx.token, { booking_ref: null, booked_number: null })
+    page.booking_ref = null; page.booked_number = null
+    return 'redo'
+  }
   const found = await adoptable(ctx, courier, ref, order)
-  if (found) return booked(ctx, page, order, courier, kind, found, ref, [])
+  if (found) return booked(ctx, page, order, courier, kind, found, ref, kind === 'parcel' ? await carried(ctx, page, order, courier.id) : [])
   if (courier.id !== 'DTDC') return 'retry'
   if (kind === 'parcel') await rememberRef(ctx, order, ref)
   return red(ctx, page, 'answer_lost', `DTDC may hold a booking with reference ${ref}: this page stopped while it was being booked. Look ${ref} up on DTDC's site and cancel it if it is there, then press Retry.`, 'ANSWER_LOST', false)

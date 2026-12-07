@@ -161,11 +161,11 @@ describe('two requests and a crash', () => {
   })
   it('a request that died between DTDC\'s answer and saving it: the page never books blindly again, it waits for a person', async () => {
     const w = printWorld({ open: [order(1)] })
-    const setTracking = w.store.setTracking
-    w.store.setTracking = vi.fn(async () => { throw new Error('the database went away') })
+    const book = w.store.book
+    w.store.book = vi.fn(async () => { throw new Error('the database went away') })
     await print(w)
     expect(w.pagesOf(1)[0]).toMatchObject({ state: 'red', booking_ref: 'Qimati1' })
-    w.store.setTracking = setTracking
+    w.store.book = book
     w.advance(FIVE_MIN)
     await print(w)
     expect(w.pagesOf(1)[0]).toMatchObject({ state: 'red', red_kind: 'answer_lost', booking_ref: 'Qimati1' }); expect(w.dtdc!.calls.book).toHaveLength(1)

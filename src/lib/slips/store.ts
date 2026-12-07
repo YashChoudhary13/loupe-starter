@@ -4,7 +4,7 @@ import { requestCancel } from '@/lib/flow/cancels'
 import { queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
-import { HEALTHY, type CourierHealth, type PrintStore, type StoredRow } from './print'
+import { firstPrintedOf, HEALTHY, type CourierHealth, type PrintStore, type StoredRow } from './print'
 import type { Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
@@ -31,10 +31,6 @@ export async function createBatch(input: { by: string; fromNumber: number | null
   if (error || !data) throw new Error('The print could not be recorded, so nothing was printed. Try again.')
   return data.id as string
 }
-export async function finishBatch(batchId: string, orderCount: number): Promise<void> {
-  const { error } = await db().from('slip_batches').update({ order_count: orderCount }).eq('id', batchId)
-  if (error) console.error('slip batch count not saved', error.message)
-}
 /** One order's In-progress result (D192: keyed by the order; its page may print in a later batch than its row). */
 export async function setProgress(orderId: string, progress: Progress, progressError: string | null): Promise<void> {
   const { error } = await db().from('slip_prints').update({ progress, progress_error: progressError }).eq('shop_domain', shop()).eq('order_id', orderId)
@@ -45,8 +41,9 @@ export async function record(batchId: string | null, event: string, detail: Reco
   if (error) console.error('slip audit record not written', error.message)
 }
 export async function listBatches(limit: number): Promise<SlipBatchRow[]> {
-  // A request whose every page went red records no batch; one that only queued new rows has a batch with no pages and no paper.
-  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).order('printed_at', { ascending: false }).limit(limit * 2)
+  // A batch counts its printed pages as they settle (a trigger); one whose every page went red has none and no paper. Only
+  // batches with slips, or with a "from" number (baseline rows), are read, so a day of red requests never hides the list.
+  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).or('order_count.gt.0,from_number.not.is.null').order('printed_at', { ascending: false }).limit(limit * 2)
   if (error) throw new Error(READ_FAILED)
   return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted).filter(batch => batch.order_count > 0 || batch.rows.some(row => row.mark === 'BASELINE')).slice(0, limit)
 }
@@ -106,12 +103,7 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
     const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null }[]
-    for (const row of (rows.data ?? []) as unknown as StoredRow[]) {
-      const mine = all.filter(page => page.order_id === row.order_id)
-      const leaving = mine.filter(page => page.state === 'printed' && page.printed_at && page.printed_mark !== 'HOLD' && page.printed_mark !== 'CLUB + HOLD').map(page => page.printed_at!).sort()
-      const legacy = !mine.length && row.mark !== 'HOLD' && row.mark !== 'CLUB + HOLD' ? row.printed_at : null
-      out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: leaving[0] ?? legacy })
-    }
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)) })
   }
   return out
 }
@@ -144,7 +136,7 @@ const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<Slip
 /** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
 export function supabasePrintStore(): PrintStore {
   return {
-    printedOrderIds, createBatch, finishBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
+    printedOrderIds, createBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
     claimNew: async (batchId, rows, by) => {
       if (!rows.length) return new Set()
       const { data, error } = await db().rpc('slip_claim', { p_shop: shop(), p_batch: batchId, p_by: by, p_rows: rows.map(row => ({ order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip, window_day: row.windowDay })) })
@@ -192,10 +184,8 @@ export function supabasePrintStore(): PrintStore {
     },
     setTracking: (orderId, tracking, patch = {}) => rpcStrip('flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
     patchStrip: (orderId, patch) => rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
-    moveRiders: async (on, number, courier) => {
-      const { error } = await db().rpc('flow_move_riders', { p_shop: shop(), p_on: on, p_number: number, p_courier: courier })
-      if (error) throw new Error('The orders riding on this parcel could not be moved to its new number.')
-    },
+    book: input => rpcStrip('flow_book', { p_page: input.pageId, p_token: input.token, p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number,
+      p_tracking: input.tracking, p_patch: input.patch, p_riders: [...input.riders], p_rides: input.rides, p_by: input.by }),
     settle: async (page, token, outcome) => {
       const fields = outcome.state === 'printed' ? { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: new Date().toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) }
         : outcome.state === 'red' ? { state: 'red', red_kind: outcome.kind, red_reason: outcome.reason, red_code: outcome.code, next_try_at: outcome.nextTryAt, red_since: outcome.redSince, booking_ref: outcome.bookingRef }

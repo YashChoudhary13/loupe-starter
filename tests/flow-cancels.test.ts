@@ -15,7 +15,7 @@ const cancel = (number: string, changes: Partial<NumberCancel> = {}): NumberCanc
 function deps(due: NumberCancel[], courier = fakeCourier('DTDC'), leaseLost = false) {
   const settled: { id: string; fields: Record<string, unknown> }[] = [], events: { id: string; event: string }[] = [], alerts: { kind: string; key: string }[] = []
   const d: CancelDeps = {
-    claim: async () => due, newToken: () => 't1', couriers: { [courier.id]: courier },
+    claim: async (_token, limit) => due.splice(0, limit), newToken: () => 't1', couriers: { [courier.id]: courier },
     settle: async (id, token, fields) => { if (leaseLost || token !== 't1') return false; settled.push({ id, fields }); return true },
     alert: async input => { alerts.push({ kind: input.kind, key: input.key }) }, record: async (id, event) => { events.push({ id, event }) },
   }
@@ -93,6 +93,20 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ retried: 1 })
     const none = deps([cancel('X2', { courier: 'Delhivery' })])
     expect(await runDueCancels(NOW, none.d)).toMatchObject({ retried: 1 }); expect(none.settled[0]!.fields.last_error).toContain('Delhivery is not set up in Loupe')
+  })
+  it('review-b N5: a refusal of a number the courier reads as cancelled (sent twice, or cancelled by hand) is done, never two hours of retries', async () => {
+    const w = deps([cancel('X1')], fakeCourier('DTDC', { cancel: [new CourierError('order', 'Consignment not found', 'REFUSED')], track: { X1: 'cancelled' } }))
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, retried: 0 })
+    expect(w.settled[0]!.fields).toMatchObject({ state: 'done', last_error: 'Consignment not found' }); expect(w.alerts).toEqual([])
+  })
+  it('review-b N5: one row at a time, each leased as it is reached, and no new row once the run\'s time is up', async () => {
+    const limits: number[] = [], rows = [cancel('X1'), cancel('X2'), cancel('X3')]
+    const w = deps([])
+    w.d.claim = async (_token, limit) => { limits.push(limit); return rows.splice(0, limit) }
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ due: 3, done: 3 }); expect(limits).toEqual([1, 1, 1, 1])
+    const late = deps([cancel('X4')])
+    late.d.budgetMs = 0
+    expect(await runDueCancels(NOW, late.d)).toMatchObject({ due: 0 }); expect(late.courier.calls.cancel).toEqual([])
   })
   it('a row whose lease another run took is left to that run: nothing counted, no alert', async () => {
     const w = deps([cancel('X1', { created_at: new Date(NOW.getTime() - GIVE_UP_MS).toISOString() })], fakeCourier('DTDC', { cancel: [new CourierError('order', 'no', 'REFUSED')] }), true)

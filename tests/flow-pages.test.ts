@@ -5,7 +5,7 @@ vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { store
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const next = () => Promise.resolve(db.queue.shift() ?? { data: null, error: null })
   const builder: Record<string, unknown> = {}
-  for (const method of ['select', 'insert', 'update', 'eq', 'in', 'or', 'order', 'limit']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
+  for (const method of ['select', 'insert', 'update', 'eq', 'in', 'or', 'lt', 'order', 'limit']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
   builder.maybeSingle = next; builder.single = next
   builder.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => next().then(resolve, reject)
   return builder
@@ -41,27 +41,36 @@ describe('queuePage and dropPages, what other packages call (D192)', () => {
   it('counts the pages due now for the office PC: queued, red whose try has come within 2 days, claims older than 5 minutes', async () => {
     db.queue.push({ count: 3, error: null })
     expect(await duePageCount(new Date('2026-12-07T10:00:00Z'))).toBe(3)
-    expect(did('slip_pages', 'or')[0]).toEqual(['state.eq.queued,and(state.eq.red,next_try_at.lte.2026-12-07T10:00:00.000Z,red_since.gt.2026-12-05T10:00:00.000Z),and(state.eq.working,claimed_at.lt.2026-12-07T09:55:00.000Z,tries.lt.20)'])
+    expect(did('slip_pages', 'or')[0]).toEqual(['state.eq.queued,and(state.eq.red,next_try_at.lte.2026-12-07T10:00:00.000Z,red_since.gt.2026-12-05T10:00:00.000Z),and(state.eq.working,claimed_at.lt.2026-12-07T09:55:00.000Z,takeovers.lt.20)'])
   })
 })
 
 describe('the actions on a waiting page', () => {
   it('Retry puts a red page back in the queue; only an "answer lost" page forgets its booking reference; a page no longer waiting is refused', async () => {
-    db.queue.push({ data: page('red') }, { error: null }, {})
+    db.queue.push({ data: page('red') }, { data: [{ id: 'p1' }], error: null }, {})
     expect((await retryPage('p1', 'staff')).order_number).toBe(9)
     expect(did('slip_pages', 'update')[0]).toEqual([{ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, claim_token: null, booking_ref: null }])
     expect(did('events', 'insert')[0]![0]).toMatchObject({ event: 'page.retry', detail: { lostRef: 'Qimati9' }, actor: 'staff' })
     db.calls.length = 0
-    db.queue.push({ data: page('red', { red_kind: 'check' }) }, { error: null }, {}) // a request died mid-booking: the reference stays for recover()
+    db.queue.push({ data: page('red', { red_kind: 'check' }) }, { data: [{ id: 'p1' }], error: null }, {}) // a request died mid-booking: the reference stays for recover()
     await retryPage('p1', 'staff')
     expect(did('slip_pages', 'update')[0]![0]).not.toHaveProperty('booking_ref')
     db.queue.push({ data: page('printed') })
     await expect(retryPage('p1', 'staff')).rejects.toThrow('not waiting any more')
   })
-  it('roll sticker queues the page to print without a number', async () => {
-    db.queue.push({ data: page('red') }, { error: null }, {})
+  it('Retry and the roll sticker take a page stuck in a print only once its request is dead, never one a live request is booking (review-b B3)', async () => {
+    db.queue.push({ data: page('working', { red_kind: null, claimed_at: new Date().toISOString() }) }, { data: [], error: null })
+    await expect(retryPage('p1', 'staff')).rejects.toThrow('being printed right now')
+    expect(did('slip_pages', 'lt')[0]![0]).toBe('claimed_at'); expect(Date.parse(did('slip_pages', 'lt')[0]![1] as string)).toBeLessThan(Date.now() - 4 * 60_000)
+    db.calls.length = 0
+    db.queue.push({ data: page('working', { red_kind: null, claimed_at: new Date().toISOString() }) }, { data: [], error: null })
+    await expect(rollPage('p1', 'owner')).rejects.toThrow('being printed right now')
+    expect(did('slip_pages', 'lt')).toHaveLength(1)
+  })
+  it('roll sticker queues the page to print without a number, keeping its booking reference for the row', async () => {
+    db.queue.push({ data: page('red') }, { data: [{ id: 'p1' }], error: null }, {})
     await rollPage('p1', 'owner')
-    expect(did('slip_pages', 'update')[0]![0]).toMatchObject({ state: 'queued', detail: { roll: true }, booking_ref: null })
+    expect(did('slip_pages', 'update')[0]![0]).toMatchObject({ state: 'queued', detail: { roll: true } }); expect(did('slip_pages', 'update')[0]![0]).not.toHaveProperty('booking_ref')
   })
   it('an answer to "still in the office?" goes on the page and queues it again; only a question takes an answer', async () => {
     db.queue.push({ data: page('question', { detail: { older: 5 } }) }, { error: null }, {})

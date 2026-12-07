@@ -5,7 +5,7 @@ import type { QueuePageInput, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput } from '@/lib/flow/types'
 import type { CarrierCheck } from '@/lib/slips/carrier'
 import type { DecideParcel } from '@/lib/slips/club'
-import { HEALTHY, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
+import { firstPrintedOf, HEALTHY, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
 import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
 
 /**
@@ -61,7 +61,6 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
   const store: PrintStore = {
     printedOrderIds: async ids => { await tick(); return new Set(ids.filter(id => state.rows.has(id))) },
     createBatch: async input => { await tick(); const id = next('batch'); state.batches.push({ id, by: input.by, count: 0 }); return id },
-    finishBatch: async (id, count) => { const batch = state.batches.find(b => b.id === id); if (batch) batch.count = count },
     claimNew: async (batchId, rows: readonly NewPrintRow[], by) => {
       await tick()
       const inserted = new Set<string>()
@@ -76,8 +75,8 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     claimDue: async token => {
       await tick()
       const now = state.now.getTime()
-      const due = [...state.pages.values()].filter(p => p.state === 'queued' || (p.state === 'red' && p.next_try_at !== null && Date.parse(p.next_try_at) <= now && Date.parse(p.red_since!) > now - 2 * 86_400_000) || (p.state === 'working' && Date.parse(p.claimed_at!) < now - 5 * 60_000 && p.tries < 20))
-      for (const p of due) Object.assign(p, { state: 'working', claim_token: token, claimed_at: state.now.toISOString(), tries: p.tries + 1 })
+      const due = [...state.pages.values()].filter(p => p.state === 'queued' || (p.state === 'red' && p.next_try_at !== null && Date.parse(p.next_try_at) <= now && Date.parse(p.red_since!) > now - 2 * 86_400_000) || (p.state === 'working' && Date.parse(p.claimed_at!) < now - 5 * 60_000 && (p.takeovers ?? 0) < 20))
+      for (const p of due) Object.assign(p, { state: 'working', claim_token: token, claimed_at: state.now.toISOString(), tries: p.tries + 1, takeovers: (p.takeovers ?? 0) + (p.state === 'working' ? 1 : 0) })
       return due.map(p => structuredClone(p))
     },
     lockPerson: async (key, token) => { await tick(); state.lockSeen.push(key); const holder = state.locks.get(key); if (holder && holder !== token) return false; state.locks.set(key, token); return true },
@@ -93,9 +92,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       await tick()
       return ids.flatMap(id => {
         const r = row(id); if (!r) return []
-        const mine = [...state.pages.values()].filter(p => p.order_id === id)
-        const leaving = mine.filter(p => p.state === 'printed' && p.printed_at && !HELD_MARKS.includes(p.printed_mark ?? '')).map(p => p.printed_at!).sort()
-        return [{ ...structuredClone(r), firstPrinted: leaving[0] ?? (!mine.length && !HELD_MARKS.includes(r.mark) ? r.printed_at : null) } as StoredRow]
+        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
       })
     },
     ridersOf: async (number, order) => [...state.rows.values()].filter(r => r.strip.ridesOn?.number === number || r.strip.ridesOn?.order === order).map(r => structuredClone(r)),
@@ -119,9 +116,29 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       r.strip = merged as unknown as SlipStrip
       return structuredClone(r.strip)
     },
-    moveRiders: async (on, number, courier) => { await tick(); for (const r of state.rows.values()) if (r.strip.ridesOn?.order === on) r.strip = { ...r.strip, ridesOn: { order: on, number, courier } } },
+    // flow_book: recorded only under the page's live claim and over no other live number; else the number goes to the row's
+    // cancelled list with a 'stale' cancel queued.
+    book: async input => {
+      await tick()
+      const p = state.pages.get(input.pageId), r = row(input.orderId)
+      if (!r) return null
+      const live = r.strip.tracking?.number ?? ''
+      if (!p || p.claim_token !== input.token || p.state !== 'working' || ('number' in input.tracking && live !== '' && live !== input.number)) {
+        if (!state.cancels.some(c => c.courier === input.courier && c.number === input.number)) state.cancels.push({ orderId: input.orderId, orderNumber: input.orderNumber, courier: input.courier, number: input.number, reason: 'stale', by: input.by, id: next('cancel') })
+        r.strip = { ...r.strip, tracking: { ...(r.strip.tracking ?? { number: '', addressKey: '' }), cancelled: [...new Set([...(r.strip.tracking?.cancelled ?? []), input.number])].sort() } }
+        return null
+      }
+      const merged: Record<string, unknown> = { ...r.strip, ...input.patch, tracking: mergeTracking(r.strip.tracking as unknown as Record<string, unknown>, input.tracking) }
+      for (const [key, value] of Object.entries(input.patch)) if (value === null && key !== 'tracking') delete merged[key]
+      r.strip = merged as unknown as SlipStrip
+      p.booked_number = input.number
+      if (input.rides) for (const id of input.riders) { const rider = row(id); if (rider && id !== input.orderId && !rider.strip.tracking?.number) rider.strip = { ...rider.strip, ridesOn: input.rides } }
+      return structuredClone(r.strip)
+    },
     requestCancel: async input => {
       await tick()
+      const held = row(input.orderId)?.strip.tracking
+      if (!held || !(held.number === input.number || held.boxes?.some(b => b.number === input.number) || held.resent?.some(s => s.number === input.number) || held.cancelled?.includes(input.number))) return 'unknown'
       const known = state.cancels.some(c => c.courier === input.courier && c.number === input.number)
       if (!known) state.cancels.push({ ...input, id: next('cancel') })
       const r = row(input.orderId), t = r?.strip.tracking
@@ -139,7 +156,10 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       const p = state.pages.get(page.id)
       if (!p || p.claim_token !== token) return false
       if (outcome.state === 'printed' && state.crashOnPrint) throw new Error('the server stopped')
-      if (outcome.state === 'printed') Object.assign(p, { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: state.now.toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) })
+      if (outcome.state === 'printed') {
+        Object.assign(p, { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: state.now.toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) })
+        const batch = state.batches.find(b => b.id === outcome.batchId); if (batch) batch.count++ // the count trigger
+      }
       if (outcome.state === 'red') Object.assign(p, { state: 'red', red_kind: outcome.kind, red_reason: outcome.reason, red_code: outcome.code, next_try_at: outcome.nextTryAt, red_since: outcome.redSince, booking_ref: outcome.bookingRef })
       if (outcome.state === 'question') Object.assign(p, { state: 'question', detail: outcome.detail })
       if (outcome.state === 'dropped') Object.assign(p, { state: 'dropped', dropped_reason: outcome.reason })
@@ -169,7 +189,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
 }
 
 function blankPage(id: string, orderId: string, orderNumber: number, kind: SlipPage['kind'], by: string): SlipPage {
-  return { id, order_id: orderId, order_number: orderNumber, kind, detail: {}, state: 'queued', red_kind: null, red_reason: null, red_code: null, tries: 0, next_try_at: null, red_since: null, booking_ref: null, booked_number: null, printed_mark: null, claim_token: null, claimed_at: null, batch_id: null, created_by: by, created_at: T0.toISOString(), printed_by: null, printed_at: null, dropped_reason: null }
+  return { id, order_id: orderId, order_number: orderNumber, kind, detail: {}, state: 'queued', red_kind: null, red_reason: null, red_code: null, tries: 0, takeovers: 0, next_try_at: null, red_since: null, booking_ref: null, booked_number: null, printed_mark: null, claim_token: null, claimed_at: null, batch_id: null, created_by: by, created_at: T0.toISOString(), printed_by: null, printed_at: null, dropped_reason: null }
 }
 /** A stored slip row as an earlier request left it, with its first slip printed at `printedAt` with `mark` (a HOLD row has
  * held_at set, as slip_claim sets it). */

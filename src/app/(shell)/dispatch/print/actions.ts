@@ -47,7 +47,9 @@ export async function printWithRollStickerAction(pageId: string): Promise<State>
     if (!UUID.test(String(pageId))) throw new Error('Reload Print slips and try again.')
     const page = await rollPage(pageId, actorFor(operator))
     revalidatePath('/dispatch/print')
-    return { ok: true, message: `Qimati${page.order_number} prints with the next print, marked ROLL STICKER and without a number.` }
+    // review-b B3: a booking sent before may exist at the courier; the owner is told where to look before using a sticker.
+    const maybe = page.booking_ref && !(page.state === 'red' && page.red_kind === 'answer_lost') ? ` A booking may already exist under ${page.booking_ref}: look it up on the courier's site and cancel it there.` : ''
+    return { ok: true, message: `Qimati${page.order_number} prints with the next print, marked ROLL STICKER and without a number.${maybe}` }
   } catch (cause) { return fail(cause) }
 }
 

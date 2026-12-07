@@ -27,6 +27,19 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * page that could leave printed (never a HOLD slip); null while there is none; a row from before D192 counts from its own
  * printed_at unless it printed HOLD. */
 export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; held_at: string | null; lines: StoredLine[] | null }
+/** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
+ * before D192 (no pages at all) its own printed_at, unless it printed HOLD. */
+export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null }[]): string | null {
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark)).map(page => page.printed_at!).sort()
+  return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
+}
+/** Hard rule 6 (`flow_book`): a booking recorded only while the page's claim is this request's, with the page's number and
+ * the travellers pointed at the parcel in the same statement; null when the claim was gone (the number then waits in the
+ * row's cancelled list with its cancel queued, so it never stays live). */
+export interface BookInput {
+  pageId: string; token: string; orderId: string; orderNumber: number; courier: CourierId; number: string
+  tracking: Record<string, unknown>; patch: Record<string, unknown>; riders: readonly string[]; rides: { order: number; number: string; courier: CourierId } | null; by: string
+}
 export type PageOutcome =
   /** `mark`: what the page printed with (R3.6 counts from the first page that is not a HOLD slip); `detail`: recomputed at print (an `added` page). */
   | { state: 'printed'; batchId: string; by: string; mark: Mark; detail?: PageDetail }
@@ -36,8 +49,8 @@ export type PageOutcome =
 
 export interface PrintStore {
   printedOrderIds(ids: readonly string[]): Promise<Set<string>>
+  /** A batch counts its printed pages itself as each settles (a trigger), so a restart never leaves it reading empty. */
   createBatch(input: { by: string; fromNumber: number | null }): Promise<string>
-  finishBatch(batchId: string, count: number): Promise<void>
   /** `slip_claim`: rows and their queued first pages in one call; the order ids inserted (another request took the rest). */
   claimNew(batchId: string, rows: readonly NewPrintRow[], by: string): Promise<Set<string>>
   /** `slip_claim_due`: every page due now, claimed with this token. */
@@ -54,11 +67,11 @@ export interface PrintStore {
   ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
   /** Writes on the page while its claim is still this request's; false when it is not (dropped meanwhile). */
   markPage(pageId: string, token: string, fields: { booking_ref?: string | null; booked_number?: string | null }): Promise<boolean>
-  /** The strip after the change, or null when the row is gone. `patch` sets top-level keys in the same statement. */
+  /** The strip after the change, or null when the row is gone. Never a booked number: `book` records those. */
   setTracking(orderId: string, tracking: Record<string, unknown>, patch?: Record<string, unknown>): Promise<SlipStrip | null>
+  book(input: BookInput): Promise<SlipStrip | null>
   patchStrip(orderId: string, patch: Record<string, unknown>): Promise<SlipStrip | null>
-  moveRiders(on: number, number: string, courier: CourierId): Promise<void>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
   /** Point 16: the order's other waiting first pages, dropped once one printed. */
   dropFirstPages(orderId: string, keptPageId: string, reason: string, by: string): Promise<void>
@@ -239,14 +252,14 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       await store.setPrinted(order.id, { mark: done.mark, lines: slipLines(order), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
         ...(isHeld(done.mark) ? (row?.held_at ? {} : { heldAt: printedAt }) : kind === 'released' ? { heldAt: null } : {}) })
       if (FIRST.includes(kind)) await store.dropFirstPages(order.id, done.page.id, `another first page of ${order.name} printed`, by) // point 16
-      // In progress: first slips and released holds that go now (R4.5); the other pages' orders are In progress already.
-      if (kind !== 'slip' && kind !== 'released') return
+      // In progress: first slips and released holds that go now (R4.5), and the open part an edit added (point 39: the scan
+      // and By hand fulfil only the In progress part); the other pages' orders are In progress already.
+      if (kind !== 'slip' && kind !== 'released' && kind !== 'added') return
       const result = await markInProgress(order, done.mark, note, deps.reportProgress)
       progress.set(order.id, result)
       await store.setProgress(order.id, result.progress, result.error)
     }))
   }
-  if (batchId) await store.finishBatch(batchId, printed.length)
   const failed = printed.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
   const outcome: PrintOutcome = {
     batchId, printed: printed.length, baseline, marks: countMarks(printed.filter(done => done.page.kind === 'slip').map(done => done.mark)),
@@ -262,7 +275,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   for (const done of printed) { const key = done.strip.ridesOn ? 'rides' : done.strip.roll ? 'roll sticker' : done.strip.dTracking ? 'D tracking' : done.strip.carrier ?? 'no courier'; couriers[key] = (couriers[key] ?? 0) + 1 }
   await store.record(batchId, 'slips.printed', {
     printed: outcome.printed, baseline, marks: outcome.marks, couriers, booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped,
-    failed: failed.map(item => item.name), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
+    failed: failed.map(item => item.name), marked: printed.filter(done => progress.get(done.order.id)?.progress === 'marked').map(done => `${done.order.name} (${done.page.kind})`), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
     ms: { read: read - started, book: booking - read, mark: Date.now() - booking },
   }, by)
   return outcome
@@ -287,7 +300,16 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
-    for (const page of list) {
+    for (const [at, page] of list.entries()) {
+      // review-b round 2: the claim is renewed before each page, so a customer's pages worked past 5 minutes on a slow
+      // courier day stay one unit; a claim lost meanwhile leaves the rest to the request that has it.
+      if (at > 0 && lock && !(await store.lockPerson(lock, ctx.token))) {
+        const rest = list.slice(at)
+        await store.unclaim(rest.map(left => left.id), ctx.token)
+        for (const left of rest) ctx.printing.delete(left.order_id)
+        ctx.out.pages.push({ left: 'the claim on this person ran out', orders: rest.map(left => left.order_number) })
+        break
+      }
       try {
         if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
         const done = await work(page, ctx)
@@ -333,7 +355,7 @@ export class NewPageQueued extends Error { constructor(message: string) { super(
 export interface ReprintDeps {
   readOrders: PrintDeps['readOrders']
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
 }
 /** One order's slip again (D181), as stored: Reprint never books (D192). A slip whose order got its address since it printed

@@ -27,7 +27,8 @@ vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal
 import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
-import { ackBatch, createBatch, unackedBatches, waitingOrders } from '@/lib/slips/store'
+import { supabaseCancelDeps } from '@/lib/flow/cancels'
+import { ackBatch, createBatch, listBatches, supabasePrintStore, unackedBatches, waitingOrders } from '@/lib/slips/store'
 
 const BATCH = '11111111-2222-4333-8444-555555555555'
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
@@ -65,6 +66,26 @@ describe('the store: acknowledged once, unacknowledged after two minutes, a new 
     await expect(waitingOrders([gid(1), gid(2)])).resolves.toEqual(new Set([gid(2)]))
     const ins = did('slip_pages', 'in').map(call => call.args)
     expect(ins).toContainEqual(['state', ['queued', 'working', 'red', 'question']]); expect(ins).toContainEqual(['kind', ['slip', 'released', 'address', 'club', 'courier']])
+  })
+})
+
+describe('every completion compares the claim (hard rule 6, review-b round 2 mutants 1 to 3)', () => {
+  it('a page write, a page settle and a cancel settle each name their claim, and a refused one reads as refused', async () => {
+    const store = supabasePrintStore()
+    db.queue.push({ data: [] })
+    await expect(store.markPage('p1', 'tok', { booking_ref: 'Qimati1' })).resolves.toBe(false)
+    expect(did('slip_pages', 'eq').map(call => call.args)).toContainEqual(['claim_token', 'tok'])
+    db.calls.length = 0; db.queue.push({ data: [] })
+    await expect(store.settle({ id: 'p1', order_number: 1, kind: 'slip', red_kind: null, red_code: null } as never, 'tok', { state: 'dropped', reason: 'gone' })).resolves.toBe(false)
+    expect(did('slip_pages', 'eq').map(call => call.args)).toContainEqual(['claim_token', 'tok'])
+    db.calls.length = 0; db.queue.push({ data: [] })
+    await expect(supabaseCancelDeps({}, async () => undefined).settle('c1', 'lease', { state: 'done' })).resolves.toBe(false)
+    expect(did('number_cancels', 'eq').map(call => call.args)).toContainEqual(['lease_token', 'lease'])
+  })
+  it('the printed list reads only batches with slips or a "from" number, so a day of red requests never hides it', async () => {
+    db.queue.push({ data: [] })
+    await listBatches(12)
+    expect(did('slip_batches', 'or').map(call => call.args)).toEqual([['order_count.gt.0,from_number.not.is.null']])
   })
 })
 

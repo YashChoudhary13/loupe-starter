@@ -21,6 +21,7 @@ export interface NumberCancel { id: string; order_id: string; order_number: numb
 export const RETRY_MS = 5 * 60_000
 export const GIVE_UP_MS = 2 * 60 * 60_000
 const TRACK_READS = 3
+const BUDGET_MS = 40_000
 const shop = () => new ShopifyClient().config.storeDomain
 const record = async (cancelId: string | null, event: string, detail: Record<string, unknown>, by: string) => {
   const { error } = await supabaseServer().from('events').insert({ entity_type: 'number_cancel', entity_id: cancelId, event, detail, actor: by })
@@ -28,31 +29,44 @@ const record = async (cancelId: string | null, event: string, detail: Record<str
 }
 
 /** Queues the cancel and takes the number off the row (tracking.number or a box → tracking.cancelled) in one statement.
- * 'already' when this number was queued before; the row is still made safe. */
-export async function requestCancel(input: CancelInput): Promise<'requested' | 'already'> {
+ * 'already' when this number was queued before; the row is still made safe. 'unknown': the row never held this number
+ * (review-b N2), so nothing is queued. */
+export async function requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
-  if (error || (data !== 'requested' && data !== 'already')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
+  if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
 }
 
 export interface CancelDeps {
-  claim(token: string): Promise<NumberCancel[]>
+  /** At most `limit` cancels due now, each leased to this run for 120 s. */
+  claim(token: string, limit: number): Promise<NumberCancel[]>
   /** Writes the outcome while the lease is still this run's; false when another run took the row. */
   settle(id: string, token: string, fields: { state: CancelState; next_try_at?: string; last_error?: string | null; done_at?: string | null; track_tries?: number }): Promise<boolean>
   couriers: Couriers
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
   newToken(): string
+  /** How long one run works (40 s: the cron's call goes through Cloudflare's 100 s). Tests shorten it. */
+  budgetMs?: number
 }
 export interface CancelRun { due: number; done: number; retried: number; pickedUp: number; gaveUp: number }
 const why = (cause: unknown) => (cause instanceof Error ? cause.message : 'The courier did not answer.').slice(0, 300)
 
 export async function runDueCancels(now: Date, deps: CancelDeps): Promise<CancelRun> {
-  const token = deps.newToken()
-  const due = await deps.claim(token)
-  const run: CancelRun = { due: due.length, done: 0, retried: 0, pickedUp: 0, gaveUp: 0 }
-  for (const cancel of due) {
+  const token = deps.newToken(), started = Date.now(), budget = deps.budgetMs ?? BUDGET_MS
+  const run: CancelRun = { due: 0, done: 0, retried: 0, pickedUp: 0, gaveUp: 0 }
+  // review-b N5: one row at a time, each leased 120 s (a cancel and a tracking read take at most 60 s), inside the run's
+  // budget, so on a slow courier day no lease runs out on a row the run has not reached, and no cancel is sent twice.
+  while (Date.now() - started < budget) {
+    const [cancel] = await deps.claim(token, 1)
+    if (!cancel) break
+    run.due++
+    await one(cancel)
+  }
+  return run
+
+  async function one(cancel: NumberCancel): Promise<void> {
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     let error: string
@@ -62,28 +76,32 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
         await courier.cancel(cancel.number)
         await deps.record(cancel.id, 'cancel.done', what)
       }
-    } catch (cause) { error = why(cause); await refused(cancel, error); continue }
+    } catch (cause) { error = why(cause); await refused(cancel, error); return }
     // Point 23: cancelled at the courier; one read says whether the parcel had already left.
     const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number]).then(found => found.get(cancel.number) ?? { state: 'unknown' as const, raw: 'not in the answer', at: null }, (cause: unknown) => why(cause))
     if (typeof read === 'string') {
       const last = reads >= TRACK_READS
       if (await deps.settle(cancel.id, token, { state: last ? 'done' : 'tracking', done_at: cancel.done_at ?? at, track_tries: reads, last_error: `tracking not read: ${read}`, ...(last ? {} : { next_try_at: new Date(now.getTime() + RETRY_MS).toISOString() }) })) { if (last) run.done++; else run.retried++ }
-      continue
+      return
     }
-    if (!(await deps.settle(cancel.id, token, { state: 'done', done_at: cancel.done_at ?? at, track_tries: reads, last_error: null }))) continue
+    if (!(await deps.settle(cancel.id, token, { state: 'done', done_at: cancel.done_at ?? at, track_tries: reads, last_error: null }))) return
     run.done++
-    if (read.state === 'booked' || read.state === 'cancelled') continue
+    if (read.state === 'booked' || read.state === 'cancelled') return
     run.pickedUp++
     await deps.record(cancel.id, 'cancel.left', { ...what, tracked: read.state, raw: read.raw })
     await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} cancelled ${cancel.number} (Qimati${cancel.order_number}), but its parcel reads "${read.raw}": it may have left with a cancelled number.`, lines: [`Why it was cancelled: ${cancel.reason}.`, 'Check the parcel with the courier; Loupe does nothing more.'], orders: [cancel.order_number] })
   }
-  return run
 
   async function refused(cancel: NumberCancel, error: string): Promise<void> {
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     // R4.3: refused. Has the courier got the parcel? Then the owner is told once and Loupe does nothing more.
     const state = courier ? await courier.track([cancel.number]).then(found => found.get(cancel.number)?.state, () => undefined) : undefined
+    // review-b N5: a refusal of a number the courier reads as cancelled (a second send, or a cancel done by hand) is done.
+    if (state === 'cancelled') {
+      if (await deps.settle(cancel.id, token, { state: 'done', last_error: error, done_at: at })) { run.done++; await deps.record(cancel.id, 'cancel.done', { ...what, note: `refused (${error}), already cancelled` }) }
+      return
+    }
     if (state === 'picked_up' || state === 'delivered' || state === 'returned') {
       if (!(await deps.settle(cancel.id, token, { state: 'picked_up', last_error: error, done_at: at }))) return
       run.pickedUp++
@@ -106,8 +124,8 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
 export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert']): CancelDeps {
   return {
     couriers, alert, newToken: randomUUID,
-    claim: async token => {
-      const { data, error } = await supabaseServer().rpc('flow_claim_cancels', { p_shop: shop(), p_token: token, p_lease_seconds: 120, p_limit: 50 })
+    claim: async (token, limit) => {
+      const { data, error } = await supabaseServer().rpc('flow_claim_cancels', { p_shop: shop(), p_token: token, p_lease_seconds: 120, p_limit: limit })
       if (error) throw new Error('The cancels due could not be read.')
       return ((data ?? []) as NumberCancel[]).map(row => ({ ...row }))
     },
