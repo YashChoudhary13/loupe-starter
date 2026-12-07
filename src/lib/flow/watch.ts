@@ -58,8 +58,9 @@ export interface WatchDeps {
   setStamp(key: string, at: string): Promise<void>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
   dropPages(orderId: string, reason: string, by: string): Promise<number>
-  /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. */
-  requestCancel(input: CancelInput): Promise<'requested' | 'already'>
+  /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. 'unknown': the row no
+   * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
   raiseAlert(input: AlertInput): Promise<unknown>
 }

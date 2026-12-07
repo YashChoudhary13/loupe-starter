@@ -74,6 +74,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
       if (fail.cancel && fail.cancel--) throw new Error('The cancel could not be queued.')
       if (cancels.some(c => c.number === input.number)) return 'already'
       const r = slips.get(input.orderId)!, tracking = r.strip.tracking!
+      if (tracking.number !== input.number && !(tracking.boxes ?? []).some(box => box.number === input.number)) return 'unknown' // B, since 9bed252
       r.strip = { ...r.strip, tracking: { ...tracking, number: tracking.number === input.number ? '' : tracking.number, cancelled: [...(tracking.cancelled ?? []), input.number] } }
       cancels.push({ number: input.number, reason: input.reason }); return 'requested'
     },
