@@ -1,99 +1,218 @@
 import 'server-only'
+import { ridersOf } from '@/lib/dispatch/scan-slips'
+import { requestCancel } from '@/lib/flow/cancels'
+import { queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
-import type { NewPrintRow } from './print'
+import { firstPrintedOf, HEALTHY, type CourierHealth, type PrintStore, type StoredRow } from './print'
 import type { Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
-const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,rows:slip_prints(${ROW_FIELDS})`
+/** slip_pages points at slip_batches and at slip_prints, so the batch's own rows are named by their key (D192). */
+const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
 const READ_FAILED = 'Printed slips could not be read. Reload and try again.'
 const shop = () => new ShopifyClient().config.storeDomain
-const sorted = (batch: SlipBatchRow): SlipBatchRow => ({ ...batch, rows: [...batch.rows].sort((a, b) => a.order_number - b.order_number) })
+const db = () => supabaseServer()
+const sorted = (batch: SlipBatchRow): SlipBatchRow => ({ ...batch, rows: [...batch.rows].sort((a, b) => a.order_number - b.order_number), pages: [...(batch.pages ?? [])].sort((a, b) => a.order_number - b.order_number) })
+const chunks = <T>(items: readonly T[], size = 200): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size))
 
 export async function printedOrderIds(ids: readonly string[]): Promise<Set<string>> {
   const found = new Set<string>()
-  for (let start = 0; start < ids.length; start += 200) {
-    const { data, error } = await supabaseServer().from('slip_prints').select('order_id').eq('shop_domain', shop()).in('order_id', ids.slice(start, start + 200))
+  for (const part of chunks(ids)) {
+    const { data, error } = await db().from('slip_prints').select('order_id').eq('shop_domain', shop()).in('order_id', part)
     if (error) throw new Error(READ_FAILED)
     for (const row of data ?? []) found.add(row.order_id as string)
   }
   return found
 }
 export async function createBatch(input: { by: string; fromNumber: number | null }): Promise<string> {
-  const { data, error } = await supabaseServer().from('slip_batches').insert({ shop_domain: shop(), printed_by: input.by, from_number: input.fromNumber }).select('id').single()
+  // acked_at null: not on paper until the page acknowledges it (point 37; the column's default is for older Loupe builds).
+  const { data, error } = await db().from('slip_batches').insert({ shop_domain: shop(), printed_by: input.by, from_number: input.fromNumber, acked_at: null }).select('id').single()
   if (error || !data) throw new Error('The print could not be recorded, so nothing was printed. Try again.')
   return data.id as string
 }
-/** `ignoreDuplicates` is Postgres `on conflict do nothing`, and `returning` lists only the rows that went in. */
-export async function insertRows(batchId: string, rows: readonly NewPrintRow[]): Promise<Set<string>> {
-  if (!rows.length) return new Set()
-  const { data, error } = await supabaseServer().from('slip_prints')
-    .upsert(rows.map(row => ({ batch_id: batchId, shop_domain: shop(), order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip })), { onConflict: 'shop_domain,order_id', ignoreDuplicates: true })
-    .select('order_id')
-  if (error) throw new Error('The printed orders could not be recorded, so nothing was printed. Try again.')
-  return new Set((data ?? []).map(row => row.order_id as string))
+/** One order's In-progress result (D192: keyed by the order; its page may print in a later batch than its row). */
+export async function setProgress(orderId: string, progress: Progress, progressError: string | null): Promise<void> {
+  const { error } = await db().from('slip_prints').update({ progress, progress_error: progressError }).eq('shop_domain', shop()).eq('order_id', orderId)
+  if (error) console.error('slip progress not saved', error.message)
 }
-export async function finishBatch(batchId: string, orderCount: number): Promise<void> {
-  const { error } = await supabaseServer().from('slip_batches').update({ order_count: orderCount }).eq('id', batchId)
-  if (error) console.error('slip batch count not saved', error)
-}
-export async function setProgress(batchId: string, orderId: string, progress: Progress, progressError: string | null): Promise<void> {
-  const { error } = await supabaseServer().from('slip_prints').update({ progress, progress_error: progressError }).eq('batch_id', batchId).eq('order_id', orderId)
-  if (error) console.error('slip progress not saved', error)
-}
-export async function record(batchId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
-  const { error } = await supabaseServer().from('events').insert({ entity_type: 'slip_batch', entity_id: batchId, event, detail, actor: by })
-  if (error) console.error('slip audit record not written', error)
+export async function record(batchId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
+  const { error } = await db().from('events').insert({ entity_type: 'slip_batch', entity_id: batchId, event, detail, actor: by })
+  if (error) console.error('slip audit record not written', error.message)
 }
 export async function listBatches(limit: number): Promise<SlipBatchRow[]> {
-  const { data, error } = await supabaseServer().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).order('printed_at', { ascending: false }).limit(limit)
+  // A batch counts its printed pages as they settle (a trigger); one whose every page went red has none and no paper. Only
+  // batches with slips, or with a "from" number (baseline rows), are read, so a day of red requests never hides the list.
+  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).or('order_count.gt.0,from_number.not.is.null').order('printed_at', { ascending: false }).limit(limit * 2)
   if (error) throw new Error(READ_FAILED)
-  return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted)
+  return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted).filter(batch => batch.order_count > 0 || batch.rows.some(row => row.mark === 'BASELINE')).slice(0, limit)
 }
 export async function loadBatch(batchId: string): Promise<SlipBatchRow | null> {
-  const { data, error } = await supabaseServer().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).eq('id', batchId).maybeSingle()
+  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).eq('id', batchId).maybeSingle()
   if (error) throw new Error(READ_FAILED)
   return data ? sorted(data as unknown as SlipBatchRow) : null
 }
+/** Point 37: the page handed this batch's document to the browser's print. The first acknowledgement stands. */
+export async function ackBatch(batchId: string, by: string): Promise<boolean> {
+  const { data, error } = await db().from('slip_batches').update({ acked_at: new Date().toISOString() }).eq('shop_domain', shop()).eq('id', batchId).is('acked_at', null).select('id')
+  if (error) throw new Error('The print could not be acknowledged.')
+  if ((data ?? []).length) await record(batchId, 'slips.acked', {}, by)
+  return (data ?? []).length === 1
+}
+/** Point 37: batches with slips that were never acknowledged two minutes after they were made: not on paper. */
+export async function unackedBatches(now = new Date()): Promise<SlipBatchRow[]> {
+  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).is('acked_at', null).gt('order_count', 0)
+    .lt('printed_at', new Date(now.getTime() - 2 * 60_000).toISOString()).order('printed_at').limit(10)
+  if (error) throw new Error(READ_FAILED)
+  return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted)
+}
+/** Point 37: orders with a new slip still waiting (queued, being printed, red or a question): a reprint leaves them out.
+ * An added, box or re-send page is an add-on: the slip it adds to stays right, so it does not stop a reprint. */
+export async function waitingOrders(orderIds: readonly string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  for (const part of chunks([...new Set(orderIds)])) {
+    const { data, error } = await db().from('slip_pages').select('order_id').eq('shop_domain', shop()).in('order_id', part).in('state', ['queued', 'working', 'red', 'question'])
+      .in('kind', ['slip', 'released', 'address', 'club', 'courier'])
+    if (error) throw new Error(READ_FAILED)
+    for (const row of data ?? []) found.add(row.order_id as string)
+  }
+  return found
+}
 /** The stored slip row of one order number, for a one-order reprint (D181). */
 export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow | null> {
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('order_number', orderNumber).order('printed_at', { ascending: false }).limit(1).maybeSingle()
+  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('order_number', orderNumber).order('printed_at', { ascending: false }).limit(1).maybeSingle()
   if (error) throw new Error(READ_FAILED)
   return (data as unknown as SlipPrintRow | null) ?? null
-}
-export async function saveStrip(rowId: string, strip: SlipStrip): Promise<void> {
-  const { error } = await supabaseServer().from('slip_prints').update({ strip }).eq('shop_domain', shop()).eq('id', rowId)
-  if (error) throw new Error('The slip could not be updated. Try again.')
 }
 /** The stored slip rows of these order numbers (D184): what numbers a customer's older orders carry. */
 export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]> {
   if (!orderNumbers.length) return []
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).in('order_number', [...orderNumbers])
+  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).in('order_number', [...orderNumbers])
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]
 }
-export async function saveOrderStrip(orderId: string, strip: SlipStrip): Promise<void> {
-  const { error } = await supabaseServer().from('slip_prints').update({ strip }).eq('shop_domain', shop()).eq('order_id', orderId)
-  if (error) throw new Error('The slip could not be updated. Try again.')
+/** Slip rows of these orders with the columns the pipeline reads, each with when its first page that could leave printed
+ * (design 2.4 point 2): the earliest printed page that was not a HOLD slip; null while there is none; a row from before
+ * D192 (no pages at all) its own printed_at, unless it printed HOLD. */
+export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> {
+  const out: StoredRow[] = []
+  for (const part of chunks([...new Set(orderIds)])) {
+    const [rows, pages] = await Promise.all([
+      db().from('slip_prints').select(`${ROW_FIELDS},held_at,lines`).eq('shop_domain', shop()).in('order_id', part),
+      db().from('slip_pages').select('order_id,state,printed_at,printed_mark').eq('shop_domain', shop()).in('order_id', part),
+    ])
+    if (rows.error || pages.error) throw new Error(READ_FAILED)
+    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null }[]
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)) })
+  }
+  return out
 }
 /** Scan to fulfil (D191): slip rows whose live DTDC number is this one. A jsonb path filter, proven on the twin's PostgREST.
  * ponytail: no index on the path; slip_prints grows by ~100 rows a day, add an expression index if a scan ever feels slow. */
 export async function liveSlips(number: string): Promise<SlipPrintRow[]> {
   if (!number) return [] // a slip without a booking stores number '' — an empty scan must never match those rows
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
+  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]
 }
 /** Slip rows that list this number among the numbers cancelled on them (`strip @> {"tracking":{"cancelled":[n]}}`). */
 export async function cancelledSlips(number: string): Promise<SlipPrintRow[]> {
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { tracking: { cancelled: [number] } }).limit(5)
+  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { tracking: { cancelled: [number] } }).limit(5)
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]
 }
 /** Slip rows holding a live number whose `with` lists this order number: the parcel an order travels in. */
 export async function slipsListing(orderNumber: number): Promise<SlipPrintRow[]> {
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { with: [{ number: orderNumber }] }).neq('strip->tracking->>number', '').limit(5)
+  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { with: [{ number: orderNumber }] }).neq('strip->tracking->>number', '').limit(5)
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]
+}
+
+const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<SlipStrip | null> => {
+  const { data, error } = await db().rpc(fn, { p_shop: shop(), ...args })
+  if (error) throw new Error(`The slip could not be updated (${fn}). Try again.`)
+  return (data as SlipStrip | null) ?? null
+}
+/** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
+export function supabasePrintStore(): PrintStore {
+  return {
+    printedOrderIds, createBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
+    claimNew: async (batchId, rows, by) => {
+      if (!rows.length) return new Set()
+      const { data, error } = await db().rpc('slip_claim', { p_shop: shop(), p_batch: batchId, p_by: by, p_rows: rows.map(row => ({ order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip, window_day: row.windowDay })) })
+      if (error) throw new Error('The printed orders could not be recorded, so nothing was printed. Try again.')
+      return new Set((data ?? []) as string[])
+    },
+    claimDue: async token => {
+      const { data, error } = await db().rpc('slip_claim_due', { p_shop: shop(), p_token: token })
+      if (error) throw new Error('The pages waiting to print could not be read. Try again.')
+      return (data ?? []) as SlipPage[]
+    },
+    lockPerson: async (key, token) => {
+      const { data, error } = await db().rpc('flow_lock', { p_shop: shop(), p_key: key, p_token: token, p_seconds: 300 })
+      if (error) throw new Error('The orders of this customer could not be claimed. Try again.')
+      return data === true
+    },
+    unlockPerson: async (key, token) => {
+      const { error } = await db().rpc('flow_unlock', { p_shop: shop(), p_key: key, p_token: token })
+      if (error) console.error('person claim not released', error.message)
+    },
+    unclaim: async (pageIds, token) => {
+      const { error } = await db().rpc('slip_unclaim', { p_shop: shop(), p_token: token, p_ids: [...pageIds] })
+      if (error) console.error('pages not left for a later request', error.message) // their claim runs out in 5 minutes
+    },
+    claimWaiting: async (orderIds, token) => {
+      const { data, error } = await db().rpc('slip_claim_waiting', { p_shop: shop(), p_token: token, p_order_ids: [...orderIds] })
+      if (error) throw new Error('The pages waiting on a parcel could not be read. Try again.')
+      return (data ?? []) as SlipPage[]
+    },
+    ridersOf,
+    dropFirstPages: async (orderId, keptPageId, reason, by) => {
+      const { data, error } = await db().from('slip_pages').update({ state: 'dropped', dropped_reason: reason.slice(0, 300), next_try_at: null })
+        .eq('shop_domain', shop()).eq('order_id', orderId).in('kind', ['slip', 'released', 'address', 'club']).in('state', ['queued', 'red', 'question']).neq('id', keptPageId).select('id,order_number,kind')
+      if (error) { console.error('other first pages not dropped', error.message); return }
+      for (const page of data ?? []) await recordPage(page.id as string, 'page.dropped', { order: page.order_number, kind: page.kind, reason }, by)
+    },
+    setHeld: async (orderId, at) => {
+      const { error } = await db().from('slip_prints').update({ held_at: at }).eq('shop_domain', shop()).eq('order_id', orderId).is('held_at', null)
+      if (error) console.error('held_at not set', orderId, error.message)
+    },
+    markPage: async (pageId, token, fields) => {
+      const { data, error } = await db().from('slip_pages').update(fields).eq('id', pageId).eq('claim_token', token).select('id')
+      if (error) throw new Error('The page could not be updated. Try again.')
+      return (data ?? []).length === 1
+    },
+    setTracking: (orderId, tracking, patch = {}) => rpcStrip('flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
+    patchStrip: (orderId, patch) => rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
+    book: input => rpcStrip('flow_book', { p_page: input.pageId, p_token: input.token, p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number,
+      p_tracking: input.tracking, p_patch: input.patch, p_riders: [...input.riders], p_rides: input.rides, p_by: input.by }),
+    settle: async (page, token, outcome) => {
+      const fields = outcome.state === 'printed' ? { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: new Date().toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) }
+        : outcome.state === 'red' ? { state: 'red', red_kind: outcome.kind, red_reason: outcome.reason, red_code: outcome.code, next_try_at: outcome.nextTryAt, red_since: outcome.redSince, booking_ref: outcome.bookingRef }
+          : outcome.state === 'question' ? { state: 'question', detail: outcome.detail }
+            : { state: 'dropped', dropped_reason: outcome.reason.slice(0, 300), next_try_at: null }
+      const { data, error } = await db().from('slip_pages').update({ ...fields, claim_token: null }).eq('id', page.id).eq('claim_token', token).select('id')
+      if (error) { console.error('slip page not settled', page.id, error.message); return false }
+      if ((data ?? []).length !== 1) return false
+      // A page red again for the same reason is no new state: the request's slips.printed event holds the try.
+      if (!(outcome.state === 'red' && page.red_kind === outcome.kind && page.red_code === outcome.code)) {
+        await recordPage(page.id, `page.${outcome.state}`, { order: page.order_number, kind: page.kind, ...(outcome.state === 'red' ? { red: outcome.kind, code: outcome.code, reason: outcome.reason } : outcome.state === 'dropped' ? { reason: outcome.reason } : outcome.state === 'printed' ? { batch: outcome.batchId } : { older: outcome.detail.older ?? null }) }, outcome.state === 'printed' ? outcome.by : 'loupe')
+      }
+      return true
+    },
+    setPrinted: async (orderId, fields) => {
+      const { error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
+      if (error) console.error('slip row not updated after print', orderId, error.message)
+    },
+    health: async id => {
+      const { data, error } = await db().from('order_flow_state').select('value').eq('shop_domain', shop()).eq('key', `courier:${id}`).maybeSingle()
+      if (error) throw new Error('Courier health could not be read.')
+      return { ...HEALTHY, ...((data?.value ?? {}) as Partial<CourierHealth>) }
+    },
+    saveHealth: async (id, health) => {
+      const { error } = await db().from('order_flow_state').upsert({ shop_domain: shop(), key: `courier:${id}`, value: health, updated_at: new Date().toISOString() }, { onConflict: 'shop_domain,key' })
+      if (error) throw new Error('Courier health could not be saved.')
+    },
+  }
 }
 export type { SlipPrintRow }

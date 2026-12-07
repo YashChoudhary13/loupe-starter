@@ -4343,3 +4343,134 @@ books, cancels and prints what it answers.
 Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); a HOLD slip counting as
 paper (the order was asked about though it never left, and a released order waited instead of carrying); `move` in the
 answer (a contract change; `travellers` gives the same list).
+
+### D186 — Delhi, NCR and Rajasthan parcels are not booked; the slip says D tracking - DTDC (2026-12-03; carried into D192 on 2026-12-07)
+
+Owner, 3 Dec 2026, after the first day of D-series bookings: "all the D tracking bookings do not book them and just print them and on top write D tracking - DTDC". The five D numbers booked that day were cancelled at DTDC. Built on `claude/slips-d-no-booking` (`c20c3dc`), never merged; D192 rebuilds it in the print queue rather than cherry-picking it, because the code it changed (`bookTracking`, the reprint's booking) is gone.
+
+1. A near parcel (`near()` in `dtdc.ts`: state DL or RJ, pins 110, 121, 122, 201, 30 to 34) going by DTDC is never booked. The slip prints without a number and the strip's middle cell reads `D tracking - DTDC`; the desk gives the parcel its D-series number by hand.
+2. The strip keeps this as `dTracking`, so a reprint says the same.
+3. **Not changed:** every other DTDC parcel is booked (PRIORITY, the X series). The GROUND EXPRESS path in `dtdcClient.book` stays in `slips/dtdc.ts`, unused, in case D bookings come back.
+
+### D192 — The print queue: a slip prints only once its courier has booked it; a failed booking waits red and is tried again (2026-12-07)
+
+The owner's order-flow rules of 7 Dec (`Qimati SHIPPING/order-flow-2026-12-07/RULES.md`, R1 and R2, and the execution of R3);
+design `docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.2, §2.3, §2.9, package B. The day DTDC's X series
+ran out, D184 printed parcels as DELHIVERY because it read DTDC's `NO_SERIES_AVAILABLE` as a refusal of the parcel.
+
+1. **Everything that reaches paper is a page** (`slip_pages`): an order's first slip, a released hold, a changed address,
+   added items, a courier change, a second box, a re-send, a club re-booking. A print request (the button, or the office
+   PC's page every 3 minutes) creates the slip rows of new orders with their first pages in one SQL call (`slip_claim`),
+   claims every due page (`slip_claim_due`: queued; red whose next try has come and red under 2 days; a claim older than
+   5 minutes, at most 20 times), works each from the fresh read, and prints only the pages it settled `printed` under its
+   own claim token. Couriers are booked only there. The office PC's page also prints when pages are due (`due` prop), so
+   a released hold or a changed address is on paper about one watcher tick and one page tick after the change.
+2. **Courier choice (§2.2), first match wins:** no address → Need Address, no courier (R1.4 is the owner's rule, so it is
+   checked first, not fifth as the design lists it) · tag `india-post` (`India Post`, `indiapost`) → INDIA POST (the D189
+   tag rule of the second Mac, rebuilt) · a shipping country other than India (`countryCodeV2`, read since D192) →
+   INTERNATIONAL · the Delhivery phone list → Delhivery · Gujarat → TIRUPATI · the pincode check: DTDC, with D186's zone
+   as `D tracking - DTDC`; Delhivery; India Post. No answer, or no six-digit pincode: the page waits red (R1.9). The words
+   CHECK COURIER no longer appear anywhere, also not on reprints of older slips.
+3. **R2.1, classified in `couriers/dtdc.ts`** from the answers saved on the Mac: `NO_SERIES_AVAILABLE` (it arrives with
+   reason `WRONG_INPUT`), HTTP 401/403/500/503, any other HTTP error, an error object and no connection are the account:
+   the page waits red at the same courier and an alert goes to the owner (key `courier_down:<courier>:<code>:<IST day>`).
+   Only a refusal on a short list moves the parcel (design 2.4 point 32): `SERVICE TYPE … NOT APPLICABLE`, `TAT data not
+   found`, `Special destination not enabled`, or a refusal naming the destination's pincode: DTDC X → Delhivery where it
+   serves the pincode → India Post; Delhivery → India Post; Delhivery not askable → red. Any other refusal is `REFUSED`:
+   red "check" at the same courier with DTDC's own words, one alert per courier, message and IST day (the key carries a
+   hash of the message), never a move. A timeout, HTTP 502 or 504 (point 33) or a broken connection after sending is
+   unknown: answer-lost. One booking call waits at most 20 s (point 35). Loupe's own missing data (no name or street, no
+   ten-digit phone, no six-digit pincode) is checked before any courier is called: red "check" with what to correct in
+   Shopify, no alert, never another courier (point 34).
+4. **R2.2 and R2.3:** an account failure is tried once more after 10 seconds, other customers' pages going on meanwhile
+   (not a `REFUSED` or `OUR_DATA`: those are answers, not an outage). Three failed orders in a row with the same code mark
+   the courier down (three unknown answers count as `NO_ANSWER`, point 35; three unknown refusals as `REFUSED`, point 32) (`order_flow_state`, `courier:<id>`): its other
+   pages wait red without a call, other couriers print. The next request asks one probe first (the oldest page); the
+   other pages of that courier wait for its answer and book in the same request when it books. Red pages are tried every
+   5 minutes by print requests, in office time only; a page red for 2 days waits for Retry (hard rule 4). R2.4: the owner
+   (`admin`) sends a red page with a roll sticker; it prints ROLL STICKER in the courier cell and no number.
+5. **Never booked blindly twice.** A booking's reference (Qimati9801, then -2, -3; -B2 for a box, -R1 for a re-send;
+   Delhivery's own space -L, -L2, -LB2, -LR1, point 22) is
+   written on the page before the courier is called and the number on the row after. A page claimed with a reference and
+   no number of that reference: Delhivery is asked by reference; DTDC, which has no proven look-up, waits red as "answer
+   lost" for a person, never retried by itself (design §5, risk 3), and the reference is kept so the next booking takes a
+   new one.
+6. **Every club decision is carried out** (`decideParcel`, package C): `ride` books nothing and writes `ridesOn`
+   (R3.3; with R3.7 the other older numbers are cancelled and their orders ride too; with R3.9 a "Club, new number" page
+   is queued for the carrying order), `ask` keeps the page as a question on Print slips (R3.6), `wait` keeps a rider red
+   with its carrier, `book` books with the pieces of every order travelling in the parcel, held ones too (R3.4, R3.5).
+   Each customer's pages are worked one by one in order number under the customer's claim (`flow_lock`, point 7), three
+   customers at a time, so the decision sees the number an older order got a moment before; after every book or ride C's
+   `travellers` are pointed at the parcel (point 4). A page that replaces the parcel's number (released, address, courier, club)
+   cancels a live one first; a re-booked carrying order moves its riders to the new number (`flow_move_riders`).
+7. **Numbers that must not travel leave the slip at once.** `requestCancel` (`flow_request_cancel`) moves the number from
+   `tracking.number` or a box to `tracking.cancelled` in the same SQL call that queues its cancel; `/api/cron/number-cancels`
+   (every 3 minutes, lease per row) cancels it at the courier, retries a refusal every 5 minutes for 2 hours with the
+   picked-up check, then alerts once (R4.3).
+8. **What the watcher and the day summary read**, filled at print: `slip_prints.window_day`, `held_at` (HOLD slips),
+   `address_key` (sha256 of the address printed), `lines` (titles, SKUs, counts). Strip changes after the first insert are
+   single SQL statements (`flow_patch_strip`, `flow_set_tracking`), so the pipeline, the watcher and an owner action never
+   overwrite each other. Courier abstraction `couriers/{types,dtdc,fake,index}.ts`; `fakeCourier` serves every package's tests.
+9. **Reprint never books.** Reprint one order renders the slip as stored; a slip whose address arrived or changed since it
+   printed is not reprinted: its old number is cancelled and an "Address changed, new slip" page is queued. A batch
+   reprint renders the pages that batch printed. Neither prints an order with a new slip waiting (a first slip, release,
+   address, club or courier page queued, red or a question) nor a slip whose number is gone; the toolbar names what was left
+   out (point 37).
+10. **Pages that drop** (with the reason, in `events`): the order is cancelled, fulfilled, no longer open, held again (any
+    page but a first slip, which prints HOLD), or not fully paid (R1.3; the watcher queues its release when it is paid).
+
+Defaults where the rules and design were silent: a courier not set up in Loupe prints its name without a number, as before
+D184 (Delhivery until package D); a HOLD slip whose courier check got no answer prints without a courier name rather than
+wait; a second box DTDC refuses waits red rather than move courier; a slip page's In-progress mark is as before, Need
+Address included. `PageDetail` (P0) has no `roll`: the owner's choice is stored as `detail.roll` on the page and recorded
+as `strip.roll`. Not handled: a carrying order whose own address changes leaves its riders on the cancelled number (the
+scan stops them; the owner decides). Rejected: a PDF on the server (D146); re-classifying with Delhivery's pin API on
+every account failure; retries by cron at night (nothing can print then).
+
+**Amended by design 2.4 points 1 to 37 (7 Dec, `ca4867f` and the commit after it).** One claim per customer
+(`person:<sha256>` in `order_flow_state`, 5 minutes; a second request leaves that customer's pages queued). `printedAt` for
+C is the first page that could leave (`printed_mark`), never a HOLD slip. The group a page is decided with: the same
+customer on the same bookable courier or none yet, a held order only by its own courier. `held_at` is written in
+`slip_claim`'s own insert for HOLD rows and cleared in the write that records a printed release; a second release drops.
+One first page per order (the others drop when one prints). An "added" page is worked out at print from the stored lines
+(E's `slipLines`/`lineChanges` in `flow/numbers.ts`, word for word); nothing added or removed, nothing prints. A dropped
+club page passes to the next rider of the same cancelled number. A cancel is followed by one tracking read (three tries).
+The paper names only the same customer's orders as a club. Delhivery books only with `DELHIVERY_BOOKING=on`
+(`canBook`, D's shape); with it off a Delhivery parcel prints named and unbooked. Alerts go through H's `raiseAlert`,
+never awaited in a print. Point 36: a request works at most 60 s from its start; customers not started stay queued and
+the answer's `X-Loupe-Left` makes the page post again (at most 20 rounds); a customer once started is finished, never
+split, since the club rules decide a customer's orders together. Point 37: `slip_batches.acked_at`, posted by the page as
+it hands a document to the print (before the dialog, so a slow dialog never prints twice); a batch with slips not
+acknowledged 2 minutes after it was made is "Not on paper", printed by the office PC at its next read at any hour and
+shown with a Print now button; a batch reprint that may print nothing acknowledges it so the PC stops trying. Every batch
+before this build is acknowledged by the migration.
+Two choices B made and the lead accepted, with their reasons: the red kind `wait` (a rider whose carrier is not booked
+yet is decided again the moment the carrier books, by `slip_claim_waiting`, not on the 5-minute schedule) and `booking_ref`
+on the page (written before the courier is called, so a crash or a lost answer is settled by reference and never booked
+twice). Need Address is checked first (confirmed). Readings where the amended design was open: "a refusal that names the
+pincode" means the destination's six digits (the word alone could be the shop's pickup pincode, an account matter); an
+added, box or re-send page does not stop a reprint (the slip it adds to stays right); a slip printed before the queue
+(no tracking, or a failed D184 booking) reprints as it did, with the roll-sticker note.
+
+**Review fixes (review-b rounds 1 to 3; design 2.4 points 38 and 39; the lead's rulings of 7 Dec evening).** Hard rule 6:
+a booking is recorded by one SQL call, `flow_book`, only while the page's claim is the request's, with the page's booked
+number and its travellers' `ridesOn` in the same transaction (point 4); a request whose claim was taken over gets null and
+its number goes straight to the row's cancelled list with a cancel queued (reason `stale`), so a number got too late never
+stays live. The customer's claim is renewed before each page. A page found with a booked number that is no longer the
+row's live one is decided again; a HOLD slip never prints over a number (it is cancelled, reason hold) and keeps an
+unanswered reference on the row. `flow_set_tracking` never overwrites another live number; `flow_request_cancel` queues
+only a number the row holds or held (`unknown` otherwise); `flow_move_riders` is gone: the owner's courier change passes
+the same customer's riders to `flow_book`, never another customer's, a settled one or one with its own number. Claims
+taken back from a dead request are counted apart from red retries (`takeovers`, at most 20). A trigger counts a batch's
+printed pages as each settles, so a restart before the request ends never hides a batch from "Not on paper" or the list.
+Retry and the roll sticker take a stuck page only once its claim is 5 minutes old; the roll sticker keeps the reference
+for the row and tells the owner a booking may exist. A booking reference is settled before the Delhivery switch is read.
+Point 38: a taken reference is looked up first, the page's own booking adopted, otherwise the page waits red on the same
+reference; the next one is never booked by itself. Point 39: an "Order edited, added items" page marks the order's open,
+not held fulfilment orders In progress (a new one or the same one: both shapes; which one live Shopify makes is a
+live-only proof). The cancel worker claims one row at a time inside 40 s; a refusal of a number the courier reads as
+cancelled is done. Point 32's added line: a DTDC refusal naming a phone or a name (or the shop's side) waits red; runs of
+ten or more digits in courier text are hidden before anything is stored. The page's printing moved to
+`components/slips/printer.ts`: one print at a time across every caller (a ref, not the rendered stage), the
+acknowledgement awaited with three tries, never sent for a frame replaced before it printed, and Cloudflare's 524 page
+said in one sentence.

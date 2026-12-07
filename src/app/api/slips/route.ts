@@ -1,25 +1,40 @@
+import { randomUUID } from 'node:crypto'
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
+import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
+import { raiseAlert } from '@/lib/flow/alerts'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
-import { dtdcClient, dtdcConfigured } from '@/lib/slips/dtdc'
+import { decideParcel } from '@/lib/slips/club'
 import { phoneDigits } from '@/lib/slips/plan'
-import { NothingToPrint, printSlips } from '@/lib/slips/print'
+import { NothingToPrint, printSlips, type PrintOutcome } from '@/lib/slips/print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
-import { createBatch, finishBatch, insertRows, loadRowsByNumbers, printedOrderIds, record, saveOrderStrip, setProgress } from '@/lib/slips/store'
+import { supabasePrintStore } from '@/lib/slips/store'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 export const maxDuration = 300
 
-/** A plain-text answer the page shows in place: 409 when nothing was printed, 400 for a problem. */
-const text = (message: string, status: number) => new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+/** A plain-text answer the page shows in place: 409 when nothing was printed, 400 for a problem. `X-Loupe-Left`: pages this
+ * request did not reach (point 36); the page posts again while there are any. */
+const text = (message: string, status: number, left = 0) => new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Loupe-Left': String(left) } })
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+/** What a request that printed nothing did instead, in a sentence or two for the page. */
+function nothingPrinted(outcome: PrintOutcome): string {
+  const said = [
+    ...(outcome.baseline ? [`${plural(outcome.baseline, 'order')} recorded as printed before Loupe.`] : []),
+    ...(outcome.red.length ? [`Waiting red, tried again in 5 minutes: ${outcome.red.map(item => `${item.name} (${item.reason})`).join('; ')}`] : []),
+    ...(outcome.questions.length ? [`A question for you below: ${outcome.questions.join('; ')}`] : []),
+    ...(outcome.dropped.length ? [`Not printed: ${outcome.dropped.map(item => `${item.name} (${item.reason})`).join('; ')}`] : []),
+  ]
+  return ['Nothing printed.', ...said, ...(outcome.left ? [`${plural(outcome.left, 'page')} left for the next print.`] : [])].join(' ')
+}
 
-/** One click of Print slips: records the batch, tells Shopify, and answers with the slip document, rendered from the orders
- * just read; the page prints it from a hidden frame (D152). A fetch of a route, not a server action, so a page left open
- * across a deploy still prints. */
+/** One print request, the button or the office PC's page (D192): new orders and every due page, booked, then the slip
+ * document of what is ready, which the page prints from a hidden frame (D152). A fetch of a route, not a server action, so
+ * a page left open across a deploy still prints. */
 export async function POST(request: Request) {
   try {
     const by = actorFor(await requireOperatorForAction())
@@ -32,15 +47,18 @@ export async function POST(request: Request) {
     if (fromNumber !== null && (fromNumber < 1 || fromNumber > 99_999_999)) return text('That order number does not look right.', 400)
     const client = new ShopifyClient()
     const outcome = await printSlips(by, fromNumber, {
-      listOpenOrders: () => listOpenOrders(client), readOrders: ids => readOrders(client, ids), printedOrderIds, createBatch, insertRows, finishBatch, setProgress, record,
+      store: supabasePrintStore(), listOpenOrders: () => listOpenOrders(client), readOrders: ids => readOrders(client, ids),
       reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined),
-      carrierFor: carrierLookup(serverEnv.delhiveryApiKey),
-      dtdc: dtdcConfigured(serverEnv.dtdc) ? dtdcClient(serverEnv.dtdc) : undefined, delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey), loadRows: loadRowsByNumbers, saveOrderStrip,
+      carrierFor: carrierLookup(serverEnv.delhiveryApiKey), delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey),
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),
+      couriers: couriers(serverEnv), canBook: id => canBook(id, serverEnv), decide: decideParcel,
+      alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
+      now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
     })
-    if (!outcome.printed) return text(`${outcome.baseline} order${outcome.baseline === 1 ? '' : 's'} recorded as printed before Loupe. Nothing to print.`, 409)
+    if (!outcome.printed) return text(nothingPrinted(outcome), 409, outcome.left)
     const html = renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: `Qimati packing slips ${outcome.printedAt.slice(0, 10)}`, printedBy: by, printedAt: outcome.printedAt, backHref: '/dispatch/print' })
-    return new Response(html, { headers: SLIP_DOCUMENT_HEADERS })
+    // Point 37: the page acknowledges the batch once it has handed this document to the browser's print.
+    return new Response(html, { headers: { ...SLIP_DOCUMENT_HEADERS, 'X-Loupe-Batch': outcome.batchId ?? '', 'X-Loupe-Left': String(outcome.left) } })
   } catch (error) {
     if (error instanceof NotAuthorisedError) return new Response(error.message, { status: 401 })
     if (error instanceof NothingToPrint) return text(error.message, 409)

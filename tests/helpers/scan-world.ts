@@ -26,7 +26,7 @@ export function slip(n: number, tracking: Partial<NonNullable<SlipStrip['trackin
 /** A rider (R3.3): no number of its own, its slip records the parcel it joined. */
 export function rider(n: number, onOrder: number, number: string): SlipPrintRow {
   const row = slip(n, null)
-  return { ...row, mark: 'CLUB', strip: { ...row.strip, ridesOn: { order: onOrder, number, courier: 'dtdc' } } as SlipStrip }
+  return { ...row, mark: 'CLUB', strip: { ...row.strip, ridesOn: { order: onOrder, number, courier: 'DTDC' } } as SlipStrip }
 }
 
 export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
