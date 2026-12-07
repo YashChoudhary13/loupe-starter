@@ -217,7 +217,9 @@ describe('the hand list (R6.4)', () => {
     const carrying = slip(800, { carrier: 'Tirupati', with: [{ number: 801, status: 'Unfulfilled' }] }, 'CLUB')
     const takenOut = slip(801, { carrier: 'Tirupati', takenOut: { order: 800, number: null } })
     expect(paperTravellers(carrying, [takenOut])).toEqual([])
-    expect(handRows([order(800), order(801)], [carrying, takenOut], [printed(800), printed(801)], NOW).find(row => row.orderName === 'Qimati800')?.travelsWith).toEqual([])
+    const rows = handRows([order(800), order(801)], [carrying, takenOut], [printed(800), printed(801)], NOW)
+    expect(rows.find(row => row.orderName === 'Qimati800')?.travelsWith).toEqual([])
+    expect(rows.map(row => row.orderName)).toContain('Qimati801') // its own row stays: nothing vanishes; By hand and the push refuse it
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: null } }]).map(row => row.order_number)).toEqual([801])
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: { order: 790, number: 'X1000790' } } }])).toEqual([]) // any mark, as at the scan
   })

@@ -75,6 +75,9 @@ export function refuseByHand(o: DispatchOrderDetail, slip: SlipPrintRow | undefi
   if (hold) return `${n} is on hold (${hold}). It stays in the office until staff lift the hold in Shopify.`
   if (!PAID.has(o.financialStatus)) return `${n} is not fully paid (${o.financialStatus.replace(/_/g, ' ').toLowerCase()}). It stays in the office until it is paid.`
   if (!slip) return `${n} has no slip from Loupe, so it is not in the hand list. Ask the owner.`
+  // B3, the same at every door: an order a slip took out of a parcel goes nowhere until its own next slip has printed.
+  const out = slip.strip.takenOut
+  if (out) return `${n} was taken out of ${nameOf(out.order)}'s parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then try again. If no slip prints for it, tell the owner.`
   const rides = slip.strip.ridesOn, live = assignedNumber(slip.strip)
   if (rides) return `${n} travels in ${nameOf(rides.order)}'s parcel (${rides.number}). Scan that parcel; it fulfils ${n} too.`
   if (numberCancelled(slip.strip)) return `${n}'s number was cancelled and its new slip has not printed. Do not send this parcel with this slip.`

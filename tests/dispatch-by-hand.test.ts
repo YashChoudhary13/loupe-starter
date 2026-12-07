@@ -97,6 +97,8 @@ describe('fulfilling an order by hand (R6.5)', () => {
       ['its own X number: it must be scanned', [9801], slip(9801, { number: 'X1239801' }), /^Qimati9801 has its own DTDC number X1239801\. Scan its parcel; a booked number is never fulfilled by hand\.$/],
       ['it rides on another order\'s number', [9801], { ...slip(9801, null), strip: { ...slip(9801, null).strip, ridesOn: { order: 9800, number: 'X1239800', courier: 'DTDC' } } }, /^Qimati9801 travels in Qimati9800's parcel \(X1239800\)\. Scan that parcel/],
       ['no slip from Loupe', [9801], null, /^Qimati9801 has no slip from Loupe/],
+      ['a slip took it out of a parcel and its new slip has not printed (B3)', [9801], { ...d(9801), strip: { ...d(9801).strip, takenOut: { order: 9800, number: null } } }, /^Qimati9801 was taken out of Qimati9800's parcel by a slip, and its new slip has not printed yet\. Open Print slips and press Print, then try again\. If no slip prints for it, tell the owner\.$/],
+      ['taken out, still riding on that parcel\'s number: the mark comes first', [9801], { ...slip(9801, null), strip: { ...slip(9801, null).strip, ridesOn: { order: 9800, number: 'X1239800', courier: 'DTDC' }, takenOut: { order: 9800, number: 'X1239800' } } }, /^Qimati9801 was taken out of Qimati9800's parcel by a slip/],
     ]
     it.each(cases)('%s', async (_, order, row, say) => {
       const w = setup([shopOrder(...order)], row ? [row] : [])
@@ -127,6 +129,10 @@ describe('fulfilling an order by hand (R6.5)', () => {
       w.pending.add(gid(9801))
       expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('A new page for Qimati9801 has not printed yet. Do not send the parcel until it is out.')
       expect(w.fulfil).not.toHaveBeenCalled()
+    })
+    it('the mark cleared by its new slip: fulfilled by hand as today (B3)', async () => {
+      const w = setup([shopOrder(9801)], [{ ...d(9801), strip: { ...d(9801).strip, takenOut: null } }])
+      expect(await fulfilByHand(gid(9801), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })
     })
     it('a legacy D number of its own is not a reason: it is a hand-list order', () => {
       expect(refuseByHand(shopOrder(9801), slip(9801, { number: 'D1239801' }))).toBeNull()
