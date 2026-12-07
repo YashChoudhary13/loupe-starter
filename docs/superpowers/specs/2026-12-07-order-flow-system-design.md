@@ -227,6 +227,39 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
 11. *An edit that only removes pieces* also queues an `added` page (so a refunded piece is not packed); its top line
     reads "Order edited, removed items" when nothing was added.
 
+**Amended 7 Dec, after the reviews of C and E** (lead's decisions; the owner is told):
+12. *Riders follow only the same person.* Point 6 holds while the riders are still the same person as their carrying order
+    (same `personKey`). When a carrying order's address changes, its riders split off (R0): the carrying order is booked
+    alone at the new address, the watcher queues a `club` page for the oldest rider that is not held, B books that rider
+    as its own parcel and moves the remaining riders onto it. The group for every decision is built by `personKey` at
+    that moment; a rider that is booked on its own has its `ridesOn` cleared in the same write.
+13. *Who is in a club group.* Same-person orders on the same bookable courier as the order being decided (DTDC X with
+    DTDC X, Delhivery with Delhivery), plus held orders and orders printed without any courier. An order on Tirupati,
+    India Post, D-series, International or the other bookable courier is left out (section 3 of the rules) and the pair
+    is shown to the owner.
+14. *Roll stickers (R3.10).* An older same-person order printed with a roll sticker, not held and not fulfilled, always
+    gets R3.6's question whatever its age: `here` makes it an order printed without a number (R3.4), `left` takes it out.
+15. *`held_at`* is set at print for a HOLD mark and by the watcher when it notices a hold. It is cleared by B, in the
+    write that records a printed `released` page and stores `address_key` and `lines`; the watcher never clears it and
+    queues no `address` or `added` page while it is set. A `released` page whose order is held again at print is dropped.
+    For rows printed as HOLD before this build, the watcher sets `held_at` to the HOLD slip's print time when the order
+    is still held; one that is no longer held is left alone.
+16. *One first page.* An order with several first-page kinds waiting (`slip`, `released`, `address`, `club`) prints one
+    first page and the others are dropped.
+17. *The `added` page* gets its added and removed lines at print, from the stored `lines` against the fresh order; when
+    both are empty the page is dropped and nothing prints. The detail carried at queue time is not relied on.
+18. *A `club` page on a held rider.* When the order of a `club` page is found held at print, B marks it held, drops the
+    page and queues the `club` page for the next oldest rider of the same former carrying order that is not held; with
+    none left every rider waits for its release (R4.5).
+19. *A courier with no adapter.* While a bookable courier has no adapter in `couriers(env)` (Delhivery before package D is
+    live), its orders print as they do today: the slip names the courier, nothing is booked, and the number is typed in
+    the hand list. The first print after D's deploy books Delhivery, because its key is already on the server.
+20. *Alerts on a screen's path.* `raiseAlert` stores the alert first and then waits for its channels, up to 20 seconds.
+    A caller inside a print or scan request calls it without awaiting; it never throws, and the alerts cron sends
+    whatever is still waiting.
+21. *A hold after 4:30 pm (R4.8)* alerts for a new hold first seen from 4:30 pm until the office prints again, keyed by
+    order and window day.
+
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
 `lineChanges` live in B's `flow/numbers.ts`, written by E and used by both; a null `address_key` or `lines` (rows printed
