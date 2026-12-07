@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
+import { useHoldListPrint } from '@/components/hold-list/useHoldListPrint'
 import { answerStillHereAction, printWithRollStickerAction, retryPageAction, retryProgressAction } from '@/app/(shell)/dispatch/print/actions'
 import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
@@ -21,6 +22,8 @@ export interface UnackedBatch { id: string; count: number; printedAt: string; fi
 export interface PrintScreenProps {
   rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
+  /** The office PC's copy of the day's hold list is due on this read (D197): `useHoldListPrint` prints it once. */
+  holdDue?: boolean
 }
 
 const pill = 'rounded-pill px-4 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40'
@@ -58,7 +61,7 @@ export function printDocument(html: string, handed?: () => void): Promise<void> 
 const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
 const RED_WORD: Record<NonNullable<WaitingPage['red']>, string> = { account: 'Courier not booking', check: 'No courier yet', answer_lost: 'Answer lost', wait: 'Waits for its parcel' }
 
-export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [] }: PrintScreenProps) {
+export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false }: PrintScreenProps) {
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
@@ -75,6 +78,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   // list), each document acknowledged as it is handed to the print (point 37), posted again while pages are left (point 36).
   const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
   const printFrom = run.printFrom, printBatch = run.printBatch
+  useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', printFrom)
   const printAll = () => run.printAll(from)
   const print = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); return printAll() }
   /** One button on a waiting page: the server action, its answer shown on the row, the list read again. */

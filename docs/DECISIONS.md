@@ -4319,6 +4319,76 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
 
 Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), the wallet
 answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
+### D197 — The 4:30 pm hold list: one stored list a day, printed once, ticked on paper (2026-12-07)
+
+Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-order-flow-system-design.md`.
+
+1. **One list per day, fixed when first made.** From 16:31 IST (so an order placed at 16:30:59 is on it) the first of
+   the 16:31 cron, the office PC's print or Dispatch's print makes it from fresh reads and stores it in `hold_lists`
+   (unique shop and day, `on conflict do nothing`). Every later request reads the stored rows back: a second print the
+   same day reprints, never re-makes. Before 16:31 the print is refused. No held orders: an empty list is stored, nothing
+   prints, and the 16:31 cron says "Hold list: none today".
+2. **Who is on it** (`src/lib/flow/hold-list.ts`, pure) comes from one read of every open Shopify order plus their slip
+   rows: window = every order of the day's window held now by the one hold rule (`holdReason`); older = an order placed
+   before the window, held now or no longer fully paid (R0: an order edited after print shows PARTIALLY_PAID), whose slip
+   row's `held_at` (package B's column) falls since the window opened (16:31 IST the day before, less 15 minutes: E
+   stamps `held_at` with its tick's start and writes it after, so a hold seen just before 16:31 could otherwise miss both
+   days' lists; one inside the margin is on both), so a printed parcel is still in the office; unpaid = an order of the window not PAID or
+   PARTIALLY_REFUNDED (owner's question 4, default yes). An older order held on an earlier day, or never printed, is not
+   on it.
+3. **R3.4 left out**: a held order whose number is in `heldWith` of a newer slip of the same person (R0, `personKey`) that
+   carries a live number and is open, paid and not held. A held newer partner, a different-address group member, a
+   carrying slip without a live number or itself held: listed. A listed order whose items sit in another parcel (R7.9)
+   names it, "in 102's parcel: lift the hold or take it out" under the courier, and takes that parcel's courier: the
+   order it rides on (`ridesOn`, read before `roll`), or a newer open CLUB slip whose paper said "bring from hold"
+   (`heldWith`).
+   **Brought (lead, design 2.4 point 24)**: a held order of any day that the CLUB slip of a newer order placed in
+   today's window, open and not held, tells the desk to bring along (its `heldWith`, the packing-list group: the slip
+   prints "→ 100 HOLD" whatever the address, so the person is not checked), where that parcel goes by
+   D-series, Tirupati, India Post, International or a roll sticker, is listed in its own section, first, marked with the
+   newer order. No scan stops a parcel without a number, so the sheet is the only check; for DTDC X and Delhivery the
+   scan stops it and R3.4's exception stands. It counts in "N held" and in the 5:00 pm alert.
+4. **Order**: sections brought, window, older, unpaid; in each, couriers without a number Loupe could cancel first (D tracking -
+   DTDC, TIRUPATI, INDIA POST, INTERNATIONAL, then Roll sticker, which has none either), then DTDC, DELHIVERY, then Need
+   Address, No slip, Courier not set; then by number. "CHECK COURIER" never appears.
+5. **Paper** (`hold-list-render.ts`): the HOLD strip with the date and "N held", section headings with counts, a tick box,
+   the order number at 32 px and the courier beside it, one closing line ("press Hold list checked in Dispatch"). No
+   customer name, phone, address, note or reason. The stored `reason` is a fixed word for the screens; the hold rule's own
+   text quotes the note, which can hold a phone number, so it is never stored.
+6. **Print door**: `POST /api/slips/hold-list` from Loupe's own origin (a GET could be triggered from elsewhere and mark
+   the list printed, which would stop the office PC printing it). The first print records `printed_at/by`, when the
+   document is served: a print from Dispatch whose dialog is cancelled still counts, so the office PC will not print it
+   again; the 17:00 alert then says when it was printed (not who: alert text drops email addresses, D198); the
+   list keeps who in `printed_by`.
+7. **Hold list checked** (`markHoldListCheckedAction(day)`): only a stored, printed list with orders; the first press is
+   kept with who and when; a second answers "Already checked by …".
+8. **Cron**: one route, `loupe-hold-list` (16:31) and `loupe-hold-list-check` (17:00). From 17:00 a list with orders and
+   no check, or no list at all (it could not be made), raises `hold_list_unchecked`, saying whether it was printed.
+   Alert keys `hold_list_none:<day>` and `hold_list_unchecked:<day>`. Until package H merges the route's alert is a
+   logged stand-in (one line to swap for `raiseAlert`).
+9. Events: `hold_list.made`, `hold_list.printed`, `hold_list.reprinted`, `hold_list.checked` (entity `hold_list`).
+
+`holdListFor(day)` answers the stored list or null (the design's signature had no null: a list that was never made is
+not guessed from today's orders). Not built yet: the Dispatch screens (package F).
+
+10. **The office PC prints it by itself** (second half). The Print slips auto page asks `holdListDueToday()` on each
+    read (after 16:31, list not made or made with orders and the PC's copy not out; never throws, reads nothing before
+    16:31) and `useHoldListPrint` (`src/components/hold-list/`) posts `/api/slips/hold-list` with `auto=1` at most once
+    per read and never while the page prints something else; a try that did not print is made on the next read. It
+    waits a second first: the page's own auto print (B's unacknowledged batches, at any hour) starts in the same
+    commit and sees the same idle stage, and two prints at once lose one frame; within the wait the page turns busy and
+    the pending print is dropped until the page is idle again (otherwise the hold list could lose that race after
+    claiming the PC's copy, and never be retried).
+    Package B's files carry only the two calls. **One PC copy a day** (review of the second half): `auto_printed_at` is
+    set only by the request that claims it, so a second tab or PC is answered "already printed", and the PC's "due" keys
+    on it alone, so a Dispatch print (a phone whose dialog was cancelled) never stops the PC; a Dispatch print is at
+    most an extra copy. `printed_at` stays "first sent to a printer anywhere", for Hold list checked and the 17:00 line
+    ("Sent to the printer at 4:31 pm IST": served, not proven on paper). The PC switched on late still prints the same
+    evening, until midnight; paper that goes out after 5:00 pm of its day says "PRINTED LATE" beside the date, and by
+    then the 17:00 alert has gone. The next morning the PC does not print yesterday's list; Dispatch can post `day=` for
+    an earlier day, printed only from its stored list (a list is never made for a past day). Not proven: a cancelled
+    dialog cannot be seen from the page (kiosk printing shows none), and a PC copy whose answer is lost on the way is
+    not retried; the 17:00 alert is the net, and Dispatch can print another copy.
 
 ### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
 

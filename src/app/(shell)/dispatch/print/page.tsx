@@ -1,4 +1,5 @@
 import { currentOperator, requireOperatorWith } from '@/lib/auth/authorize'
+import { holdListDueToday } from '@/lib/flow/hold-list-store'
 import { duePageCount, givenUp, openPages } from '@/lib/flow/pages'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
@@ -23,6 +24,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   const [picked, printed, open, dueCount, notOnPaper] = await requireOperatorWith(() => Promise.allSettled([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), listBatches(12), openPages(), duePageCount(), unackedBatches()]),
     auto ? '/dispatch/print?auto' : undefined) // the office PC signs in each morning and must land back here
   const admin = (await currentOperator())?.role === 'admin'
+  // The office PC's page prints the day's hold list by itself after 4:30 pm (D197, R4.6): the server says when its copy is due.
+  const holdDue = auto ? await holdListDueToday() : false
   if (picked.status === 'fulfilled') {
     const selection = picked.value
     rows = selection.rows.map(row => ({ id: row.order.id, number: num(row.order.name), name: row.order.name, mark: row.mark, detail: row.strip.detail, flags: row.strip.flags, how: row.strip.how, customer: name(row.order), phone: showPhone(row.order), city: city(row.order), units: units(row.order), status: row.order.fulfillmentStatus.replace(/_/g, ' ').toLowerCase() }))
@@ -42,5 +45,5 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   if (dueCount.status === 'fulfilled') due = dueCount.value
   if (notOnPaper.status === 'fulfilled') unacked = notOnPaper.value.map(batch => { const numbers = numbersOf(batch); return { id: batch.id, count: batch.order_count, printedAt: batch.printed_at, first: numbers[0] ?? null, last: numbers.at(-1) ?? null } })
   else problems.push('The batches not yet on paper could not be read.')
-  return <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} />
+  return <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} holdDue={holdDue} />
 }

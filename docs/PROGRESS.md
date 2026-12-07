@@ -173,6 +173,69 @@ comment for reads after a cancel. Evidence: `tests/couriers-delhivery.test.ts` 3
 dropping the recorded courier from the scan fails 3 tests. `tsc` and eslint clean.
 
 **Next session should start with:** review-d's answer on round 1 and the second half.
+## 2026-12-07 — D197: The hold list, second half: the office PC prints it (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the office PC's Print slips auto page prints the day's hold list by itself, once, with B's
+pipeline (05ae37d) merged; everything in G's files, two calls for B to add.
+
+**Built:**
+- `holdListDueNow` / `holdListDueToday` (never throws), `shouldPrintHoldList`, `holdListLate` and a day for an earlier
+  stored list in `printHoldList` (`src/lib/flow/hold-list.ts`, `hold-list-store.ts`); "PRINTED LATE" on the sheet.
+- `src/components/hold-list/useHoldListPrint.ts`: the hook B's `PrintScreen` calls.
+- `/api/slips/hold-list` takes `day=` from Dispatch.
+
+**Verified:** `npx vitest run tests/flow-hold-list*.test.ts` → 39 passed (PC on at 16:50 prints once; on at 18:00 the
+17:00 alert has fired and the sheet prints marked late; next morning not by itself, Dispatch prints it late; no list
+made for a past day; a failed read is not due; once per read, never while busy; the hook's wiring). B's two lines applied
+in a throwaway worktree: tsc and eslint clean on them, `tests/slips-screen-render.test.ts` still passes. The hook test
+fails when its once-per-read guard is removed.
+
+**Not finished / known broken:**
+- B adds the two calls (sent to `flow-b`).
+- Not proven on the twin: the 16:31 print from the auto page.
+- After merging 05ae37d, `tsc` reports three errors outside G's files (B's `slips/print.ts` reads `answer`, the contract
+  now says `answers`; A's `tests/helpers/scan-world.ts` casts `'dtdc'`): B's commit alone is clean, the integration
+  branch moved under it.
+
+**Surprises:** none.
+
+**Next session should start with:** with the twin handed over, open the auto page at 16:31 and see the sheet print once.
+
+---
+
+## 2026-12-07 — D197: The 4:30 pm hold list, first half (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the pure hold list, its sheet, its table, the print and cron routes and the "Hold list checked"
+action (order-flow rules R4.6 to R4.8, package G), with every read and the alert injected.
+
+**Built:**
+- `src/lib/flow/hold-list.ts` → `holdList` (who, which section, which order), `ensureHoldList`, `printHoldList`,
+  `checkHoldList`, `runHoldListCron`, `holdListDue` for the office PC's page.
+- `src/lib/flow/hold-list-render.ts` → the A4 sheet in the slips' look.
+- `src/lib/flow/hold-list-store.ts` → `hold_lists`, the slip rows read, `holdListFor`.
+- `src/app/api/slips/hold-list/route.ts` (POST, own origin), `src/app/api/cron/hold-list/route.ts`,
+  `src/app/(shell)/dispatch/hold-list-actions.ts`; two jobs in `scripts/configure-cron.ts`.
+- `supabase/migrations/20261207163000_hold_lists.sql` (not applied).
+
+**Verified:** `npx vitest run tests/flow-hold-list.test.ts tests/flow-hold-list-route.test.ts` → 25 passed (window
+section with D, Tirupati, India Post, International first; window edges 16:30:59 and 16:31; older section; unpaid
+section; R3.4 left out and its four counter-cases; no note text; sheet without customer details; one print a day, two
+at once, refused before 16:31, none today, truncated read; cron none today, 17:00 not checked printed and not printed,
+checked, could not be made, before 16:31; Hold list checked once; route origin, session, refusals). Two rules broken on
+purpose (same person in R3.4, the none-today refusal) each failed a test. `npx tsc --noEmit` and eslint on the files clean.
+A sample sheet rendered in headless Chrome looked as designed.
+
+**Not finished / known broken:**
+- The office PC's print (`holdListDue` read in `dispatch/print/page.tsx`, one effect in `PrintScreen.tsx`): package B's
+  files, waits for B and the lead.
+- Alerts go through package H's `raiseAlert` since the merge of `claude/order-flow` at 60672a4 (they were a logged stand-in before).
+- `slip_prints.held_at` is package B's column: the older section reads it, so G cannot go live before B's migration.
+- Not run against a database or the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** after B merges, wire `holdListDue` into the Print slips page and prove the 16:31
+print on the twin.
 
 ---
 
