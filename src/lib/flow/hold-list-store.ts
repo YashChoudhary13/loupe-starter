@@ -2,7 +2,7 @@ import 'server-only'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
-import type { HoldList, HoldListDeps, HoldListStore, HoldRow, HoldSlip } from './hold-list'
+import { holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
 
 /** `hold_lists` and the slip rows the hold list reads (D197). One list per shop and day. */
 const FIELDS = 'id,day,rows,printed_at,printed_by,checked_at,checked_by'
@@ -60,3 +60,5 @@ export function holdListDeps(): HoldListDeps {
 }
 /** §2.10 for the Dispatch screens: the stored list of a day, or null before it is made. */
 export const holdListFor = (day: string): Promise<HoldList | null> => load(day)
+/** For the Print slips auto page (package B's file calls this): whether the office PC prints the hold list on this read. Never throws. */
+export const holdListDueToday = (): Promise<boolean> => holdListDueNow(new Date(), load)

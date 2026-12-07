@@ -100,8 +100,20 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
 
 /** The list can be made once the day's window has closed: from 16:31 IST, so an order placed at 16:30:59 is on it. */
 export const listDue = (now: Date): boolean => istMinutes(now) > CUTOFF_IST
-/** For the office PC's page: print once a day, when the list is not made yet or has orders nobody printed. */
+/** For the office PC's page: print once a day, when the list is not made yet or has orders nobody printed. From 16:31 to
+ * midnight, so a PC switched on at 16:50 (or 18:00) still prints it the same evening; the next morning it does not
+ * print yesterday's list by itself (Dispatch offers it, `printHoldList` with a day). */
 export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'printedAt'> | null): boolean => listDue(now) && (!list || (list.rows.length > 0 && !list.printedAt))
+/** The Print slips auto page asks this on every read. Never throws: a failed read prints nothing, and the 5:00 pm alert
+ * still fires for a list nobody checked. Before 16:31 it reads nothing. */
+export async function holdListDueNow(now: Date, load: HoldListStore['load']): Promise<boolean> {
+  if (!listDue(now)) return false
+  try { return holdListDue(now, await load(istDay(now))) } catch (cause) { console.error('hold list due not read:', cause instanceof Error ? cause.message : String(cause)); return false }
+}
+/** The page's hook: print at most once per server read, and not while another print is on the page. */
+export const shouldPrintHoldList = (due: boolean, busy: boolean, read: string | undefined, tried: string | null): boolean => due && !busy && !!read && read !== tried
+/** Printed first after 5:00 pm of its day (the check had passed): the sheet says so. */
+export const holdListLate = (list: Pick<HoldList, 'day' | 'printedAt'>): boolean => !!list.printedAt && Date.parse(list.printedAt) >= Date.parse(`${list.day}T17:00:00+05:30`)
 /** R4.8: "not pressed by 5:00 pm". */
 export const CHECK_BY = 17 * 60
 export const CRON_ACTOR = 'supabase-pg-cron'
@@ -140,12 +152,15 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
 }
 
 /** One print request, from the office PC or Dispatch. The first print of the day is recorded; a second one reprints
- * the stored list and never makes a new one. No held orders: nothing to print. */
-export async function printHoldList(now: Date, by: string, deps: HoldListDeps): Promise<HoldList> {
-  if (!listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
-  const day = istDay(now)
-  const list = await ensureHoldList(day, by, deps)
-  if (!list.rows.length) throw new HoldListRefused('No held orders today. Nothing to print.')
+ * the stored list and never makes a new one. No held orders: nothing to print. `day` (Dispatch): an earlier day's list,
+ * printed only if it was made then; a list is never made for a past day from today's orders. */
+export async function printHoldList(now: Date, by: string, deps: HoldListDeps, day = istDay(now)): Promise<HoldList> {
+  const today = istDay(now)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today) throw new HoldListRefused('Reload Dispatch and try again.')
+  if (day === today && !listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
+  const list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
+  if (!list) throw new HoldListRefused('No hold list was made that day.')
+  if (!list.rows.length) throw new HoldListRefused(day === today ? 'No held orders today. Nothing to print.' : 'No held orders that day. Nothing to print.')
   const first = await deps.markPrinted(day, by)
   await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, held: list.rows.length }, by)
   return first ? { ...list, printedAt: now.toISOString(), printedBy: by } : list

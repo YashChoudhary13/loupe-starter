@@ -1,9 +1,10 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
-import { SECTION_ORDER, type HoldList, type HoldSection } from './hold-list'
+import { holdListLate, SECTION_ORDER, type HoldList, type HoldSection } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
- * order number large and the courier beside it. Nothing else: no customer name, phone or address. The look of the
+ * order number large and the courier beside it; "PRINTED LATE" beside the date when it first printed after 5:00 pm.
+ * Nothing else: no customer name, phone or address. The look of the
  * packing slips (black-and-white A4, the black HOLD strip, `@page { margin: 0 }` so Chrome prints no header lines);
  * opened on its own the page has a Print button. */
 const SECTION: Readonly<Record<HoldSection, string>> = { brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
@@ -34,6 +35,6 @@ td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white
 @media screen{body{background:#e9e7e3}.sheet{background:#fff;max-width:150mm;margin:16px auto;padding:12mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
 @media print{.toolbar{display:none}.sheet{padding:12mm 24mm 14mm;box-sizing:border-box}}
 </style></head><body><div class="toolbar"><h1>Qimati hold list</h1><p>${esc(date)} · ${held}${printed}</p><p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(backHref)}">Back to Dispatch</a></p></div>
-<main class="sheet"><div class="top"><b>HOLD LIST</b><span>${esc(date)}</span><strong>${held}</strong></div>
+<main class="sheet"><div class="top"><b>HOLD LIST</b><span>${esc(date)}${holdListLate(list) ? ' · PRINTED LATE' : ''}</span><strong>${held}</strong></div>
 ${sections}<p class="end">Every order ticked and its parcel set aside? Press Hold list checked in Dispatch.</p></main></body></html>`
 }

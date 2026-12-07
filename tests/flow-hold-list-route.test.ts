@@ -27,7 +27,7 @@ function fake(orders: SlipOrder[]): HoldListDeps {
     openOrders: vi.fn(async () => ({ orders, truncated: false })), slips: async () => [],
   }
 }
-const post = (origin = 'https://ship.qimati-eng.site') => POST(new Request('https://ship.qimati-eng.site/api/slips/hold-list', { method: 'POST', headers: { origin } }))
+const post = (origin = 'https://ship.qimati-eng.site', body?: string) => POST(new Request('https://ship.qimati-eng.site/api/slips/hold-list', { method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' }, body }))
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-07T11:01:00Z')); mocks.operator.mockResolvedValue({ email: 'desk@example.test' }); mocks.deps = fake([held]) })
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
 
@@ -48,6 +48,11 @@ describe('POST /api/slips/hold-list (D197)', () => {
     const early = await post(); expect(early.status).toBe(409); expect(await early.text()).toMatch(/after 4:30 pm/)
     vi.setSystemTime(new Date('2026-12-07T11:01:00Z')); mocks.deps = fake([{ ...held, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: [] }])
     const none = await post(); expect(none.status).toBe(409); expect(await none.text()).toBe('No held orders today. Nothing to print.')
+  })
+  it('prints an earlier day only from its stored list (Dispatch posts day=)', async () => {
+    const past = await post(undefined, 'day=2026-12-06'); expect(past.status).toBe(409); expect(await past.text()).toBe('No hold list was made that day.')
+    expect((await post(undefined, 'day=2026-12-08')).status).toBe(409)
+    expect(mocks.deps.openOrders).not.toHaveBeenCalled()
   })
 })
 

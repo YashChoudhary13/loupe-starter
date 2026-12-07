@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { checkHoldList, CRON_ACTOR, holdList, holdListDue, HoldListRefused, printHoldList, runHoldListCron, type HoldList, type HoldListDeps, type HoldSlip } from '@/lib/flow/hold-list'
+import { describe, expect, it, vi } from 'vitest'
+import { checkHoldList, CRON_ACTOR, holdList, holdListDue, holdListDueNow, holdListLate, HoldListRefused, printHoldList, runHoldListCron, shouldPrintHoldList, type HoldList, type HoldListDeps, type HoldSlip } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import type { AlertInput } from '@/lib/flow/types'
 import { NEED_ADDRESS, type SlipOrder } from '@/lib/slips/types'
@@ -257,3 +257,52 @@ describe('Hold list checked (R4.8)', () => {
   })
 })
 
+
+describe('the office PC prints the sheet by itself (D197, second half)', () => {
+  const NEXT = (hhmm: string) => new Date(`2026-12-08T${hhmm}:00+05:30`)
+  it('PC off at 16:31 and on at 16:50: due then, printed once, not late; never due again that day', async () => {
+    const w = world([O(201)], [S(201)])
+    await runHoldListCron(IST('16:31'), w.deps)
+    expect(await holdListDueNow(IST('16:50'), w.deps.load)).toBe(true)
+    const list = await printHoldList(IST('16:50'), 'pc@example.test', w.deps)
+    expect(holdListLate(list)).toBe(false); expect(renderHoldList(list)).not.toContain('PRINTED LATE')
+    expect(await holdListDueNow(IST('16:53'), w.deps.load)).toBe(false)
+  })
+  it('PC on only at 18:00: the 17:00 alert has fired, and the sheet still prints that evening, marked late', async () => {
+    const w = world([O(201)], [S(201)])
+    await runHoldListCron(IST('16:31'), w.deps); await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts.map(alert => alert.key)).toEqual([`hold_list_unchecked:${DAY}`]); expect(w.alerts[0].lines?.[1]).toBe('It was not printed. Use Print hold list in Dispatch.')
+    expect(await holdListDueNow(IST('18:00'), w.deps.load)).toBe(true)
+    const list = await printHoldList(IST('18:00'), 'pc@example.test', w.deps)
+    expect(holdListLate(list)).toBe(true); expect(renderHoldList(list)).toContain('7 December 2026 · PRINTED LATE')
+  })
+  it('the next morning the PC does not print yesterday\'s list by itself; Dispatch can, marked late', async () => {
+    const w = world([O(201)], [S(201)])
+    await runHoldListCron(IST('16:31'), w.deps)
+    expect(await holdListDueNow(NEXT('09:00'), async day => w.lists.get(day) ?? null)).toBe(false)
+    const list = await printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, DAY)
+    expect(list.day).toBe(DAY); expect(names(list.rows)).toEqual([201]); expect(holdListLate(list)).toBe(true)
+    expect(w.events.at(-1)).toMatchObject({ event: 'hold_list.printed', by: 'desk@example.test', detail: { day: DAY } })
+  })
+  it('never makes a list for a past day, and refuses a day to come', async () => {
+    const w = world([O(201)], [S(201)])
+    await expect(printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, DAY)).rejects.toThrow('No hold list was made that day.')
+    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, '2026-12-08')).rejects.toThrow('Reload Dispatch and try again.')
+    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, '8 Dec')).rejects.toThrow('Reload Dispatch and try again.')
+    expect(w.state.reads).toBe(0); expect(w.lists.size).toBe(0)
+  })
+  it('reads nothing before 16:31, and a failed read never breaks the page', async () => {
+    const load = vi.fn(async () => { throw new Error('hold_lists is not there') })
+    expect(await holdListDueNow(IST('16:30'), load)).toBe(false); expect(load).not.toHaveBeenCalled()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await holdListDueNow(IST('16:40'), load)).toBe(false)
+  })
+  it('tries at most once per read of the page, and never during another print', () => {
+    expect(shouldPrintHoldList(true, false, '04:31 pm', null)).toBe(true)
+    expect(shouldPrintHoldList(true, false, '04:31 pm', '04:31 pm')).toBe(false)
+    expect(shouldPrintHoldList(true, true, '04:34 pm', '04:31 pm')).toBe(false)
+    expect(shouldPrintHoldList(true, false, '04:34 pm', '04:31 pm')).toBe(true)
+    expect(shouldPrintHoldList(false, false, '04:34 pm', null)).toBe(false)
+    expect(shouldPrintHoldList(true, false, undefined, null)).toBe(false)
+  })
+})
