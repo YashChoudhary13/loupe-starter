@@ -58,6 +58,8 @@ focused afresh; fixed by blur and refocus on close. On `main` Delhi, NCR and Raj
 
 **Next session should start with:** the owner's answers on the open questions in the D191 report, then deploy.
 
+---
+
 ## 2026-12-04 — D188: Demand gallery of "Want this?" requests (branch `claude/demand-gallery`, not pushed)
 
 **Goal this session:** the owner's "section in loupe where I can see in gallery view the demand on each product, just the product and the quantity below each product", reading the account service's new `GET /loupe/wants` (built in parallel on the account repo's `claude/wants`).
