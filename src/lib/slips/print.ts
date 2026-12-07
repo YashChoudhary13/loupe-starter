@@ -147,10 +147,9 @@ export function samePerson(rows: readonly SlipRow[], orders: readonly SlipOrder[
     const key = personKey(row.order), mine = (n: number) => { const o = byNum.get(n); return !!o && personKey(o) === key }
     const withs = row.strip.with.filter(item => mine(item.number))
     if (withs.length === row.strip.with.length) return row
-    const heldWith = row.strip.heldWith.filter(mine), held = isHeld(row.mark), self = num(row.order.name)
-    const list = withs.map(item => `${item.number} (${item.status.toLowerCase()})`).join(', '), main = Math.min(self, ...withs.map(item => item.number))
-    const detail = held ? [holdReason(row.order), withs.length ? `same customer: ${list}` : ''].filter(Boolean).join('; ')
-      : withs.length ? `${main === self ? 'main; add ' : `put in ${main} parcel; with `}${list}${heldWith.length ? ` · bring from hold: ${heldWith.join(', ')}` : ''}` : ''
+    const heldWith = row.strip.heldWith.filter(mine), held = isHeld(row.mark)
+    const list = withs.map(item => `${item.number} (${item.status.toLowerCase()})`).join(', ')
+    const detail = [held ? holdReason(row.order) : '', withs.length ? `same customer: ${list}` : ''].filter(Boolean).join('; ') // facts only, as plan()
     const mark: Mark = held ? (withs.length ? 'CLUB + HOLD' : 'HOLD') : withs.length ? 'CLUB' : 'PACK'
     return { ...row, mark, strip: { ...row.strip, detail, with: withs, heldWith } }
   })

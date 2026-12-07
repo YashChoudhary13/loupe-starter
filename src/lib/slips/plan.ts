@@ -114,10 +114,10 @@ export function plan(open: SlipOrder[], inRange: (o: SlipOrder) => boolean): Sli
       mark = others.length ? 'CLUB + HOLD' : 'HOLD'
       detail = reason.get(o.id)! + (others.length ? `; same customer: ${others.map(tag).join(', ')}` : '')
     } else if (others.length) {
-      const main = same.reduce((best, x) => (byNumber(x, best) < 0 ? x : best))
+      // Facts only (the lead, 7 Dec 2026): which order carries the parcel and who goes in it is C's decision at print
+      // (`club.ts`), written on the paper from the parcel itself (`paper.ts`); this list never instructs.
       mark = 'CLUB'
-      detail = (main === o ? 'main; add ' : `put in ${num(main.name)} parcel; with `) + others.map(tag).join(', ')
-      if (heldWith.length) detail += ' · bring from hold: ' + heldWith.join(', ') // a clear new order ships now, together with the customer's held parcel
+      detail = `same customer: ${others.map(tag).join(', ')}`
     } else { mark = 'PACK'; detail = '' }
     const flags: string[] = o.shippingAddress?.address1 ? [] : [NEED_ADDRESS]
     if (others.length && new Set(same.map(x => `${norm(x.shippingAddress?.address1)}|${norm(x.shippingAddress?.zip)}`)).size > 1) flags.push(ADDRESSES_DIFFER)

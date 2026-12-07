@@ -339,6 +339,12 @@ describe('select, baseline, nothing to print, In progress', () => {
     const selection = await select(w.deps, null)
     expect(selection.needAddress).toEqual(['Qimati1']); expect(selection.pairs).toEqual([['Qimati3', 'Qimati4']])
   })
+  it('the preview lists facts only, never the old club instruction, also where another address is left off (lead, 7 Dec 2026)', async () => {
+    const other = { ...order(4), phone: order(1).phone, shippingAddress: { ...order(1).shippingAddress!, address1: 'Another Street' } }
+    const w = printWorld({ open: [held(1, { phone: order(1).phone }), sameAs(1, 2), other, { ...held(3), phone: order(1).phone, shippingAddress: order(1).shippingAddress }] })
+    const said = Object.fromEntries((await select(w.deps, null)).rows.map(row => [row.order.name, row.strip.detail]))
+    expect(said).toEqual({ Qimati1: 'on hold in Shopify; same customer: 2 (unfulfilled), 3 (hold)', Qimati2: 'same customer: 1 (hold), 3 (hold)', Qimati3: 'on hold in Shopify; same customer: 1 (hold), 2 (unfulfilled)', Qimati4: '' })
+  })
   it('records orders below the start number as baseline, with no page', async () => {
     const w = printWorld({ open: [order(5), order(6)] })
     const outcome = await print(w, 6)
