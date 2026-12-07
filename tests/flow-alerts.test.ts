@@ -347,6 +347,11 @@ describe('review round 1', () => {
     for (const phone of ['98765 43210', '98765  43210', '98765.43210', '98765-43210', '+91 98765 43210', '+91-98765-43210', '91 9876543210', '0 98765 43210'])
       expect(clean(`Customer ${phone} called`, 300)).toBe('Customer [phone removed] called')
   })
+  it('the separator before a bare phone number is kept', () => {
+    expect(clean('Delhivery: 7012345678', 300)).toBe('Delhivery: [phone removed]')
+    expect(clean('C: 9876 543 210', 300)).toBe('C: [phone removed]')
+    expect(clean('call +91-98765-43210.', 300)).toBe('call [phone removed].')
+  })
   it('a courier number with a letter in front, or an order number then a pincode, is kept', () => {
     const kept = 'DTDC: D9876543210; X7011864824; X1011825439; D1025854651; Tirupati 241600498120; Delhivery 22205865001257; Qimati9801 302012'
     expect(clean(kept, 400)).toBe(kept)
@@ -383,12 +388,12 @@ describe('review round 1', () => {
     expect(text.length).toBeLessThanOrEqual(400)
     expect(text).toMatch(/^Qimati9801 left/); expect(text).toMatch(/…; Assigned: X1011849386; Fulfilled with: X1011849387$/)
   })
-  it('the door beyond its contract: 500 and 404 fail for good; 504 and Cloudflare 52x are resent like a timeout', async () => {
-    for (const [key, status] of [['a', 500], ['b', 404], ['c', 504], ['d', 524]] as const) {
+  it('the door beyond its contract: 500 and 404 fail for good; 504, Cloudflare 52x, 408 and 429 are resent like a timeout', async () => {
+    for (const [key, status] of [['a', 500], ['b', 404], ['c', 504], ['d', 524], ['e', 408], ['f', 429]] as const) {
       answers['bot.example.test'] = () => new Response('', { status })
       await raise({ ...walletLow, key }, deps())
     }
-    expect(store.rows.map(row => row.sent.wallet?.state)).toEqual(['failed', 'failed', 'waiting', 'waiting'])
+    expect(store.rows.map(row => row.sent.wallet?.state)).toEqual(['failed', 'failed', 'waiting', 'waiting', 'waiting', 'waiting'])
     expect(store.rows[0].sent.wallet?.note).toBe('The WhatsApp bot answered 500.')
   })
   it('a channel off or failed is said in the server log, by channel, never with the token', async () => {

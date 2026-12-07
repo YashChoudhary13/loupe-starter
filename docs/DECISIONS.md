@@ -4273,7 +4273,8 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 200 `duplicate`
    is delivered too (an earlier try went, its answer was lost), state sent with a "Duplicate" note; 400 (its error in
    the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
-   Beyond the contract: any gateway answer (504, Cloudflare's 52x) is resent like a timeout; a 500 (the door ran and
+   Beyond the contract: any gateway answer (504, Cloudflare's 52x) and a 408 or 429 (the tunnel's, before the door) are
+   resent like a timeout; a 500 (the door ran and
    broke, perhaps after sending) and a 404 (the door is not there) fail for good and are shown, never a duplicate.
 6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, the text, the
    key and a resolve note lose their control characters, then their whitespace runs (a non-breaking space too), then

@@ -57,7 +57,7 @@ const ACTOR = 'loupe-alerts'
 // A mobile number not glued to a letter or digit (so X7011864824 and D9876543210 stay), with +91, 91 or 0 in front and
 // spaces, dots or dashes inside. Ambiguous, so removed too: a bare 10-digit number from 6 to 9, e.g. a Delhivery waybill
 // that short; callers label numbers ("Delhivery: ...") but the label does not save it.
-const PHONE = /(?<![0-9A-Za-z])(?:\+?91|0)?[ .-]?[6-9](?:[ .-]?\d){9}(?!\d)/g
+const PHONE = /(?<![0-9A-Za-z])(?:(?:\+?91|0)[ .-]?)?[6-9](?:[ .-]?\d){9}(?!\d)/g
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g
 /** One line, no phone number, no email, at most `max` UTF-16 units (never half an emoji). */
 export const clean = (text: string, max: number): string => {
@@ -95,7 +95,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
  * (n numbers, maybe `failed: k`), 200 held by its one-a-minute limit and 200 `duplicate: true` (it had sent this key
  * already: an earlier try went but its answer was lost) are all delivered and never resent (a resend would reach
  * someone twice); 400 (with its error) and 403 (the secret) are refused for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
- * (504, Cloudflare's 52x) means the door did not run or did not answer, so it is resent like a timeout; a 500 means the
+ * (504, Cloudflare's 52x, and 408 or 429 before the door) means the door did not run or did not answer, so it is resent; a 500 means the
  * door ran and broke, perhaps after sending, and a 404 that the door is not there: both fail for good and are shown.
  */
 interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; duplicate?: unknown; failed?: unknown; error?: unknown }
@@ -115,7 +115,8 @@ async function sendDoor(list: 'team' | 'wallet', text: string, key: string, env:
       const failed = typeof answer?.failed === 'number' && answer.failed > 0 ? `; ${answer.failed} did not take it` : ''
       return typeof answer?.sent === 'number' ? { state: 'sent', note: `Sent to ${answer.sent} number${answer.sent === 1 ? '' : 's'}${failed}.` } : { state: 'sent' }
     }
-    return { state: response.status >= 502 ? 'waiting' : 'failed',
+    // 408 and 429 (the Cloudflare tunnel's) mean the request never reached the door: resent like a gateway answer.
+    return { state: response.status === 408 || response.status === 429 || response.status >= 502 ? 'waiting' : 'failed',
       note: response.status === 403 ? 'The WhatsApp bot refused Loupe\'s secret (403).' : `The WhatsApp bot answered ${response.status}${error}.` }
   } catch {
     return { state: 'waiting', note: 'The WhatsApp bot did not answer.' }
@@ -280,7 +281,8 @@ export function supabaseAlertStore(): AlertStore {
 }
 
 const live = (): AlertDeps => ({ store: supabaseAlertStore(), env: process.env, post: fetch, now: () => new Date() })
-/** The function every package is handed as `deps.alert`. */
+/** The function every package is handed as `deps.alert`. Build keys from ids and tracking numbers, never a bare 10-digit
+ * number from 6 to 9: the key is cleaned like the text, so such a number reads as a phone and two keys could merge. */
 export const raiseAlert = (input: AlertInput): Promise<'raised' | 'already' | 'failed'> => raise(input, live())
 export const resendDueAlerts = () => resendDue(live())
 /** Unresolved alerts of these kinds, newest first: Dispatch's red lists. */
