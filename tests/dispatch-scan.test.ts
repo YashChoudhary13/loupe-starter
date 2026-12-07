@@ -193,12 +193,36 @@ describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
   it('a rider whose slip names another carrying order is left for the owner', async () => {
     const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), rider(2, 5, X)])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(sheet.lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/rides on order 5, not Qimati1/) })
+    expect(sheet.lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/rides on order 5's parcel/) })
   })
-  it('a rider with a malformed record is not read as a rider', async () => {
+  it('a rider whose record cannot be read is shown, never dropped, and the parcel needs the tap', async () => {
     const odd = rider(2, 1, X); (odd.strip as unknown as { ridesOn: unknown }).ridesOn = { order: '1', number: X }
     const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), odd])
-    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet).toMatchObject({ title: 'Confirm', sends: 1 }); expect(sheet.lines[1]).toMatchObject({ orderName: 'Qimati2', tone: 'amber', say: expect.stringMatching(/cannot be read/) })
+  })
+  it('a listed partner that rides on another parcel never leaves on this number (review R1)', async () => {
+    // 1 printed with X; 3 rides on X; later 4 is booked with X2 and its slip lists 1 and 3.
+    const w = world([shopOrder(1), shopOrder(3), shopOrder(4)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[1, 'In progress'], [3, 'In progress']])])
+    const sheet = await scanParcel(X2, by, w.deps)
+    expect(sheet.lines.map(line => `${line.orderName} ${line.tone}`)).toEqual(['Qimati4 plain', 'Qimati1 amber', 'Qimati3 amber'])
+    expect(sheet.lines[2].say).toMatch(/rides on order 1's parcel \(X1000000001\)/)
+    await scanParcel(X2, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo4'])
+  })
+  it('a rider that another live slip also lists is left for the owner', async () => {
+    const w = world([shopOrder(1), shopOrder(3), shopOrder(4)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'In progress']])])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ orderName: 'Qimati3', tone: 'amber', say: expect.stringMatching(/also on Qimati4's slip/) })
+  })
+  it('a rider still on the carrying order\'s old number is shown when the new number is scanned (review R4)', async () => {
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X2, cancelled: [X] }), rider(2, 1, X)])
+    const sheet = await scanParcel(X2, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ orderName: 'Qimati2', tone: 'amber', say: expect.stringMatching(/rides on order 1's parcel \(X1000000001\)/) })
+    expect(sheet.title).toBe('Confirm')
+  })
+  it('a carrying slip that itself records riding on another parcel stops (review R2)', async () => {
+    const both = slip(1, { number: X }); (both.strip as unknown as { ridesOn: unknown }).ridesOn = { order: 5, number: X2, courier: 'dtdc' }
+    expect(await scanParcel(X, by, world([shopOrder(1)], [both]).deps)).toMatchObject({ tone: 'red', say: expect.stringMatching(/rides on order 5's parcel/) })
   })
   it('a cancelled number on a rider\'s row names the order it now rides on', async () => {
     const gone = rider(2, 1, X); gone.strip.tracking = { number: '', addressKey: '', cancelled: [X2] }
