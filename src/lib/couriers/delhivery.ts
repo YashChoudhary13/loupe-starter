@@ -107,7 +107,10 @@ const shipments = (json: unknown): Shipment[] | null => {
  * later, vault 7234, 6652), In Transit/UD ("Added to Bag", "Bag Received at Facility", "Vehicle Departed"; also a parcel
  * cancelled in transit, vault 7327), Delivered/DL ("Delivered to consignee"). From Delhivery's lifecycle page only:
  * Pending, Scheduled and Dispatched (on the move; "Out for delivery" seen as an instruction, vault 4207), Cancelled, RTO,
- * DTO, Collected, and the types RT (a return leg, even when the status says In Transit), PU and CN (reverse pickups). */
+ * DTO, Collected, and the types RT (a return leg, even when the status says In Transit), PU and CN (reverse pickups).
+ * Read after a cancel (design 2.4 point 23): a cancel before pickup stays "Not Picked", which reads 'booked' (vault 3659,
+ * 6652, 7234); 'returned' then means Delhivery had the parcel (vault 7358: picked up 12:43, cancelled 17:34, from then
+ * on type RT with ReverseInTransit). */
 export function trackedState(status: string, type: string): Tracked['state'] {
   const s = status.trim().toLowerCase(), t = type.trim().toUpperCase()
   if (s.includes('cancel') || t === 'CN') return 'cancelled'
