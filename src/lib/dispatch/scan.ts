@@ -37,6 +37,8 @@ export interface ScanDeps extends PushDeps {
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
   /** Every Dispatch row of these orders, any status, with its parcel's number and carrier. */
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
+  /** Every open (not fulfilled) Dispatch row in any parcel carrying this number. */
+  openRowsWithNumber(number: string): Promise<{ order_id: string; order_name: string; parcel_id: string }[]>
   /** The carrying order's parcel for this number, created with its row when there is none. */
   openParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<string>
   /** The order's row in this parcel, added when missing; null when the order is open in another parcel. */
@@ -123,11 +125,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const anchorId = open && open.tracking_number === number && open.carrier === carrier ? open.parcel_id : open ? null : mine.find(row => row.tracking_number === number)?.parcel_id ?? null
   const clear = (orderName: string, row: ScanParcelRow) => `${orderName} has ${row.tracking_number ? `${row.tracking_number} typed` : 'a parcel without a number'} in the list below. Clear it there first, then scan again.`
   if (open && !anchorId) return { code: 'typed_elsewhere', outcome: stop(clear(name, open), number, name) }
-  if (anchorId) {
-    const parcel = await deps.store.loadParcel(anchorId)
-    const foreign = (parcel?.orders ?? []).filter(row => row.status !== 'fulfilled' && !ids.includes(row.order_id))
-    if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${foreign.map(row => row.order_name).join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
-  }
+  // The scanned number typed against any other order, in any open parcel: once this parcel leaves, that row would push the
+  // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
+  const foreign = (await deps.openRowsWithNumber(number)).filter(row => !ids.includes(row.order_id))
+  if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
   const fresh = new Map((await Promise.all(ids.map(id => deps.readOrder(id)))).map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!

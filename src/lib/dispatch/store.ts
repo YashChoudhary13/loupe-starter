@@ -181,6 +181,19 @@ export async function parcelRowsOf(orderIds: readonly string[]): Promise<ScanPar
   return ((data ?? []) as unknown as { parcel_id: string; order_id: string; status: ScanParcelRow['status']; parcel: { tracking_number: string | null; carrier: string | null } | null }[])
     .map(row => ({ parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: row.parcel?.tracking_number ?? null, carrier: row.parcel?.carrier ?? null }))
 }
+/** Every open row in any parcel carrying this number (D191): a number typed by hand against another order. Two plain
+ * reads rather than a filter on an embedded table. */
+export async function openRowsWithNumber(number: string): Promise<{ order_id: string; order_name: string; parcel_id: string }[]> {
+  if (!number) return []
+  const db = supabaseServer()
+  const parcels = await db.from('dispatch_parcels').select('id').eq('shop_domain', shop()).eq('tracking_number', number).limit(50)
+  if (parcels.error) throw new Error(READ_FAILED)
+  const ids = (parcels.data ?? []).map(row => row.id as string)
+  if (!ids.length) return []
+  const rows = await db.from('dispatch_parcel_orders').select('order_id,order_name,parcel_id').in('parcel_id', ids).neq('status', 'fulfilled')
+  if (rows.error) throw new Error(READ_FAILED)
+  return (rows.data ?? []) as { order_id: string; order_name: string; parcel_id: string }[]
+}
 const logged = (work: Promise<void>) => work.catch(cause => console.error('dispatch audit write failed', cause))
 /** The carrying order's parcel for this number (its open row first), or a new one with that row. Two scans creating it at
  * once meet at the order's unique open row: the loser's empty parcel is deleted by createParcel and it adopts the winner's. */

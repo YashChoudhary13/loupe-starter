@@ -54,6 +54,12 @@ held or cancelled parcel stopped first, the next parcel scanned without waiting.
 the fake makes the five-phone test fail every time the claim is broken: 10 of 10), N2 (table wording), N3 (a racing
 scan's row in the same parcel is read again, not reported as typed elsewhere) fixed after it. Re-run on the twin: a D number is amber with nothing written; staff fulfilled #7320 and #7319 by hand in the pretend Shopify, then the scans sent only their partners (#7316 In progress, #7315 lifted) and settled the carrying rows with the outside fulfilment ids; the cards count only what the scan sent.
 
+**Review round 2 (on `0291ebd`):** hold handling, X-only and partner rules confirmed by the reviewer's probes. New S3: the
+scanned number typed by hand against a third order would stay pushable after the scan; the scan now stops on any open row
+carrying the number for an order outside the parcel (`openRowsWithNumber`). Proven on the twin: #7317's number typed
+against #7316 → STOP; cleared → #7317 fulfilled. Its other items (S1, S2, N1 to N3, the D sentence) were already fixed in
+`7ff330a` / `7b7a741`, which no review round has seen.
+
 **Not finished / known broken:**
 - Not proven on a real phone camera or a real handheld scanner; the twin run typed into the field.
 - That Shopify fulfils an open (released) item is not documented; the code fulfils it only when Shopify lists the create-fulfilment action, otherwise the partner stays amber. The first real club with a lifted partner proves it.
