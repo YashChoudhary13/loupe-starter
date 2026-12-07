@@ -443,6 +443,19 @@ describe('a listed partner whose own slip names another courier is never sent wi
     const w = world([shopOrder(7321), shopOrder(7300, 'ON_HOLD')], [slip(7321, { number: X }, [[7300, 'HOLD']]), noCourier(slip(7300, null))])
     expect((await scanParcel(X, by, w.deps)).confirm?.lines[1]).toEqual({ orderId: gid(7300), kind: 'release' })
   })
+  it('an older order brought from hold whose own HOLD slip names another courier: released and sent as today (R7.8)', async () => {
+    for (const courier of ['Delhivery', 'Speed Post'] as const) {
+      const w = world([shopOrder(7321), shopOrder(7300, 'ON_HOLD')], [slip(7321, { number: X }, [[7300, 'HOLD']]), slip(7300, null, [], courier)])
+      const sheet = await scanParcel(X, by, w.deps)
+      expect(sheet.confirm?.lines[1]).toEqual({ orderId: gid(7300), kind: 'release' })
+      expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+    }
+  })
+  it('a newer order recorded as held, with its own courier: still never sent (the exemption is for older ones only)', async () => {
+    const w = world([shopOrder(7321), shopOrder(7330)], [slip(7321, { number: X }, [[7330, 'HOLD']]), slip(7330, null, [], 'Speed Post')])
+    expect((await scanParcel(X, by, w.deps)).lines[1]).toMatchObject({ tone: 'amber' })
+    await scanParcel(X, by, w.deps, (await scanParcel(X, by, w.deps)).confirm); expect(w.calls).toEqual(['fulfil fo7321'])
+  })
   it('D tracking beside DTDC X is one family: sent as today', async () => {
     const d = { ...slip(7322, null), strip: { ...slip(7322, null).strip, dTracking: true } }
     const w = world([shopOrder(7321), shopOrder(7322)], [slip(7321, { number: X }, [[7322, 'In progress']]), d])
