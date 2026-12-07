@@ -246,16 +246,39 @@ describe('a club parcel', () => {
     expect(w.rows.map(row => [row.order_id, row.status])).toEqual([[gid(2), 'fulfilled'], [gid(1), 'fulfilled']])
     expect(w.events.map(e => e.event)).toEqual(['dispatch.scanned', 'dispatch.pushed'])
   })
-  it('an older partner held at print and still held stops the whole parcel; Loupe never lifts it', async () => {
+  it('an older partner held at print and still held goes with the parcel: at the tap its hold is released, then it is fulfilled (R7.8)', async () => {
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
-    const outcome = await scanParcel(X, by, w.deps)
-    expect(outcome).toMatchObject({ tone: 'red', title: 'Stop', say: expect.stringMatching(/^Qimati1 in this parcel is still on hold[\s\S]*Lift its hold in Shopify, then scan again\.$/) })
-    expect(outcome.lines).toEqual([{ orderName: 'Qimati2', tone: 'plain', say: 'Not sent: this parcel waits.' }])
-    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toHaveLength(0)
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet).toMatchObject({ tone: 'amber', title: 'Confirm', sends: 2, say: `Read each order, then fulfil 2 orders with ${X}.` })
+    expect(sheet.lines).toEqual([{ orderName: 'Qimati2', tone: 'plain', say: 'Qimati2 will be fulfilled with this number.' }, { orderName: 'Qimati1', tone: 'plain', say: 'Was on hold. Goes with this parcel.' }])
+    expect(sheet.confirm?.lines).toEqual([{ orderId: gid(2), kind: 'fulfil' }, { orderId: gid(1), kind: 'release' }])
+    expect(w.calls).toEqual([]) // nothing is released or sent before the tap
+    const done = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(done).toMatchObject({ tone: 'green', title: 'Fulfilled', fulfilled: 2, say: 'Done, 2 orders sent. Put it with the DTDC parcels.' })
+    expect(w.calls).toEqual(['fulfil fo2', 'release fo1', 'fulfil fo1']) // the carrying order first, then the release, then the partner
+    expect(w.fulfil.mock.calls[1][0]).toEqual({ fulfillmentOrderIds: ['fo1'], company: 'DTDC', number: X })
+    expect(w.events.map(e => e.event)).toEqual(['dispatch.scanned', 'dispatch.hold_released', 'dispatch.pushed'])
+    expect(w.events[1].detail).toMatchObject({ origin: 'scan', order: 'Qimati1', tracking: X, fulfillment_orders: ['fo1'] })
+    expect(w.rows.map(row => [row.order_id, row.status])).toEqual([[gid(2), 'fulfilled'], [gid(1), 'fulfilled']])
   })
-  it('once staff lifted that hold, the partner leaves with the parcel although it is not In progress', async () => {
+  it('a held partner whose hold is only a note word needs no release, only the fulfilment', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'OPEN', { note: 'hold till next order' })], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.confirm?.lines[1].kind).toBe('release')
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'green', fulfilled: 2 })
+    expect(w.calls).toEqual(['fulfil fo2', 'fulfil fo1']); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('nothing is released when the carrying order is not fulfilled first', async () => {
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
-    expect((await scanParcel(X, by, w.deps)).title).toBe('Stop')
+    const sheet = await scanParcel(X, by, w.deps)
+    w.behaviour.fulfil = 'fails'
+    const outcome = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(outcome).toMatchObject({ tone: 'red', title: 'Not finished', fulfilled: 0 })
+    expect(outcome.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'amber', say: 'Not sent: Qimati2 was not fulfilled first.' })
+    expect(w.releaseHolds).not.toHaveBeenCalled(); expect(w.shop.get(gid(1))!.fulfillmentOrders[0].status).toBe('ON_HOLD')
+  })
+  it('once staff lifted that hold, the partner leaves with the parcel the same way although it is not In progress', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
     w.lift(1)
     const sheet = await scanParcel(X, by, w.deps)
     expect(sheet.confirm?.lines).toEqual([{ orderId: gid(2), kind: 'fulfil' }, { orderId: gid(1), kind: 'lifted' }])
@@ -276,11 +299,12 @@ describe('a club parcel', () => {
     expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 amber']); expect(sheet.sends).toBe(1)
     expect((await scanParcel(X, by, w.deps, sheet.confirm)).fulfilled).toBe(1); expect(w.calls).toEqual(['fulfil fo1'])
   })
-  it('a partner at another address, or no longer paid, is amber and not fulfilled', async () => {
+  it('a partner at another address is amber, and one no longer fully paid is red, its items out; neither is fulfilled', async () => {
     const other = shopOrder(1, 'IN_PROGRESS', { shippingAddress: { ...shopOrder(1).shippingAddress!, zip: '302002' } })
     const w = world([shopOrder(3), other, shopOrder(2, 'IN_PROGRESS', { financialStatus: 'REFUNDED' })], [slip(3, { number: X }, [[1, 'In progress'], [2, 'In progress']]), slip(1, null), slip(2, null)])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(tones(sheet.lines)).toEqual(['Qimati3 plain', 'Qimati1 amber', 'Qimati2 amber'])
+    expect(tones(sheet.lines)).toEqual(['Qimati3 plain', 'Qimati1 amber', 'Qimati2 red'])
+    expect(sheet.lines[2].say).toBe('Qimati2 is no longer fully paid (refunded). Take its items out of the parcel.')
     await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo3'])
   })
   it('a partner without a slip row is named by its number and left unfulfilled', async () => {
@@ -295,9 +319,141 @@ describe('a club parcel', () => {
     expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'red', title: 'Changed' }); expect(w.fulfil).not.toHaveBeenCalled()
   })
   it('a confirm cannot turn a stop into a send', async () => {
+    const w = world([shopOrder(2, 'ON_HOLD'), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    const forged = { number: X, lines: [{ orderId: gid(2), kind: 'fulfil' as const }, { orderId: gid(1), kind: 'release' as const }] }
+    expect((await scanParcel(X, by, w.deps, forged)).title).toBe('Changed'); expect(w.fulfil).not.toHaveBeenCalled(); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('a held partner that changed between the sheet and the tap answers Changed, and nothing is released', async () => {
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
-    const forged = { number: X, lines: [{ orderId: gid(2), kind: 'fulfil' as const }, { orderId: gid(1), kind: 'lifted' as const }] }
-    expect((await scanParcel(X, by, w.deps, forged)).title).toBe('Changed'); expect(w.fulfil).not.toHaveBeenCalled()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.shop.get(gid(1))!.financialStatus = 'REFUNDED'
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'red', title: 'Changed' })
+    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+})
+
+describe('a held older partner going with the parcel: what can go wrong (R7.8)', () => {
+  const club = () => world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+  const partnerFulfilments = (w: ReturnType<typeof club>) => w.shop.get(gid(1))!.fulfillments.filter(f => f.tracking.some(t => t.number === X)).length
+  it('a hold for any reason but OTHER is never released: red, its items out, and only the carrying order goes (R7.8)', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['HIGH_RISK_OF_FRAUD']
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet).toMatchObject({ title: 'Confirm', sends: 1 })
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: 'Qimati1 is on hold in Shopify for high risk of fraud. Take its items out of the parcel; ask the owner.' })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+    expect(w.calls).toEqual(['fulfil fo2']); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('a hold whose reason changed between the sheet and the tap is not released: Changed, nothing sent', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['INCORRECT_ADDRESS']
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'red', title: 'Changed' })
+    expect(w.calls).toEqual([])
+  })
+  it('Shopify refuses the release: the line says so, nothing claims sent, and a rescan finishes it', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.behaviour.release = 'fails'
+    const outcome = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(outcome).toMatchObject({ tone: 'red', title: 'Not finished', fulfilled: 1, say: `1 of 2 orders fulfilled with ${X}. Read each order below.` })
+    expect(outcome.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: 'Shopify did not release the hold of Qimati1 (The fulfillment order is not on hold.), so nothing was sent for it. Scan this parcel again.' })
+    expect(w.events.map(e => e.event)).toEqual(['dispatch.scanned', 'dispatch.hold_release_failed', 'dispatch.failed'])
+    expect(w.events[1].detail).toMatchObject({ order: 'Qimati1', checked: true, error: 'The fulfillment order is not on hold.' })
+    expect(w.rows.find(row => row.order_id === gid(1))).toMatchObject({ status: 'failed' })
+    w.behaviour.release = 'lands'
+    const again = await scanParcel(X, by, w.deps)
+    expect(again.confirm?.lines).toEqual([{ orderId: gid(2), kind: 'already' }, { orderId: gid(1), kind: 'release' }])
+    expect(await scanParcel(X, by, w.deps, again.confirm)).toMatchObject({ tone: 'green', title: 'Fulfilled', fulfilled: 1 })
+    expect(partnerFulfilments(w)).toBe(1); expect(w.calls).toEqual(['fulfil fo2', 'release fo1', 'release fo1', 'fulfil fo1'])
+  })
+  it('the release lands but its answer is lost: the re-read decides and the order goes', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.behaviour.release = 'lostResponse'
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'green', fulfilled: 2 })
+    expect(w.events.map(e => e.event)).toEqual(['dispatch.scanned', 'dispatch.hold_released', 'dispatch.pushed'])
+    expect(w.releaseHolds).toHaveBeenCalledTimes(1); expect(partnerFulfilments(w)).toBe(1)
+  })
+  it('Shopify cannot be read after the release: nothing is sent for it, and a rescan finds it released and finishes it', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    const read = w.deps.readOrder, release = w.deps.releaseHolds
+    let failNextRead = false // the read right after the release fails once
+    w.deps.releaseHolds = async ids => { await release(ids); failNextRead = true }
+    w.deps.readOrder = async id => { if (failNextRead && id === gid(1)) { failNextRead = false; throw new Error('Shopify did not answer.') } return read(id) }
+    const outcome = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(outcome).toMatchObject({ title: 'Not finished', fulfilled: 1 })
+    expect(outcome.lines[1]).toMatchObject({ tone: 'red', say: 'Loupe asked Shopify to release the hold of Qimati1 but could not check it, so nothing was sent for it. Scan this parcel again to finish it.' })
+    expect(w.events[1]).toMatchObject({ event: 'dispatch.hold_release_failed', detail: { checked: false } })
+    const again = await scanParcel(X, by, w.deps)
+    expect(again.confirm?.lines[1]).toEqual({ orderId: gid(1), kind: 'lifted' })
+    expect(await scanParcel(X, by, w.deps, again.confirm)).toMatchObject({ tone: 'green', fulfilled: 1 })
+    expect(w.releaseHolds).toHaveBeenCalledTimes(1); expect(partnerFulfilments(w)).toBe(1)
+  })
+  it('released, then the fulfilment fails: the line says the hold was released and it was not sent; the rescan finishes it as lifted', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.fulfil.mockImplementationOnce(w.fulfil.getMockImplementation()!).mockImplementationOnce(async () => { throw new Error('Shopify timed out.') })
+    const outcome = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(outcome).toMatchObject({ tone: 'red', title: 'Not finished', fulfilled: 1 })
+    expect(outcome.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: "Qimati1's hold was released, but it was not fulfilled: Shopify timed out. Scan this parcel again to finish it." })
+    const again = await scanParcel(X, by, w.deps)
+    expect(again.confirm?.lines).toEqual([{ orderId: gid(2), kind: 'already' }, { orderId: gid(1), kind: 'lifted' }])
+    expect(await scanParcel(X, by, w.deps, again.confirm)).toMatchObject({ tone: 'green', fulfilled: 1 })
+    expect(partnerFulfilments(w)).toBe(1); expect(w.releaseHolds).toHaveBeenCalledTimes(1)
+  })
+  it('released, then the fulfilment lands but its answer is lost: green, and a rescan sends nothing more', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    const real = w.fulfil.getMockImplementation()!
+    w.fulfil.mockImplementationOnce(real).mockImplementationOnce(async input => { await real(input); throw new Error('The connection was reset.') })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'green', fulfilled: 2 })
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Already fulfilled' })
+    expect(partnerFulfilments(w)).toBe(1)
+  })
+  it('three confirms at the same instant: one release is enough, one fulfilment per order', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.gate(3)
+    await Promise.all([0, 1, 2].map(() => scanParcel(X, by, w.deps, sheet.confirm)))
+    for (const n of [1, 2]) expect(w.shop.get(gid(n))!.fulfillments).toHaveLength(1)
+  })
+})
+
+describe('what the held-partner rule leaves unchanged', () => {
+  it('a plain parcel never releases anything', async () => {
+    const w = world([shopOrder(1)], [slip(1, { number: X })])
+    expect((await scanParcel(X, by, w.deps)).title).toBe('Fulfilled'); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('the carrying order held (or partly held) stops the parcel, and its held older partner is not released (R7.6)', async () => {
+    const carrying = shopOrder(2, 'IN_PROGRESS', { fulfillmentOrders: [{ id: 'fo2', status: 'IN_PROGRESS', canFulfil: true, remaining: 1, locationId: 'loc1', complete: true }, { id: 'fo2b', status: 'ON_HOLD', canFulfil: false, remaining: 1, locationId: 'loc1', complete: true }] })
+    const w = world([carrying, shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    const outcome = await scanParcel(X, by, w.deps)
+    expect(outcome).toMatchObject({ tone: 'red', title: 'Stop', say: expect.stringMatching(/^Qimati2 is on hold/) })
+    expect(outcome.lines).toEqual([{ orderName: 'Qimati1', tone: 'plain', say: 'Not sent: this parcel waits.' }])
+    expect(w.calls).toEqual([])
+  })
+  it('an older partner held at print but no longer paid, at another address, or cancelled is never released or sent (R7.7)', async () => {
+    const elsewhere = shopOrder(3, 'ON_HOLD', { shippingAddress: { ...shopOrder(3).shippingAddress!, zip: '302002' } })
+    const w = world([shopOrder(5), shopOrder(1, 'ON_HOLD', { financialStatus: 'PARTIALLY_PAID' }), elsewhere, shopOrder(4, 'ON_HOLD', { cancelledAt: '2026-12-07T06:00:00Z' })],
+      [slip(5, { number: X }, [[1, 'HOLD'], [3, 'HOLD'], [4, 'HOLD']]), slip(1, null), slip(3, null), slip(4, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(tones(sheet.lines)).toEqual(['Qimati5 plain', 'Qimati1 red', 'Qimati3 amber', 'Qimati4 red']); expect(sheet.sends).toBe(1)
+    await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(w.calls).toEqual(['fulfil fo5'])
+  })
+  it('a partner put on hold after the slip printed stays red and is never released (R7.9)', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(tones(sheet.lines)).toEqual(['Qimati2 plain', 'Qimati1 red'])
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo2'])
+  })
+  it('a held partner newer than the carrying order is not released or sent, and does not stop the parcel (R7.9)', async () => {
+    const w = world([shopOrder(1), shopOrder(2, 'ON_HOLD')], [slip(1, { number: X }, [[2, 'HOLD']]), slip(2, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 amber'])
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo1'])
   })
 })
 

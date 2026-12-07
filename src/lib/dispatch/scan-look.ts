@@ -94,3 +94,6 @@ export function tally(rows: readonly ScanRow[]): { sent: number; look: number; s
 export const awaitingTap = (row: ScanRow): boolean => !!row.outcome?.confirm
 
 export const clock = (at: number): string => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }).toLowerCase()
+/** The server's time for this answer, small and muted beside the clock (lead, 7 Dec): "2.1 s". Nothing when the answer
+ * carries none (an answer from before this field, or no answer). */
+export const serverTime = (outcome: Pick<ScanOutcome, 'ms'>): string | null => (outcome.ms ? `${(outcome.ms.total / 1000).toFixed(1)} s` : null)

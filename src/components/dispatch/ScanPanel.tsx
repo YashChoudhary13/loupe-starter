@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CameraScan } from '@/components/qc/CameraScan'
 import type { ScanOutcome, ScanTone } from '@/lib/dispatch/scan'
-import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, unsureOf, type Shape } from '@/lib/dispatch/scan-look'
+import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, serverTime, SHAPE, showsLines, takeOutOf, tally, unsureOf, type Shape } from '@/lib/dispatch/scan-look'
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
@@ -68,7 +68,7 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
     <div className="flex items-center gap-2.5">
       <ScanShape shape={SHAPE[tone]} className="h-8 w-8 shrink-0" />
       <span className="text-[26px] font-extrabold uppercase leading-none tracking-[.03em]">{word}</span><Reads row={row} />
-      {row.answeredAt && <time className="ml-auto whitespace-nowrap text-[14px] font-semibold opacity-85">{clock(row.answeredAt)}</time>}
+      {row.answeredAt && <span className="ml-auto whitespace-nowrap text-right"><time className="text-[14px] font-semibold opacity-85">{clock(row.answeredAt)}</time>{serverTime(outcome) && <span title="Loupe's time for this answer" className="block text-[12px] font-medium tabular-nums opacity-70">{serverTime(outcome)}</span>}</span>}
     </div>
     <p className="mt-2.5 text-[25px] font-bold leading-tight tracking-[-.01em]">{heading}</p>
     {numberLine(outcome) && <p className="mt-0.5 break-all font-mono text-[16px] opacity-90">{numberLine(outcome)}</p>}
@@ -105,7 +105,7 @@ const Compact = memo(function Compact({ row, outcome }: { row: ScanRow; outcome:
       {(row.reads ?? 1) > 1 && <span className="ml-1.5 text-[13px] font-bold text-ink-soft">read ×{row.reads}</span>}
       {outcome.order && <p className="break-all font-mono text-[13px] text-ink-soft">{outcome.number}</p>}
     </div>
-    {row.answeredAt ? <time className="whitespace-nowrap text-[13px] font-semibold text-ink-soft">{clock(row.answeredAt)}</time> : <span />}
+    {row.answeredAt ? <span className="whitespace-nowrap text-right"><time className="text-[13px] font-semibold text-ink-soft">{clock(row.answeredAt)}</time>{serverTime(outcome) && <span title="Loupe's time for this answer" className="block text-[12px] tabular-nums text-ink-soft">{serverTime(outcome)}</span>}</span> : <span />}
     <p className="col-start-2 col-end-4 text-[15px] leading-snug text-ink-soft">{unsureOf(outcome) ?? outcome.say}</p>
   </li>
 })

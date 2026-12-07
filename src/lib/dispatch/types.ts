@@ -9,6 +9,8 @@ export interface DispatchOrderSummary { id: string; name: string; createdAt: str
 
 export interface DispatchFulfillmentOrder {
   id: string; status: string; canFulfil: boolean; remaining: number; locationId: string | null
+  /** The reasons of its Shopify holds, as Shopify names them (`OTHER`, `HIGH_RISK_OF_FRAUD`, ...); absent when not read. */
+  holds?: string[]
   /** False when Shopify returned more than one page of lines, so `remaining` cannot be trusted. */
   complete: boolean
 }

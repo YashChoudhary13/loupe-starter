@@ -4202,13 +4202,25 @@ rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-t
    `strip.carrier`; a D-series number on a slip is amber, nothing written ("Not fulfilled here. Send it as usual; its
    number goes in the hand list tomorrow."), because that parcel is meant to leave. A cancelled number stops and
    names the parcel the order now travels with. Two slips with one live number stop.
-2. **Loupe never lifts a hold** (owner, R4.4). "Held" is `holdReason` from `src/lib/slips/plan.ts` applied to a fresh
-   read (Shopify hold on any part, a hold word in the note, a hold tag, scheduled): one definition. A held carrying order
-   stops. An older partner the slip recorded as held stops the whole parcel while it is still held (or not fully paid)
-   ("lift its hold in Shopify, then scan again"; `HELD_PARTNER_STOPS_PARCEL`, the lead's default); once staff lifted it
-   by hand it leaves with the parcel although it is not In progress: the only exception to "fulfil only In progress",
-   from the confirm tap only, and only when Shopify lists the create-fulfilment action. A partner held now but not at
-   print is red ("take its items out"); a held partner newer than the carrying order is amber and does not stop it.
+2. **One hold is lifted by the scan** (owner, R4.4 and R7.8, corrected 7 Dec evening after his first live scans; the
+   first build stopped the parcel until staff lifted it, which was the lead's reading, not his rule). "Held" is
+   `holdReason` from `src/lib/slips/plan.ts` applied to a fresh read (Shopify hold on any part, a hold word in the note,
+   a hold tag, scheduled): one definition. A held carrying order stops. An older partner the slip recorded as held goes
+   out with the parcel: the confirm sheet shows "Was on hold. Goes with this parcel." and counts it on the Send button;
+   at the tap, once the carrying order is fulfilled, its Shopify hold is released (`fulfillmentOrderReleaseHold` on each
+   held fulfilment, `write_merchant_managed_fulfillment_orders`, which the app holds) and it is fulfilled although not In
+   progress; one already lifted by staff goes the same way. It is never released or sent when it is no longer fully
+   paid, at another address, archived, cancelled or carries its own number. Only a hold whose Shopify reason is OTHER,
+   the one staff use, is released (lead, 7 Dec evening; all 23 holds on open orders that day were OTHER): one with any
+   other reason (fraud risk, incorrect address, awaiting payment, out of stock, or a reason the read did not carry) is
+   red, "take its items out of the parcel; ask the owner", checked in the plan and again on the order the tap sends.
+   Accepted as built: a hold that is only a note word or a tag needs no release and the order goes; a Shopify hold added
+   later to such an order cannot be told apart from the hold at print and is released with it when its reason is OTHER.
+   A partner no longer fully paid is red, its items out (R7.7, R7.9: by R1.3 it counts as held, and it became so after
+   its slip printed); a different address stays amber. This is the only hold Loupe lifts and the
+   only exception to "fulfil only In progress", from the confirm tap only, and only when Shopify lists the
+   create-fulfilment action. A partner held now but not at print is red ("take its items out"); a held partner newer than
+   the carrying order is amber and does not stop it.
 3. **Fresh reads decide, in one pure module** (`src/lib/dispatch/scan-plan.ts`): cancelled, archived, unpaid, fulfilled
    with another number, an address changed since booking (`tracking.error`, or D184 `addressKey` differing) stop the
    carrying order; `packedStatuses` is the one place the owner's pending rule for manually created orders will change.
