@@ -250,7 +250,9 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     other bookable courier is left out (section 3 of the rules) and the pair is shown to the owner.
 14. *Roll stickers (R3.10).* Another same-person order, older or newer, printed with a roll sticker, not held and not
     fulfilled, always gets R3.6's question whatever its age: `here` makes it an order printed without a number (R3.4), `left` takes it out.
-15. *`held_at`* is set at print for a HOLD mark and by the watcher when it notices a hold. It is cleared by B, in the
+15. *`held_at`* is set by B for a HOLD or CLUB + HOLD mark in the same statement that records the printed row (never in a
+    later write: the watcher reads a null `held_at` as a hold it has not seen, and would alert the owner for a HOLD slip
+    printed after 4:30 pm), and by the watcher when it notices a hold. It is cleared by B, in the
     write that records a printed `released` page and stores `address_key` and `lines`; the watcher never clears it and
     queues no `address` or `added` page while it is set. A `released` page whose order is held again at print is dropped.
     For rows printed as HOLD before this build, the watcher sets `held_at` to the HOLD slip's print time when the order
