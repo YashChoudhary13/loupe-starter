@@ -12,7 +12,7 @@ import { listRecentPasses, qcOrderStatuses } from '@/lib/qc/server'
 import { loadClubs } from '@/lib/qc/club'
 
 describe('QC order columns', () => {
-  it('splits saved passes, shows HOLD box / Ready to ship and shorts, and labels incomplete page counts', async () => {
+  it('splits saved passes, shows HOLD box / QC done and shorts, and labels incomplete page counts', async () => {
     const nodes = ['new', 'checking', 'stale', 'held-pass', 'pass'].map(id => ({ id, name: id, createdAt: '2026-10-02T10:00:00Z', updatedAt: '2026-10-02T10:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: id === 'held-pass' ? 'ON_HOLD' : 'UNFULFILLED', hold: { state: id === 'held-pass' ? 'held' as const : 'clear' as const, why: [] } }))
     vi.mocked(listQcOrders).mockResolvedValue({ nodes, pageInfo: { hasNextPage: true, endCursor: 'next' } })
     vi.mocked(qcOrderStatuses).mockResolvedValue(Object.fromEntries(nodes.slice(1).map(order => [order.id, { status: order.id.endsWith('pass') ? 'passed' : order.id, checked_at: order.updatedAt, snapshotUpdatedAt: order.updatedAt }])))
@@ -24,7 +24,8 @@ describe('QC order columns', () => {
     for (const label of ['Not checked', 'In progress', 'Recount needed']) expect(left).toContain(label)
     expect(left).not.toContain('held-pass')
     expect(right).toContain('Checked · 2')
-    for (const label of ['held-pass', 'HOLD box', 'Ready to ship', '1 short']) expect(right).toContain(label)
+    for (const label of ['held-pass', 'HOLD box', 'QC done', '1 short']) expect(right).toContain(label)
+    expect(right).not.toContain('Ready to ship') // the list cannot see a hold on part of an order (D201)
     expect(left).toContain('Club · 7831 + 7949')
     expect(right).not.toContain('Club ·')
     expect(html).toContain('on this page')
@@ -44,8 +45,8 @@ describe('QC order columns', () => {
     expect(row('refunded')).not.toContain('>Hold<')
     expect(row('passed-held')).toContain('HOLD box')
     expect(row('passed-refunded')).toContain('Do not send')
-    expect(row('passed-refunded')).not.toContain('Ready to ship')
-    expect(row('passed-clear')).toContain('Ready to ship')
+    expect(row('passed-refunded')).not.toContain('QC done')
+    expect(row('passed-clear')).toContain('QC done')
     expect(row('passed-clear')).not.toMatch(/>Hold<|>Cancelled</)
   })
   it('reads the order list, the clubs and the past checks together, not one after another (D171)', async () => {

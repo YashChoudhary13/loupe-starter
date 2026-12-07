@@ -52,12 +52,14 @@ export default async function QcOrdersPage({ searchParams }: { searchParams: Pro
     const saved = statuses[order.id]
     const status = saved?.status === 'stale' ? 'Recount needed' : saved ? 'In progress' : 'Not checked'
     const statusClass = saved?.status === 'stale' ? 'bg-amber text-black' : saved ? 'bg-ink text-white' : 'bg-line text-ink'
-    const held = order.hold.state === 'held', cancelled = order.hold.state === 'cancelled' // R4.2 by the one hold rule; R5.2 (D201)
+    // R4.2 by the one hold rule, R5.2 (D201). The list's read cannot see a hold on only part of an order, so a checked row
+    // that reads clear says "QC done", never "Ready to ship"; the order's own screen sees every part and says where it goes.
+    const held = order.hold.state === 'held', cancelled = order.hold.state === 'cancelled'
     const club = clubs.get(order.id)
     const short = passed ? passByOrder.get(order.id)?.short : undefined
     return <Link key={order.id} href={orderPath(order.id)} className="flex min-h-16 flex-wrap items-center justify-between gap-3 rounded-panel border border-line bg-white p-4 focus-visible:outline-2 focus-visible:outline-ink">
       <div className="min-w-0"><div className="flex flex-wrap items-center gap-2 text-[20px] font-medium">{order.name}{held && <span className="rounded-pill bg-amber px-2.5 py-1 text-[15px] font-semibold text-black">Hold</span>}{cancelled && <span className="rounded-pill bg-[#b3261e] px-2.5 py-1 text-[15px] font-semibold text-white">Cancelled</span>}{club && <span className="rounded-pill border border-ink px-2.5 py-1 text-[15px] font-semibold">Club · {club.numbers.join(' + ')}</span>}</div><p className="mt-1 text-[15px] text-ink-soft">{day(order.createdAt)} · {order.displayFinancialStatus.toLowerCase().replaceAll('_', ' ')}</p></div>
-      <div className="flex flex-wrap items-center gap-2 text-[15px]"><span className={`rounded-pill px-3 py-2 font-medium ${!passed ? statusClass : cancelled ? 'bg-[#b3261e] text-white' : 'bg-green text-white'}`}>{!passed ? status : cancelled ? 'Do not send' : held ? 'HOLD box' : 'Ready to ship'}</span>{short !== undefined && short > 0 && <span className="rounded-pill bg-chip px-3 py-2">{short} short</span>}<span aria-hidden="true">→</span></div>
+      <div className="flex flex-wrap items-center gap-2 text-[15px]"><span className={`rounded-pill px-3 py-2 font-medium ${!passed ? statusClass : cancelled ? 'bg-[#b3261e] text-white' : 'bg-green text-white'}`}>{!passed ? status : cancelled ? 'Do not send' : held ? 'HOLD box' : 'QC done'}</span>{short !== undefined && short > 0 && <span className="rounded-pill bg-chip px-3 py-2">{short} short</span>}<span aria-hidden="true">→</span></div>
     </Link>
   }
 

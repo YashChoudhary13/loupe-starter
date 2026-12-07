@@ -48,7 +48,7 @@ export function HoldPill({ state }: { state: ReturnType<typeof holdState> }) {
   return <span className={`rounded-pill px-2.5 py-1 text-[15px] font-semibold ${HOLD_LOOK[state]}`}>{state === 'held' ? 'Hold' : 'Cancelled'}</span>
 }
 /** Said before any piece is scanned (R4.2, R5.2): a held order does not go to the packing station; a cancelled one is not sent. */
-export function HoldPanel({ hold, readFailed, order }: { hold: QcHold | undefined; readFailed: boolean; order?: string }) {
+export function HoldPanel({ hold, readFailed, order, note }: { hold: QcHold | undefined; readFailed: boolean; order?: string; note?: string }) {
   const state = holdState(hold, readFailed)
   if (!state) return null
   const why = state === 'held' ? hold!.why.join(', ') : hold?.why.includes('refunded') ? 'refunded' : ''
@@ -57,6 +57,7 @@ export function HoldPanel({ hold, readFailed, order }: { hold: QcHold | undefine
     <p className="mt-1 text-[26px] font-semibold leading-tight">{state === 'held' ? 'On hold. Do not pack.' : state === 'cancelled' ? 'Cancelled, do not send.' : 'Could not check the hold state.'}</p>
     {why && <p className="mt-1 text-[16px]">Why: {why}.</p>}
     <p className="mt-2 text-[16px] leading-snug">{state === 'held' ? 'Check its pieces, then put them in the HOLD box.' : state === 'cancelled' ? 'Nothing to check. Keep its pieces out of every parcel.' : 'Do not pack it yet. Press Refresh; it shows clear only after Shopify answers.'}</p>
+    {note && <p className="mt-2 text-[16px] font-semibold leading-snug">{note}</p>}
   </div>
 }
 
@@ -165,7 +166,8 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) })
       const payload: QcView = await response.json()
       if (!response.ok) throw new Error((payload as unknown as { error?: string }).error || 'QC could not confirm this request. Retry it.')
-      applyView(payload); setVerified(true)
+      // The answer carries the order as Shopify last answered (a burst scan reuses a read under 15 s old): the hold state is known again.
+      applyView(payload); setVerified(true); setRefreshError(null)
       sessionStorage.removeItem(pendingKey); setPending(null); setResetOpen(false); setRecoveryRequired(false)
       const outcome = payload.event?.outcome
       setNotice({ text: `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
@@ -229,7 +231,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
     notice?.attention ? notice.text : !notice && feedback?.tone === 'reject' ? feedback.message : null,
   ].filter((message): message is string => !!message))]
   const hasAttention = !stale && hold !== 'cancelled' && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
-  const destination = hold === 'held' ? 'put this box in the HOLD box' : 'ready to ship'
+  const destination = hold === 'held' ? 'put this box in the HOLD box' : hold === 'unchecked' ? 'press Refresh before packing' : 'ready to ship'
 
   function renderLine(line: typeof lines[number]) {
     const count = stale ? 0 : view.session.counts[line.id] ?? 0

@@ -106,6 +106,9 @@ export interface ClubView {
   customer: string
   members: QcView[]
   operatorId: string
+  /** Set by the screen, never by the server: orders shown earlier that the club read no longer holds (cancelled, refunded,
+   * left unpaid, or no longer the same customer). Each is read alone and kept on screen, out of this parcel (D201). */
+  left?: string[]
 }
 
 /** A passed checklist, read from the append-only audit; survives later fulfillment or order edits. */

@@ -20,6 +20,8 @@ describe('whole-order Shopify QC snapshots', () => {
     expect(order.lines[0].variantTitle).toBe('Gold / 7')
     expect(order.lines[0].image).toBe('https://cdn.shopify.com/s/files/ring.jpg')
     expect(graphql.mock.calls[0][0]).toContain('image { url(transform:')
+    // D201: the hold facts are asked for; a query that lost one would read a held order clear.
+    expect(graphql.mock.calls[0][0]).toContain('displayFinancialStatus note tags fulfillmentOrders(first: 10) { nodes { status } }')
     expect(graphql.mock.calls[1][1].after).toBe('next')
     expect(graphql.mock.calls[2][0]).toContain('LoupeQcOrderVersion')
     expect(graphql.mock.calls.every(([query]) => !query.includes('mutation'))).toBe(true)

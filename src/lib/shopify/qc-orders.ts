@@ -7,10 +7,15 @@ import { holdReason, PAID as FULLY_PAID, type HoldFacts } from '@/lib/slips/plan
 // phone number, so only these words leave this file. A part refund is not a cancel (R5.2).
 const WHY: readonly [RegExp, string][] = [[/(^|; )on hold in Shopify/, 'on hold in Shopify'], [/(^|; )scheduled in Shopify/, 'scheduled in Shopify'], [/(^|; )note says/, 'hold word in note'], [/(^|; )tag /, 'hold tag']]
 export function qcHold(o: HoldFacts & { cancelledAt: string | null; financialStatus: string }): QcHold {
+  // A read that lost a hold fact must not read clear: it fails, and the screen says it could not check (D201 review).
+  if ((o.note as unknown) === undefined || !Array.isArray(o.tags) || !Array.isArray(o.fulfillmentOrders)) throw new Error('Shopify did not say whether this order is on hold. Refresh before packing it.')
   if (o.cancelledAt) return { state: 'cancelled', why: ['cancelled'] }
   if (o.financialStatus === 'REFUNDED') return { state: 'cancelled', why: ['refunded'] }
   const reason = holdReason(o)
-  const why = WHY.filter(([pattern]) => pattern.test(reason)).map(([, word]) => word)
+  // The words are matched on the rule's text without the note, and the note is asked on its own, so a note such as
+  // "wait; tag 2 boxes" cannot add a word it does not mean.
+  const rest = holdReason({ ...o, note: null }), byNote = !!holdReason({ note: o.note, tags: [], fulfillmentStatus: '', fulfillmentOrders: [] })
+  const why = WHY.filter(([pattern, word]) => word === 'hold word in note' ? byNote : pattern.test(rest)).map(([, word]) => word)
   if (reason && !why.length) why.push('on hold')
   if (!FULLY_PAID.has(o.financialStatus)) why.push('not fully paid')
   return { state: why.length ? 'held' : 'clear', why }
@@ -65,7 +70,7 @@ export async function listQcOrders(client: ShopifyClient, search = '', after: st
   if (data.orders.pageInfo.hasNextPage && !data.orders.pageInfo.endCursor) throw new Error('Shopify returned an incomplete order page. Refresh before continuing.')
   // ponytail: no fulfilment orders on 250 rows (query cost), so a hold on only part of an order shows when it opens, not here.
   const nodes = data.orders.nodes.map(({ cancelledAt, note, tags, ...order }): QcOrderSummary => ({ ...order,
-    hold: qcHold({ cancelledAt, note, tags: tags ?? [], fulfillmentStatus: order.displayFulfillmentStatus, financialStatus: order.displayFinancialStatus, fulfillmentOrders: [] }) }))
+    hold: qcHold({ cancelledAt, note, tags, fulfillmentStatus: order.displayFulfillmentStatus, financialStatus: order.displayFinancialStatus, fulfillmentOrders: [] }) }))
   return { nodes, pageInfo: data.orders.pageInfo }
 }
 
@@ -112,8 +117,8 @@ export async function readQcOrder(client: ShopifyClient, id: string): Promise<Qc
             query LoupeQcOrderVersion($id: ID!) { order(id: $id) { ${headerFields} } }`, { id: gid })
           if (!final.order || first.updatedAt !== final.order.updatedAt || first.cancelledAt !== final.order.cancelledAt) { changed = true; break }
         }
-        const hold = qcHold({ cancelledAt: first.cancelledAt, note: first.note, tags: first.tags ?? [], fulfillmentStatus: first.displayFulfillmentStatus,
-          financialStatus: first.displayFinancialStatus, fulfillmentOrders: first.fulfillmentOrders?.nodes ?? [] })
+        const hold = qcHold({ cancelledAt: first.cancelledAt, note: first.note, tags: first.tags, fulfillmentStatus: first.displayFulfillmentStatus,
+          financialStatus: first.displayFinancialStatus, fulfillmentOrders: first.fulfillmentOrders?.nodes })
         // Cancelled locks the checklist (the RPC refuses every action on a blocked snapshot); a hold does not (D138, D201).
         const blockedReason = hold.state === 'cancelled' ? 'Cancelled, do not send.'
           : first.displayFulfillmentStatus === 'SCHEDULED' ? 'This order is scheduled. Resolve its fulfillment status in Shopify before QC.'

@@ -19,6 +19,31 @@ import { button, feedbackFor, ConfirmAction, HoldPanel, HoldPill, holdState, typ
 const day = (value: string) => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
 const path = (gid: string) => gid.split('/').pop()!
 interface Pending { url: string; command: QcCommand }
+const num = (name: string) => Number(name.replace(/\D/g, '') || 0)
+
+/**
+ * The club after a refresh (D201). The server's club read drops an order that was cancelled, refunded or left unpaid, so
+ * without this the order would vanish from the screen with its pieces still in the box. Every order the screen showed
+ * stays: one missing from `fresh` (null when the club has ended) is shown from its own read, `alone`, and listed in `left`.
+ */
+export function mergeClub(had: ClubView, fresh: ClubView | null, alone: readonly QcView[]): ClubView {
+  const kept = fresh?.members ?? []
+  const gone = had.members.filter(member => !kept.some(item => item.order.id === member.order.id))
+  const members = [...kept, ...gone.map(member => alone.find(view => view.order.id === member.order.id) ?? member)].sort((a, b) => num(a.order.name) - num(b.order.name))
+  return { ...(fresh ?? had), members, left: gone.map(member => member.order.id) }
+}
+
+/** An order that left the club (D201): its pieces stay out of this parcel; its own state is said when its read knows it. */
+function LeftPanel({ view }: { view: QcView }) {
+  const said = holdState(view.order.hold, false)
+  const note = 'It left this club: its pieces do not go in this parcel.'
+  if (said === 'held' || said === 'cancelled') return <HoldPanel hold={view.order.hold} readFailed={false} order={view.order.name} note={note} />
+  return <div role="alert" className="mt-2 rounded-card bg-amber p-4 text-black" data-qc-hold="left">
+    <p className="text-[15px] font-semibold uppercase tracking-wide">Not in this club now · {view.order.name}</p>
+    <p className="mt-1 text-[26px] font-semibold leading-tight">Open it alone.</p>
+    <p className="mt-2 text-[16px] font-semibold leading-snug">{note}</p>
+  </div>
+}
 
 function state(view: QcView) {
   const stale = view.session.status === 'stale'
@@ -55,6 +80,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${club.anchorId}`
   const signal = (tone: QcTone) => { void playQcTone(tone); vibrateQc(tone) }
   const merge = (view: QcView) => setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
+  const latest = useRef(club)
+  useEffect(() => { latest.current = club }, [club])
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return
@@ -62,9 +89,15 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     try {
       const response = await fetch(`/api/qc/club/${anchor}`, { cache: 'no-store' })
       const payload = await response.json()
-      if (!response.ok) throw new Error(payload.error || 'Could not refresh the club.')
+      // 409: the club has ended (one of two orders left it); its orders are read alone below.
+      if (!response.ok && response.status !== 409) throw new Error(payload.error || 'Could not refresh the club.')
+      const fresh: ClubView | null = response.ok ? payload : null
+      const gone = latest.current.members.filter(member => !fresh?.members.some(item => item.order.id === member.order.id))
+      // A failed single read keeps the old view; the panel then says to open it alone, never that it is clear.
+      const alone = await Promise.all(gone.map(member => fetch(`/api/qc/${path(member.order.id)}`, { cache: 'no-store' })
+        .then(async answer => answer.ok ? await answer.json() as QcView : member, () => member)))
       if (seq !== sequence.current) return
-      setClub(payload); setVerified(true); setReadFailed(false); setError(null)
+      setClub(mergeClub(latest.current, fresh, alone)); setVerified(true); setReadFailed(false); setError(null)
     } catch (cause) {
       if (seq !== sequence.current) return
       setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
@@ -124,9 +157,12 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     }
   }
 
-  const members = club.members.map(state)
+  const all = club.members.map(state)
+  // Orders that left the club are shown apart and counted nowhere: nothing of theirs is scanned, confirmed or packed here.
+  const departed = all.filter(member => club.left?.includes(member.view.order.id))
+  const members = all.filter(member => !departed.includes(member))
   const open = members.filter(member => member.open)
-  const allPassed = members.every(member => member.passed)
+  const allPassed = members.length > 0 && members.every(member => member.passed)
   const required = members.reduce((sum, member) => sum + member.required, 0)
   const checked = members.reduce((sum, member) => sum + member.checked, 0)
   const shortTotal = members.reduce((sum, member) => sum + member.short, 0)
@@ -136,6 +172,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // Each order carries its own hold state; the others in the club stay normal.
   const flagged = members.filter(member => ['held', 'cancelled'].includes(holdState(member.view.order.hold, false) ?? ''))
   const unchecked = members.some(member => holdState(member.view.order.hold, readFailed) === 'unchecked')
+  const apart = [...flagged, ...departed].map(member => member.view.order.name)
+  const packLine = unchecked ? 'Press Refresh before packing.' : apart.length ? `Pack the others in one parcel. Keep ${apart.join(', ')} out of it.` : 'Pack them in one parcel.'
 
   function submitCode(scanned: string): boolean {
     const trimmed = scanned.trim()
@@ -201,6 +239,10 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   function renderMember(member: ReturnType<typeof state>) {
     const { view } = member
     const solo = `/qc/${path(view.order.id)}?solo=1`
+    if (departed.includes(member)) return <section key={view.order.id} className={`rounded-card border-2 bg-surface p-3 md:p-4 ${holdState(view.order.hold, false) === 'cancelled' ? 'border-[#b3261e]' : 'border-amber'}`} data-club-member="left">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex flex-wrap items-center gap-2 text-[20px] font-medium">{view.order.name}<HoldPill state={holdState(view.order.hold, false)} /></h3><Link href={solo} className="inline-flex min-h-11 items-center text-[15px] underline">Open alone</Link></div>
+      <LeftPanel view={view} />
+    </section>
     const pill = member.passed ? ['bg-green text-white', `✓ QC done · ${day(view.session.completed_at ?? view.session.checked_at)}`]
       : member.stale ? ['bg-amber text-black', 'Recount needed'] : view.order.blockedReason ? ['bg-amber text-black', 'Blocked'] : ['bg-ink text-white', `${member.checked} / ${member.required}`]
     const hold = flagged.includes(member) ? holdState(view.order.hold, false) : null // "not checked" is said once, for the club
@@ -239,14 +281,15 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   return <section className="h-full min-h-0 min-w-0 overflow-auto md:grid md:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.3fr)] md:gap-4 md:overflow-hidden" aria-label="Club QC checklist">
     <div className="flex min-h-0 min-w-0 flex-col gap-2 rounded-card bg-surface p-3 md:overflow-y-auto md:p-4 xl:gap-3">
       <div className="flex items-center justify-between gap-2"><Link href="/qc" className="inline-flex min-h-11 items-center rounded-pill text-[15px] underline">← Order QC</Link><Link href="/qc/shortages" className="inline-flex min-h-11 items-center rounded-pill px-3 text-[15px] underline">Shortages</Link></div>
-      <div><p className="text-[15px] font-semibold text-ink-soft">CLUB · {club.members.length} orders · {club.customer}</p>
-        <h1 className="text-[24px] font-medium tracking-[-0.025em]">{club.members.map(member => member.order.name.replace(/\D/g, '')).join(' + ')}</h1>
+      <div><p className="text-[15px] font-semibold text-ink-soft">CLUB · {members.length} orders · {club.customer}</p>
+        <h1 className="text-[24px] font-medium tracking-[-0.025em]">{members.map(member => member.view.order.name.replace(/\D/g, '')).join(' + ')}</h1>
         <div className="mt-3 flex items-end justify-between gap-2"><p className="text-[36px] leading-none font-medium tabular-nums">{checked} <span className="text-[22px] text-ink-soft">/ {required}</span></p><p className="text-right text-[15px] text-ink-soft">checked{shortTotal > 0 && <span className="block">{shortTotal} missing</span>}</p></div>
         <progress aria-label="Units checked" value={checked} max={Math.max(1, required)} className="mt-2 block h-2 w-full overflow-hidden rounded-pill accent-green [&::-webkit-progress-bar]:bg-chip [&::-webkit-progress-value]:bg-green" />
       </div>
+      {departed.map(member => <LeftPanel key={member.view.order.id} view={member.view} />)}
       {flagged.map(member => <HoldPanel key={member.view.order.id} hold={member.view.order.hold} readFailed={false} order={member.view.order.name} />)}
       {unchecked && <HoldPanel hold={undefined} readFailed />}
-      {allPassed && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {club.members.length} orders</h2><p className="mt-3 text-[15px]">{flagged.length ? `Pack the others in one parcel. ${flagged.map(member => member.view.order.name).join(', ')}: on hold, put in the HOLD box.` : 'Pack them in one parcel.'}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
+      {allPassed && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
       <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => void refresh()} className={`${button} px-2 underline`}>Refresh</button></div>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">
@@ -268,6 +311,6 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         <p className="text-[13px] text-ink-soft">Scan every piece or mark it missing first. Missing pieces go to WhatsApp for the coupon. Recount / undo is under each order.</p>
       </div>}
     </div>
-    <div className="min-h-0 min-w-0 space-y-4 pt-4 pb-4 md:overflow-y-auto md:overscroll-contain md:pt-0">{members.map(renderMember)}</div>
+    <div className="min-h-0 min-w-0 space-y-4 pt-4 pb-4 md:overflow-y-auto md:overscroll-contain md:pt-0">{all.map(renderMember)}</div>
   </section>
 }

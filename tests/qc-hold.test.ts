@@ -64,6 +64,18 @@ describe('R4.2: Order QC shows a held order as on hold, before any piece is scan
     expect(order.hold).toEqual({ state: 'held', why: ['scheduled in Shopify'] })
     expect(order.blockedReason).toContain('scheduled')
   })
+  it('a note cannot fake a word: "wait; tag 2 boxes" is a hold word in the note, not a hold tag', async () => {
+    expect((await read({ note: 'please wait; tag 2 boxes' })).hold).toEqual({ state: 'held', why: ['hold word in note'] })
+    expect((await read({ note: 'pack well; on hold in Shopify' })).hold?.why).toEqual(['hold word in note'])
+  })
+  it('a read that lost a hold fact fails instead of reading clear', async () => {
+    for (const lost of ['note', 'tags', 'fulfillmentOrders']) {
+      const answer = raw(); delete (answer.order as Record<string, unknown>)[lost]
+      await expect(readQcOrder(client(vi.fn().mockResolvedValueOnce(answer)), '1')).rejects.toThrow('did not say whether this order is on hold')
+    }
+    const listed = { id: 'x', name: 'x', createdAt: '', updatedAt: '', cancelledAt: null, note: null, displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID' } // no tags
+    await expect(listQcOrders(client(vi.fn().mockResolvedValue({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [listed] } })))).rejects.toThrow('did not say whether')
+  })
   it('every reason at once is named, each in its fixed word', async () => {
     expect((await read({ note: NOTE, tags: ['hold'], displayFinancialStatus: 'PENDING', fulfillmentOrders: { nodes: [{ status: 'ON_HOLD' }] } })).hold?.why)
       .toEqual(['on hold in Shopify', 'hold word in note', 'hold tag', 'not fully paid'])
