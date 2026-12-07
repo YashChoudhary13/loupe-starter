@@ -135,9 +135,12 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
     : { ...line, kind: 'skip', say: `${order.name} was taken out of this parcel by a slip. Its new slip has not printed yet. ${LEFT}.` }
 }
 /** The verdict, then the two rules that only ever stop a line that would send: the take-out mark (B3), and a courier of its
- * own (a wrong tracking number is the worst outcome there is). Neither weakens another verdict. */
+ * own (a wrong tracking number is the worst outcome there is). Neither weakens another verdict. The courier rule never
+ * stops `release` (lead, 8 Dec): while an order is still held no page of its own has printed since its HOLD slip (R1.1), so
+ * that slip's courier is older than the carrier's decision and says nothing; once lifted, its released page prints where
+ * it goes, and a courier on that page is what the rule is for. */
 function stopSending(line: ScanLine, order: DispatchOrderDetail, facts: PartnerFacts): ScanLine {
-  if (facts.ownCourier && SENDS.includes(line.kind)) return { ...line, kind: 'skip', say: `${order.name} has its own courier (${facts.ownCourier}) on its slip. ${LEFT}.` }
+  if (facts.ownCourier && SENDS.includes(line.kind) && line.kind !== 'release') return { ...line, kind: 'skip', say: `${order.name} has its own courier (${facts.ownCourier}) on its slip. ${LEFT}.` }
   return line
 }
 function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {

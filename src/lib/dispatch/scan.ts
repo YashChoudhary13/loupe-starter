@@ -232,11 +232,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const own = partner.strip.tracking?.number
     // A listed partner not riding on this parcel whose own slip names another courier family (DTDC X, D tracking and a roll
     // sticker are one): its courier diverged after it was listed (lead, 8 Dec). A slip that names none is untouched.
-    // An older order the slip brought from hold (R7.8) is exempt: its HOLD slip's courier was written before this listing,
-    // so it is never the "diverged after it was listed" shape, and the slip put its pieces in this box.
     const ridesHere = !!rides && rides.order === slip.order_number && rides.number === number
-    const broughtFromHold = item.heldAtPrint && item.number < slip.order_number
-    const itsCourier = ridesHere || broughtFromHold ? null : handCourier(partner.strip)
+    const itsCourier = ridesHere ? null : handCourier(partner.strip)
     const ownCourier = itsCourier && family(itsCourier) !== (carrier === 'Delhivery' ? 'Delhivery' : 'DTDC') ? itsCourier : undefined
     lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
