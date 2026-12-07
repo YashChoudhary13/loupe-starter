@@ -4312,6 +4312,11 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only
    part of an order is not in the club read, so routing may prefer such an order like a clear one: fairness only, the
    order's own panel still says it is on hold.
+8. **A retried club scan counts once, wherever the first try counted** (D168's known gap, fixed here on the lead's word):
+   `clubScan` looks the request id up across the shop's checklists, before the club, and answers from the checklist that
+   holds it, with that event's generation, so the RPC replays it. The lookup used to cover only the current club, so a lost
+   answer followed by the order leaving the club (cancelled, refunded, part paid, address changed) counted the piece a
+   second time in another member; in an order that left for an address change, the doubled piece would hide a missing one.
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).

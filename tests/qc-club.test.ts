@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/club-orders', () => ({ listClubOrders: mocks.list }))
@@ -9,8 +9,8 @@ vi.mock('@/lib/env', () => ({ serverEnv: { authBaseUrl: 'https://loupe.example' 
 // qc_sessions answers `.in()`, qc_events answers `.limit()`.
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const chain: Record<string, unknown> = {}
-  for (const method of ['select', 'eq']) chain[method] = () => chain
-  chain.in = () => table === 'qc_sessions' ? mocks.sessions() : chain
+  for (const method of ['select', 'eq']) chain[method] = (...args: unknown[]) => { mocks.filters.push([table, method, ...args]); return chain }
+  chain.in = (...args: unknown[]) => { mocks.filters.push([table, 'in', ...args]); return table === 'qc_sessions' ? mocks.sessions() : chain }
   chain.limit = () => mocks.prior()
   return chain
 } }) }))
@@ -122,10 +122,28 @@ describe('club scan', () => {
   })
   it('sends a retried request back to the order it counted in the first time', async () => {
     mocks.sessions.mockResolvedValue(rows())
-    mocks.prior.mockResolvedValue({ data: [{ session_id: 's7949' }], error: null })
+    mocks.prior.mockResolvedValue({ data: [{ generation: 7949, session: { order_id: gid(7949) } }], error: null })
     await clubScan('7831', operator, scan)
     expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
     expect(mocks.resolve).not.toHaveBeenCalled()
+  })
+  it('D168 fixed in D201: a retry answers what the first try counted in an order that has since left the club, and counts nothing again', async () => {
+    mocks.filters.length = 0
+    mocks.sessions.mockResolvedValue(rows())
+    mocks.prior.mockResolvedValue({ data: [{ generation: 2, session: { order_id: gid(5555) } }], error: null }) // 5555 is in no club now
+    await clubScan('7949', operator, scan)
+    expect(mocks.view).toHaveBeenCalledTimes(1)
+    expect(mocks.view).toHaveBeenCalledWith(gid(5555), operator, { ...scan, expectedGeneration: 2 }) // the checklist's own generation: the RPC replays it
+    expect(mocks.resolve).not.toHaveBeenCalled()
+    // The lookup is by request id across the shop, not only the club's checklists.
+    expect(mocks.filters).toContainEqual(['qc_events', 'eq', 'request_id', scan.requestId])
+    expect(mocks.filters).toContainEqual(['qc_events', 'eq', 'session.shop_domain', 'qc-test.myshopify.com'])
+    expect(mocks.filters.some(([table, method]) => table === 'qc_events' && method === 'in')).toBe(false)
+  })
+  it('a retry still answers when the order the screen opened from is no longer clubbed', async () => {
+    mocks.prior.mockResolvedValue({ data: [{ generation: 7949, session: { order_id: gid(7949) } }], error: null })
+    await expect(clubScan('7900', operator, scan)).resolves.toBeDefined() // 7900 has no club: a first try would be refused
+    expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
   })
   it('creates the checklist of a member nobody opened yet before choosing', async () => {
     mocks.sessions.mockResolvedValueOnce({ data: [session(7949, 'checking', [line('L2', 'v1', 1)])], error: null }).mockResolvedValue(rows())

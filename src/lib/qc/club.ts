@@ -80,10 +80,19 @@ export async function loadClubView(orderId: string, operator: { readonly id: str
 
 /** One scan into the club: the server picks the order, so two members carrying the same variant fill oldest first. */
 export async function clubScan(orderId: string, operator: { readonly id: string }, command: QcCommand) {
-  const club = (await loadClubs(SCAN_REUSE_MS)).get(orderGid(orderId))
-  if (!club) throw new Error('This order is no longer clubbed. Go back to the order list and open it again.')
   const client = new ShopifyClient()
   const db = supabaseServer()
+  // A retry of a request whose answer was lost answers what the first try counted, wherever it was counted, and counts
+  // nothing again (dedupe is per checklist). It is looked up across the shop, before the club: the order it counted in, or
+  // the order the screen opened from, may have left the club since (D168; review-k on D201). A doubled piece in an order
+  // that left for an address change would hide a missing one.
+  const prior = await db.from('qc_events').select('generation,session:qc_sessions!inner(order_id,shop_domain)')
+    .eq('request_id', command.requestId).eq('session.shop_domain', client.config.storeDomain).limit(1)
+  if (prior.error) throw new Error('QC could not read the club. Retry the same request.')
+  const first = (prior.data as unknown as { generation: number; session: { order_id: string } }[] | null)?.[0]
+  if (first) return loadQcView(first.session.order_id, operator, { ...command, expectedGeneration: first.generation })
+  const club = (await loadClubs(SCAN_REUSE_MS)).get(orderGid(orderId))
+  if (!club) throw new Error('This order is no longer clubbed. Go back to the order list and open it again.')
   const read = async (): Promise<ClubSession[]> => {
     const { data, error } = await db.from('qc_sessions').select('id,order_id,status,generation,counts,snapshot').eq('shop_domain', client.config.storeDomain).in('order_id', club.ids)
     if (error) throw new Error('QC could not read the club. Retry the same request.')
@@ -94,11 +103,7 @@ export async function clubScan(orderId: string, operator: { readonly id: string 
   // A member nobody has opened yet has no checklist: create it before choosing.
   const unseen = club.ids.filter(id => !sessions.some(s => s.order_id === id))
   if (unseen.length) { await Promise.all(unseen.map(id => loadQcView(id, operator))); sessions = await read() }
-  // A retry of a request whose answer was lost must land on the order it counted in the first time (dedupe is per checklist).
-  const prior = await db.from('qc_events').select('session_id').eq('request_id', command.requestId).in('session_id', sessions.map(s => s.id)).limit(1)
-  if (prior.error) throw new Error('QC could not read the club. Retry the same request.')
-  const replayOf = sessions.find(s => s.id === prior.data?.[0]?.session_id)
-  const target = replayOf ?? pickScanTarget(sessions, (await resolveQcCode(client, command.code!)).variantId ?? droppedRepeatVariant(sessions.flatMap(s => s.snapshot.lines ?? []), command.code!), cache?.held)
+  const target = pickScanTarget(sessions, (await resolveQcCode(client, command.code!)).variantId ?? droppedRepeatVariant(sessions.flatMap(s => s.snapshot.lines ?? []), command.code!), cache?.held)
   if (!target) throw new Error('This club has no checklist to scan into. Reload the page.')
   return loadQcView(target.order_id, operator, { ...command, expectedGeneration: target.generation })
 }
