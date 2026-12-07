@@ -20,10 +20,12 @@ export function wordOf(outcome: Pick<ScanOutcome, 'title' | 'tone'>): string {
 }
 /** The shape carries the outcome too, so nothing is told by colour alone. */
 export const SHAPE: Record<ScanTone, Shape> = { green: 'ok', amber: 'look', red: 'stop' }
-/** A line's shape: to be sent (or held back with a stopped parcel), sent, needs a look, out. */
+/** A line's shape: to be sent (a tick), held back with a stopped parcel or already sent before (a dash), sent by this
+ * scan (a tick on a green plate), needs a look, out. */
 export function lineShape(line: ScanOutcomeLine, parcel: ScanTone): Shape {
   if (line.tone === 'plain') return parcel === 'red' ? 'dash' : 'ok'
-  return line.tone === 'green' ? 'ok' : line.tone === 'amber' ? 'look' : 'stop'
+  if (line.tone === 'green') return parcel === 'green' ? 'ok' : 'dash'
+  return line.tone === 'amber' ? 'look' : 'stop'
 }
 
 /** A club's plate is headed by its size; any other plate by its order. */
@@ -31,9 +33,16 @@ export function headingOf(outcome: ScanOutcome): string {
   if (outcome.confirm && outcome.lines.length > 1) return `${outcome.lines.length} orders in this parcel`
   return outcome.order ?? outcome.number
 }
-/** "DTDC · X…" under the heading: a scan fulfils only X numbers, which are DTDC's. */
+/** "DTDC · X…" under the heading: a scan fulfils only X numbers, which are DTDC's. Empty when the heading is already the
+ * number (no order known). */
 export function numberLine(outcome: Pick<ScanOutcome, 'number' | 'order'>): string {
-  return outcome.order && /^X[0-9A-Z]+$/.test(outcome.number) ? `DTDC · ${outcome.number}` : outcome.number
+  if (!outcome.order) return ''
+  return /^X[0-9A-Z]+$/.test(outcome.number) ? `DTDC · ${outcome.number}` : outcome.number
+}
+/** A plate lists its orders unless the one line only repeats the plate (a plain parcel: "#7317 · Fulfilled with …"). */
+export function showsLines(outcome: ScanOutcome): boolean {
+  const [only, ...more] = outcome.lines
+  return !!only && (more.length > 0 || only.orderName !== outcome.order || only.tone !== 'green')
 }
 /** The second, smaller sentence: a stopped parcel says nothing went. */
 export function moreOf(outcome: ScanOutcome): string | null {

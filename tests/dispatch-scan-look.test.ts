@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, tally, wordOf } from '@/lib/dispatch/scan-look'
+import { confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, showsLines, tally, wordOf } from '@/lib/dispatch/scan-look'
 import { repeated, settled, started } from '@/lib/dispatch/scan-rows'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
 
@@ -19,17 +19,24 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
   it('heads a club by its size, anything else by its order, and names DTDC only for an X number', () => {
     const club = outcome({ tone: 'amber', title: 'Confirm', confirm: { number: 'X1', lines: [] }, sends: 2, lines: [{ orderName: 'Qimati1', tone: 'plain', say: '' }, { orderName: 'Qimati2', tone: 'plain', say: '' }] })
     expect(headingOf(club)).toBe('2 orders in this parcel'); expect(headingOf(outcome())).toBe('Qimati1'); expect(headingOf(outcome({ order: null }))).toBe('X40000731601')
-    expect(numberLine(outcome())).toBe('DTDC · X40000731601'); expect(numberLine(outcome({ number: 'D1007314999' }))).toBe('D1007314999'); expect(numberLine(outcome({ order: null }))).toBe('X40000731601')
+    expect(numberLine(outcome())).toBe('DTDC · X40000731601'); expect(numberLine(outcome({ number: 'D1007314999' }))).toBe('D1007314999'); expect(numberLine(outcome({ order: null }))).toBe('')
   })
   it('names exactly what the tap does', () => {
     expect(confirmLabel(outcome({ sends: 2 }))).toBe('Send 2 orders')
     expect(confirmLabel(outcome({ sends: 1, lines: [{ orderName: 'Qimati2', tone: 'red', say: 'Take its items out' }] }))).toBe('Items taken out · send 1 order')
   })
+  it('lists a plate\'s orders unless the one line only repeats the plate', () => {
+    expect(showsLines(outcome({ lines: [{ orderName: 'Qimati1', tone: 'green', say: 'Fulfilled with DTDC X1.' }] }))).toBe(false)
+    expect(showsLines(outcome({ tone: 'red', title: 'Stop', lines: [{ orderName: 'Qimati1', tone: 'red', say: "It was Qimati1's number." }] }))).toBe(true)
+    expect(showsLines(outcome({ lines: [{ orderName: 'Qimati1', tone: 'green', say: '' }, { orderName: 'Qimati2', tone: 'green', say: '' }] }))).toBe(true)
+    expect(showsLines(outcome())).toBe(false)
+  })
   it('says a stopped parcel sent nothing, never a partly sent one', () => {
     expect(moreOf(outcome({ tone: 'red', fulfilled: 0 }))).toBe('Nothing was sent.'); expect(moreOf(outcome({ tone: 'red', fulfilled: 1 }))).toBeNull(); expect(moreOf(outcome())).toBeNull()
   })
-  it('shows a line held back with a stopped parcel as a dash, one to be sent as a tick', () => {
+  it('shows a line held back with a stopped parcel, or sent before, as a dash, one to be sent or just sent as a tick', () => {
     expect(lineShape({ orderName: 'a', tone: 'plain', say: '' }, 'red')).toBe('dash'); expect(lineShape({ orderName: 'a', tone: 'plain', say: '' }, 'amber')).toBe('ok')
+    expect(lineShape({ orderName: 'a', tone: 'green', say: '' }, 'amber')).toBe('dash'); expect(lineShape({ orderName: 'a', tone: 'green', say: '' }, 'green')).toBe('ok')
     expect(lineShape({ orderName: 'a', tone: 'red', say: '' }, 'amber')).toBe('stop'); expect(lineShape({ orderName: 'a', tone: 'amber', say: '' }, 'amber')).toBe('look')
   })
   it('counts this phone\'s answers by colour, without a request, and counts repeated reads on their row', () => {

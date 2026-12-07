@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CameraScan } from '@/components/qc/CameraScan'
 import type { ScanOutcome, ScanTone } from '@/lib/dispatch/scan'
-import { awaitingTap, clock, confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, tally, wordOf, type Shape } from '@/lib/dispatch/scan-look'
+import { awaitingTap, clock, confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, showsLines, tally, wordOf, type Shape } from '@/lib/dispatch/scan-look'
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
@@ -29,7 +29,7 @@ function Lines({ outcome }: { outcome: ScanOutcome }) {
   return <ul className="mt-3 rounded-panel bg-white/95 px-3 py-1 text-ink">{outcome.lines.map((line, i) => {
     const shape = lineShape(line, outcome.tone), loud = line.tone === 'red' || line.tone === 'amber'
     return <li key={`${line.orderName}-${i}`} className="flex items-start gap-2.5 border-t border-line py-2.5 first:border-t-0">
-      <ScanShape shape={shape} className={`mt-px h-[22px] w-[22px] shrink-0 ${line.tone === 'green' ? 'text-green' : TEXT[shape]}`} />
+      <ScanShape shape={shape} className={`mt-px h-[22px] w-[22px] shrink-0 ${shape === 'ok' ? 'text-green' : TEXT[shape]}`} />
       <div className="min-w-0"><p className="text-[16px] font-bold">{line.orderName}</p><p className={`text-[15px] leading-snug ${loud ? `font-semibold ${TEXT[shape]}` : 'text-ink-soft'}`}>{line.say}</p></div>
     </li>
   })}</ul>
@@ -70,13 +70,13 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
       {row.answeredAt && <time className="ml-auto whitespace-nowrap text-[14px] font-semibold opacity-85">{clock(row.answeredAt)}</time>}
     </div>
     <p className="mt-2.5 text-[25px] font-bold leading-tight tracking-[-.01em]">{heading}</p>
-    <p className="mt-0.5 break-all font-mono text-[16px] opacity-90">{numberLine(outcome)}</p>
+    {numberLine(outcome) && <p className="mt-0.5 break-all font-mono text-[16px] opacity-90">{numberLine(outcome)}</p>}
     <p className="mt-2.5 max-w-[34ch] text-[18px] font-semibold leading-snug min-[860px]:max-w-[52ch]">{outcome.say}</p>
     {more && <p className="mt-1.5 max-w-[40ch] text-[15px] opacity-95">{more}</p>}
-    {outcome.lines.length > 0 && <Lines outcome={outcome} />}
+    {outcome.confirm && <p className="mt-1.5 max-w-[52ch] text-[15px] leading-snug opacity-95">Shopify emails each customer and the WhatsApp bot sends the shipped message. This cannot be taken back.</p>}
+    {showsLines(outcome) && <Lines outcome={outcome} />}
     {outcome.confirm && <div className="sticky bottom-0 -mx-4 -mb-4 mt-3 flex flex-col gap-1 rounded-b-card bg-inherit px-4 pb-3.5 pt-2.5">
-      <p className="text-[15px] leading-snug">Shopify emails each customer and the WhatsApp bot sends the shipped message. This cannot be taken back.</p>
-      <button type="button" onClick={onConfirm} className={`mt-1 min-h-14 w-full rounded-pill bg-ink px-5 text-[17px] font-semibold text-white ${ink} ${on}`}>{confirmLabel(outcome)}</button>
+      <button type="button" onClick={onConfirm} className={`min-h-14 w-full rounded-pill bg-ink px-5 text-[17px] font-semibold text-white ${ink} ${on}`}>{confirmLabel(outcome)}</button>
       <button type="button" onClick={onDismiss} className={`min-h-11 self-start px-1.5 text-[15px] font-semibold underline underline-offset-[3px] ${ink} ${on}`}>Not now, set it aside</button>
     </div>}
   </li>
