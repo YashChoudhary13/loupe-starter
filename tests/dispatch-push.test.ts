@@ -89,7 +89,7 @@ describe('pushParcel', () => {
     const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
     expect(h.fulfil).not.toHaveBeenCalled()
     expect(results.map(r => [r.orderName, r.status])).toEqual([['Qimati1', 'failed'], ['Qimati2', 'failed']])
-    expect(results[1].message).toBe('Qimati2 is not fully paid (pending). It stays in the office until it is paid.')
+    expect(results[1].message).toBe('Qimati2 is not fully paid (pending). Do not send it. If its parcel has already left, tell the owner.')
     expect(results[0].message).toMatch(/Not pushed: Qimati2/)
     expect(h.parcel.pushed_at).toBeNull(); expect(h.events).toEqual(['dispatch.failed'])
   })
@@ -98,14 +98,14 @@ describe('pushParcel', () => {
     for (const [changes, reason] of cases) {
       const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': snapshot(1, changes) })
       const [result] = await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))
-      expect(result).toMatchObject({ status: 'failed', message: `Qimati1 is on hold (${reason}). It stays in the office until its hold is lifted.` })
+      expect(result).toMatchObject({ status: 'failed', message: `Qimati1 is on hold (${reason}). Do not send it. If its parcel has already left, clear the hold in Shopify, then push again.` })
       expect(h.fulfil).not.toHaveBeenCalled()
     }
   })
   it('refuses an order with part of it on hold in Shopify, instead of sending the rest', async () => {
     const part = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 1, locationId: 'loc1', complete: true }, { id: 'fo1b', status: 'ON_HOLD', canFulfil: false, remaining: 1, locationId: 'loc1', complete: true }] })
     const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': part })
-    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati1 is on hold (on hold in Shopify). It stays in the office until its hold is lifted.' })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati1 is on hold (on hold in Shopify). Do not send it. If its parcel has already left, clear the hold in Shopify, then push again.' })
     expect(h.fulfil).not.toHaveBeenCalled()
   })
   it('an order already fulfilled with this number stays done even if it is now unpaid or held', async () => {
