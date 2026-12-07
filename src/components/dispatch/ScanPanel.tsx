@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CameraScan } from '@/components/qc/CameraScan'
 import type { ScanOutcome, ScanTone } from '@/lib/dispatch/scan'
-import { awaitingTap, clock, confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, showsLines, tally, wordOf, type Shape } from '@/lib/dispatch/scan-look'
+import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, type Shape } from '@/lib/dispatch/scan-look'
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
@@ -27,7 +27,7 @@ const tool = `min-h-11 min-w-11 rounded-pill bg-white/15 px-3.5 text-[14px] font
 
 function Lines({ outcome }: { outcome: ScanOutcome }) {
   return <ul className="mt-3 rounded-panel bg-white/95 px-3 py-1 text-ink">{outcome.lines.map((line, i) => {
-    const shape = lineShape(line, outcome.tone), loud = line.tone === 'red' || line.tone === 'amber'
+    const shape = lineShape(line, outcome), loud = line.tone === 'red' || line.tone === 'amber'
     return <li key={`${line.orderName}-${i}`} className="flex items-start gap-2.5 border-t border-line py-2.5 first:border-t-0">
       <ScanShape shape={shape} className={`mt-px h-[22px] w-[22px] shrink-0 ${shape === 'ok' ? 'text-green' : TEXT[shape]}`} />
       <div className="min-w-0"><p className="text-[16px] font-bold">{line.orderName}</p><p className={`text-[15px] leading-snug ${loud ? `font-semibold ${TEXT[shape]}` : 'text-ink-soft'}`}>{line.say}</p></div>
@@ -61,11 +61,11 @@ function Checking({ row, plate }: { row: ScanRow; plate: boolean }) {
 
 /** The newest parcel, or a club opened from its bar: the one loud thing on the screen. */
 function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: ScanOutcome; onConfirm: () => void; onDismiss: () => void }) {
-  const word = wordOf(outcome), heading = headingOf(outcome), more = moreOf(outcome)
-  const on = outcome.tone === 'amber' ? 'focus-visible:outline-ink' : 'focus-visible:outline-white'
-  return <li aria-label={`${word}: ${heading}`} className={`rounded-card px-4 pb-4 pt-3.5 ${PLATE[outcome.tone]}`}>
+  const { word, tone } = lookOf(outcome), heading = headingOf(outcome), more = moreOf(outcome), takeOut = takeOutOf(outcome)
+  const on = tone === 'amber' ? 'focus-visible:outline-ink' : 'focus-visible:outline-white'
+  return <li aria-label={`${word}: ${heading}`} className={`rounded-card px-4 pb-4 pt-3.5 ${PLATE[tone]}`}>
     <div className="flex items-center gap-2.5">
-      <ScanShape shape={SHAPE[outcome.tone]} className="h-8 w-8 shrink-0" />
+      <ScanShape shape={SHAPE[tone]} className="h-8 w-8 shrink-0" />
       <span className="text-[26px] font-extrabold uppercase leading-none tracking-[.03em]">{word}</span><Reads row={row} />
       {row.answeredAt && <time className="ml-auto whitespace-nowrap text-[14px] font-semibold opacity-85">{clock(row.answeredAt)}</time>}
     </div>
@@ -73,6 +73,7 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
     {numberLine(outcome) && <p className="mt-0.5 break-all font-mono text-[16px] opacity-90">{numberLine(outcome)}</p>}
     <p className="mt-2.5 max-w-[34ch] text-[18px] font-semibold leading-snug min-[860px]:max-w-[52ch]">{outcome.say}</p>
     {more && <p className="mt-1.5 max-w-[40ch] text-[15px] opacity-95">{more}</p>}
+    {takeOut && <p className="mt-2.5 max-w-[34ch] text-[18px] font-bold leading-snug min-[860px]:max-w-[52ch]">{takeOut}</p>}
     {outcome.confirm && <p className="mt-1.5 max-w-[52ch] text-[15px] leading-snug opacity-95">Shopify emails each customer and the WhatsApp bot sends the shipped message. This cannot be taken back.</p>}
     {showsLines(outcome) && <Lines outcome={outcome} />}
     {outcome.confirm && <div className="sticky bottom-0 -mx-4 -mb-4 mt-3 flex flex-col gap-1 rounded-b-card bg-inherit px-4 pb-3.5 pt-2.5">
@@ -86,18 +87,18 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
 function WaitingBar({ outcome, onOpen }: { outcome: ScanOutcome; onOpen: () => void }) {
   return <li className="sticky top-0 z-10 flex items-center gap-2.5 rounded-panel border-2 border-amber bg-[#f5ead2] py-2 pl-3 pr-2">
     <ScanShape shape="look" className="h-6 w-6 shrink-0 text-[#76520f]" />
-    <div className="min-w-0"><p className="text-[15px] font-bold text-[#1d1405]">Waiting for your tap</p><p className="truncate text-[14px] font-semibold text-[#76520f]">{headingOf(outcome)} · <span className="font-mono">{outcome.number}</span></p></div>
+    <div className="min-w-0"><p className="text-[15px] font-bold text-[#1d1405]">Waiting for your tap</p><p className="text-[14px] font-semibold text-[#76520f]">{headingOf(outcome)}</p><p className="break-all font-mono text-[14px] font-semibold text-[#76520f]">{outcome.number}</p></div>
     <button type="button" onClick={onOpen} className={`ml-auto min-h-11 shrink-0 rounded-pill bg-ink px-3.5 text-[14px] font-semibold text-white ${ink}`}>Open</button>
   </li>
 }
 
 /** An older parcel: the same word, shape and sentence, smaller, with a coloured edge. */
 const Compact = memo(function Compact({ row, outcome }: { row: ScanRow; outcome: ScanOutcome }) {
-  const shape = SHAPE[outcome.tone]
-  return <li className={`grid grid-cols-[26px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 rounded-panel border-l-[5px] bg-surface px-3 py-[11px] min-[860px]:border min-[860px]:border-l-[5px] min-[860px]:border-line min-[860px]:bg-white ${EDGE[outcome.tone]}`}>
+  const { word, tone } = lookOf(outcome), shape = SHAPE[tone]
+  return <li className={`grid grid-cols-[26px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 rounded-panel border-l-[5px] bg-surface px-3 py-[11px] min-[860px]:border min-[860px]:border-l-[5px] min-[860px]:border-line min-[860px]:bg-white ${EDGE[tone]}`}>
     <ScanShape shape={shape} className={`mt-px h-6 w-6 ${TEXT[shape]}`} />
     <div className="min-w-0">
-      <span className={`text-[13px] font-extrabold uppercase tracking-[.04em] ${TEXT[shape]}`}>{wordOf(outcome)}</span><span className="ml-1.5 text-[16px] font-semibold">{headingOf(outcome)}</span>
+      <span className={`text-[13px] font-extrabold uppercase tracking-[.04em] ${TEXT[shape]}`}>{word}</span><span className="ml-1.5 text-[16px] font-semibold">{headingOf(outcome)}</span>
       {(row.reads ?? 1) > 1 && <span className="ml-1.5 text-[13px] font-bold text-ink-soft">read ×{row.reads}</span>}
       {outcome.order && <p className="break-all font-mono text-[13px] text-ink-soft">{outcome.number}</p>}
     </div>
@@ -159,12 +160,12 @@ export function ScanPanel() {
           <span key={label} className="inline-flex min-h-10 shrink-0 items-center gap-[7px] whitespace-nowrap rounded-pill bg-surface px-3.5 text-[14px] text-ink-soft min-[860px]:min-h-0 min-[860px]:px-0">
             <span aria-hidden="true" className={`h-2 w-2 rounded-full ${DOT[tone]}`} /><b className="text-[16px] font-semibold tabular-nums text-ink">{n}</b>{label}</span>)}
       </div>
-      {latest && <p className="sr-only" aria-live="assertive">{wordOf(latest)}. {headingOf(latest)}. {latest.say}</p>}
+      {latest && <p className="sr-only" aria-live="assertive">{lookOf(latest).word}. {headingOf(latest)}. {latest.say}</p>}
       {rows.length === 0
         ? <p className="px-2 py-6 text-center text-[15px] text-ink-soft">Nothing scanned yet. Scan the tracking barcode on a slip; each parcel shows here, newest first.</p>
         : <ol aria-label="Scanned parcels, newest first" className="flex flex-col gap-2 min-[860px]:max-h-[70vh] min-[860px]:overflow-auto">
           {pinned.map(row => (row.state === 'checking' || opened.has(row.id)) ? (row.state === 'checking' ? <Checking key={row.id} row={row} plate /> : <Plate key={row.id} row={row} outcome={row.outcome!} onConfirm={tap(() => confirm(row.id))} onDismiss={tap(() => dismiss(row.id))} />)
-            : <WaitingBar key={row.id} outcome={row.outcome!} onOpen={() => setOpened(current => new Set(current).add(row.id))} />)}
+            : <WaitingBar key={row.id} outcome={row.outcome!} onOpen={tap(() => setOpened(current => new Set(current).add(row.id)))} />)}
           {newest && (newest.state === 'checking' || !newest.outcome ? <Checking key={newest.id} row={newest} plate />
             : <Plate key={newest.id} row={newest} outcome={newest.outcome} onConfirm={tap(() => confirm(newest.id))} onDismiss={tap(() => dismiss(newest.id))} />)}
           {rest.map(row => row.state === 'checking' || !row.outcome ? <Checking key={row.id} row={row} plate={false} /> : <Compact key={row.id} row={row} outcome={row.outcome} />)}

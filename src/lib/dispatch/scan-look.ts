@@ -8,24 +8,37 @@ import type { ScanRow } from './scan-rows'
  */
 export type Shape = 'ok' | 'look' | 'stop' | 'wait' | 'dash'
 
-/** The draft's words, one per answer the server can give. Anything new falls back to the server's own title. */
+/** The draft's words, one per answer the server can give. */
 const WORDS: Record<string, string> = {
   Fulfilled: 'Sent', 'Already fulfilled': 'Already sent', Confirm: 'Confirm', Stop: 'Stop', Changed: 'Stop', 'Not finished': 'Stop',
   'Not a Loupe number': 'Not sent', 'Send as usual': 'Not sent', 'Order barcode': 'Try again', 'Not a tracking number': 'Try again',
   'No answer': 'Try again', Busy: 'Try again',
 }
-export function wordOf(outcome: Pick<ScanOutcome, 'title' | 'tone'>): string {
-  if (outcome.title === 'Not sent') return outcome.tone === 'red' ? 'Stop' : 'Set aside' // a refused request, or a club left untapped
-  return WORDS[outcome.title] ?? outcome.title
+const TONES: readonly string[] = ['green', 'amber', 'red']
+/** The word and the colour a plate shows. An answer this screen does not know (a new title, or a tone outside green,
+ * amber and red) shows as STOP in red, never as a calm plate: the packer stops and reads the sentence. */
+export function lookOf(outcome: Pick<ScanOutcome, 'title' | 'tone'>): { word: string; tone: ScanTone } {
+  if (!TONES.includes(outcome.tone)) return { word: 'Stop', tone: 'red' }
+  if (outcome.title === 'Not sent') return { word: outcome.tone === 'red' ? 'Stop' : 'Set aside', tone: outcome.tone } // a refused request, or a club left untapped
+  const word = WORDS[outcome.title]
+  return word ? { word, tone: outcome.tone } : { word: 'Stop', tone: 'red' }
 }
+export const wordOf = (outcome: Pick<ScanOutcome, 'title' | 'tone'>): string => lookOf(outcome).word
 /** The shape carries the outcome too, so nothing is told by colour alone. */
 export const SHAPE: Record<ScanTone, Shape> = { green: 'ok', amber: 'look', red: 'stop' }
-/** A line's shape: to be sent (a tick), held back with a stopped parcel or already sent before (a dash), sent by this
- * scan (a tick on a green plate), needs a look, out. */
-export function lineShape(line: ScanOutcomeLine, parcel: ScanTone): Shape {
-  if (line.tone === 'plain') return parcel === 'red' ? 'dash' : 'ok'
-  if (line.tone === 'green') return parcel === 'green' ? 'ok' : 'dash'
+/** A line's shape: to be sent (a tick), held back with a stopped parcel (a dash), needs a look, out. A green line is an
+ * order that leaves with this number: a tick on a plate where this scan sent orders, a dash where it was sent before
+ * (a club waiting for its tap, a stopped parcel, an already-sent parcel), as in the draft. */
+export function lineShape(line: ScanOutcomeLine, outcome: Pick<ScanOutcome, 'title' | 'tone'>): Shape {
+  if (line.tone === 'plain') return lookOf(outcome).tone === 'red' ? 'dash' : 'ok'
+  if (line.tone === 'green') return outcome.title === 'Fulfilled' ? 'ok' : 'dash'
   return line.tone === 'amber' ? 'look' : 'stop'
+}
+/** A club with an order to take out names it in big type before the list, so the order to take out is read before the
+ * pinned Send button can be tapped. */
+export function takeOutOf(outcome: ScanOutcome): string | null {
+  const out = outcome.confirm ? outcome.lines.filter(line => line.tone === 'red').map(line => line.orderName) : []
+  return out.length ? `Take out the items of ${out.join(' and ')}, then send.` : null
 }
 
 /** A club's plate is headed by its size; any other plate by its order. */
@@ -44,9 +57,10 @@ export function showsLines(outcome: ScanOutcome): boolean {
   const [only, ...more] = outcome.lines
   return !!only && (more.length > 0 || only.orderName !== outcome.order || only.tone !== 'green')
 }
-/** The second, smaller sentence: a stopped parcel says nothing went. */
+/** The second, smaller sentence: a stopped parcel says nothing went. Never on 'Not finished': there a fulfilment may have
+ * landed although its answer was lost, and the lines say to check Shopify. */
 export function moreOf(outcome: ScanOutcome): string | null {
-  return outcome.tone === 'red' && outcome.fulfilled === 0 ? 'Nothing was sent.' : null
+  return lookOf(outcome).tone === 'red' && outcome.fulfilled === 0 && outcome.title !== 'Not finished' ? 'Nothing was sent.' : null
 }
 /** The one button names exactly what the tap does; with an order to take out, it says so first. */
 export function confirmLabel(outcome: ScanOutcome): string {
@@ -57,10 +71,11 @@ export function confirmLabel(outcome: ScanOutcome): string {
 /** This phone's session so far, from its own rows: no request. */
 export function tally(rows: readonly ScanRow[]): { sent: number; look: number; stopped: number } {
   const settled = rows.filter(row => row.state === 'settled' && row.outcome)
+  const tone = (row: ScanRow) => lookOf(row.outcome!).tone
   return {
-    sent: settled.filter(row => row.outcome!.tone === 'green').length,
-    look: settled.filter(row => row.outcome!.tone === 'amber').length,
-    stopped: settled.filter(row => row.outcome!.tone === 'red').length,
+    sent: settled.filter(row => tone(row) === 'green').length,
+    look: settled.filter(row => tone(row) === 'amber').length,
+    stopped: settled.filter(row => tone(row) === 'red').length,
   }
 }
 /** A club still waiting for its tap, or sent by its tap and still being checked. */

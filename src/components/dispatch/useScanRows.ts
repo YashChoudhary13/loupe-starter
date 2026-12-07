@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { normalizeTracking } from '@/lib/dispatch/carrier'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
+import { lookOf } from '@/lib/dispatch/scan-look'
 import { admits, CLUB_SENT, confirming, dismissed, GIVE_UP_MS, noAnswer, READ_TICK, refused, repeated, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { playQcTone } from '@/lib/qc/sound'
 
@@ -17,7 +18,8 @@ async function ask(code: string, confirm?: ScanOutcome['confirm']): Promise<Scan
 }
 
 function signal(outcome: ScanOutcome): void {
-  const { buzz, sound } = outcome.tone === 'green' && outcome.fulfilled > 1 ? CLUB_SENT : SIGNAL[outcome.tone]
+  const tone = lookOf(outcome).tone // an answer the screen does not know sounds as a stop
+  const { buzz, sound } = tone === 'green' && outcome.fulfilled > 1 ? CLUB_SENT : SIGNAL[tone]
   try { navigator.vibrate?.(buzz) } catch { /* unsupported */ }
   void playQcTone(sound)
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { confirmLabel, headingOf, lineShape, moreOf, numberLine, SHAPE, showsLines, tally, wordOf } from '@/lib/dispatch/scan-look'
+import { confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, wordOf } from '@/lib/dispatch/scan-look'
 import { repeated, settled, started } from '@/lib/dispatch/scan-rows'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
 
@@ -13,7 +13,9 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
       ['Busy', 'amber'], ['Not sent', 'amber'], ['Not sent', 'red'],
     ].map(([title, tone]) => wordOf({ title, tone: tone as ScanOutcome['tone'] }))).toEqual(
       ['Sent', 'Already sent', 'Confirm', 'Stop', 'Stop', 'Stop', 'Not sent', 'Not sent', 'Try again', 'Try again', 'Try again', 'Try again', 'Set aside', 'Stop'])
-    expect(wordOf({ title: 'Something new', tone: 'amber' })).toBe('Something new')
+    expect(lookOf({ title: 'Hold list open', tone: 'amber' })).toEqual({ word: 'Stop', tone: 'red' }) // an answer the screen does not know is a stop
+    expect(lookOf({ title: 'Fulfilled', tone: 'purple' as ScanOutcome['tone'] })).toEqual({ word: 'Stop', tone: 'red' })
+    expect(lookOf({ title: 'Fulfilled', tone: 'green' })).toEqual({ word: 'Sent', tone: 'green' })
     expect(SHAPE).toEqual({ green: 'ok', amber: 'look', red: 'stop' })
   })
   it('heads a club by its size, anything else by its order, and names DTDC only for an X number', () => {
@@ -32,12 +34,22 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
     expect(showsLines(outcome())).toBe(false)
   })
   it('says a stopped parcel sent nothing, never a partly sent one', () => {
-    expect(moreOf(outcome({ tone: 'red', fulfilled: 0 }))).toBe('Nothing was sent.'); expect(moreOf(outcome({ tone: 'red', fulfilled: 1 }))).toBeNull(); expect(moreOf(outcome())).toBeNull()
+    expect(moreOf(outcome({ tone: 'red', title: 'Stop', fulfilled: 0 }))).toBe('Nothing was sent.'); expect(moreOf(outcome({ tone: 'red', fulfilled: 1 }))).toBeNull(); expect(moreOf(outcome())).toBeNull()
+    expect(moreOf(outcome({ tone: 'red', title: 'Not finished', fulfilled: 0 }))).toBeNull() // a lost answer may hide a landed fulfilment (review S1)
   })
-  it('shows a line held back with a stopped parcel, or sent before, as a dash, one to be sent or just sent as a tick', () => {
-    expect(lineShape({ orderName: 'a', tone: 'plain', say: '' }, 'red')).toBe('dash'); expect(lineShape({ orderName: 'a', tone: 'plain', say: '' }, 'amber')).toBe('ok')
-    expect(lineShape({ orderName: 'a', tone: 'green', say: '' }, 'amber')).toBe('dash'); expect(lineShape({ orderName: 'a', tone: 'green', say: '' }, 'green')).toBe('ok')
-    expect(lineShape({ orderName: 'a', tone: 'red', say: '' }, 'amber')).toBe('stop'); expect(lineShape({ orderName: 'a', tone: 'amber', say: '' }, 'amber')).toBe('look')
+  it('ticks an order to be sent or sent by this scan, dashes one held back or sent before', () => {
+    const plate = (title: string, tone: ScanOutcome['tone']) => ({ title, tone })
+    const line = (tone: 'plain' | 'green' | 'amber' | 'red') => ({ orderName: 'a', tone, say: '' })
+    expect(lineShape(line('plain'), plate('Stop', 'red'))).toBe('dash'); expect(lineShape(line('plain'), plate('Confirm', 'amber'))).toBe('ok')
+    expect(lineShape(line('green'), plate('Confirm', 'amber'))).toBe('dash'); expect(lineShape(line('green'), plate('Stop', 'red'))).toBe('dash')
+    expect(lineShape(line('green'), plate('Fulfilled', 'green'))).toBe('ok')
+    expect(lineShape(line('green'), plate('Fulfilled', 'amber'))).toBe('ok') // a club sent with a cancelled partner: the sent order is a tick (review S2)
+    expect(lineShape(line('red'), plate('Confirm', 'amber'))).toBe('stop'); expect(lineShape(line('amber'), plate('Confirm', 'amber'))).toBe('look')
+  })
+  it('names the order to take out before the button can be tapped (review S3)', () => {
+    const sheet = outcome({ tone: 'amber', title: 'Confirm', confirm: { number: 'X1', lines: [] }, lines: [{ orderName: '#7319', tone: 'plain', say: '' }, { orderName: '#7315', tone: 'red', say: '' }] })
+    expect(takeOutOf(sheet)).toBe('Take out the items of #7315, then send.')
+    expect(takeOutOf({ ...sheet, confirm: undefined })).toBeNull(); expect(takeOutOf(outcome())).toBeNull()
   })
   it('counts this phone\'s answers by colour, without a request, and counts repeated reads on their row', () => {
     let rows = started(started(started([], 'a', 'X1'), 'b', 'X2'), 'c', 'X3')
