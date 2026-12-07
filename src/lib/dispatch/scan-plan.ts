@@ -2,6 +2,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, PAID } from '@/lib/slips/plan'
 import { planPush } from './plan'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import { DELHIVERY_WAYBILL } from './carrier'
 import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 
 /**
@@ -21,8 +22,8 @@ export interface ScanExpectation { number: string; lines: { orderId: string; kin
 
 /** The carrier comes from the number, never from `strip.carrier`, which can move to another courier while a DTDC number
  * stays on the row. Only X-series DTDC numbers are fulfilled by a scan (owner, 3 Dec 2026); D-series are numbered by hand
- * at the desk. A live Delhivery number joins here once Delhivery is booked at print. */
-export function scanCarrier(number: string): Carrier | null { return /^X[0-9A-Z]+$/.test(number) ? 'DTDC' : null }
+ * at the desk. A live Delhivery waybill, booked at print since D194, is fulfilled the same way (R7.1). */
+export function scanCarrier(number: string): Carrier | null { return /^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null }
 
 /** The statuses that mean the carrying order is being packed. The owner's rule for manually created orders that
  * Shopify will not mark In progress is pending (7 Dec 2026); it changes this function only. */

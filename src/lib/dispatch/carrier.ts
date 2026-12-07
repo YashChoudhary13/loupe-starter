@@ -9,10 +9,14 @@ export function trackingProblem(value: string): string | null {
   return null
 }
 
-/** Owner's rules, 2026-09-21: ER → India Post; X or D → DTDC (D only "sometimes", so the select stays editable); digits → Tirupati. */
+/** Delhivery's waybills: 14 digits (every one of Qimati's 130 bookings to Dec 2026); Tirupati's are 12 (D194). */
+export const DELHIVERY_WAYBILL = /^[0-9]{14}$/
+/** Owner's rules, 2026-09-21: ER → India Post; X or D → DTDC (D only "sometimes", so the select stays editable); digits → Tirupati,
+ * except Delhivery's 14 (D194). */
 export function detectCarrier(value: string): Carrier | null {
   if (/^ER[0-9A-Z]+$/.test(value)) return 'India Post'
   if (/^[XD][0-9A-Z]+$/.test(value)) return 'DTDC'
+  if (DELHIVERY_WAYBILL.test(value)) return 'Delhivery'
   if (/^[0-9]+$/.test(value)) return 'Tirupati Courier'
   return null
 }

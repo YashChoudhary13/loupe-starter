@@ -1,6 +1,6 @@
 import type { SlipAddress } from '@/lib/slips/types'
 
-export const CARRIERS =['DTDC', 'India Post', 'Tirupati Courier'] as const
+export const CARRIERS =['DTDC', 'Delhivery', 'India Post', 'Tirupati Courier'] as const
 export type Carrier = (typeof CARRIERS)[number]
 export type ParcelOrderStatus = 'staged' | 'pushing' | 'fulfilled' | 'failed'
 

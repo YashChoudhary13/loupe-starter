@@ -11,7 +11,7 @@ describe('tracking numbers', () => {
   })
 })
 describe('carrier detection', () => {
-  it.each([['X1234567890', 'DTDC'], ['D9876543210', 'DTDC'], ['ER123456789IN', 'India Post'], ['884512209', 'Tirupati Courier']])('%s is %s', (value, carrier) => { expect(detectCarrier(value)).toBe(carrier) })
+  it.each([['X1234567890', 'DTDC'], ['D9876543210', 'DTDC'], ['ER123456789IN', 'India Post'], ['884512209', 'Tirupati Courier'], ['241600000001', 'Tirupati Courier'], ['90000000000017', 'Delhivery']])('%s is %s', (value, carrier) => { expect(detectCarrier(value)).toBe(carrier) })
   it('leaves anything else to the operator', () => { expect(detectCarrier('AB12345678')).toBeNull(); expect(detectCarrier('E12345678')).toBeNull() })
   it('rejects a carrier that is not one of the three', () => { expect(() => parseCarrier('BlueDart')).toThrow(/carrier/i); expect(parseCarrier('India Post')).toBe('India Post') })
 })

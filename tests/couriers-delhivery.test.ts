@@ -277,3 +277,14 @@ describe('the wallet cron route', () => {
     } finally { fake.mockRestore(); warn.mockRestore() }
   })
 })
+
+describe('couriers(env) (D194)', () => {
+  const dtdc = { apiKey: '', customerCode: '', serviceType: '', senderPhone: '' }
+  it('books Delhivery with the key the pin check uses, and reads the wallet only with the D1 settings', async () => {
+    const { couriers } = await import('@/lib/couriers/index')
+    expect(couriers({ dtdc, delhiveryApiKey: '', delhiveryOne: null }).Delhivery).toBeUndefined()
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery).toMatchObject({ id: 'Delhivery' })
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery!.balance).toBeUndefined()
+    expect(typeof couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one }).Delhivery!.balance).toBe('function')
+  })
+})

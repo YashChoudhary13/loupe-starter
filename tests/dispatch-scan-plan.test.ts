@@ -116,7 +116,8 @@ describe('what happens next (R7.10)', () => {
 describe('the carrier and the plan', () => {
   it('only an X-series number is DTDC; D-series and anything else is not fulfilled by a scan', () => {
     expect(scanCarrier('X40000731901')).toBe('DTDC')
-    for (const other of ['D1007316001', '7300013001', 'ER100731001IN', 'x40000731901', '']) expect(scanCarrier(other)).toBeNull()
+    expect(scanCarrier('90000000000017')).toBe('Delhivery') // D194: a Delhivery waybill booked at print
+    for (const other of ['D1007316001', '7300013001', '241600000001', '9000000000001', 'ER100731001IN', 'x40000731901', '']) expect(scanCarrier(other)).toBeNull()
   })
   it('never plans a second fulfilment with a number the order already carries, even with items left', () => {
     expect(sendPlan(order({ fulfillments: [fulfilled(N)] }), 'DTDC', N, ['IN_PROGRESS'])).toEqual({ kind: 'done', fulfillmentId: 'f1' })

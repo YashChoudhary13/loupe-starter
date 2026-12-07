@@ -16,6 +16,13 @@ describe('a plain parcel', () => {
     expect(w.rows).toMatchObject([{ order_id: gid(1), status: 'fulfilled' }])
     expect(w.events.map(e => e.event)).toEqual(['dispatch.pushed']); expect(w.events[0].detail).toMatchObject({ origin: 'scan', tracking: X })
   })
+  it('a live Delhivery waybill is fulfilled the same way, with Delhivery as the company (D194, R7.1)', async () => {
+    const W = '90000000000017'
+    const w = world([shopOrder(1)], [slip(1, { number: W, courier: 'Delhivery' }, [], 'Delhivery')])
+    expect(await scanParcel(W, by, w.deps)).toMatchObject({ tone: 'green', title: 'Fulfilled', say: `1 order fulfilled with Delhivery ${W}. Shopify tells the customer.` })
+    expect(w.fulfil.mock.calls.map(([input]) => input)).toEqual([{ fulfillmentOrderIds: ['fo1'], company: 'Delhivery', number: W }])
+    expect(w.parcels).toMatchObject([{ tracking_number: W, carrier: 'Delhivery' }])
+  })
   it('takes DTDC from the X number even when the slip\'s courier moved', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X }, [], 'Tirupati')])
     expect((await scanParcel(X, by, w.deps)).title).toBe('Fulfilled')
