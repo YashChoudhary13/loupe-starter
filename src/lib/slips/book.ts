@@ -167,7 +167,10 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)
-  const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
+  // An order not fully paid is held for the rules (RULES §0) but never travels: the owner's rule is that an older held
+  // order goes with the new parcel, never one with a balance due, and plan() leaves unpaid orders off every list, so the
+  // paper would never name it (flow-c's twin case 9). It gets no ridesOn, adds no pieces and is never cancelled for a ride.
+  const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o && paid(o))
   return { self, orders, answers, decision, byNumber, named }
 }
 /** The orders a booking found under a page's reference carries (review-b N4): its riders for a courier page, else the
@@ -177,7 +180,7 @@ async function carried(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Cour
   const plan = await club(ctx, page, order, courier)
   return plan.decision.kind === 'book' ? plan.named() : []
 }
-const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order))
+const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order) && paid(o))
 
 async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; travellers: SlipOrder[] }> {
   const { self, orders, answers, decision, byNumber, named: travellersNamed } = await club(ctx, page, order, courier)
