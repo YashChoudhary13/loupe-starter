@@ -388,6 +388,38 @@ and two ticks at once each end in the same state as one clean tick; a first tick
 **Next session should start with:** B's commit: swap the stand-ins for B's functions and write the Shopify reads.
 
 ---
+## 2026-12-07 — D201: Order QC shows holds and cancels (order flow package K, branch `claude/flow-k`, not pushed)
+
+**Goal this session:** R4.2 and R5.2 in Order QC: a held order (any hold of the one rule, or not fully paid) shows as on
+hold before any piece is scanned and does not go to packing; a cancelled or refunded order shows "Cancelled, do not send".
+
+**Built:**
+- `src/lib/qc/types.ts` → `QcHold`, `QcOrder.hold?` (outside the fingerprint).
+- `src/lib/shopify/qc-orders.ts` → `qcHold` (one hold rule plus not fully paid; cancelled or full refund), fixed reason words; `readQcOrder` and `listQcOrders` read note, tags, financial status (and fulfilment orders for one order); a cancel locks through `blockedReason`.
+- `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
+- `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
+- `src/lib/qc/club.ts` → `pickScanTarget` fills a clear order before a held one and never a cancelled one; the held set rides in the club read's cache.
+- `ClubQcScreen` `mergeClub` → an order that leaves the club while the screen is open (cancelled, refunded, part paid; a club of two ends with 409) stays on screen, read alone, with the count of its pieces to take out; no green while any such pieces are in the box (review-k finding 1 and the lead's rule; `tests/qc-club-leave.test.ts` through the real club read).
+- Club scans: a scan uses a club read at most 60 s old (`SCAN_REUSE_MS`, was 5 min); scans, buttons, Confirm and the club refresh take turns in one lane (`clubLane`), so every refresh lands; a scan or Confirm answer only makes a hold worse, a club read (always fresh) makes it better (`answerMember`); green only after a club read that began after the last Confirm answer; a refused 21st code is said aloud; a failed read is always reported; a scan refused for a cancel reads in red (`tests/qc-club.test.ts`, `tests/qc-club-leave.test.ts`, controlled clock).
+- `clubScan`: a retried scan's request id is looked up across the shop before the club, so it counts once wherever the first try counted (the D168 gap). Index for that lookup: `supabase/migrations/20261207180000_qc_events_request_id.sql`, not applied (owner: `npm run db:push`; slow club scans until then).
+- Club refresh (`readClub`): when the order the screen opened from leaves, the club is read again through the oldest remaining order before it is taken as ended; the club is read once more at the end of Confirm QC.
+- QC list: the shop's held fulfilment orders are read beside the list, so a hold on part of an order gets its badge; any read that lost a hold fact reads "Hold not checked".
+- `src/app/(shell)/qc/page.tsx` → the list's Hold badge from the one rule, a red Cancelled badge, a checked cancelled order reads "Do not send".
+- `tests/qc-hold.test.ts` (new, 14 cases named by rule), `tests/qc-list-render.test.ts` (list badge case), fixtures given the field.
+
+**Verified:**
+- `npx vitest run` on the QC files: 61 passed. Whole suite: 1053 passed, 2 failed, 65 skipped; the 2 (webhook HMAC) and the DB-file failures fail the same on `claude/order-flow` (no `.env` in a worktree).
+- `npx tsc --noEmit` clean; `npx eslint` on every changed file clean.
+- Twin (`./up.sh loupe-flow-k --dev`, pretend store: a hold word put in #7317's note, #7320 cancelled through a new twin-only `orderCancel`), screenshots at 1180x820 and 820x1180 in `/private/tmp/claude-501/s/618882375075/scratchpad/flow-k/`: list with Hold badges (01), note-word hold (02, 08), club 7315 + 7319 with #7315 held (03, 09), cancelled #7320 (04, 10), unpaid #7318 searched (05, 11), Shopify set to 503 then Refresh → "Could not check the hold state" and back to clear when it answered (06), a hold tag added while the screen was open shows on Refresh (07). The note's invented phone number appears nowhere on screen.
+
+**Not finished / known broken:**
+- The held-parts read (`fulfillmentOrders(query: "status:on_hold")`) is proven against Shopify's reference and the twin's pretend store, not the live store; if Shopify ignored the filter, the extra statuses are dropped in code and at most 4 pages are read before every row reads "Hold not checked".
+- The club screen's wiring of `clubLane`, `answerMember` and `readClub` into its timers and buttons has no DOM test (none in the repository); the pieces themselves are tested with a controlled clock, and the refusal wording by render tests.
+- The failed-refresh wiring (the screen's `refreshError` / the club's `readFailed` into the panel) has no automated test: the repository has no DOM test environment. Twin screenshot 06 is its only proof.
+
+**Surprises:** the twin's pretend store had no way to cancel an order; `fakeworld/shopify.mjs` gained a demo-only `orderCancel` (backup `shopify.mjs.before-qc-holds-2026-12-07`).
+
+**Next session should start with:** the reviewer's findings on `claude/flow-k`.
 
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 

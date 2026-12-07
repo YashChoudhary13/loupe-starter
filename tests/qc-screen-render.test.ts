@@ -10,7 +10,7 @@ import type { QcEvent, QcSession, QcShortage, QcView } from '@/lib/qc/types'
 
 const line = (id: string, variantId: string, required: number, title: string, variantTitle: string | null, image: string | null) => ({ id, variantId, title, variantTitle, sku: `${id}-SKU`, barcode: `${id}-SKU`, required, image })
 const order = {
-  id: 'gid://shopify/Order/1', name: 'Qimati5713', updatedAt: '2026-09-18T08:00:00Z', cancelledAt: null, fulfillmentStatus: 'UNFULFILLED', blockedReason: null,
+  id: 'gid://shopify/Order/1', name: 'Qimati5713', updatedAt: '2026-09-18T08:00:00Z', cancelledAt: null, fulfillmentStatus: 'UNFULFILLED', blockedReason: null, hold: { state: 'clear' as const, why: [] },
   lines: [line('gid://shopify/LineItem/1', 'v1', 3, 'Rings 004', 'Gold / 7', 'https://cdn.shopify.com/s/files/ring.jpg'), line('gid://shopify/LineItem/2', 'v2', 1, 'Necklace 1062', null, null)],
 }
 const session: QcSession = { id: 's', order_id: order.id, fingerprint: 'a'.repeat(64), snapshot: { ...order, lines: order.lines.map(l => ({ ...l, image: undefined })) }, counts: { 'gid://shopify/LineItem/1': 1 }, status: 'checking', generation: 1, version: 5, checked_at: '2026-09-18T08:00:00Z', completed_at: null, completed_by: null }
@@ -63,7 +63,7 @@ describe('QC screens render from a saved view', () => {
     expect(html).toContain('QC history · 3 events')
   })
   it('shows a club on one screen: the passed order ticked and locked, the new one to scan, one Confirm for what is left', () => {
-    const done: QcView = { order: { ...order, id: 'gid://shopify/Order/2', name: 'Qimati5700', fulfillmentStatus: 'ON_HOLD' }, events: [], shortages: [], operatorId: 'op',
+    const done: QcView = { order: { ...order, id: 'gid://shopify/Order/2', name: 'Qimati5700', fulfillmentStatus: 'ON_HOLD', hold: { state: 'held', why: ['on hold in Shopify'] } }, events: [], shortages: [], operatorId: 'op',
       session: { ...session, id: 's2', order_id: 'gid://shopify/Order/2', status: 'passed', counts: { 'gid://shopify/LineItem/1': 3, 'gid://shopify/LineItem/2': 1 }, completed_at: '2026-09-17T08:00:00Z' } }
     const html = render(createElement(ClubQcScreen, { initialClub: { anchorId: order.id, customer: 'Asha Traders', members: [done, view], operatorId: 'op' } }))
     expect(html).toContain('CLUB · 2 orders · Asha Traders')

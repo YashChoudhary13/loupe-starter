@@ -6,7 +6,7 @@ import type { ShopifyClient } from '@/lib/shopify/client'
 import type { QcOrder } from '@/lib/qc/types'
 
 const client = (graphql: ReturnType<typeof vi.fn>) => ({ graphql }) as unknown as ShopifyClient
-const header = { id: 'gid://shopify/Order/1', name: 'Qimati1', updatedAt: '2026-09-15T08:00:00Z', cancelledAt: null, displayFulfillmentStatus: 'UNFULFILLED' }
+const header = { id: 'gid://shopify/Order/1', name: 'Qimati1', updatedAt: '2026-09-15T08:00:00Z', cancelledAt: null, displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID', note: null, tags: [], fulfillmentOrders: { nodes: [{ status: 'OPEN' }] } }
 const line = (id = '1', changes = {}) => ({ id: `gid://shopify/LineItem/${id}`, title: 'Ring', variantTitle: 'Gold / 7', sku: 'RS004', requiresShipping: true, unfulfilledQuantity: 2, image: { url: 'https://cdn.shopify.com/s/files/ring.jpg' }, variant: { id: 'gid://shopify/ProductVariant/11', sku: 'RS004-C-GOLD-S-7', barcode: 'RS004-C-GOLD-S-7', title: 'Gold / 7' }, ...changes })
 const page = (lines = [line()], next: string | null = null, changes = {}) => ({ order: { ...header, ...changes, lineItems: { nodes: lines, pageInfo: { hasNextPage: !!next, endCursor: next } } } })
 
@@ -20,6 +20,8 @@ describe('whole-order Shopify QC snapshots', () => {
     expect(order.lines[0].variantTitle).toBe('Gold / 7')
     expect(order.lines[0].image).toBe('https://cdn.shopify.com/s/files/ring.jpg')
     expect(graphql.mock.calls[0][0]).toContain('image { url(transform:')
+    // D201: the hold facts are asked for; a query that lost one would read a held order clear.
+    expect(graphql.mock.calls[0][0]).toContain('displayFinancialStatus note tags fulfillmentOrders(first: 10) { nodes { status } }')
     expect(graphql.mock.calls[1][1].after).toBe('next')
     expect(graphql.mock.calls[2][0]).toContain('LoupeQcOrderVersion')
     expect(graphql.mock.calls.every(([query]) => !query.includes('mutation'))).toBe(true)
@@ -46,7 +48,7 @@ describe('whole-order Shopify QC snapshots', () => {
   })
   it('blocks cancelled orders, scheduled orders, custom/deleted variants and empty checklists', async () => {
     for (const [rows, changes, reason] of [
-      [[line()], { cancelledAt: '2026-09-15T08:02:00Z' }, 'cancelled'],
+      [[line()], { cancelledAt: '2026-09-15T08:02:00Z' }, 'Cancelled, do not send'],
       [[line()], { displayFulfillmentStatus: 'SCHEDULED' }, 'scheduled'],
       [[line('1', { variant: null })], {}, 'custom or deleted'],
       [[line('1', { unfulfilledQuantity: 0 })], {}, 'no remaining'],
@@ -69,13 +71,16 @@ describe('whole-order Shopify QC snapshots', () => {
     await expect(readQcOrder(client(vi.fn().mockResolvedValue(page([line('1', { unfulfilledQuantity: -1 })]))), '1')).rejects.toThrow(/invalid remaining/)
   })
   it('lists paid open orders with unfulfilled units, on hold included, shows any searched order, and preserves safe cursor pagination', async () => {
-    const graphql = vi.fn().mockResolvedValue({ orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } })
+    // The held parts are read beside the list (D201); `variables` are typed so the calls can be read back.
+    const graphql = vi.fn<(query: string, variables?: unknown) => Promise<unknown>>(async query => query.includes('LoupeQcHeldParts')
+      ? { fulfillmentOrders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } : { orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } })
+    const lists = () => graphql.mock.calls.filter(([query]) => query.includes('LoupeQcOrders'))
     await listQcOrders(client(graphql), '#Qimati5019', 'Y3Vyc29y')
-    expect(graphql.mock.calls[0][1]).toEqual({ query: 'status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) name:"Qimati5019"', after: 'Y3Vyc29y' })
+    expect(lists()[0][1]).toEqual({ query: 'status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) name:"Qimati5019"', after: 'Y3Vyc29y' })
     await listQcOrders(client(graphql))
-    expect(graphql.mock.calls[1][1].query).toBe('status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) (financial_status:paid OR financial_status:partially_paid OR financial_status:partially_refunded)')
-    expect(graphql.mock.calls[1][0]).toContain('displayFinancialStatus')
-    expect(graphql.mock.calls[1][0]).toContain('orders(first: 250,')
+    expect((lists()[1][1] as { query: string }).query).toBe('status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) (financial_status:paid OR financial_status:partially_paid OR financial_status:partially_refunded)')
+    expect(lists()[1][0]).toContain('displayFinancialStatus')
+    expect(lists()[1][0]).toContain('orders(first: 250,')
     await expect(listQcOrders(client(graphql), 'foo OR status:any')).rejects.toThrow(/Search by/)
   })
   it('turns a missing order scope into an operator action', () => {
