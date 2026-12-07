@@ -216,15 +216,28 @@ export async function openScanParcel(input: { number: string; carrier: Carrier; 
     throw cause
   }
 }
-/** The order's row in this parcel, added at the end: the scan calls this only when it found no row of the order in this
- * parcel a moment ago. Null when the order is open in another parcel. Another scan that just added it here wins the order's
- * unique open row, and its row is returned. The history row is written alongside (`recorded`). */
-export async function addScanRow(parcelId: string, order: { id: string; name: string }, by: string, at: { position: number; parcelOf: string; tracking: string }): Promise<{ row: ParcelOrderRow; recorded: Promise<void> } | null> {
-  const added = await supabaseServer().from('dispatch_parcel_orders').insert({ parcel_id: parcelId, shop_domain: shop(), order_id: order.id, order_name: order.name, position: at.position }).select(ORDER_FIELDS).single()
-  if (!added.error && added.data) return { row: added.data as unknown as ParcelOrderRow, recorded: logged(record(parcelId, 'dispatch.grouped', { origin: 'scan', parcel_of: at.parcelOf, added: order.name, tracking: at.tracking }, by)) }
-  if (added.error?.code !== '23505') throw new Error(`${order.name} could not be added to the parcel. Try again.`)
-  const open = (await parcelRowsOf([order.id])).find(row => row.status !== 'fulfilled')
-  return open?.parcel_id === parcelId ? { row: open, recorded: Promise.resolve() } : null
+/** The order's row in this parcel, open first, whatever its status (another scan may have just added or sent it: the scan
+ * then checks Shopify, as before); else a new row after the parcel's last one (`unique (parcel_id, position)`: the
+ * parcel's own rows decide, not the scan's orders). Null when the order is open in another parcel. A unique violation
+ * (another scan's row for this order, or a place just taken) reads the parcel again, once. The history row is written
+ * alongside (`recorded`). */
+export async function addScanRow(parcelId: string, order: { id: string; name: string }, by: string, at: { parcelOf: string; tracking: string }): Promise<{ row: ParcelOrderRow; recorded: Promise<void> } | null> {
+  const db = supabaseServer()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const parcel = await db.from('dispatch_parcel_orders').select(ORDER_FIELDS).eq('shop_domain', shop()).eq('parcel_id', parcelId)
+    if (parcel.error) throw new Error(READ_FAILED)
+    const rows = (parcel.data ?? []) as unknown as ParcelOrderRow[], mine = rows.filter(row => row.order_id === order.id)
+    const here = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
+    if (here) return { row: here, recorded: Promise.resolve() }
+    const position = Math.max(-1, ...rows.map(row => row.position)) + 1
+    const added = await db.from('dispatch_parcel_orders').insert({ parcel_id: parcelId, shop_domain: shop(), order_id: order.id, order_name: order.name, position }).select(ORDER_FIELDS).single()
+    if (!added.error && added.data) return { row: added.data as unknown as ParcelOrderRow, recorded: logged(record(parcelId, 'dispatch.grouped', { origin: 'scan', parcel_of: at.parcelOf, added: order.name, tracking: at.tracking }, by)) }
+    if (added.error?.code !== '23505') throw new Error(`${order.name} could not be added to the parcel. Try again.`)
+    // Open in another parcel: the scan says so. Otherwise another scan just took this order's row or this place: read again.
+    const open = await openRowFor(order.id)
+    if (open && open.parcel_id !== parcelId) return null
+  }
+  throw new Error(`${order.name} could not be added to the parcel. Try again.`)
 }
 
 export function supabasePushStore(): PushStore {

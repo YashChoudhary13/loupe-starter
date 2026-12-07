@@ -359,7 +359,7 @@ describe('a held older partner going with the parcel: what can go wrong (R7.8)',
   const partnerFulfilments = (w: ReturnType<typeof club>) => w.shop.get(gid(1))!.fulfillments.filter(f => f.tracking.some(t => t.number === X)).length
   it('a hold for any reason but OTHER is never released: red, its items out, and only the carrying order goes (R7.8)', async () => {
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
-    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['HIGH_RISK_OF_FRAUD']
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = [{ id: 'h1', reason: 'HIGH_RISK_OF_FRAUD' }]
     const sheet = await scanParcel(X, by, w.deps)
     expect(sheet).toMatchObject({ title: 'Confirm', sends: 1 })
     expect(sheet.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: 'Qimati1 is on hold in Shopify for high risk of fraud. Take its items out of the parcel; ask the owner.' })
@@ -369,7 +369,7 @@ describe('a held older partner going with the parcel: what can go wrong (R7.8)',
   it('a hold whose reason changed between the sheet and the tap is not released: Changed, nothing sent', async () => {
     const w = club()
     const sheet = await scanParcel(X, by, w.deps)
-    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['INCORRECT_ADDRESS']
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = [{ id: 'h1', reason: 'INCORRECT_ADDRESS' }]
     expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'red', title: 'Changed' })
     expect(w.calls).toEqual([])
   })
@@ -440,6 +440,37 @@ describe('a held older partner going with the parcel: what can go wrong (R7.8)',
     w.gate(3)
     await Promise.all([0, 1, 2].map(() => scanParcel(X, by, w.deps, sheet.confirm)))
     for (const n of [1, 2]) expect(w.shop.get(gid(n))!.fulfillments).toHaveLength(1)
+  })
+})
+
+describe('a partner added to a parcel that already holds other rows (review of 856a092)', () => {
+  it('a hand-staged parcel whose second place is taken by a sent order: the partner goes after it and is sent (S-A)', async () => {
+    const w = world([shopOrder(2), shopOrder(1), shopOrder(9)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])
+    w.stage(X, [2, 9]); Object.assign(w.rows.find(row => row.order_id === gid(9))!, { status: 'fulfilled' })
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+    expect(w.rows.filter(row => row.parcel_id === w.parcels[0].id).map(row => [row.order_id, row.position, row.status])).toEqual([[gid(2), 0, 'fulfilled'], [gid(9), 1, 'fulfilled'], [gid(1), 2, 'fulfilled']])
+  })
+  it('another scan sends the same partner first: this one says it is already fulfilled, never "typed in the list" (S-C)', async () => {
+    const w = world([shopOrder(2), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    const other = async () => { const again = await scanParcel(X, by, w.deps); await scanParcel(X, by, w.deps, again.confirm) }
+    const slow = { ...w.deps, addRow: async (...args: Parameters<typeof w.deps.addRow>) => { await other(); return w.deps.addRow(...args) } }
+    const outcome = await scanParcel(X, by, slow, sheet.confirm)
+    expect(outcome.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'green', say: `Already fulfilled with DTDC ${X}.` })
+    expect(w.shop.get(gid(1))!.fulfillments).toHaveLength(1)
+  })
+  it('a hold of another reason placed just before the release is never freed: nothing is sent for that order', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    const sheet = await scanParcel(X, by, w.deps)
+    const release = w.deps.releaseHolds
+    w.deps.releaseHolds = async list => { w.shop.get(gid(1))!.fulfillmentOrders[0].holds!.push({ id: 'h9', reason: 'HIGH_RISK_OF_FRAUD' }); return release(list) }
+    const outcome = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(outcome).toMatchObject({ title: 'Not finished', fulfilled: 1 })
+    expect(outcome.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: 'Shopify did not release the hold of Qimati1, so nothing was sent for it. Scan this parcel again.' })
+    expect(w.releaseHolds.mock.calls[0][0]).toEqual([{ fulfillmentOrderId: 'fo1', holdIds: ['h1'] }])
+    expect(w.shop.get(gid(1))!.fulfillmentOrders[0]).toMatchObject({ status: 'ON_HOLD', holds: [{ id: 'h9', reason: 'HIGH_RISK_OF_FRAUD' }] })
+    expect((await scanParcel(X, by, w.deps)).lines[1]).toMatchObject({ tone: 'red', say: expect.stringMatching(/for high risk of fraud/) })
   })
 })
 

@@ -108,8 +108,9 @@ number and every order's verdict, and the server resolves and classifies again a
    Admin), the order fails loudly ("ask the owner"). Partners are sent only once the carrying order is fulfilled.
 3. Each partner to send: its row (`dispatch.grouped`), a fresh read, `pushRow`. A lifted partner is fulfilled from its
    open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`). A release partner first has
-   every held fulfilment released (`fulfillmentOrderReleaseHold`, single attempt; a hold that is only a note word or a
-   tag has nothing to release), then a re-read decides: still held, or not readable, and nothing is sent for it
+   its OTHER holds released by id (`fulfillmentOrderReleaseHold` with `holdIds`, 2026-07; single attempt; a hold of
+   another reason placed since stays and nothing is sent for it; a hold that is only a note word or a tag has nothing
+   to release), then a re-read decides: still held, or not readable, and nothing is sent for it
    (`dispatch.hold_release_failed`); free, `dispatch.hold_released`, then its fulfilment as a lifted partner. Released
    but not fulfilled, its line says so ("its hold was released, but it was not fulfilled ... Scan this parcel again to
    finish it"); the rescan reads it as lifted.
@@ -131,16 +132,20 @@ Shopify read). No decision or order of safety changes:
 - The order read for the classification is the one the send uses: no second Shopify read before the fulfilment. The row
   claim, the fulfilment's own refusal (a hold or a cancel placed in between) and the re-read after it guard that moment.
   A row Loupe says is fulfilled is still checked against Shopify, and a released partner is still re-read.
-- A known parcel's rows come from the lookup; a new parcel's row comes back with its insert (no read of it again), and
-  a partner's row with its insert. The history rows (staged, grouped, hold released), the parcel's pushed mark and the
+- A known parcel's rows come from the lookup; a new parcel's row comes back with its insert (no read of it again). A
+  partner's row: the parcel's own rows are read (its row there, whatever its status, is used: another scan may have just
+  sent it), else it is inserted after the parcel's last row (`unique (parcel_id, position)`), reading again once on a
+  unique violation. The history rows (staged, grouped, hold released), the parcel's pushed mark and the
   scan's own row go out beside the results they depend on and are awaited before the answer. Partners go side by side,
-  each under its own claim, started as soon as the carrying order is known fulfilled.
+  each under its own claim, started as soon as the carrying order is known fulfilled. Live test: a club of four or more, whose
+  fulfilments reach Shopify at once through the single-attempt writer; a throttled one is safe (the re-read decides, the
+  line says it was not sent, a rescan finishes it), but worth seeing once.
 - The answer carries the server's milliseconds per stage (`scan-timing.ts`: lookup, read, fulfil, save, total), also as
   a `Server-Timing` header and in the scan's events row (the time up to that write); the row shows the total, "3.2 s".
 
 Measured under a controlled clock with those latencies and 1 s a Shopify write (`tests/dispatch-scan-timing.test.ts`):
 a plain parcel 6.2 s before, 3.2 s now; a club of three 2.5 s to the sheet and 13.3 s from the tap before, 1.2 s and
-5.7 s now; a club with a held older order 11.6 s from the tap before, 7.2 s now. What is left of a plain parcel's 3.2 s:
+5.9 s now; a club with a held older order 11.6 s from the tap before, 7.4 s now. What is left of a plain parcel's 3.2 s:
 sign-in and slips 0.25, the order read 0.47, the parcel and its row 0.5, the claim 0.25, the fulfilment 1.0, the re-read
 0.47, the results 0.25. Not changed: the re-read after the fulfilment (it is what decides a lost answer), the claim as its
 own write, and no database function (one would save about 0.25 s on a club, nothing on a plain parcel, where the
@@ -164,6 +169,24 @@ answers only a tap or a mouse click: a click raised by Enter or Space has `detai
 button focus. A screen reader's activation (VoiceOver, TalkBack) also arrives with `detail` 0, so it cannot send a club;
 that is the rule's cost, not a bug. Live test: scan with the real desk scanner while Stop and while Send has focus (it
 may end a scan with Enter or Tab, both submit), and send one club by tap on the phone and by click at the desk.
+
+Camera (`src/lib/dispatch/finder-scan.ts`, `src/components/dispatch/finderDecoder.ts`; Order QC's camera is untouched):
+- Reader: the browser's own `BarcodeDetector` where it lists Code 128 (Android Chrome), which sees every barcode in the
+  frame with its box; only what the finder shows counts, even as "in view". Elsewhere (iPhone Safari) zxing, Code 128
+  only, on the visible width and the aiming frame's height again above and below it: every few rows, both ways round,
+  every barcode along each row; one value read on rows one under the other is one barcode, its top and bottom rows give
+  its height, and one that runs off the band has no known centre. A detector that throws hands over to zxing; while the
+  detector runs, zxing looks about once a second, and when twice it reads a tracking number in the aim that the detector
+  did not, the detector is dropped for the session (one that lists Code 128 yet reads nothing). No look stops the camera.
+- Which barcode: only one whose own centre, on both axes, is inside the corners. A tracking number by the scan's own rules
+  first, the one nearest the centre (the order barcode beside it is ignored); the order barcode alone is sent as before.
+- When it counts: read twice at least 150 ms apart. The same number is not read again while it is in view or for 3 s
+  after; a different number counts only once the last one has been out of view 400 ms (lead, 7 Dec: the reader never
+  hops to a second slip while the first is in view, and a parcel under the one just moved counts after the gap). QC's
+  "clear the view" rule does not apply: a second read of a parcel is answered ALREADY SENT.
+- The list: the number of a club waiting for its tap, read again, folds into that row ("read ×2"); once a parcel goes,
+  no other row of its number is left waiting (it reads ALREADY SENT).
+- The finder says "Read. Next parcel." after a read.
 
 Not built from the screen draft's "feels instant" list (`fulfilment-ux/notes.md` section 7): today's slip index on the
 phone (naming the order at 0 ms), answering the order barcode and D pattern on the phone without the server (the server

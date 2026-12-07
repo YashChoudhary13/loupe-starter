@@ -36,18 +36,33 @@ describe('the scan\'s Dispatch writes (D191): one round trip where the row is kn
     db.queue.push({ data: { id: 'p2' } }, { error: { code: '23505' } }, { error: null }, { data: [{ ...row('r9', 'p9'), parcel: { tracking_number: 'X999', carrier: 'DTDC' } }] })
     await expect(openScanParcel(input)).rejects.toThrow('Qimati1 is already staged in another parcel. Reload Dispatch.')
   })
-  it('a partner: its row back from the insert at the given place, the history row alongside', async () => {
-    db.queue.push({ data: row('r2') }, { error: null })
-    const added = await addScanRow('p1', { id: 'gid://shopify/Order/1', name: 'Qimati1' }, 'op', { position: 3, parcelOf: 'Qimati2', tracking: 'X1000000001' })
-    expect(added?.row.id).toBe('r2'); await added?.recorded
-    expect(db.calls.find(call => call.table === 'dispatch_parcel_orders' && call.method === 'insert')!.args[0]).toMatchObject({ parcel_id: 'p1', position: 3 })
+  const add = () => addScanRow('p1', { id: 'gid://shopify/Order/1', name: 'Qimati1' }, 'op', { parcelOf: 'Qimati2', tracking: 'X1000000001' })
+  const other = (id: string, position: number, status = 'staged', order = 'gid://shopify/Order/9') => ({ ...row(id, 'p1', status), order_id: order, position })
+  it('a partner goes after the parcel\'s own last row, whoever\'s it is (unique (parcel_id, position), review S-A)', async () => {
+    db.queue.push({ data: [other('r2', 0, 'staged', 'gid://shopify/Order/2'), other('r9', 1, 'fulfilled')] }, { data: { ...row('r1'), position: 2 } }, { error: null })
+    const added = await add()
+    expect(added?.row.id).toBe('r1'); await added?.recorded
+    expect(db.calls.find(call => call.table === 'dispatch_parcel_orders' && call.method === 'insert')!.args[0]).toMatchObject({ parcel_id: 'p1', position: 2 })
     expect(db.calls.find(call => call.table === 'events')!.args[0]).toMatchObject({ event: 'dispatch.grouped', detail: { origin: 'scan', parcel_of: 'Qimati2', added: 'Qimati1', tracking: 'X1000000001' } })
   })
-  it('a partner another scan just added here is returned; one open in another parcel is null', async () => {
-    db.queue.push({ error: { code: '23505' } }, { data: [{ ...row('r2'), parcel: { tracking_number: 'X1', carrier: 'DTDC' } }] })
-    expect((await addScanRow('p1', { id: 'gid://shopify/Order/1', name: 'Qimati1' }, 'op', { position: 1, parcelOf: 'Qimati2', tracking: 'X1' }))?.row.id).toBe('r2')
-    db.queue.push({ error: { code: '23505' } }, { data: [{ ...row('r9', 'p9'), parcel: { tracking_number: 'X9', carrier: 'DTDC' } }] })
-    expect(await addScanRow('p1', { id: 'gid://shopify/Order/1', name: 'Qimati1' }, 'op', { position: 1, parcelOf: 'Qimati2', tracking: 'X1' })).toBeNull()
+  it('the partner\'s row already in the parcel is returned whatever its status (another scan sent it: the scan then checks Shopify)', async () => {
+    db.queue.push({ data: [row('r1', 'p1', 'fulfilled')] })
+    expect((await add())?.row).toMatchObject({ id: 'r1', status: 'fulfilled' })
+    expect(db.calls.some(call => call.method === 'insert')).toBe(false)
+  })
+  it('another scan adds it at the same moment: the parcel is read again and its row returned', async () => {
+    db.queue.push({ data: [] }, { error: { code: '23505' } }, { data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'staged' } }, { data: [row('r1')] })
+    expect((await add())?.row.id).toBe('r1')
+  })
+  it('a place taken between the read and the insert: read again and go after the new last row, once', async () => {
+    db.queue.push({ data: [other('r0', 0)] }, { error: { code: '23505' } }, { data: null }, { data: [other('r0', 0), other('r5', 1, 'staged', 'gid://shopify/Order/5')] }, { data: { ...row('r1'), position: 2 } }, { error: null })
+    const added = await add(); await added?.recorded
+    expect(added?.row.id).toBe('r1')
+    expect(db.calls.filter(call => call.table === 'dispatch_parcel_orders' && call.method === 'insert').map(call => (call.args[0] as { position: number }).position)).toEqual([1, 2])
+  })
+  it('the order open in another parcel: null', async () => {
+    db.queue.push({ data: [] }, { error: { code: '23505' } }, { data: { id: 'r9', parcel_id: 'p9', position: 0, status: 'staged' } })
+    expect(await add()).toBeNull()
   })
   it('reads each row whole, with its parcel\'s number and carrier', async () => {
     db.queue.push({ data: [{ ...row('r1'), parcel: { tracking_number: 'X1', carrier: 'DTDC' } }] })

@@ -6,8 +6,8 @@ import { gid, shopOrder, slip, world } from './helpers/scan-world'
 /**
  * How long a scan takes with D133's measured latencies (250 ms a database round trip, 470 ms a Shopify read) and 1 s a
  * Shopify write, under a controlled clock. Each fake call costs what its real store function costs in round trips today:
- * openScanParcel two (the parcel, then its row back from the insert) with its history row alongside, addScanRow one with
- * its history row alongside, openRowsWithNumber two once a parcel carries the number, every other call one. The sign-in
+ * openScanParcel two (the parcel, then its row back from the insert) with its history row alongside, addScanRow two (the
+ * parcel's rows, then the insert) with its history row alongside, openRowsWithNumber two once a parcel carries the number, every other call one. The sign-in
  * check runs beside the first reads, as scan-server starts it.
  *
  * Before this change (0bf9248), measured the same way with that version's round trips (openScanParcel four, addScanRow
@@ -26,7 +26,7 @@ function slow(w: ReturnType<typeof world>): ScanDeps {
     ridersOf: wrap(d.ridersOf, DB), parcelRowsOf: wrap(d.parcelRowsOf, DB),
     openRowsWithNumber: async n => { const twice = w.parcels.some(p => p.tracking_number === n); const r = await d.openRowsWithNumber(n); await sleep(twice ? 2 * DB : DB); return r },
     openParcel: async input => { const r = await d.openParcel(input); await sleep(2 * DB); return { ...r, recorded: sleep(DB) } },
-    addRow: async (...args) => { const r = await d.addRow(...args); await sleep(DB); return r && { ...r, recorded: sleep(DB) } },
+    addRow: async (...args) => { const r = await d.addRow(...args); await sleep(2 * DB); return r && { ...r, recorded: sleep(DB) } },
     store: { ...d.store, claim: wrap(d.store.claim, DB), fail: wrap(d.store.fail, DB), finish: wrap(d.store.finish, DB), markPushed: wrap(d.store.markPushed, DB), record: wrap(d.store.record, DB) },
   }
 }
@@ -49,7 +49,7 @@ describe('a scan\'s time with Loupe\'s measured latencies (D133)', () => {
     console.log(`plain parcel: ${ms} ms`)
     expect(ms).toBeLessThanOrEqual(3300)
   })
-  it('a club of three: 1.2 s to the sheet (2.5 s before), 5.7 s from the tap (13.3 s before)', async () => {
+  it('a club of three: 1.2 s to the sheet (2.5 s before), 5.9 s from the tap (13.3 s before)', async () => {
     vi.useFakeTimers()
     const w = world([shopOrder(3), shopOrder(2), shopOrder(1)], [slip(3, { number: X }, [[1, 'In progress'], [2, 'In progress']]), slip(1, null), slip(2, null)])
     const deps = slow(w)
@@ -58,9 +58,9 @@ describe('a scan\'s time with Loupe\'s measured latencies (D133)', () => {
     expect(tap.outcome).toMatchObject({ title: 'Fulfilled', fulfilled: 3 })
     for (const n of [1, 2, 3]) expect(w.shop.get(gid(n))!.fulfillments).toHaveLength(1)
     console.log(`club of three: sheet ${sheet.ms} ms, tap ${tap.ms} ms`)
-    expect(sheet.ms).toBeLessThanOrEqual(1300); expect(tap.ms).toBeLessThanOrEqual(5800)
+    expect(sheet.ms).toBeLessThanOrEqual(1300); expect(tap.ms).toBeLessThanOrEqual(6000)
   })
-  it('a club with an older order held at print: its release and fulfilment after the carrying order, 7.2 s from the tap (11.6 s before)', async () => {
+  it('a club with an older order held at print: its release and fulfilment after the carrying order, 7.4 s from the tap (11.6 s before)', async () => {
     vi.useFakeTimers()
     const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
     const deps = slow(w)
@@ -68,7 +68,7 @@ describe('a scan\'s time with Loupe\'s measured latencies (D133)', () => {
     const tap = await clocked(() => scanParcel(X, signedIn(), deps, sheet.outcome.confirm))
     expect(tap.outcome).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
     console.log(`held club: tap ${tap.ms} ms`)
-    expect(tap.ms).toBeLessThanOrEqual(7300)
+    expect(tap.ms).toBeLessThanOrEqual(7500)
   })
   it('a refused sign-in wins over whatever the reads found: nothing is written, nothing is answered', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X })])

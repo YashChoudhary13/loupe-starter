@@ -51,7 +51,7 @@ export const GOES_WITH = 'Was on hold. Goes with this parcel.'
  * reasons of the order's held fulfilments, in plain words; '' when every hold is OTHER. A held fulfilment whose reasons
  * were not read is never released. */
 export function unreleasable(order: DispatchOrderDetail): string {
-  const reasons = order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').flatMap(item => (item.holds?.length ? item.holds : ['']))
+  const reasons = order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').flatMap(item => (item.holds?.length ? item.holds.map(hold => hold.reason) : ['']))
   return [...new Set(reasons.filter(reason => reason !== 'OTHER'))].map(reason => (reason ? reason.replace(/_/g, ' ').toLowerCase() : 'a reason Loupe could not read')).join(', ')
 }
 export const heldFor = (name: string, reasons: string) => `${name} is on hold in Shopify for ${reasons}. Take its items out of the parcel; ask the owner.`

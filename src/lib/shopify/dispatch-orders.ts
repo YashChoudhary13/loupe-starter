@@ -9,7 +9,7 @@ const MAX_PAGES = 10
 interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawAddress { name: string | null; zip: string | null; address1: string | null }
 interface RawListed { id: string; name: string; createdAt: string; shippingAddress: RawAddress | null; fulfillmentOrders: { nodes: { id: string; status: string }[] } }
-interface RawFulfillmentOrder { id: string; status: string; fulfillmentHolds?: { reason: string }[] | null; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
+interface RawFulfillmentOrder { id: string; status: string; fulfillmentHolds?: { id: string; reason: string }[] | null; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
 interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
 
 export function dispatchShopifyError(error: unknown): string {
@@ -63,7 +63,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
         shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
         fulfillmentOrders(first: 10) {
-          nodes { id status fulfillmentHolds { reason } supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
+          nodes { id status fulfillmentHolds { id reason } supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage }
         }
       }
@@ -77,21 +77,22 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
     fulfillmentOrders: order.fulfillmentOrders.nodes.map(item => ({
       id: item.id, status: item.status, canFulfil: item.supportedActions.some(action => action.action === 'CREATE_FULFILLMENT'),
       remaining: item.lineItems.nodes.reduce((sum, line) => sum + Math.max(0, line.remainingQuantity), 0),
-      locationId: item.assignedLocation?.location?.id ?? null, complete: !item.lineItems.pageInfo.hasNextPage, holds: (item.fulfillmentHolds ?? []).map(hold => hold.reason),
+      locationId: item.assignedLocation?.location?.id ?? null, complete: !item.lineItems.pageInfo.hasNextPage, holds: (item.fulfillmentHolds ?? []).map(hold => ({ id: hold.id, reason: hold.reason })),
     })),
     fulfillments: order.fulfillments.map(item => ({ id: item.id, status: item.status, tracking: item.trackingInfo.map(info => ({ company: info.company, number: info.number })) })),
   }
 }
 
-/** Releases every hold on each given fulfilment order (D191, R7.8: an older order held at print leaving with its customer's
- * new parcel; the release is meant to clear the hold, so no `holdIds`). Needs `write_merchant_managed_fulfillment_orders`,
- * which the app holds. Call with a single-attempt client; only a re-read says whether the hold is gone. */
-export async function releaseHolds(client: ShopifyClient, fulfillmentOrderIds: readonly string[]): Promise<void> {
-  for (const id of fulfillmentOrderIds) {
+/** Releases the named holds of each fulfilment order (D191, R7.8: an older order held at print leaving with its customer's
+ * new parcel). Only the holds named (`holdIds`, in 2026-07), so a hold of another reason placed in the seconds before is
+ * never freed. Needs `write_merchant_managed_fulfillment_orders`, which the app holds. Call with a single-attempt client;
+ * only a re-read says whether the hold is gone. */
+export async function releaseHolds(client: ShopifyClient, holds: readonly { fulfillmentOrderId: string; holdIds: readonly string[] }[]): Promise<void> {
+  for (const { fulfillmentOrderId: id, holdIds } of holds) {
     const data = await client.graphql<{ fulfillmentOrderReleaseHold: { userErrors: { message: string }[] } | null }>(`
-      mutation LoupeDispatchReleaseHold($id: ID!) {
-        fulfillmentOrderReleaseHold(id: $id) { fulfillmentOrder { id status } userErrors { field message } }
-      }`, { id })
+      mutation LoupeDispatchReleaseHold($id: ID!, $holdIds: [ID!]) {
+        fulfillmentOrderReleaseHold(id: $id, holdIds: $holdIds) { fulfillmentOrder { id status } userErrors { field message } }
+      }`, { id, holdIds })
     const result = data.fulfillmentOrderReleaseHold
     if (!result) throw new Error('Shopify did not answer the hold release.')
     if (result.userErrors.length) throw new Error(result.userErrors.map(error => error.message).join(' '))
