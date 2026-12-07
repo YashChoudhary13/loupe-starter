@@ -75,6 +75,26 @@ describe('the page posts again while pages are left (point 36)', () => {
   })
 })
 
+describe('a refused print never loops (flow-g on the twin: 515 posts in 97 s)', () => {
+  it('the office PC\'s print reads the list again only when something printed; a refusal waits for the 3-minute read', async () => {
+    const refused = page({ '/api/slips': Array.from({ length: 5 }, () => ({ status: 403, body: 'Open Print slips in Loupe before printing.' })) })
+    const work = autoWork({ auto: { due: true }, truncated: false, rows: 3, due: 0, unacked: [] })!
+    for (let read = 0; read < 3 && refused.refreshes() === read; read++) await refused.run.autoRun(work, '') // what the page's effect does on each read
+    expect(refused.posts).toEqual(['POST /api/slips']); expect(refused.refreshes()).toBe(0)
+    const printed = page({ '/api/slips': [doc('b1')] })
+    await printed.run.autoRun(work, '')
+    expect(printed.refreshes()).toBe(1)
+    const recovered = page({ '/api/slips/b0': [doc('b0')] }) // a batch not on paper printed, nothing new: read again once
+    await recovered.run.autoRun({ batches: ['b0'], fresh: false }, '')
+    expect(recovered.refreshes()).toBe(1)
+  })
+  it('a click reads the list again whatever came back, so its notes and red pages show', async () => {
+    const p = page({ '/api/slips': [{ status: 409, body: 'Nothing printed. Waiting red, tried again in 5 minutes: Qimati1 (DTDC is down).' }] })
+    await p.run.printAll('')
+    expect(p.refreshes()).toBe(1); expect(p.notes).toContain('Nothing printed. Waiting red, tried again in 5 minutes: Qimati1 (DTDC is down).')
+  })
+})
+
 describe('the office PC\'s read', () => {
   it('prints every batch not on paper first, at any hour, then what is new before the cutoff', async () => {
     expect(autoWork({ auto: null, truncated: false, rows: 3, due: 0, unacked: [{ id: 'b0' }] })).toBeNull() // a person's page never prints by itself

@@ -48,38 +48,47 @@ export function printer(io: PrinterIO) {
   /** One print at a time (the lead, after review-g): set before anything else and cleared at the end, so a click and an
    * automatic print landing in the same render never lose or double a print. A second call returns at once, before any
    * fetch: nothing is claimed, made or acknowledged for it. Answers how many pages the server did not reach. */
-  const printFrom = async (path: string, init?: RequestInit): Promise<number> => {
-    if (busy) { io.note(BUSY); return 0 }
+  const once = async (path: string, init?: RequestInit): Promise<{ left: number; printed: boolean }> => {
+    if (busy) { io.note(BUSY); return { left: 0, printed: false } }
     busy = true
     io.stage('preparing'); io.note(null)
     try {
       const response = await io.fetch(path, { credentials: 'same-origin', ...init })
       const body = await response.text(), left = Number(response.headers.get('x-loupe-left') ?? 0) || 0
-      if (!response.ok) { io.note(noteFor(response.status, body)); return left }
+      if (!response.ok) { io.note(noteFor(response.status, body)); return { left, printed: false } }
       io.stage('printing')
       const batch = response.headers.get('x-loupe-batch'), pending: { ack?: Promise<boolean> } = {}
       await io.printDocument(body, batch ? () => { pending.ack = ack(batch) } : undefined)
       if (pending.ack) await pending.ack
-      return left
-    } catch { io.note('Loupe could not be reached. Try again.'); return 0 }
+      return { left, printed: true }
+    } catch { io.note('Loupe could not be reached. Try again.'); return { left: 0, printed: false } }
     finally { busy = false; io.stage('idle') }
   }
-  /** Point 36: the page posts again while pages are left, each answer printed as it comes. */
-  const printAll = async (from: string) => {
+  const printFrom = async (path: string, init?: RequestInit): Promise<number> => (await once(path, init)).left
+  /** Point 36: the page posts again while pages are left, each answer printed as it comes. After a click the list is read
+   * again whatever came back, so its red pages and notes show; the office PC's read decides for itself (`autoRun`).
+   * Answers whether anything printed. */
+  const printAll = async (from: string, after: 'read' | 'none' = 'read'): Promise<boolean> => {
+    let printed = false
     for (let round = 0; round < ROUNDS; round++) {
-      const left = await printFrom('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
-      io.left(left)
-      if (!left) break
+      const answer = await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
+      printed ||= answer.printed
+      io.left(answer.left)
+      if (!answer.left) break
     }
     io.left(0)
-    io.refresh() // the printed orders leave the list and the batch appears below, whatever the dialog did
+    if (after === 'read') io.refresh() // the printed orders leave the list and the batch appears below, whatever the dialog did
+    return printed
   }
   const printBatch = async (id: string) => { await printFrom(`/api/slips/${id}`); io.refresh() }
   /** The office PC's read: the batches not on paper first, then the new work. A batch still not acknowledged is tried at
-   * the next read, never in a loop, and never holds up the new orders. */
+   * the next read, never in a loop, and never holds up the new orders. The list is read again only when something
+   * printed: a refusal answered by a read at once would loop (flow-g, 515 posts in 97 s on the twin). */
   const autoRun = async (work: { batches: string[]; fresh: boolean }, from: string) => {
-    for (const id of work.batches) await printFrom(`/api/slips/${id}`)
-    if (work.fresh) await printAll(from)
+    let printed = false
+    for (const id of work.batches) printed = (await once(`/api/slips/${id}`)).printed || printed
+    if (work.fresh) printed = (await printAll(from, 'none')) || printed
+    if (printed) io.refresh()
   }
   return { printFrom, printAll, printBatch, autoRun }
 }
