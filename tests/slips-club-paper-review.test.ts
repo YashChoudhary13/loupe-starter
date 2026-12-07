@@ -18,6 +18,13 @@ const gj = order(7401, {}, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001
 const tirupati = (m: number): SlipOrder => ({ ...order(m), phone: gj.phone, shippingAddress: gj.shippingAddress })
 const hand = (w: World) => handRows(w.state.open, rows(w), [...w.state.pages.values()], w.state.now).map(row => ({ order: row.orderName, courier: row.courier, travelsWith: row.travelsWith, held: row.held }))
 const holds = (w: World) => holdList('2026-12-07', w.state.open, rows(w).map(row => ({ orderId: row.order_id, orderNumber: row.order_number, mark: row.mark, strip: row.strip, heldAt: (row as { held_at?: string | null }).held_at ?? null })))
+/** An edit added a line to the order; the watcher queued its "Order edited, added items" page; the office prints it. */
+const edit = async (w: World, n: number) => {
+  swap(w, n, o => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] }))
+  await w.store.queuePage({ orderId: gid(n), orderNumber: n, kind: 'added', by: 'watcher' })
+  w.advance(60_000)
+  expect((await printSlips('staff', null, w.deps)).rows.map(row => row.page?.kind)).toEqual(['added'])
+}
 const travellersOf = (w: World, n: number) => { const all = rows(w); return paperTravellers(all.find(row => row.order_number === n)!, all).map(row => row.order_number) }
 
 describe('B1: a held order released in the same request as a new order of the person: one carrier, on paper and in the hand list', () => {
@@ -127,17 +134,26 @@ describe('S5: the may-travel rule applies whenever paper is written (lead)', () 
     expect((await scan(w, X1, rows(w))).sent).toEqual([7319])
     expect(holds(w).map(row => [row.orderName, row.section])).toEqual([['Qimati7315', 'unpaid']])
   })
-  it('a page that decides nothing (an edit\'s added items): an order held since for a reason the scan does not release drops out and stays out', async () => {
+  it('already on paper (an edit\'s added items): an order held since for a reason the scan does not release keeps its place, and both papers say take it out', async () => {
     const w = printWorld({ open: [onHold(as(7315))], decide: decideParcel })
     await print(w)
     w.advance(3_600_000); w.state.open.push(as(7319))
-    await print(w) // 7315 travels in 7319's parcel
+    await print(w) // 7315 travels in 7319's parcel, packed from hold
     swap(w, 7315, o => ({ ...o, fulfillmentOrders: [{ id: 'fo7315', status: 'ON_HOLD', holdReasons: ['incorrect address'], holdCodes: ['INCORRECT_ADDRESS'] }] }))
-    swap(w, 7319, o => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] }))
-    await w.store.queuePage({ orderId: gid(7319), orderNumber: 7319, kind: 'added', by: 'watcher' })
-    await printSlips('staff', null, w.deps)
-    expect([w.row(7319).strip.with, w.row(7319).strip.heldWith, words(w, 7319), w.row(7315).strip.ridesOn]).toEqual([[], [], 'Carries the number. Stays out: 7315 (on hold).', undefined])
-    expect(holds(w).map(row => row.orderName)).toEqual(['Qimati7315'])
+    await edit(w, 7319)
+    expect([w.row(7319).strip.with, w.row(7319).strip.heldWith, words(w, 7319), w.row(7315).strip.ridesOn?.order]).toEqual([[{ number: 7315, status: 'HOLD' }], [], 'Carries the number. Stays out: 7315 (on hold: take it out of this parcel).', 7319])
+    const { shown, sent } = await scan(w, X1, rows(w), true)
+    expect([shown, sent]).toEqual([['7319 fulfil', '7315 out'], [7319]]) // red: take its items out; never sent
+    expect(holds(w).map(row => [row.orderName, row.parcel])).toEqual([['Qimati7315', 7319]]) // on the 4:30 list, in 7319's parcel: take it out
+  })
+  it('already on paper: a rider that turned unpaid keeps its place; the carrier\'s next paper says take it out, and the scan does (scan-reviewer)', async () => {
+    const w = printWorld({ open: [as(7321), as(7322)], decide: decideParcel })
+    await print(w) // 7321 books X1, 7322 rides, packed
+    swap(w, 7322, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' }))
+    await edit(w, 7321)
+    expect([w.row(7321).strip.with, words(w, 7321), w.row(7322).strip.ridesOn?.order]).toEqual([[{ number: 7322, status: 'Unfulfilled' }], 'Carries the number. Stays out: 7322 (not fully paid: take it out of this parcel).', 7321])
+    const { shown, sent } = await scan(w, X1, rows(w), true)
+    expect([shown, sent]).toEqual([['7321 fulfil', '7322 out'], [7321]])
   })
 })
 

@@ -22,6 +22,7 @@ interface Member { number: number; status: string; why?: Why; moved?: boolean; f
 export interface Paper { with: SlipStrip['with']; heldWith: number[]; words: string | null }
 const UNTIL: Readonly<Record<ParcelKind, string>> = { booked: 'its hold is lifted', hand: 'staff lift its hold' }
 const MOVE = 'its own number is cancelled: move its parcel into this one'
+const LABEL: Readonly<Record<Why, string>> = { held: 'on hold', unpaid: 'not fully paid', large: 'fulfil it in Shopify' }
 const and = (ns: readonly number[]) => (ns.length > 1 ? `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}` : `${ns[0]}`)
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 
@@ -42,7 +43,7 @@ export function parcelPaper(kind: ParcelKind, self: number, carrier: number | nu
   const action = (m: Member) => (carries ? (m.why === 'held' ? ' (bring it from hold)' : m.own ? ` (${MOVE})` : '') : m.moved ? ` (${MOVE})` : '')
   const plain = going.filter(m => !carries || !m.from)
   const also = plain.length ? ` Also in ${carries ? 'this parcel' : 'it'}: ${plain.map(m => `${m.number}${action(m)}`).join(', ')}.` : ''
-  const entry = (m: Member) => `${m.number}${kind === 'booked' ? (m.why === 'large' ? ' (fulfil it in Shopify)' : ' (on hold)') : ''}${m.inBox ? ' (take it out of this parcel)' : ''}`
+  const entry = (m: Member) => (kind === 'booked' ? `${m.number} (${LABEL[m.why!]}${m.inBox ? ': take it out of this parcel' : ''})` : `${m.number}${m.inBox ? ' (take it out of this parcel)' : ''}`)
   const sentence = (ms: readonly Member[], one: string, many: string) => (ms.length ? ` ${ms.length > 1 ? many : one}: ${ms.map(entry).join(', ')}.` : '')
   const stay = kind === 'booked' ? sentence(out, 'Stays out', 'Stay out')
     : sentence(out.filter(m => m.why !== 'unpaid'), 'Stays out until staff lift its hold', 'Stay out until staff lift their holds') + sentence(out.filter(m => m.why === 'unpaid'), 'Stays out until it is fully paid', 'Stay out until they are fully paid')
@@ -66,20 +67,21 @@ const boxOf = (ctx: Read, o: SlipOrder, parcel: readonly SlipOrder[]) => { const
 
 /** C decided `book`: this order carries the parcel, with `members` (its travellers that go and the orders joining it, R3.5).
  * Call it before the booking points the travellers at it, so an order still riding on a dead number reads as such. */
-export function carrierPaper(ctx: Read, order: SlipOrder, members: readonly SlipOrder[]): Paper {
+export function carrierPaper(ctx: Read, order: SlipOrder, members: readonly SlipOrder[], inBox: readonly SlipOrder[] = []): Paper {
   const parcel = [order, ...members], k = num(order.name)
-  return parcelPaper('booked', k, k, parcel.map(o => ({ ...member(o), from: boxOf(ctx, o, parcel), own: o !== order && ownBox(ctx, o, k) })), staysOf(ctx, order, 'booked'))
+  return parcelPaper('booked', k, k, [...parcel.map(o => ({ ...member(o), from: boxOf(ctx, o, parcel), own: o !== order && ownBox(ctx, o, k) })), ...inBox.map(o => ({ ...member(o), inBox: true }))], staysOf(ctx, order, 'booked'))
 }
 /** C decided `ride`: this order goes in `carrying`'s parcel, with `moved` (the travellers the ride moves there, R3.7). Its
  * other orders as A's scan sends them: the orders riding on it, and a held one only when the carrier's slip recorded it as
  * held and older and its hold is one the scan releases (R7.8, `mayTravel`); any other held one stays out here (R7.9).
  * Call it once the orders that move with this one ride, before this one's own `ridesOn` changes. */
-export function riderPaper(ctx: Read, order: SlipOrder, carrying: SlipOrder, moved: readonly SlipOrder[]): Paper {
+export function riderPaper(ctx: Read, order: SlipOrder, carrying: SlipOrder, moved: readonly SlipOrder[], inBox: readonly SlipOrder[] = []): Paper {
   const k = num(carrying.name), kept = ctx.strips.get(carrying.id)
   const recorded = (n: number) => n < k && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD'))
   const inParcel = others(ctx, order).filter(o => o.id !== carrying.id && (holdReason(o) ? recorded(num(o.name)) && mayTravel(o) : ctx.strips.get(o.id)?.ridesOn?.order === k))
   const parcel = [carrying, order, ...inParcel]
-  return parcelPaper('booked', num(order.name), k, parcel.map(o => ({ ...member(o), moved: moved.includes(o), ...(o === order ? { from: boxOf(ctx, o, parcel), own: ownBox(ctx, o, k) } : {}) })), staysOf(ctx, order, 'booked'))
+  return parcelPaper('booked', num(order.name), k, [...parcel.map(o => ({ ...member(o), moved: moved.includes(o), ...(o === order ? { from: boxOf(ctx, o, parcel), own: ownBox(ctx, o, k) } : {}) })),
+    ...inBox.map(o => ({ ...member(o), inBox: true }))], staysOf(ctx, order, 'booked'))
 }
 
 type Slip = { order_id: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip }
@@ -124,15 +126,23 @@ function courierChange(ctx: Read, order: SlipOrder, strip: SlipStrip): Patch[] {
   return [...riders.map((o): Patch => [o, { ridesOn: null, ...courier, words: said(o) }]),
     [order, { with: kept, heldWith: kept.filter(item => item.status === 'HOLD').map(item => item.number), words: parcelPaper('hand', self, self, parcel, staysOf(ctx, order, 'hand')).words }]]
 }
-/** S5 (lead): the may-travel rule applies whenever paper is written, a page that decides nothing included: an order of
- * this build's paper that may no longer travel (unpaid, held for a reason the scan does not release) drops out of `with`
- * and the words, and stops riding on this parcel. A slip printed before the paper change (no words) is left as it is. */
+/** S5 (lead): the may-travel rule applies whenever paper is written, a page that decides nothing included, for an order
+ * of this build's booked paper that may no longer travel (unpaid, held for a reason the scan does not release). Its paper
+ * not printed yet (a first slip a stopped request booked): it was never packed, so it drops out of `with` and the words and
+ * stops riding here. Already on paper: the desk packed it, so it keeps its place and its ridesOn, A's scan takes it out
+ * in red, and the new paper says so (scan-reviewer). A slip printed before the paper change (no words) is left as it is. */
 function refresh(ctx: Read, order: SlipOrder, strip: SlipStrip): Patch[] {
   if (strip.words === undefined || (!strip.ridesOn && !strip.tracking?.number)) return [] // booked parcels only
-  const listed = (strip.with ?? []).flatMap(item => [...ctx.open.values()].filter(o => num(o.name) === item.number && personKey(o) === personKey(order)))
+  const mine = (o: SlipOrder) => personKey(o) === personKey(order)
+  const listed = (strip.with ?? []).flatMap(item => [...ctx.open.values()].filter(o => num(o.name) === item.number && mine(o)))
   const carrying = strip.ridesOn ? listed.find(o => num(o.name) === strip.ridesOn!.order) : undefined
-  const members = listed.filter(o => o !== carrying), dropped = members.filter(o => !mayTravel(o))
+  const members = listed.filter(o => o !== carrying)
+  const riders = carrying ? [] : [...ctx.open.values()].filter(o => o.id !== order.id && mine(o) && !members.includes(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name))
+  const dropped = [...members, ...riders].filter(o => !mayTravel(o))
   if (!dropped.length) return []
+  // On paper: it stays in `with` (its pieces are in the box) but leaves `heldWith` (it no longer goes), so G's hold list lists it.
+  if (ctx.rows.get(order.id)?.firstPrinted) return [[order, { words: (carrying ? riderPaper(ctx, order, carrying, [], dropped) : carrierPaper(ctx, order, members.filter(mayTravel), dropped)).words,
+    heldWith: (strip.heldWith ?? []).filter(n => !dropped.some(o => num(o.name) === n)) }]]
   if (carrying) return [[order, { ...riderPaper(ctx, order, carrying, []) }]]
   return [...dropped.filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)).map((o): Patch => [o, { ridesOn: null }]), [order, { ...carrierPaper(ctx, order, members.filter(mayTravel)) }]]
 }

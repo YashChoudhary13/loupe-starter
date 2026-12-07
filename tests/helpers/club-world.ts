@@ -39,9 +39,12 @@ export const paper = (row: SlipPrintRow) => paperStrip(row.mark, row.strip).repl
 export const words = (w: World, n: number) => w.row(n).strip.words
 
 /** A's scan of one number over Shopify as the store has it now; `tap` sends the confirm sheet back; `left`: orders that
- * left the office, fulfilled with a number. */
+ * left the office, fulfilled with a number. Each held fulfilment order carries the holds its slip read saw (`holdCodes`),
+ * as `readDispatchOrder` gives them (an id and the raw reason), so the scan and the paper meet the same holds. */
 export async function scan(w: World, number: string, stored: SlipPrintRow[], tap = false, left: [SlipOrder, string][] = []) {
-  const detail = (o: SlipOrder) => ({ phone: o.phone, financialStatus: o.financialStatus, shippingAddress: { ...o.shippingAddress!, address2: o.shippingAddress!.address2 ?? null, provinceCode: o.shippingAddress!.provinceCode ?? null } })
+  const detail = (o: SlipOrder) => ({ phone: o.phone, financialStatus: o.financialStatus, shippingAddress: { ...o.shippingAddress!, address2: o.shippingAddress!.address2 ?? null, provinceCode: o.shippingAddress!.provinceCode ?? null },
+    ...(o.fulfillmentOrders.some(fo => fo.status === 'ON_HOLD') ? { fulfillmentOrders: o.fulfillmentOrders.map(fo => ({ id: fo.id, status: fo.status, canFulfil: fo.status === 'OPEN' || fo.status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true,
+      holds: (fo.holdCodes ?? []).map((reason, i) => ({ id: `${fo.id}-h${i}`, reason })) })) } : {}) })
   const shop = scanWorld([...w.state.open.map(o => shopOrder(num(o.name), o.fulfillmentStatus === 'ON_HOLD' ? 'ON_HOLD' : o.fulfillmentStatus === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN', detail(o))),
     ...left.map(([o, sent]) => shopOrder(num(o.name), 'CLOSED', { ...detail(o), fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: `f${o.name}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: sent }] }] }))], stored)
   let out = await scanParcel(number, 'desk', shop.deps)
