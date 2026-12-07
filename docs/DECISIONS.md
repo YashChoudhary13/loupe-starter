@@ -4293,20 +4293,21 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    order"). Held comes from the club read by the one rule; cancelled from the checklist's own snapshot, which is safe
    because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
    60 seconds (`SCAN_REUSE_MS`, five minutes before), and the screen's refresh re-reads one older than 30 seconds. **The
-   refresh runs beside the scans and always lands; no scan waits** (review-k round 3: a refresh that gave way to scans
-   almost never landed once a club read took a second; the lead's ruling after round 6: a queue does not close "worse
-   wins", because a scan that starts after a refresh can still be answered from a snapshot taken before a cancel). It starts
-   on every tick (`refreshGate`; a tick while one runs gets one more after it). **Every answer meets the screen in one
-   merge, `newerMember`:** each order read carries the server's time it asked Shopify (`QcOrder.readAt`, set by
-   `readQcOrder`; a snapshot reused for a burst of scans keeps its own time). Per member, the hold, cancel and block come
-   from the newer read; on equal or missing times the worse state wins (cancelled, held, not checked, clear); the
-   checklist comes from the newer session (every change bumps `version`), so no count goes back. Arrival order does not
-   matter: a scan answer built from a pre-cancel read never clears a member a later read saw cancelled, whether it lands
-   after or during that refresh, and a scan answer that saw the cancel survives a refresh that read before it. **Green, or
-   the red take-out box, shows only on a club read that started after the last Confirm answer landed** (`readyToPack`);
-   until then the screen says "Checking the club with Shopify…". **A failed club read is always reported** (members no
-   scan answered meanwhile read "not checked"); scanning stays open when a scan was answered meanwhile. All tested with a
-   controlled clock. **Pieces
+   scans wait for a club refresh** (lead, after review-k round 3: a refresh that gave way to scans almost never landed
+   once a club read took a second). The club screen has one lane (`clubLane`): a scan, a button or Confirm, and a club
+   refresh never overlap. A code that arrives while the lane is busy waits in order and is sent once; the field's line says
+   "Checking…" or "N waiting · keep scanning"; a 21st waiting code is refused aloud ("20 codes are waiting. Wait for them,
+   then scan this piece again.") and the field empties, so the next code cannot glue onto it. A refresh asked while the
+   lane is busy runs as soon as it is free, before the waiting codes, which run after it, also when it failed. A scan
+   without an answer holds the waiting codes until its retry is answered. The cost: a scan can wait up to one club read
+   (about a second) once every 30 seconds. **A scan or Confirm answer may only make a member's hold worse** (clear, not
+   checked, held, cancelled; `answerMember`), never better: a scan can be answered from the server's snapshot of up to 15
+   seconds, taken before a cancel the screen already shows, or from an older read that overwrote the cache, and the lane
+   cannot see that. **Only a club read makes a member better**, and it is always fresh: `loadQcView` with no command never
+   reuses a snapshot (the D133 reuse is for scans only). A hold staff lifted therefore shows at the next club read, the
+   safe direction. **Green, or the red take-out box, shows only on a club read that started after the last Confirm answer
+   landed** (`readyToPack`); until then the screen says "Checking the club with Shopify…". A failed club read is always
+   reported. All tested with a controlled clock. **Pieces
    can still be counted into a cancelled order** for up to 15 seconds after that order's last read: a scan reuses the
    order's read (D133), kept on the lead's word because the fulfilment scan, which reads fresh, is the gate that sends.
    What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only

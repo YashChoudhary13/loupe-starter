@@ -13,7 +13,7 @@ vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'
 import { readQcOrder } from '@/lib/shopify/qc-orders'
-import { afterConfirm, afterRead, ClubQcScreen, failedRead, inBox, landClub, mergeClub, newerMember, readClub, readyToPack, refreshGate, type ClubGet, type PackChecks } from '@/components/qc/ClubQcScreen'
+import { afterConfirm, afterRead, answerMember, ClubQcScreen, clubLane, inBox, LANE_FULL, mergeClub, readClub, readyToPack, type ClubGet, type PackChecks } from '@/components/qc/ClubQcScreen'
 import { HoldPanel } from '@/components/qc/QcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import type { ClubView, QcOrder, QcView } from '@/lib/qc/types'
@@ -173,123 +173,132 @@ describe('D201 review round 2: the refresh as the screen runs it, on a controlle
   })
 })
 
-describe('D201: a club refresh runs beside the scans and always lands (controlled clock)', () => {
+describe('D201: the club lane, scans wait for a club refresh (controlled clock)', () => {
   afterEach(() => { vi.useRealTimers() })
-  // A member's view: `pieces` scanned (its session version moves with every scan), and the order as one Shopify read saw it.
-  const counted = (n: number, pieces: number, hold: 'clear' | 'cancelled' = 'clear', readAt?: number): QcView => {
-    const v = view({ ...clear(n), hold: { state: hold, why: hold === 'clear' ? [] : ['cancelled'] }, readAt: readAt === undefined ? undefined : new Date(readAt).toISOString() })
+  const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+  /** A lane with doors that log when each piece of work starts and ends, and fail if two ever overlap. */
+  function harness(scanMs: number, refreshMs: number, refreshFails = () => false) {
+    const start = Date.now(), now = () => Date.now() - start
+    const log = { sent: [] as string[], refreshes: [] as [number, number][], readFailed: false, overlaps: 0, active: 0 }
+    const enter = () => { if (++log.active > 1) log.overlaps++ }
+    const lane = clubLane({
+      scan: async code => { enter(); await sleep(scanMs); log.sent.push(code); log.active--; return true },
+      refresh: async () => {
+        enter(); const began = now(); await sleep(refreshMs); log.active--
+        if (refreshFails()) { log.readFailed = true; throw new Error('Shopify did not answer') }
+        log.readFailed = false; log.refreshes.push([began, now()])
+      },
+      changed: () => {},
+    })
+    return { lane, log, now }
+  }
+
+  it("review-k's cadence: a scan every 2 s (1.5 s each) and a 1-second club read every 30 s: every refresh lands, every code is sent once, in order", async () => {
+    vi.useFakeTimers()
+    const { lane, log } = harness(1_500, 1_000)
+    const codes: string[] = []
+    setInterval(() => lane.refresh(), 30_000)
+    for (let t = 1_000, n = 0; t < 120_000; t += 2_000, n++) setTimeout(() => { const code = `RS${n}`; codes.push(code); expect(lane.code(code)).toBeNull() }, t)
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(log.refreshes).toHaveLength(4) // 30, 60, 90, 120 s: none thrown away
+    for (const [index, [began]] of log.refreshes.entries()) expect(began - (index + 1) * 30_000).toBeLessThanOrEqual(1_500) // at most one scan late
+    expect(log.sent).toEqual(codes) // never dropped, never twice, in order
+    expect(log.overlaps).toBe(0)
+  })
+  it('a code that arrives while the refresh fails still runs after it, and the screen says the hold state could not be checked', async () => {
+    vi.useFakeTimers()
+    const { lane, log } = harness(500, 1_000, () => true)
+    lane.refresh()
+    setTimeout(() => lane.code('RS1'), 300) // scanned during the failing read
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(log.sent).toEqual(['RS1'])
+    expect(log.readFailed).toBe(true)
+    const html = renderToString(createElement(HoldPanel, { hold: { state: 'clear', why: [] }, readFailed: log.readFailed })).replace(/<!-- -->/g, '')
+    expect(html).toContain('Could not check the hold state.')
+  })
+  it('a scan without an answer holds the waiting codes until its retry is answered; a refresh still runs meanwhile', async () => {
+    vi.useFakeTimers()
+    const sent: string[] = []
+    let answer = false, refreshes = 0
+    const lane = clubLane({ scan: async code => { await sleep(100); sent.push(code); return answer }, refresh: async () => { refreshes++ }, changed: () => {} })
+    lane.code('RS1'); lane.code('RS2')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(sent).toEqual(['RS1']) // RS1 got no answer: RS2 waits
+    lane.refresh(); await vi.advanceTimersByTimeAsync(10)
+    expect(refreshes).toBe(1)
+    answer = true
+    expect(lane.action(async () => true)).toBe(true) // the retry is answered
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(sent).toEqual(['RS1', 'RS2'])
+  })
+  it('a button or Confirm waits for nothing and is refused while the lane is busy; the refresh asked at the end of Confirm runs next', async () => {
+    vi.useFakeTimers()
+    const order: string[] = []
+    const lane = clubLane({ scan: async code => { order.push(code); return true }, refresh: async () => { order.push('refresh') }, changed: () => {} })
+    expect(lane.action(async () => { order.push('confirm'); await sleep(500); lane.refresh(); return true })).toBe(true)
+    expect(lane.action(async () => true)).toBe(false)
+    lane.code('RS1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(order).toEqual(['confirm', 'refresh', 'RS1'])
+  })
+})
+
+describe('D201, the lead\'s final rule: an answer may only make a hold worse; only a club read makes it better', () => {
+  afterEach(() => { vi.useRealTimers() })
+  const counted = (n: number, pieces: number, hold: 'clear' | 'held' | 'cancelled' = 'clear'): QcView => {
+    const v = view({ ...clear(n), hold: { state: hold, why: hold === 'clear' ? [] : [hold === 'held' ? 'hold tag' : 'cancelled'] } })
     return { ...v, session: { ...v.session, status: 'checking', version: pieces, counts: { [line.id]: pieces } } }
   }
   const club = (...members: QcView[]): ClubView => ({ anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members })
   const member = (c: ClubView, n: number) => c.members.find(m => m.order.id === gid(n))!
-  const answer = (c: ClubView, v: QcView): ClubView => ({ ...c, members: c.members.map(m => m.order.id === v.order.id ? newerMember(m, v) : m) }) // the screen's merge
+  const answer = (c: ClubView, v: QcView): ClubView => ({ ...c, members: c.members.map(m => m.order.id === v.order.id ? answerMember(m, v) : m) }) // the screen's merge
 
-  it('a scan every 2 s and a 1-second club read every 30 s: every refresh lands, the news shows, no count goes back', async () => {
-    vi.useFakeTimers(); const start = Date.now(), now = () => Date.now() - start
-    let screen = club(counted(1, 0), counted(2, 0))
-    let server = 0
-    let leftAt: number | null = null // Probe2 is cancelled at 10 s and leaves the club
-    const landed: number[] = []
-    const gate = refreshGate(async () => {
-      const readAt = server // the read sees Probe1's checklist as it is when the refresh starts
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-      const fresh: ClubView = { ...screen, members: [counted(1, readAt)], left: leftAt !== null && now() > leftAt ? [gid(2)] : undefined }
-      screen = landClub(screen, mergeClub(screen, fresh, [counted(2, 0, 'cancelled')]))
-      landed.push(now())
-    })
-    leftAt = 10_000
-    setInterval(gate.tick, 30_000)
-    for (let t = 1_000; t < 120_000; t += 2_000) setTimeout(() => { server++; screen = answer(screen, counted(1, server)) }, t + 1_500)
-    await vi.advanceTimersByTimeAsync(122_000)
-    expect(landed).toEqual([31_000, 61_000, 91_000, 121_000]) // every refresh lands, a second after its tick
-    expect(screen.left).toEqual([gid(2)]) // the news reached the screen
-    expect(inBox(member(screen, 1))).toBe(60) // Probe1 kept every scanned piece, also the one answered during the last read
-  })
-  it('a tick while a refresh is running gets one more refresh after it', async () => {
-    vi.useFakeTimers(); const start = Date.now()
-    const runs: number[] = []
-    const gate = refreshGate(async () => { runs.push(Date.now() - start); await new Promise(resolve => setTimeout(resolve, 1_000)) })
-    gate.tick(); setTimeout(gate.tick, 500); setTimeout(gate.tick, 600) // the end of Confirm, then the Refresh button
-    await vi.advanceTimersByTimeAsync(3_000)
-    expect(runs).toEqual([0, 1_000])
-  })
-
-  // Worse wins, by the server's read time. Probe2 is cancelled in Shopify at 3 s. Scans reuse an order's read for up to
-  // 15 s (D133), so an answer can be built from a read taken before the cancel and still arrive late.
-  it('3a, after: an answer built from a pre-cancel read that lands after the refresh that saw the cancel never clears it', async () => {
-    vi.useFakeTimers(); const t0 = Date.now(), at = (s: number) => t0 + s * 1000
-    let screen = club(counted(1, 0, 'clear', at(0)), counted(2, 4, 'clear', at(0)))
-    setTimeout(() => { screen = landClub(screen, club(counted(1, 0, 'clear', at(31)), counted(2, 4, 'cancelled', at(31)))) }, 32_000) // the club read at 31 s
-    setTimeout(() => { screen = answer(screen, counted(2, 5, 'clear', at(20))) }, 33_000) // a scan answered from the 20 s read
+  it('3a: a scan answered from a snapshot taken before the cancel never clears the member the club read saw cancelled', async () => {
+    vi.useFakeTimers()
+    let screen = club(counted(1, 0), counted(2, 4))
+    // Probe2 is cancelled at 3 s. The 30-second club read (fresh) lands at 32 s; a scan that started after it is answered
+    // at 33 s from an older snapshot (the D133 reuse, or a slow background read that overwrote the cache).
+    setTimeout(() => { screen = club(counted(1, 0), counted(2, 4, 'cancelled')) }, 32_000)
+    setTimeout(() => { screen = answer(screen, counted(2, 5, 'clear')) }, 33_000)
     await vi.advanceTimersByTimeAsync(34_000)
     expect(member(screen, 2).order.hold?.state).toBe('cancelled')
-    expect(inBox(member(screen, 2))).toBe(5) // its count still moves: the piece is in the box, and the panel says take it out
+    expect(inBox(member(screen, 2))).toBe(5) // the count is the answer's: the piece is in the box, and the panel says take it out
   })
-  it('3a, during: the same stale answer landing while the refresh is reading never clears it either', async () => {
-    vi.useFakeTimers(); const t0 = Date.now(), at = (s: number) => t0 + s * 1000
-    let screen = club(counted(1, 0, 'clear', at(0)), counted(2, 4, 'clear', at(0)))
-    const gate = refreshGate(async () => {
-      const read = club(counted(1, 0, 'clear', at(31)), counted(2, 4, 'cancelled', at(31)))
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-      screen = landClub(screen, read)
-    })
-    setTimeout(gate.tick, 31_000)
-    setTimeout(() => { screen = answer(screen, counted(2, 5, 'clear', at(20))) }, 31_500) // lands mid-read
-    await vi.advanceTimersByTimeAsync(33_000)
-    expect(member(screen, 2).order.hold?.state).toBe('cancelled')
-    expect(inBox(member(screen, 2))).toBe(5)
-  })
-  it('3b: a scan answer that saw the cancel is never overwritten by a refresh that read before it', async () => {
-    vi.useFakeTimers(); const t0 = Date.now(), at = (s: number) => t0 + s * 1000
-    let screen = club(counted(1, 0, 'clear', at(0)), counted(2, 4, 'clear', at(0)))
-    const gate = refreshGate(async () => {
-      const read = club(counted(1, 0, 'clear', at(32)), counted(2, 4, 'clear', at(32))) // reads at 32 s, before the cancel
-      await new Promise(resolve => setTimeout(resolve, 2_000))
-      screen = landClub(screen, read)
-    })
-    setTimeout(gate.tick, 32_000)
-    setTimeout(() => { screen = answer(screen, counted(2, 4, 'cancelled', at(33))) }, 33_500) // cancelled at 32.5 s; read fresh at 33 s, refused
-    await vi.advanceTimersByTimeAsync(35_000)
-    expect(member(screen, 2).order.hold?.state).toBe('cancelled')
-  })
-  it('equal or missing read times: the worse state wins, in either order; counts follow the newer checklist', () => {
-    const same = Date.parse('2026-12-07T10:00:00Z')
-    for (const [have, incoming] of [[counted(2, 3, 'clear', same), counted(2, 2, 'cancelled', same)], [counted(2, 2, 'cancelled', same), counted(2, 3, 'clear', same)], [counted(2, 3, 'clear'), counted(2, 2, 'cancelled', same)], [counted(2, 2, 'cancelled'), counted(2, 3, 'clear')]]) {
-      const merged = newerMember(have, incoming)
-      expect(merged.order.hold?.state).toBe('cancelled')
-      expect(inBox(merged)).toBe(3)
-    }
+  it('3b: a scan answer that saw the cancel makes the member worse at once', () => {
+    expect(answer(club(counted(2, 4)), counted(2, 4, 'cancelled')).members[0].order.hold?.state).toBe('cancelled')
+    expect(answer(club(counted(2, 4, 'held')), counted(2, 4, 'cancelled')).members[0].order.hold?.state).toBe('cancelled')
     const unread = { ...counted(2, 1), order: { ...counted(2, 1).order, hold: undefined } } // not checked is worse than clear
-    expect(newerMember(counted(2, 1, 'clear'), unread).order.hold).toBeUndefined()
-    expect(newerMember(unread, counted(2, 1, 'clear')).order.hold).toBeUndefined()
+    expect(answer(club(counted(2, 1)), unread).members[0].order.hold).toBeUndefined()
+    expect(answer(club(unread), counted(2, 1)).members[0].order.hold).toBeUndefined()
   })
-  it('4: after Confirm, no green until a club read that started after the last Confirm answer has landed', async () => {
-    vi.useFakeTimers()
-    let checks: PackChecks = { confirms: 0, readAfter: 0 }
+  it('a hold lifted by staff stays shown until the next club read, then turns clear', () => {
+    let screen = club(counted(1, 2, 'held'))
+    screen = answer(screen, counted(1, 3, 'clear')) // a scan answer already sees it lifted
+    expect(member(screen, 1).order.hold?.state).toBe('held')
+    expect(inBox(member(screen, 1))).toBe(3)
+    screen = club(counted(1, 3, 'clear')) // the club read
+    expect(member(screen, 1).order.hold?.state).toBe('clear')
+  })
+  it('4: after Confirm, no green until the club read Confirm asked for has landed; two Confirms close together as well', async () => {
+    vi.useFakeTimers(); const start = Date.now(), now = () => Date.now() - start
+    let checks: PackChecks = { confirms: 0, readAfter: 0 }, confirmsNow = 0
     const seen: [number, boolean][] = []
-    const look = (s: number) => setTimeout(() => seen.push([s, readyToPack(checks)]), s * 1000)
-    let confirmsNow = 0
-    const gate = refreshGate(async () => { const startedAt = confirmsNow; await new Promise(resolve => setTimeout(resolve, 1_000)); checks = afterRead(checks, startedAt) })
-    setTimeout(gate.tick, 9_800) // a 30-second refresh already reading when Confirm answers
-    setTimeout(() => { confirmsNow++; checks = afterConfirm(checks); gate.tick() }, 10_500) // Confirm passes Probe1, then asks for a read
-    for (const s of [9, 10.6, 10.9, 11.6]) look(s)
-    await vi.advanceTimersByTimeAsync(12_000)
-    // 10.8 s: the read that began before Confirm lands: still no green. 11.8 s: the read Confirm asked for lands: green.
-    expect(seen).toEqual([[9, true], [10.6, false], [10.9, false], [11.6, false]])
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(readyToPack(checks)).toBe(true)
+    const lane = clubLane({ scan: async () => true, refresh: async () => { const startedAt = confirmsNow; await new Promise(resolve => setTimeout(resolve, 1_000)); checks = afterRead(checks, startedAt) }, changed: () => {} })
+    const confirm = () => lane.action(async () => { await new Promise(resolve => setTimeout(resolve, 500)); confirmsNow++; checks = afterConfirm(checks); lane.refresh(); return true })
+    for (const s of [0.4, 0.6, 1.4, 1.6, 1.7, 2.2, 3.4, 3.6]) setTimeout(() => seen.push([s, readyToPack(checks)]), s * 1000)
+    confirm() // answers at 0.5 s; its club read runs 0.5 to 1.5 s
+    setTimeout(() => { expect(confirm()).toBe(false) }, 1_000) // refused while the read runs: the button is disabled then
+    setTimeout(confirm, 1_600) // the second Confirm answers at 2.1 s; its read lands at 3.1 s
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(seen).toEqual([[0.4, true], [0.6, false], [1.4, false], [1.6, true], [1.7, true], [2.2, false], [3.4, true], [3.6, true]])
+    expect(now()).toBe(4_000)
   })
-  it('a club read that fails is reported even when a scan was answered meanwhile; scanning stays open then', () => {
-    expect(failedRead(true)).toEqual({ readFailed: true, stopScanning: false })
-    expect(failedRead(false)).toEqual({ readFailed: true, stopScanning: true })
-    const html = renderToString(createElement(HoldPanel, { hold: { state: 'clear', why: [] }, readFailed: failedRead(true).readFailed })).replace(/<!-- -->/g, '')
-    expect(html).toContain('Could not check the hold state.')
-  })
-  it('landClub takes membership, the anchor and who left from the refresh, and the newer part of each member', () => {
-    const current = club(counted(1, 5), counted(2, 1), counted(3, 0))
-    const landed = landClub(current, { ...current, anchorId: gid(2), members: [counted(1, 4), counted(2, 1), counted(3, 0)], left: [gid(3)] })
-    expect(inBox(landed.members[0])).toBe(5)
-    expect(landed.left).toEqual([gid(3)])
-    expect(landed.anchorId).toBe(gid(2))
+  it('the 21st waiting code is refused in words, so the screen can say it and empty the field', async () => {
+    vi.useFakeTimers()
+    const lane = clubLane({ scan: () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1_000)), refresh: async () => {}, changed: () => {} })
+    expect(lane.code('RS0')).toBeNull() // in flight
+    for (let n = 1; n <= 20; n++) expect(lane.code(`RS${n}`)).toBeNull() // 20 waiting
+    expect(lane.code('RS21')).toBe(LANE_FULL)
+    expect(LANE_FULL).toBe('20 codes are waiting. Wait for them, then scan this piece again.')
   })
 })

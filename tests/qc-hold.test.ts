@@ -84,10 +84,6 @@ describe('R4.2: Order QC shows a held order as on hold, before any piece is scan
     expect((await read({ note: NOTE, tags: ['hold'], displayFinancialStatus: 'PENDING', fulfillmentOrders: { nodes: [{ status: 'ON_HOLD' }] } })).hold?.why)
       .toEqual(['on hold in Shopify', 'hold word in note', 'hold tag', 'not fully paid'])
   })
-  it('the read carries the server time it asked Shopify, so the screen can tell the newer of two answers (D201)', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-07T10:00:31Z'))
-    try { expect((await read()).readAt).toBe('2026-12-07T10:00:31.000Z') } finally { vi.useRealTimers() }
-  })
   it('a paid order with no hold is clear: no panel, no pill', async () => {
     expect((await read()).hold).toEqual({ state: 'clear', why: [] })
     const html = await screen({})

@@ -27,9 +27,6 @@ export interface QcOrder {
   /** Read fresh with the order; outside the fingerprint, so a hold placed or lifted never turns a passed checklist stale.
    * Optional because older stored snapshots lack it; absent reads as "not checked", never as clear. */
   hold?: QcHold
-  /** When the server asked Shopify for this read (ISO, the server's clock). A snapshot reused for a burst of scans keeps
-   * its own time, so the screen can tell which of two answers saw Shopify later (D201). */
-  readAt?: string
 }
 
 export interface QcSession {
