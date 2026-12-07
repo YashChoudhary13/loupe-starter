@@ -10,7 +10,7 @@ import type { AlertInput } from './types'
  * aside and press "Hold list checked" in Dispatch. It exists because D-series DTDC, Tirupati and India Post parcels have
  * no number Loupe could cancel. The list is pure; the flow functions below take every read and write as `deps`. */
 
-export type HoldSection = 'window' | 'older' | 'unpaid'
+export type HoldSection = 'brought' | 'window' | 'older' | 'unpaid'
 /** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. */
 export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number }
@@ -23,7 +23,9 @@ export interface HoldSlip { orderId: string; orderNumber: number; mark: Mark | '
 const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI', International: 'INTERNATIONAL' }
 /** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
 const COURIER_ORDER = ['D tracking - DTDC', 'TIRUPATI', 'INDIA POST', 'INTERNATIONAL', 'Roll sticker', 'DTDC', 'DELHIVERY']
-const SECTION_ORDER: readonly HoldSection[] = ['window', 'older', 'unpaid']
+const NO_NUMBER = new Set(COURIER_ORDER.slice(0, 5))
+/** The held orders packed into a parcel no scan stops come first: the sheet is their only check. */
+export const SECTION_ORDER: readonly HoldSection[] = ['brought', 'window', 'older', 'unpaid']
 
 /** The courier as the slip names it. Never "CHECK COURIER" on paper (R1.9). */
 export function courierWord(slip: HoldSlip | undefined): string {
@@ -52,6 +54,10 @@ export const windowOpens = (day: string): number => Date.parse(`${day}T16:31:00+
 const HELD_AT_MARGIN = 15 * 60_000
 
 /** R4.7. `orders` is a fresh read of every open order, `slips` the stored slip rows of those orders.
+ * - brought (design 2.4 point 24): a held order, of any day, that the CLUB slip of a newer order of the same person,
+ *   placed in today's window, open and not held, tells the desk to bring along (its `heldWith`), where that parcel goes
+ *   by D-series, Tirupati, India Post, International or a roll sticker. No scan stops a parcel without a number, so
+ *   this row is the only check; for DTDC X and Delhivery the scan stops it (R3.4, R7.8) and R4.7's exception stands;
  * - window: every order of the day's window held now (the one hold rule, `holdReason`);
  * - older: an order placed before the window, held now or not fully paid (R0), whose slip row saw the hold since the
  *   window opened, so its parcel was printed and is still in the office (open = not fulfilled);
@@ -70,14 +76,20 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
     return !!carrier && carrier.id !== o.id && slip.orderNumber > num(o.name) && !!slip.strip.heldWith?.includes(num(o.name))
       && !!slip.strip.tracking?.number && paid(carrier) && !held(carrier) && personKey(carrier) === personKey(o)
   })
+  const broughtInto = (o: SlipOrder) => slips.find(other => {
+    const newer = orderOf.get(other.orderId)
+    return !!newer && newer.id !== o.id && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
+      && windowDay(newer.createdAt) === day && paid(newer) && !held(newer) && personKey(newer) === personKey(o) && NO_NUMBER.has(courierWord(other))
+  })
   const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name)))
   const rows: HoldRow[] = []
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
-    const section: HoldSection | null = placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
+    const brought = held(o) || !paid(o) ? broughtInto(o) : undefined
+    const section: HoldSection | null = brought ? 'brought' : placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
       : placed < day && (held(o) || !paid(o)) && slip?.heldAt && Date.parse(slip.heldAt) >= opens - HELD_AT_MARGIN ? 'older' : null
-    if (!section || travels(o)) continue
-    const inside = slip?.strip.ridesOn ? undefined : host(o)
+    if (!section || (!brought && travels(o))) continue
+    const inside = brought ?? (slip?.strip.ridesOn ? undefined : host(o))
     const parcel = slip?.strip.ridesOn?.order ?? inside?.orderNumber
     rows.push({ orderName: o.name, courier: courierWord(inside ?? slip), reason: reasonWord(o), section, ...(parcel ? { parcel } : {}) })
   }

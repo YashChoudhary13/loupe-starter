@@ -74,6 +74,37 @@ describe('hold list: who is on it (R4.7)', () => {
   })
 })
 
+describe('held orders packed into a parcel with no number (design 2.4 point 24)', () => {
+  const LAST_WEEK = '2026-12-01T05:00:00Z'
+  const held = S(300, {}, '2026-12-01T05:10:00Z', 'HOLD') // held since last week: on no other section
+  const club = (strip: Partial<HoldSlip['strip']>) => S(302, { heldWith: [300], ...strip }, null, 'CLUB')
+  const run = (strip: Partial<HoldSlip['strip']>, newer: Opts = { hold: 'none' }, older: Opts = { at: LAST_WEEK }) => holdList(DAY, [O(300, older), O(302, newer)], [held, club(strip)])
+  it('lists the held order the newer slip told the desk to bring, for each courier without a number, in its own section first', () => {
+    const cases: [Partial<HoldSlip['strip']>, string][] = [[{ dTracking: true }, 'D tracking - DTDC'], [{ carrier: 'Tirupati' }, 'TIRUPATI'], [{ carrier: 'Speed Post' }, 'INDIA POST'],
+      [{ carrier: 'International' as never }, 'INTERNATIONAL'], [{ roll: true }, 'Roll sticker']]
+    for (const [strip, courier] of cases) expect(run(strip)).toEqual([{ orderName: 'Qimati300', courier, reason: 'on hold in Shopify', section: 'brought', parcel: 302 }])
+    const rows = holdList(DAY, [O(300, { at: LAST_WEEK }), O(302, { hold: 'none' }), O(201)], [held, club({ carrier: 'Tirupati' }), S(201, { dTracking: true })])
+    expect(rows.map(row => [row.section, row.orderName])).toEqual([['brought', 'Qimati300'], ['window', 'Qimati201']])
+  })
+  it('does not list it when the newer parcel goes by X or Delhivery, is held, is not of today, or is another person', () => {
+    expect(run({ carrier: 'DTDC' })).toEqual([])
+    expect(run({ carrier: 'DTDC', ...live() })).toEqual([])
+    expect(run({ carrier: 'Delhivery' })).toEqual([])
+    expect(names(run({ dTracking: true }, {}))).toEqual([302]) // the newer order is held itself: it is listed, 300 is not
+    expect(run({ dTracking: true }, { hold: 'none', at: '2026-12-06T05:00:00Z' })).toEqual([]) // the newer order is of yesterday's window
+    expect(run({ dTracking: true }, { hold: 'none' }, { at: LAST_WEEK, street: '9 Other Road' })).toEqual([])
+    expect(run({ dTracking: true }, { hold: 'none' }, { at: LAST_WEEK, hold: 'none' })).toEqual([]) // its hold was lifted: it may go
+  })
+  it('counts in "N held" and in the 5:00 pm alert', async () => {
+    const w = world([O(300, { at: LAST_WEEK }), O(302, { hold: 'none' })], [held, club({ dTracking: true })])
+    const html = renderHoldList(await printHoldList(IST('16:31'), 'pc@example.test', w.deps))
+    expect(html).toContain('<strong>1 held</strong>'); expect(html).toContain('Held orders packed in a parcel with no number · 1')
+    expect(html).toContain('<td class=no>300</td><td class=co>D tracking - DTDC<small>in 302&#39;s parcel: lift the hold or take it out</small></td>')
+    await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts[0]).toMatchObject({ kind: 'hold_list_unchecked', orders: [300] })
+  })
+})
+
 describe('hold list on paper', () => {
   const list: HoldList = { id: 'l1', day: DAY, printedAt: '2026-12-07T11:01:00Z', printedBy: 'desk@example.test', checkedAt: null, checkedBy: null,
     rows: [{ orderName: 'Qimati202', courier: 'D tracking - DTDC', reason: 'on hold in Shopify', section: 'window' }, { orderName: 'Qimati201', courier: '<b>X</b>', reason: 'hold tag', section: 'window' },
@@ -84,7 +115,7 @@ describe('hold list on paper', () => {
     expect(html).toContain('<td class=box><i></i></td><td class=no>202</td><td class=co>D tracking - DTDC</td>')
     expect(html).toContain("Today's orders on hold · 2"); expect(html).toContain('Older orders put on hold today · 1'); expect(html).not.toContain('Not fully paid')
     expect(html).toContain('&lt;b&gt;X&lt;/b&gt;'); expect(html).toContain('7 December 2026')
-    expect(html).toContain('<td class=co>TIRUPATI<small>in parcel 9801</small></td>'); expect(html.match(/in parcel/g)).toHaveLength(1)
+    expect(html).toContain('<td class=co>TIRUPATI<small>in 9801&#39;s parcel: lift the hold or take it out</small></td>'); expect(html.match(/lift the hold/g)).toHaveLength(1)
   })
   it('prints no customer name, phone, address or reason', () => {
     const html = renderHoldList(list)

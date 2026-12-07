@@ -4256,9 +4256,15 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
 3. **R3.4 left out**: a held order whose number is in `heldWith` of a newer slip of the same person (R0, `personKey`) that
    carries a live number and is open, paid and not held. A held newer partner, a different-address group member, a
    carrying slip without a live number or itself held: listed. A listed order whose items sit in another parcel (R7.9)
-   names it, "in parcel 102" under the courier, and takes that parcel's courier: the order it rides on (`ridesOn`, read
-   before `roll`), or a newer open CLUB slip whose paper said "bring from hold" (`heldWith`).
-4. **Order**: sections window, older, unpaid; in each, couriers without a number Loupe could cancel first (D tracking -
+   names it, "in 102's parcel: lift the hold or take it out" under the courier, and takes that parcel's courier: the
+   order it rides on (`ridesOn`, read before `roll`), or a newer open CLUB slip whose paper said "bring from hold"
+   (`heldWith`).
+   **Brought (lead, design 2.4 point 24)**: a held order of any day that the CLUB slip of a newer order of the same
+   person, placed in today's window, open and not held, tells the desk to bring along, where that parcel goes by
+   D-series, Tirupati, India Post, International or a roll sticker, is listed in its own section, first, marked with the
+   newer order. No scan stops a parcel without a number, so the sheet is the only check; for DTDC X and Delhivery the
+   scan stops it and R3.4's exception stands. It counts in "N held" and in the 5:00 pm alert.
+4. **Order**: sections brought, window, older, unpaid; in each, couriers without a number Loupe could cancel first (D tracking -
    DTDC, TIRUPATI, INDIA POST, INTERNATIONAL, then Roll sticker, which has none either), then DTDC, DELHIVERY, then Need
    Address, No slip, Courier not set; then by number. "CHECK COURIER" never appears.
 5. **Paper** (`hold-list-render.ts`): the HOLD strip with the date and "N held", section headings with counts, a tick box,
