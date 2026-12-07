@@ -21,8 +21,10 @@ function rememberDevice(id: string): void {
 /** `look="finder"` (the fulfilment scan, D191): a dark viewfinder with the camera's words on it, a start cover each visit
  * (the tap Safari needs for sound and some phones for the camera prompt) and no remembered preference; `tools` sit in its
  * corner. The default look is Order QC's, unchanged. */
-export interface CameraScanProps { onCode: (code: string) => void; paused: boolean; onOpenChange: (open: boolean) => void; onErrorChange?: (error: string) => void; look?: 'qc' | 'finder'; tools?: React.ReactNode; onStart?: () => void }
-export function CameraScan({ onCode, paused, onOpenChange, onErrorChange, look = 'qc', tools, onStart }: CameraScanProps) {
+export interface CameraScanProps { onCode: (code: string) => void; paused: boolean; onOpenChange: (open: boolean) => void; onErrorChange?: (error: string) => void; look?: 'qc' | 'finder'; tools?: React.ReactNode; onStart?: () => void
+  /** Finder only: a scan is being checked, so a ready camera says to keep scanning. */
+  checking?: boolean }
+export function CameraScan({ onCode, paused, onOpenChange, onErrorChange, look = 'qc', tools, onStart, checking = false }: CameraScanProps) {
   const finder = look === 'finder'
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
@@ -131,7 +133,7 @@ export function CameraScan({ onCode, paused, onOpenChange, onErrorChange, look =
     const next = ids[(ids.indexOf(currentId) + 1) % ids.length]
     rememberDevice(next); setDeviceId(next); setState('starting'); setInfo('')
   }
-  if (finder) return <Finder open={open} paused={paused} state={state} error={error} info={info} video={video} tools={tools} toggle={toggle}
+  if (finder) return <Finder open={open} paused={paused} checking={checking} state={state} error={error} info={info} video={video} tools={tools} toggle={toggle}
     lens={devices.length > 1 ? { at: Math.max(0, devices.findIndex(item => item.deviceId === currentId)) + 1, of: devices.length, next: nextLens } : null} />
   return <div className="mt-2">
     {!open && <button type="button" disabled={paused} onClick={toggle} className="min-h-11 min-w-11 rounded-pill bg-chip px-3 py-1.5 text-[15px] focus-visible:outline-2 disabled:opacity-40 md:px-4 md:py-2">Use phone camera instead</button>}
@@ -162,7 +164,14 @@ const CORNERS: React.CSSProperties = {
 const tool = 'min-h-11 min-w-11 rounded-pill bg-white/15 px-3.5 text-[14px] font-semibold text-white backdrop-blur focus-visible:outline-2 focus-visible:outline-white'
 const coverButton = 'min-h-12 rounded-pill bg-white px-5 text-[16px] font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
 
-function Finder({ open, paused, state, error, info, video, tools, toggle, lens }: { open: boolean; paused: boolean; state: CameraScanState | 'starting'; error: string; info: string
+/** The viewfinder's line: the camera's own instruction, except that a ready camera with a scan being checked says to
+ * keep scanning (the screen draft). */
+export function finderWords(state: CameraScanState | 'starting', paused: boolean, checking: boolean): string {
+  if (paused) return 'Scanning paused.'
+  return checking && state === 'ready' ? 'Checking. Keep scanning.' : FINDER_WORDS[state]
+}
+
+export function Finder({ open, paused, checking = false, state, error, info, video, tools, toggle, lens }: { open: boolean; paused: boolean; checking?: boolean; state: CameraScanState | 'starting'; error: string; info: string
   video: React.RefObject<HTMLVideoElement | null>; tools?: React.ReactNode; toggle: () => void; lens: { at: number; of: number; next: () => void } | null }) {
   const blocked = /denied|permission|not allowed|notallowed/i.test(error)
   return <div aria-label="Camera" className="relative h-[clamp(150px,22dvh,210px)] shrink-0 overflow-hidden rounded-card bg-[radial-gradient(120%_90%_at_30%_20%,#2a5660_0%,#123a42_45%,#0a262c_100%)] text-white min-[860px]:h-[190px]">
@@ -176,7 +185,7 @@ function Finder({ open, paused, state, error, info, video, tools, toggle, lens }
       </div>
       <div className="absolute inset-x-3 bottom-2.5 flex items-center gap-2">
         <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#7fe0d2]" />
-        <p role="status" aria-live="polite" className="text-[16px] font-semibold [text-shadow:0_1px_2px_rgba(0,0,0,.4)]">{paused ? 'Scanning paused.' : FINDER_WORDS[state]}</p>
+        <p role="status" aria-live="polite" className="text-[16px] font-semibold [text-shadow:0_1px_2px_rgba(0,0,0,.4)]">{finderWords(state, paused, checking)}</p>
       </div>
     </> : <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[rgba(9,36,42,.72)] p-[18px] text-center" role={error ? 'alert' : undefined}>
       {error ? <>

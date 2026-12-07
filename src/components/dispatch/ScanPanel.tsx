@@ -150,7 +150,7 @@ export function ScanPanel() {
           className="min-h-[52px] min-w-0 flex-1 rounded-pill bg-surface px-[18px] font-mono text-[18px] font-semibold uppercase tracking-[.03em] placeholder:font-sans placeholder:text-[16px] placeholder:font-medium placeholder:normal-case placeholder:tracking-normal placeholder:text-ink-soft focus:outline-[3px] focus:outline-ink" />
         <button type="submit" className={`min-h-[52px] rounded-pill bg-ink px-5 text-[16px] font-semibold text-white ${ink}`}>Check</button>
       </form>
-      <CameraScan look="finder" onCode={scan} paused={false} onOpenChange={setCamera} onErrorChange={setCameraError} onStart={primeQcAudio}
+      <CameraScan look="finder" onCode={scan} paused={false} checking={rows.some(row => row.state === 'checking')} onOpenChange={setCamera} onErrorChange={setCameraError} onStart={primeQcAudio}
         tools={<button type="button" aria-pressed={typing} onClick={() => setTyping(open => !open)} className={`${tool} min-[860px]:hidden`}>Type</button>} />
     </div>
     <div className="flex min-w-0 flex-col gap-2.5 min-[860px]:rounded-card min-[860px]:bg-surface min-[860px]:p-4">
