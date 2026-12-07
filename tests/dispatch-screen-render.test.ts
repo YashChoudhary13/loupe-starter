@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
-vi.mock('@/app/(shell)/dispatch/actions', () => ({ stageTrackingAction: vi.fn(), groupOrderAction: vi.fn(), ungroupOrderAction: vi.fn(), discardParcelAction: vi.fn(), pushParcelAction: vi.fn() }))
+vi.mock('@/app/(shell)/dispatch/actions', () => ({ stageTrackingAction: vi.fn(), groupOrderAction: vi.fn(), ungroupOrderAction: vi.fn(), discardParcelAction: vi.fn(), pushParcelAction: vi.fn(), scanParcelAction: vi.fn() }))
 import { DispatchScreen, type DispatchScreenProps } from '@/components/dispatch/DispatchScreen'
 
 const order = (n: number) => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, createdAt: `2026-09-2${n}T05:00:00Z`, customer: `Customer ${n}`, addressKey: 'aaaa' })
@@ -23,6 +23,11 @@ describe('Dispatch screen', () => {
     expect(html).toContain('aria-label="QC checked"'); expect(html).toContain('aria-label="QC not checked"')
     expect(html).toContain('Push 0 parcels'); expect(html).toContain('Select all staged (1)')
     expect(html).toContain('<option value="DTDC" selected="">DTDC</option>')
+  })
+  it('puts the scan field above the list (D191)', () => {
+    const html = render(props())
+    expect(html).toMatch(/Scan a parcel[\s\S]*aria-label="Tracking number"[\s\S]*Use phone camera instead[\s\S]*In progress · /)
+    expect(html).not.toMatch(/fulfilment order/i)
   })
   it('lists the last 30 days of pushes', () => { const html = render(props()); expect(html).toContain('Qimati7'); expect(html).toContain('Tirupati Courier 884512209'); expect(html).toContain('owner@example.test') })
   it('says when Shopify access is missing or the list was cut short', () => {
