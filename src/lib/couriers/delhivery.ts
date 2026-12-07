@@ -39,13 +39,15 @@ const STATE: Readonly<Record<string, string>> = {
 /** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
 const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
-/** One shipment in the shape `delhivery_book.py` books. Throws an `order` failure when the order cannot be booked as it stands. */
+/** One shipment in the shape `delhivery_book.py` books. Our own data missing (no name or address, no ten-digit phone, no
+ * six-digit pincode) throws `OWN_DATA` before any call: no courier refused it, so it never moves courier (design 2.4
+ * point 34); the print pipeline checks the same first and shows what to correct in Shopify. */
 export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   const first = parcel.orders[0], a = first?.shippingAddress
   const phone = (a?.phone ?? first?.phone ?? '').replace(/\D/g, '').slice(-10), pin = (a?.zip ?? '').replace(/\D/g, '')
-  if (!first || !a?.address1 || !a.name) throw new CourierError('order', 'No shipping address.', 'ADDRESS')
-  if (phone.length !== 10) throw new CourierError('order', 'No ten-digit phone.', 'ADDRESS')
-  if (pin.length !== 6) throw new CourierError('order', 'No six-digit pincode.', 'ADDRESS')
+  if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'No name or address on the order.', 'OWN_DATA')
+  if (phone.length !== 10) throw new CourierError('account', 'No ten-digit phone on the order.', 'OWN_DATA')
+  if (pin.length !== 6) throw new CourierError('account', 'No six-digit pincode on the order.', 'OWN_DATA')
   const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
   return {
     name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
@@ -59,9 +61,9 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
 
 type Package = { status?: string; waybill?: string; remarks?: string | string[]; serviceable?: boolean }
 /** Delhivery's answer to a booking: the waybill, or a classified failure (design 2.2). A package refusal moves the parcel
- * only when it is about the destination; one naming our side (pickup, return, seller, client, warehouse, origin) or any
- * other reason is the account's, so it waits in red for a person instead of silently going by another courier (design
- * 2.4 point 10). REFERENCE_TAKEN: see `liveByReference` for when a found waybill may be adopted. */
+ * only on Delhivery's known destination answers, `serviceable: false` or a refusal naming the pin or the address (design
+ * 2.4 point 32); one naming our side (pickup, return, seller, client, warehouse, origin) or any other reason is
+ * `account` REFUSED, so it waits in red with Delhivery's own words instead of silently going by another courier. REFERENCE_TAKEN: see `liveByReference` for when a found waybill may be adopted. */
 export function readBooking(json: unknown): string {
   const answer = json as { success?: boolean; rmk?: string; packages?: unknown[] } | null
   const first = answer?.packages?.[0], pkg = first && typeof first === 'object' ? first as Package : undefined
@@ -71,7 +73,7 @@ export function readBooking(json: unknown): string {
   if (/duplicate order id|already exists/i.test(remarks)) throw new CourierError('unknown', why, 'REFERENCE_TAKEN')
   if (pkg?.status === 'Fail' && pkg.serviceable === false) throw new CourierError('order', why, 'NOT_SERVICEABLE')
   if (/pickup|return|seller|client|warehouse|origin/i.test(remarks)) throw new CourierError('account', why, 'REFUSED')
-  if (pkg?.status === 'Fail' && /\bpin\b|pincode|serviceab|address|\bcity\b|\bstate\b|phone|consignee/i.test(remarks)) throw new CourierError('order', why, 'ADDRESS')
+  if (pkg?.status === 'Fail' && /\bpin\b|pin ?code|serviceab|address/i.test(remarks)) throw new CourierError('order', why, 'ADDRESS')
   if (answer?.success === false) throw new CourierError('account', why, 'REFUSED')
   throw new CourierError('unknown', why, 'UNEXPECTED')
 }
@@ -171,7 +173,8 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
       const code = (cause as { cause?: { code?: string } } | null)?.cause?.code ?? ''
       throw NOT_SENT.has(code) ? new CourierError('account', `Delhivery could not be reached (${code}).`, code) : new CourierError('unknown', 'Delhivery did not answer.', 'NO_ANSWER')
     }
-    if (!response.ok) throw new CourierError('account', `Delhivery answered ${response.status}.`, `HTTP_${response.status}`)
+    // 502 and 504 come from a gateway that may have passed the request on: the booking may exist (design 2.4 point 33).
+    if (!response.ok) throw new CourierError(response.status === 502 || response.status === 504 ? 'unknown' : 'account', `Delhivery answered ${response.status}.`, `HTTP_${response.status}`)
     return response
   }
   const express = async (path: string, init: RequestInit = {}): Promise<unknown> => {

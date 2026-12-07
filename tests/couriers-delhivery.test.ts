@@ -60,12 +60,12 @@ describe('Delhivery booking (R1.5): the shipment Loupe sends', () => {
     const s = shipment(parcel({ reference: 'Qimati9001-2', orders: [order(9001), order(8990, { total: 100 })], pieces: 33 }))
     expect(s).toMatchObject({ order: 'Qimati9001-2', products_desc: 'Artificial jewellery (Qimati9001, Qimati8990)', total_amount: '1300.56', weight: '930', shipment_length: 24, seller_inv: 'Qimati9001' })
   })
-  it('refuses an order it cannot book as an order problem, before any call', async () => {
+  it('refuses our own missing data before any call, as OWN_DATA that never moves courier (design 2.4 point 34)', async () => {
     const { seen, send } = network(() => json(created))
     const courier = delhiveryCourier({ apiKey: 'k', one: null }, send)
     for (const bad of [order(1, { shippingAddress: null }), order(1, { phone: '123' }), order(1, { shippingAddress: { ...order(1).shippingAddress!, zip: 'S10 2TN' } })]) {
       const error = await failure(courier.book(parcel({ orders: [bad] })))
-      expect([error.kind, error.code]).toEqual(['order', 'ADDRESS'])
+      expect([error.kind, error.code]).toEqual(['account', 'OWN_DATA'])
     }
     expect(seen).toHaveLength(0)
   })
@@ -94,6 +94,9 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
   it('a refused pin or address is the order: next courier', () => {
     expect(kind(refused('Pincode is not serviceable', { serviceable: false }))).toEqual(['order', 'NOT_SERVICEABLE'])
     expect(kind(refused('Incomplete address'))).toEqual(['order', 'ADDRESS'])
+    expect(kind(refused('Invalid pin code'))).toEqual(['order', 'ADDRESS'])
+    // Only the destination moves a parcel (design 2.4 point 32): a phone or a name is not on Delhivery's short list.
+    for (const remark of ['Invalid consignee phone', 'Consignee name missing', 'Shipping mode invalid']) expect(kind(refused(remark))).toEqual(['account', 'REFUSED'])
   })
   it('any other refusal waits in red for a person, never moving couriers by itself', () => {
     expect(kind(refused('ClientWarehouse matching query does not exist'))).toEqual(['account', 'REFUSED'])
@@ -116,7 +119,8 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
   })
   it('classifies the network and HTTP the same way', async () => {
     const cases: [Response | Error, string, string][] = [
-      [json({}, 401), 'account', 'HTTP_401'], [json({}, 403), 'account', 'HTTP_403'], [json({}, 502), 'account', 'HTTP_502'],
+      [json({}, 401), 'account', 'HTTP_401'], [json({}, 403), 'account', 'HTTP_403'], [json({}, 500), 'account', 'HTTP_500'], [json({}, 503), 'account', 'HTTP_503'],
+      [json({}, 502), 'unknown', 'HTTP_502'], [json({}, 504), 'unknown', 'HTTP_504'],
       [netError('ECONNREFUSED'), 'account', 'ECONNREFUSED'], [netError('ENOTFOUND'), 'account', 'ENOTFOUND'],
       [Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }), 'unknown', 'NO_ANSWER'], [netError('ECONNRESET'), 'unknown', 'NO_ANSWER'],
       [new Response('<html>busy</html>', { status: 200 }), 'unknown', 'NO_JSON'],

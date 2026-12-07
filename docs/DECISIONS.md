@@ -4252,10 +4252,12 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    as JSON, cancel `POST /api/p/edit {waybill, cancellation: "true"}`, track `GET /api/v1/packages/json/?waybill=` (50 a
    call) and `?ref_ids=` for `findByReference`, all with `DELHIVERY_API_KEY` as `Token`. `/fm/request/new/` is never called.
 2. **Failures are classified for R2.1** (`CourierError.kind`): the wallet crash ("Prepaid client manifest charge … insufficient
-   balance"), 401/403/5xx, no connection and a whole-request refusal (client not active, waybills used up) are `account`;
-   `serviceable: false` or a refusal naming the pin, address, city, state, phone or consignee is `order`, unless it names
-   our side (pickup, return, seller, client, warehouse, origin), which stays `account` (review round 1); a timeout,
-   a reset connection, an answer without JSON or a success without a waybill is `unknown`, and so is "Duplicate order
+   balance"), 401/403/500/503, no connection and a whole-request refusal (client not active, waybills used up) are
+   `account`; only `serviceable: false` or a refusal naming the pin or the address is `order` (design 2.4 point 32),
+   unless it names our side (pickup, return, seller, client, warehouse, origin), which stays `account` (review round 1);
+   our own data missing (no name or address, no ten-digit phone, no pincode) is `account` `OWN_DATA` before any call
+   and never moves courier (point 34); a timeout, a reset connection, HTTP 502 or 504 (point 33), an answer without JSON
+   or a success without a waybill is `unknown`, and so is "Duplicate order
    id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (confirmed by the lead, design 2.4 point 10):** any
    other package refusal is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
 3. **Delhivery refuses a second booking under one reference**, so an `unknown` can never become two parcels: the caller
