@@ -220,6 +220,7 @@ describe('the hand list (R6.4)', () => {
     expect(paperTravellers(carrying, [takenOut]).map(row => row.order_number)).toEqual([801]) // the paper still names it
     expect(hand(order(801))).toEqual([['Qimati800', [], []], ['Qimati801', [], []]]) // clean: its own row, nothing vanishes
     expect(hand(order(801, undefined, { financialStatus: 'PARTIALLY_PAID' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // unpaid: under the carrier's held
+    expect(hand(order(801, undefined, { note: 'hold till Friday' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // held: the same
     expect(hand(order(801), { ...takenOut, strip: { ...takenOut.strip, takenOut: { order: 790, number: 'X1000790' } } })).toEqual([['Qimati800', [], []], ['Qimati801', [], []]]) // any mark
     expect(hand(order(801), { ...takenOut, strip: { ...takenOut.strip, takenOut: null } })).toEqual([['Qimati800', ['Qimati801'], []]]) // cleared: travels again
   })
