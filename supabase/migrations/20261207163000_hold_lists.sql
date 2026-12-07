@@ -10,6 +10,9 @@ create table public.hold_lists (
   made_by text not null,
   printed_at timestamptz,
   printed_by text,
+  -- The office PC's own copy (Print slips ?auto): set once, only by the request that prints it, so two tabs or two PCs
+  -- never print two, and a Dispatch print (its dialog may be cancelled) does not stop the PC printing.
+  auto_printed_at timestamptz,
   checked_at timestamptz,
   checked_by text,
   unique (shop_domain, day),

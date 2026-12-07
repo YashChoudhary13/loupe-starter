@@ -22,8 +22,9 @@ const held = { id: 'gid://shopify/Order/301', name: 'Qimati301', createdAt: '202
 function fake(orders: SlipOrder[]): HoldListDeps {
   let list: HoldList | null = null
   return {
-    load: async () => list, save: async (day, rows) => { list ??= { id: 'l1', day, rows: [...rows], printedAt: null, printedBy: null, checkedAt: null, checkedBy: null }; return { list, made: true } },
+    load: async () => list, save: async (day, rows) => { list ??= { id: 'l1', day, rows: [...rows], printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null }; return { list, made: true } },
     markPrinted: async () => true, markChecked: async () => true, record: vi.fn(async () => {}),
+    markAutoPrinted: async () => { if (list!.autoPrintedAt) return false; list!.autoPrintedAt = 'now'; return true },
     openOrders: vi.fn(async () => ({ orders, truncated: false })), slips: async () => [],
   }
 }
@@ -53,6 +54,13 @@ describe('POST /api/slips/hold-list (D197)', () => {
     const past = await post(undefined, 'day=2026-12-06'); expect(past.status).toBe(409); expect(await past.text()).toBe('No hold list was made that day.')
     expect((await post(undefined, 'day=2026-12-08')).status).toBe(409)
     expect(mocks.deps.openOrders).not.toHaveBeenCalled()
+  })
+  it('serves the office PC its one copy (auto=1) and refuses a second; marks the paper late after 5:00 pm', async () => {
+    expect((await post(undefined, 'auto=1')).status).toBe(200)
+    const again = await post(undefined, 'auto=1'); expect(again.status).toBe(409); expect(await again.text()).toBe('The office PC already printed today\'s hold list.')
+    expect(await (await post()).text()).not.toContain('PRINTED LATE') // a Dispatch copy is still served
+    vi.setSystemTime(new Date('2026-12-07T12:30:00Z'))
+    expect(await (await post()).text()).toContain('PRINTED LATE')
   })
 })
 

@@ -4291,14 +4291,19 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
 not guessed from today's orders). Not built yet: the Dispatch screens (package F).
 
 10. **The office PC prints it by itself** (second half). The Print slips auto page asks `holdListDueToday()` on each
-    read (after 16:31, list not made or made with orders and not printed; never throws, reads nothing before 16:31) and
-    `useHoldListPrint` (`src/components/hold-list/`) posts `/api/slips/hold-list` at most once per read and never while
-    the page prints something else; a try that did not print is made on the next read. Package B's files carry only the
-    two calls. The PC switched on late still prints the same evening, until midnight; first printed after 5:00 pm, the
-    sheet says "PRINTED LATE" beside the date, and by then the 17:00 alert has gone. The next morning the PC does not
-    print yesterday's list; Dispatch can post `day=` for an earlier day, printed only from its stored list (a list is
-    never made for a past day). Not proven: a cancelled dialog cannot be seen from the page (kiosk printing shows none),
-    so "printed" means the document was served; the 17:00 alert is the net.
+    read (after 16:31, list not made or made with orders and the PC's copy not out; never throws, reads nothing before
+    16:31) and `useHoldListPrint` (`src/components/hold-list/`) posts `/api/slips/hold-list` with `auto=1` at most once
+    per read and never while the page prints something else; a try that did not print is made on the next read.
+    Package B's files carry only the two calls. **One PC copy a day** (review of the second half): `auto_printed_at` is
+    set only by the request that claims it, so a second tab or PC is answered "already printed", and the PC's "due" keys
+    on it alone, so a Dispatch print (a phone whose dialog was cancelled) never stops the PC; a Dispatch print is at
+    most an extra copy. `printed_at` stays "first sent to a printer anywhere", for Hold list checked and the 17:00 line
+    ("Sent to the printer at 4:31 pm IST": served, not proven on paper). The PC switched on late still prints the same
+    evening, until midnight; paper that goes out after 5:00 pm of its day says "PRINTED LATE" beside the date, and by
+    then the 17:00 alert has gone. The next morning the PC does not print yesterday's list; Dispatch can post `day=` for
+    an earlier day, printed only from its stored list (a list is never made for a past day). Not proven: a cancelled
+    dialog cannot be seen from the page (kiosk printing shows none), and a PC copy whose answer is lost on the way is
+    not retried; the 17:00 alert is the net, and Dispatch can print another copy.
 
 ### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
 

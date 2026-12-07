@@ -16,5 +16,6 @@ describe('useHoldListPrint (D197)', () => {
     useHoldListPrint(true, '04:34 pm', false, print) // idle again on that read: the second try
     useHoldListPrint(false, '04:37 pm', false, print) // printed: the server no longer says due
     expect(print).toHaveBeenCalledTimes(2)
+    expect(print).toHaveBeenLastCalledWith('/api/slips/hold-list', { method: 'POST', body: new URLSearchParams({ auto: '1' }) })
   })
 })

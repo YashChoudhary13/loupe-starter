@@ -108,7 +108,7 @@ describe('held orders packed into a parcel with no number (design 2.4 point 24)'
 })
 
 describe('hold list on paper', () => {
-  const list: HoldList = { id: 'l1', day: DAY, printedAt: '2026-12-07T11:01:00Z', printedBy: 'desk@example.test', checkedAt: null, checkedBy: null,
+  const list: HoldList = { id: 'l1', day: DAY, printedAt: '2026-12-07T11:01:00Z', printedBy: 'desk@example.test', autoPrintedAt: null, checkedAt: null, checkedBy: null,
     rows: [{ orderName: 'Qimati202', courier: 'D tracking - DTDC', reason: 'on hold in Shopify', section: 'window' }, { orderName: 'Qimati201', courier: '<b>X</b>', reason: 'hold tag', section: 'window' },
       { orderName: 'Qimati150', courier: 'TIRUPATI', reason: 'on hold in Shopify', section: 'older', parcel: 9801 }] }
   it('shows the count on top, each order large with its courier and a tick box, sections with orders only', () => {
@@ -136,10 +136,11 @@ function world(orders: SlipOrder[], slips: HoldSlip[] = []) {
     load: async day => (lists.has(day) ? { ...lists.get(day)!, rows: [...lists.get(day)!.rows] } : null),
     save: async (day, rows) => {
       if (lists.has(day)) return { list: { ...lists.get(day)! }, made: false }
-      lists.set(day, { id: `list-${day}`, day, rows: [...rows], printedAt: null, printedBy: null, checkedAt: null, checkedBy: null })
+      lists.set(day, { id: `list-${day}`, day, rows: [...rows], printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null })
       return { list: { ...lists.get(day)! }, made: true }
     },
     markPrinted: async (day, by) => { const list = lists.get(day)!; if (list.printedAt) return false; Object.assign(list, { printedAt: '2026-12-07T11:01:30Z', printedBy: by }); return true },
+    markAutoPrinted: async day => { const list = lists.get(day)!; if (list.autoPrintedAt) return false; list.autoPrintedAt = '2026-12-07T11:01:30Z'; return true },
     markChecked: async (day, by) => { const list = lists.get(day)!; if (list.checkedAt) return false; Object.assign(list, { checkedAt: '2026-12-07T11:20:00Z', checkedBy: by }); return true },
     record: async (_id, event, detail, by) => { events.push({ event, detail, by }) },
     openOrders: async () => { state.reads++; return { orders: state.orders, truncated: state.truncated } },
@@ -184,9 +185,9 @@ describe('one print a day', () => {
     const rows = [{ orderName: 'Qimati1', courier: 'DTDC', reason: 'held', section: 'window' as const }]
     expect(holdListDue(IST('16:30'), null)).toBe(false)
     expect(holdListDue(IST('16:31'), null)).toBe(true)
-    expect(holdListDue(IST('16:40'), { rows, printedAt: null })).toBe(true)
-    expect(holdListDue(IST('16:40'), { rows, printedAt: '2026-12-07T11:01:30Z' })).toBe(false)
-    expect(holdListDue(IST('16:40'), { rows: [], printedAt: null })).toBe(false)
+    expect(holdListDue(IST('16:40'), { rows, autoPrintedAt: null })).toBe(true)
+    expect(holdListDue(IST('16:40'), { rows, autoPrintedAt: '2026-12-07T11:01:30Z' })).toBe(false)
+    expect(holdListDue(IST('16:40'), { rows: [], autoPrintedAt: null })).toBe(false)
   })
 })
 
@@ -210,7 +211,7 @@ describe('hold list cron at 16:31 and 17:00 (R4.8)', () => {
     await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
     await runHoldListCron(IST('17:00'), w.deps)
     expect(w.alerts).toEqual([{ kind: 'hold_list_unchecked', key: `hold_list_unchecked:${DAY}`, headline: 'Hold list not checked by 5:00 pm',
-      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST\.$/i)], orders: [201, 150] }])
+      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Sent to the printer at 0?4:31 pm IST\.$/i)], orders: [201, 150] }])
   })
   it('says the list was not printed when the office PC did not print it', async () => {
     const w = world([O(201)], [S(201)])
@@ -264,8 +265,8 @@ describe('the office PC prints the sheet by itself (D197, second half)', () => {
     const w = world([O(201)], [S(201)])
     await runHoldListCron(IST('16:31'), w.deps)
     expect(await holdListDueNow(IST('16:50'), w.deps.load)).toBe(true)
-    const list = await printHoldList(IST('16:50'), 'pc@example.test', w.deps)
-    expect(holdListLate(list)).toBe(false); expect(renderHoldList(list)).not.toContain('PRINTED LATE')
+    await printHoldList(IST('16:50'), 'pc@example.test', w.deps, { auto: true })
+    expect(holdListLate(DAY, IST('16:50'))).toBe(false); expect(holdListLate(DAY, IST('17:00'))).toBe(true)
     expect(await holdListDueNow(IST('16:53'), w.deps.load)).toBe(false)
   })
   it('PC on only at 18:00: the 17:00 alert has fired, and the sheet still prints that evening, marked late', async () => {
@@ -273,23 +274,42 @@ describe('the office PC prints the sheet by itself (D197, second half)', () => {
     await runHoldListCron(IST('16:31'), w.deps); await runHoldListCron(IST('17:00'), w.deps)
     expect(w.alerts.map(alert => alert.key)).toEqual([`hold_list_unchecked:${DAY}`]); expect(w.alerts[0].lines?.[1]).toBe('It was not printed. Use Print hold list in Dispatch.')
     expect(await holdListDueNow(IST('18:00'), w.deps.load)).toBe(true)
-    const list = await printHoldList(IST('18:00'), 'pc@example.test', w.deps)
-    expect(holdListLate(list)).toBe(true); expect(renderHoldList(list)).toContain('7 December 2026 · PRINTED LATE')
+    const list = await printHoldList(IST('18:00'), 'pc@example.test', w.deps, { auto: true })
+    expect(renderHoldList(list, holdListLate(DAY, IST('18:00')))).toContain('7 December 2026 · PRINTED LATE'); expect(renderHoldList(list)).not.toContain('PRINTED LATE')
   })
   it('the next morning the PC does not print yesterday\'s list by itself; Dispatch can, marked late', async () => {
     const w = world([O(201)], [S(201)])
     await runHoldListCron(IST('16:31'), w.deps)
     expect(await holdListDueNow(NEXT('09:00'), async day => w.lists.get(day) ?? null)).toBe(false)
-    const list = await printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, DAY)
-    expect(list.day).toBe(DAY); expect(names(list.rows)).toEqual([201]); expect(holdListLate(list)).toBe(true)
+    await expect(printHoldList(NEXT('09:00'), 'pc@example.test', w.deps, { day: DAY, auto: true })).rejects.toThrow('Reload Dispatch and try again.') // the PC's copy is today's only
+    const list = await printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, { day: DAY })
+    expect(list.day).toBe(DAY); expect(names(list.rows)).toEqual([201]); expect(holdListLate(DAY, NEXT('09:00'))).toBe(true)
     expect(w.events.at(-1)).toMatchObject({ event: 'hold_list.printed', by: 'desk@example.test', detail: { day: DAY } })
   })
   it('never makes a list for a past day, and refuses a day to come', async () => {
     const w = world([O(201)], [S(201)])
-    await expect(printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, DAY)).rejects.toThrow('No hold list was made that day.')
-    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, '2026-12-08')).rejects.toThrow('Reload Dispatch and try again.')
-    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, '8 Dec')).rejects.toThrow('Reload Dispatch and try again.')
+    await expect(printHoldList(NEXT('09:00'), 'desk@example.test', w.deps, { day: DAY })).rejects.toThrow('No hold list was made that day.')
+    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, { day: '2026-12-08' })).rejects.toThrow('Reload Dispatch and try again.')
+    await expect(printHoldList(IST('16:40'), 'desk@example.test', w.deps, { day: '8 Dec' })).rejects.toThrow('Reload Dispatch and try again.')
     expect(w.state.reads).toBe(0); expect(w.lists.size).toBe(0)
+  })
+  it('prints one PC copy a day: a second tab or PC at the same time is refused it', async () => {
+    const w = world([O(201)], [S(201)])
+    const tries = await Promise.allSettled([printHoldList(IST('16:31'), 'pc@example.test', w.deps, { auto: true }), printHoldList(IST('16:31'), 'pc2@example.test', w.deps, { auto: true })])
+    expect(tries.map(t => t.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(tries.find(t => t.status === 'rejected')).toMatchObject({ reason: new HoldListRefused('The office PC already printed today\'s hold list.') })
+    expect(w.events.map(event => event.event)).toEqual(['hold_list.made', 'hold_list.printed']) // the refused tab records no print
+    await expect(printHoldList(IST('16:34'), 'pc@example.test', w.deps, { auto: true })).rejects.toThrow(HoldListRefused)
+  })
+  it('a Dispatch print (its dialog may be cancelled on a phone) does not stop the PC; the alert says when it was sent', async () => {
+    const w = world([O(201)], [S(201)])
+    await printHoldList(IST('16:32'), 'phone@example.test', w.deps)
+    expect(await holdListDueNow(IST('16:34'), w.deps.load)).toBe(true)
+    await printHoldList(IST('16:34'), 'pc@example.test', w.deps, { auto: true })
+    expect(await holdListDueNow(IST('16:37'), w.deps.load)).toBe(false)
+    expect(w.events.map(event => `${event.event} ${event.by}`)).toEqual(['hold_list.made phone@example.test', 'hold_list.printed phone@example.test', 'hold_list.reprinted pc@example.test'])
+    await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts[0].lines?.[1]).toMatch(/^Sent to the printer at 0?4:31 pm IST\.$/i) // the fake store's first-print time
   })
   it('reads nothing before 16:31, and a failed read never breaks the page', async () => {
     const load = vi.fn(async () => { throw new Error('hold_lists is not there') })
