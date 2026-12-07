@@ -4235,3 +4235,42 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D197 — The 4:30 pm hold list: one stored list a day, printed once, ticked on paper (2026-12-07)
+
+Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-order-flow-system-design.md`.
+
+1. **One list per day, fixed when first made.** From 16:31 IST (so an order placed at 16:30:59 is on it) the first of
+   the 16:31 cron, the office PC's print or Dispatch's print makes it from fresh reads and stores it in `hold_lists`
+   (unique shop and day, `on conflict do nothing`). Every later request reads the stored rows back: a second print the
+   same day reprints, never re-makes. Before 16:31 the print is refused. No held orders: an empty list is stored, nothing
+   prints, and the 16:31 cron says "Hold list: none today".
+2. **Who is on it** (`src/lib/flow/hold-list.ts`, pure) comes from one read of every open Shopify order plus their slip
+   rows: window = every order of the day's window held now by the one hold rule (`holdReason`); older = an order placed
+   before the window, held now, whose slip row's `held_at` (package B's column) falls since the window opened (16:31 IST
+   the day before), so a printed parcel is still in the office; unpaid = an order of the window not PAID or
+   PARTIALLY_REFUNDED (owner's question 4, default yes). An older order held on an earlier day, or never printed, is not
+   on it.
+3. **R3.4 left out**: a held order whose number is in `heldWith` of a newer slip of the same person (R0, `personKey`) that
+   carries a live number and is open, paid and not held. A held newer partner, a different-address group member, a
+   carrying slip without a live number or itself held: listed.
+4. **Order**: sections window, older, unpaid; in each, couriers without a number Loupe could cancel first (D tracking -
+   DTDC, TIRUPATI, INDIA POST, INTERNATIONAL, then Roll sticker, which has none either), then DTDC, DELHIVERY, then Need
+   Address, No slip, Courier not set; then by number. "CHECK COURIER" never appears.
+5. **Paper** (`hold-list-render.ts`): the HOLD strip with the date and "N held", section headings with counts, a tick box,
+   the order number at 32 px and the courier beside it, one closing line ("press Hold list checked in Dispatch"). No
+   customer name, phone, address, note or reason. The stored `reason` is a fixed word for the screens; the hold rule's own
+   text quotes the note, which can hold a phone number, so it is never stored.
+6. **Print door**: `POST /api/slips/hold-list` from Loupe's own origin (a GET could be triggered from elsewhere and mark
+   the list printed, which would stop the office PC printing it). The first print records `printed_at/by`.
+7. **Hold list checked** (`markHoldListCheckedAction(day)`): only a stored, printed list with orders; the first press is
+   kept with who and when; a second answers "Already checked by …".
+8. **Cron**: one route, `loupe-hold-list` (16:31) and `loupe-hold-list-check` (17:00). From 17:00 a list with orders and
+   no check, or no list at all (it could not be made), raises `hold_list_unchecked`, saying whether it was printed.
+   Alert keys `hold_list_none:<day>` and `hold_list_unchecked:<day>`. Until package H merges the route's alert is a
+   logged stand-in (one line to swap for `raiseAlert`).
+9. Events: `hold_list.made`, `hold_list.printed`, `hold_list.reprinted`, `hold_list.checked` (entity `hold_list`).
+
+`holdListFor(day)` answers the stored list or null (the design's signature had no null: a list that was never made is
+not guessed from today's orders). Not built yet: the office PC's read and effect (`holdListDue` exists for it), the
+Dispatch screens.

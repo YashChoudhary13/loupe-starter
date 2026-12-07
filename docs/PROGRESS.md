@@ -29,6 +29,42 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D197: The 4:30 pm hold list, first half (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the pure hold list, its sheet, its table, the print and cron routes and the "Hold list checked"
+action (order-flow rules R4.6 to R4.8, package G), with every read and the alert injected.
+
+**Built:**
+- `src/lib/flow/hold-list.ts` → `holdList` (who, which section, which order), `ensureHoldList`, `printHoldList`,
+  `checkHoldList`, `runHoldListCron`, `holdListDue` for the office PC's page.
+- `src/lib/flow/hold-list-render.ts` → the A4 sheet in the slips' look.
+- `src/lib/flow/hold-list-store.ts` → `hold_lists`, the slip rows read, `holdListFor`.
+- `src/app/api/slips/hold-list/route.ts` (POST, own origin), `src/app/api/cron/hold-list/route.ts`,
+  `src/app/(shell)/dispatch/hold-list-actions.ts`; two jobs in `scripts/configure-cron.ts`.
+- `supabase/migrations/20261207163000_hold_lists.sql` (not applied).
+
+**Verified:** `npx vitest run tests/flow-hold-list.test.ts tests/flow-hold-list-route.test.ts` → 25 passed (window
+section with D, Tirupati, India Post, International first; window edges 16:30:59 and 16:31; older section; unpaid
+section; R3.4 left out and its four counter-cases; no note text; sheet without customer details; one print a day, two
+at once, refused before 16:31, none today, truncated read; cron none today, 17:00 not checked printed and not printed,
+checked, could not be made, before 16:31; Hold list checked once; route origin, session, refusals). Two rules broken on
+purpose (same person in R3.4, the none-today refusal) each failed a test. `npx tsc --noEmit` and eslint on the files clean.
+A sample sheet rendered in headless Chrome looked as designed.
+
+**Not finished / known broken:**
+- The office PC's print (`holdListDue` read in `dispatch/print/page.tsx`, one effect in `PrintScreen.tsx`): package B's
+  files, waits for B and the lead.
+- The alert is a logged stand-in until package H's `raiseAlert` merges.
+- `slip_prints.held_at` is package B's column: the older section reads it, so G cannot go live before B's migration.
+- Not run against a database or the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** after B merges, wire `holdListDue` into the Print slips page and prove the 16:31
+print on the twin.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the

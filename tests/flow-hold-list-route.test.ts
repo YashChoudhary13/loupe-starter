@@ -1,0 +1,48 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HoldList, HoldListDeps } from '@/lib/flow/hold-list'
+import type { SlipOrder } from '@/lib/slips/types'
+
+const mocks = vi.hoisted(() => ({ operator: vi.fn(), deps: null as unknown as HoldListDeps }))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/auth/authorize', () => ({
+  requireOperatorForAction: mocks.operator, actorFor: (operator: { email: string }) => operator.email,
+  NotAuthorisedError: class NotAuthorisedError extends Error { constructor() { super('Your session has ended. Sign in again to continue.') } },
+}))
+vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
+vi.mock('@/lib/shopify/slip-orders', () => ({ slipShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
+vi.mock('@/lib/flow/hold-list-store', () => ({ holdListDeps: () => mocks.deps }))
+import { NotAuthorisedError } from '@/lib/auth/authorize'
+import { POST } from '@/app/api/slips/hold-list/route'
+
+const held = { id: 'gid://shopify/Order/301', name: 'Qimati301', createdAt: '2026-12-07T05:00:00Z', note: null, tags: [], email: null, phone: null, financialStatus: 'PAID', fulfillmentStatus: 'ON_HOLD', total: 1, customer: null, shippingAddress: null, billingAddress: null, fulfillmentOrders: [{ id: 'f', status: 'ON_HOLD', holdReasons: [] }], lines: [] } satisfies SlipOrder
+function fake(orders: SlipOrder[]): HoldListDeps {
+  let list: HoldList | null = null
+  return {
+    load: async () => list, save: async (day, rows) => { list ??= { id: 'l1', day, rows: [...rows], printedAt: null, printedBy: null, checkedAt: null, checkedBy: null }; return { list, made: true } },
+    markPrinted: async () => true, markChecked: async () => true, record: vi.fn(async () => {}),
+    openOrders: vi.fn(async () => ({ orders, truncated: false })), slips: async () => [],
+  }
+}
+const post = (origin = 'https://ship.qimati-eng.site') => POST(new Request('https://ship.qimati-eng.site/api/slips/hold-list', { method: 'POST', headers: { origin } }))
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-07T11:01:00Z')); mocks.operator.mockResolvedValue({ email: 'desk@example.test' }); mocks.deps = fake([held]) })
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+
+describe('POST /api/slips/hold-list (D197)', () => {
+  it('answers the sheet to a signed-in operator on Loupe\'s own page', async () => {
+    const response = await post()
+    expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('text/html')
+    expect(await response.text()).toContain('<td class=no>301</td>')
+  })
+  it('refuses another origin and a missing session, reading nothing', async () => {
+    expect((await post('https://evil.example')).status).toBe(403)
+    mocks.operator.mockRejectedValueOnce(new NotAuthorisedError())
+    expect((await post()).status).toBe(401)
+    expect(mocks.deps.openOrders).not.toHaveBeenCalled()
+  })
+  it('says why nothing prints: before 4:31 pm, or no held orders', async () => {
+    vi.setSystemTime(new Date('2026-12-07T11:00:59Z'))
+    const early = await post(); expect(early.status).toBe(409); expect(await early.text()).toMatch(/after 4:30 pm/)
+    vi.setSystemTime(new Date('2026-12-07T11:01:00Z')); mocks.deps = fake([{ ...held, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: [] }])
+    const none = await post(); expect(none.status).toBe(409); expect(await none.text()).toBe('No held orders today. Nothing to print.')
+  })
+})
