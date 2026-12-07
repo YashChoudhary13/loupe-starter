@@ -1,0 +1,41 @@
+import { esc } from '@/lib/slips/render'
+import { istClock } from '@/lib/slips/auto'
+import { SECTION_ORDER, type HoldList, type HoldSection } from './hold-list'
+
+/** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
+ * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
+ * Nothing else: no customer name, phone or address. The look of the
+ * packing slips (black-and-white A4, the black HOLD strip, `@page { margin: 0 }` so Chrome prints no header lines);
+ * opened on its own the page has a Print button. */
+const SECTION: Readonly<Record<HoldSection, string>> = { brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
+
+/** `late`: this paper goes out after 5:00 pm of its day (`holdListLate`). */
+export function renderHoldList(list: HoldList, late = false, backHref = '/dispatch'): string {
+  const date = new Date(`${list.day}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
+  const held = `${list.rows.length} held`
+  const sections = SECTION_ORDER.map(section => {
+    const rows = list.rows.filter(row => row.section === section)
+    if (!rows.length) return ''
+    const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : ''}</td></tr>`).join('')
+    return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
+  }).join('')
+  const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qimati hold list ${esc(list.day)}</title><style>
+@page{size:A4;margin:0}
+body{font:12px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#000;margin:0;background:#fff}
+.toolbar{font-size:14px;line-height:1.5;padding:16px 20px;max-width:760px;margin:auto}.toolbar h1{font-size:18px;margin:0 0 6px}.toolbar button{background:#111;color:#fff;border:0;border-radius:999px;padding:10px 22px;cursor:pointer;font:inherit}.toolbar a{color:#111;margin-left:14px}
+.top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:6px 12px;border:2px solid #000;border-radius:3px;background:#000;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.top b{font-size:15px;letter-spacing:.08em}.top span{font-size:14px;font-weight:700}.top strong{justify-self:end;font-size:26px;line-height:1.1}
+h2{margin:9mm 0 1mm;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+table{width:100%;border-collapse:collapse;border-top:2px solid #000}
+tr{break-inside:avoid;border-bottom:1px solid #000}td{padding:2.5mm 0;vertical-align:middle}
+td.box{width:14mm}td.box i{display:block;width:9mm;height:9mm;border:2px solid #000;border-radius:2px}
+td.no{font-size:32px;font-weight:700;line-height:1;letter-spacing:.02em;font-variant-numeric:tabular-nums;white-space:nowrap;padding-right:6mm}
+td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white-space:nowrap}td.co small{display:block;font-size:13px;letter-spacing:.02em;margin-top:1mm;white-space:normal}
+.end{margin-top:8mm;font-size:12px}
+@media screen{body{background:#e9e7e3}.sheet{background:#fff;max-width:150mm;margin:16px auto;padding:12mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
+@media print{.toolbar{display:none}.sheet{padding:12mm 24mm 14mm;box-sizing:border-box}}
+</style></head><body><div class="toolbar"><h1>Qimati hold list</h1><p>${esc(date)} · ${held}${printed}</p><p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(backHref)}">Back to Dispatch</a></p></div>
+<main class="sheet"><div class="top"><b>HOLD LIST</b><span>${esc(date)}${late ? ' · PRINTED LATE' : ''}</span><strong>${held}</strong></div>
+${sections}<p class="end">Every order ticked and its parcel set aside? Press Hold list checked in Dispatch.</p></main></body></html>`
+}

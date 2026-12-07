@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import type { QcCommand, QcView } from '@/lib/qc/types'
+import type { QcCommand, QcHold, QcView } from '@/lib/qc/types'
 import { parseQcCommand } from '@/lib/qc/validation'
 import { summarizeQc } from '@/lib/qc/summary'
 import { playQcTone, toneForOutcome, vibrateQc, type QcTone } from '@/lib/qc/sound'
@@ -27,11 +27,46 @@ export function feedbackFor(payload: QcView): Feedback | null {
   return {
     tone,
     headline: outcome === 'accepted' ? '✓ Checked' : outcome === 'passed' ? '✓ QC passed' : outcome === 'short' ? 'Marked short' : outcome === 'removed' ? '✓ Extra removed' : outcome === 'extra' ? 'Extra unit' : outcome === 'wrong' ? 'Not on this order' : outcome === 'rejected' ? 'Not accepted' : 'Check the message',
-    message: payload.event?.message ?? '',
+    message: cancelledRefusal(payload, false) ?? payload.event?.message ?? '',
     image: fresh?.image ?? line?.image ?? null, title: line?.title ?? null, variantTitle: line?.variantTitle ?? null,
     progress: line && count !== null ? `${count} / ${line.required}` : null,
     code: payload.event?.code ?? null,
   }
+}
+
+/** The order's hold state from the last good read, or 'unchecked' when that read is missing or the latest one failed and
+ * the order last read clear: never clear without a fresh answer (D201). A known hold or cancel is kept on a failed read. */
+export function holdState(hold: QcHold | undefined, readFailed: boolean): 'held' | 'cancelled' | 'unchecked' | null {
+  if (hold?.state === 'cancelled' || hold?.state === 'held') return hold.state
+  return !hold || readFailed ? 'unchecked' : null
+}
+const HOLD_LOOK = { held: 'bg-amber text-black', cancelled: 'bg-[#b3261e] text-white', unchecked: 'bg-amber text-black' } as const
+const HOLD_WORD = { held: 'On hold', cancelled: 'Cancelled', unchecked: 'Hold not checked' } as const
+/** The order's pill beside its number: the same word as the panel, never colour alone. */
+export function HoldPill({ state }: { state: ReturnType<typeof holdState> }) {
+  if (!state || state === 'unchecked') return null
+  return <span className={`rounded-pill px-2.5 py-1 text-[15px] font-semibold ${HOLD_LOOK[state]}`}>{state === 'held' ? 'Hold' : 'Cancelled'}</span>
+}
+/** Said before any piece is scanned (R4.2, R5.2): a held order does not go to the packing station; a cancelled one is not sent. */
+export function HoldPanel({ hold, readFailed, order, note }: { hold: QcHold | undefined; readFailed: boolean; order?: string; note?: string }) {
+  const state = holdState(hold, readFailed)
+  if (!state) return null
+  const why = state === 'held' ? hold!.why.join(', ') : hold?.why.includes('refunded') ? 'refunded' : ''
+  return <div role="alert" className={`mt-2 rounded-card p-4 ${HOLD_LOOK[state]}`} data-qc-hold={state}>
+    <p className="text-[15px] font-semibold uppercase tracking-wide">{HOLD_WORD[state]}{order && ` · ${order}`}</p>
+    <p className="mt-1 text-[26px] font-semibold leading-tight">{state === 'held' ? 'On hold. Do not pack.' : state === 'cancelled' ? 'Cancelled, do not send.' : 'Could not check the hold state.'}</p>
+    {why && <p className="mt-1 text-[16px]">Why: {why}.</p>}
+    <p className="mt-2 text-[16px] leading-snug">{state === 'held' ? 'Check its pieces, then put them in the HOLD box.' : state === 'cancelled' ? 'Nothing to check. Keep its pieces out of every parcel.' : 'Do not pack it yet. Press Refresh; it shows clear only after Shopify answers.'}</p>
+    {note && <p className="mt-2 text-[16px] font-semibold leading-snug">{note}</p>}
+  </div>
+}
+
+const CANCELLED_SCAN = 'Cancelled, do not send. Take its pieces out.'
+/** What a refused scan says when its order turned out cancelled (D201, lead's words), never "order changed, recount". In a
+ * club the piece in hand may belong to another order, so it is scanned again; on its own screen there is no other order. */
+export function cancelledRefusal(view: QcView, inClub: boolean): string | null {
+  if (view.order.hold?.state !== 'cancelled' || toneForOutcome(view.event?.outcome) !== 'reject') return null
+  return inClub ? `${CANCELLED_SCAN} Scan this piece again for the other orders.` : CANCELLED_SCAN
 }
 
 /** A small inline "tap, then confirm" control for a count-changing correction. No reason is asked (owner, 30 Nov 2026). */
@@ -139,10 +174,13 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) })
       const payload: QcView = await response.json()
       if (!response.ok) throw new Error((payload as unknown as { error?: string }).error || 'QC could not confirm this request. Retry it.')
-      applyView(payload); setVerified(true)
+      // The answer carries the order as Shopify last answered (a burst scan reuses a read under 15 s old): the hold state is known again.
+      applyView(payload); setVerified(true); setRefreshError(null)
       sessionStorage.removeItem(pendingKey); setPending(null); setResetOpen(false); setRecoveryRequired(false)
       const outcome = payload.event?.outcome
-      setNotice({ text: `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
+      // A scan refused because the order was cancelled is not an "order changed, recount" (D201): nobody recounts it.
+      const refusal = cancelledRefusal(payload, false)
+      setNotice({ text: refusal ?? `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: !!refusal || !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
       const next = command.action === 'reset' ? null : feedbackFor(payload)
       if (next) { signal(next.tone); setFeedback(next) }
     } catch (cause) {
@@ -195,14 +233,15 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
 
   const toScan = lines.filter(line => (stale ? 0 : (view.session.counts[line.id] ?? 0) + (wrap.shortByLine[line.id] ?? 0)) < line.required)
   const settledLines = lines.filter(line => !toScan.includes(line))
+  const hold = holdState(view.order.hold, !!refreshError)
   const attention = [...new Set([
-    view.order.blockedReason,
-    stale ? 'Order changed. Start a fresh checklist and recount every unit; previous counts are saved in history.' : null,
+    hold === 'cancelled' ? null : view.order.blockedReason, // the red panel says it
+    stale && hold !== 'cancelled' ? 'Order changed. Start a fresh checklist and recount every unit; previous counts are saved in history.' : null,
     error, refreshError, cameraError,
     notice?.attention ? notice.text : !notice && feedback?.tone === 'reject' ? feedback.message : null,
   ].filter((message): message is string => !!message))]
-  const hasAttention = !stale && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
-  const destination = view.order.fulfillmentStatus === 'ON_HOLD' ? 'put this box in the HOLD box' : 'ready to ship'
+  const hasAttention = !stale && hold !== 'cancelled' && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
+  const destination = hold === 'held' ? 'put this box in the HOLD box' : hold === 'unchecked' ? 'press Refresh before packing' : 'ready to ship'
 
   function renderLine(line: typeof lines[number]) {
     const count = stale ? 0 : view.session.counts[line.id] ?? 0
@@ -218,7 +257,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       <div className="min-w-0 flex-1"><h3 className={`text-[15px] font-medium ${settled ? 'text-ink-soft' : ''}`}>{done && '✓ '}{line.title}</h3><p className="text-[15px] text-ink-soft">{line.variantTitle || 'One option'}</p><p className="mt-1 break-all font-mono text-[13px] md:text-[15px]">{line.barcode || line.sku || 'No saved code'}</p>
         {!line.barcode && <Link href={line.sku ? `/labels?q=${encodeURIComponent(line.sku)}` : '/labels'} className="mt-1 inline-flex min-h-11 items-center rounded-pill text-[15px] underline">Barcode missing · prepare labels</Link>}
       </div>
-      <div className="shrink-0 text-right"><p className="text-[24px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft md:text-[15px]">{done ? 'Checked' : short > 0 && settled ? `${short} short · accepted` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} short` : ''}`}</p>
+      <div className="shrink-0 text-right"><p className="text-[24px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft md:text-[15px]">{hold === 'cancelled' ? 'Do not send' : done ? 'Checked' : short > 0 && settled ? `${short} short · accepted` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} short` : ''}`}</p>
         {!settled && (line.barcode || line.sku) && <button type="button" disabled={blocked && !busy} onClick={() => submitCode(line.barcode || line.sku || '')} title="Use when the QR is cut or will not read; counts one unit exactly like a scan" className={`${button} mt-1 bg-chip`}>By hand</button>}
       </div>
     </article>
@@ -227,12 +266,14 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
   return <section ref={screen} className="h-full min-h-0 min-w-0 overflow-auto [overflow-anchor:none] md:grid md:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.3fr)] md:gap-4 md:overflow-hidden" aria-label="Order QC checklist">
     <div className="flex min-h-0 min-w-0 flex-col gap-2 rounded-card bg-surface p-3 md:overflow-y-auto md:p-4 xl:gap-3" data-qc-controls>
       <div className="flex items-center justify-between gap-2"><Link href="/qc" className="inline-flex min-h-11 items-center rounded-pill text-[15px] underline">← Order QC</Link><Link href="/qc/shortages" className="inline-flex min-h-11 items-center rounded-pill px-3 text-[15px] underline">Shortages</Link></div>
-      <div><h1 className="flex flex-wrap items-center gap-2 text-[26px] font-medium tracking-[-0.025em]">{view.order.name}{view.order.fulfillmentStatus === 'ON_HOLD' && <span className="rounded-pill bg-amber px-3 py-1 text-[15px] font-semibold text-black">Hold</span>}</h1>
+      <div><h1 className="flex flex-wrap items-center gap-2 text-[26px] font-medium tracking-[-0.025em]">{view.order.name}<HoldPill state={hold} /></h1>
+        <HoldPanel hold={view.order.hold} readFailed={!!refreshError} />
         <div className="mt-3 flex items-end justify-between gap-2"><p className="text-[36px] leading-none font-medium tabular-nums">{checked} <span className="text-[22px] text-ink-soft">/ {required}</span></p><p className="text-right text-[15px] text-ink-soft">checked{shortTotal > 0 && <span className="block">{shortTotal} accepted short</span>}</p></div>
         <progress aria-label="Units checked" value={checked} max={Math.max(1, required)} className="mt-2 block h-2 w-full overflow-hidden rounded-pill accent-green [&::-webkit-progress-bar]:bg-chip [&::-webkit-progress-value]:bg-green" />
       </div>
-      {!passed && <p className="text-[15px] text-ink-soft">Scan a pouch, then box it.</p>}
-      {passed && <div role="status" className="rounded-panel bg-green p-5 text-white">
+      {!passed && hold !== 'cancelled' && <p className="text-[15px] text-ink-soft">Scan a pouch, then box it.</p>}
+      {/* An unchecked hold state wins over a pass: never green beside "Could not check the hold state". */}
+      {passed && hold !== 'unchecked' && <div role="status" className="rounded-panel bg-green p-5 text-white">
         <h2 className="text-[24px] font-medium leading-tight">QC passed · {destination}</h2>
         <p className="mt-3 text-[15px]">Checked at {time(view.session.completed_at!)}. Extra items were confirmed removed.{shortTotal > 0 && ` ${shortTotal} unit(s) accepted as short; follow up under Shortages for refund or coupon.`} Fulfil in Shopify after packing. Order changes require a new check.</p>
         {view.botNotice && <p className="mt-3 text-[15px] font-medium">{view.botNotice}</p>}
@@ -243,8 +284,8 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
         <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
         {!passed && <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}{view.timings && <span className="block text-[13px] md:text-[15px]">Last check {(view.timings.totalMs / 1000).toFixed(2)} s</span>}</span><button disabled={busy || !!pending} onClick={() => void refresh()} className={`${button} px-2 underline`}>Refresh</button></div>}
       </>
-      <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true" data-qc-message>
-        {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice?.text || (passed ? 'QC saved.' : 'Ready for the next pouch.')}</p>}
+      <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${hold === 'cancelled' && attention.length ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true" data-qc-message>
+        {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice?.text || (passed ? 'QC saved.' : hold === 'cancelled' ? 'Nothing to scan for this order.' : 'Ready for the next pouch.')}</p>}
         {pending && !busy && <button onClick={() => void send(pending)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
       </div>
       {!passed && <div className="min-h-0 space-y-2 md:flex-1 md:overflow-auto [overflow-anchor:none]" data-qc-scan-details>
@@ -280,7 +321,7 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
             <h4 className="text-[16px] font-medium">#{item.ref} · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} short · {item.reason}</p><div className="mt-2"><ConfirmAction label="Undo shortage" confirm="Undo" disabled={actionsBlocked || !!view.order.blockedReason} onConfirm={() => void send({ action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
           </article>)}</div>}
         </section>}
-        <section aria-labelledby="qc-to-scan-heading"><h2 id="qc-to-scan-heading" className="mb-3 text-[20px] font-medium">To scan · {toScan.length}</h2><div className="space-y-2">{toScan.map(renderLine)}</div>{toScan.length === 0 && <p className="rounded-panel bg-white p-4 text-[15px]">All items are checked or accepted as short.</p>}</section>
+        <section aria-labelledby="qc-to-scan-heading"><h2 id="qc-to-scan-heading" className="mb-3 text-[20px] font-medium">{hold === 'cancelled' ? 'Its pieces, not to send' : 'To scan'} · {toScan.length}</h2><div className="space-y-2">{toScan.map(renderLine)}</div>{toScan.length === 0 && <p className="rounded-panel bg-white p-4 text-[15px]">All items are checked or accepted as short.</p>}</section>
         <section aria-labelledby="qc-checked-heading"><h2 id="qc-checked-heading" className="mb-3 text-[20px] font-medium text-ink-soft">Checked · {settledLines.length}</h2><div className="space-y-2">{settledLines.map(renderLine)}</div></section>
         <details className="rounded-card bg-surface p-4"><summary className="min-h-11 cursor-pointer content-center rounded-pill text-[16px] font-medium">Recent QC history · {view.events.length} events</summary><ol className="mt-4 space-y-3">{view.events.map(event => <li key={event.id} className="border-b border-chip pb-3 text-[15px]"><div className="flex flex-wrap justify-between gap-2"><span>{event.actor_name} · {event.action} · checklist {event.generation}</span><time dateTime={event.created_at} className="text-ink-soft">{new Date(event.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} {time(event.created_at)}</time></div><p className="mt-1 break-words text-ink-soft">{event.message}{event.code && ` · ${event.code}`}</p></li>)}</ol><p className="mt-3 text-[15px] text-ink-soft">Showing the most recent 40 events. Earlier checklists remain saved.</p></details>
       </div>

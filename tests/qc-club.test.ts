@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn() }))
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/club-orders', () => ({ listClubOrders: mocks.list }))
@@ -9,8 +9,8 @@ vi.mock('@/lib/env', () => ({ serverEnv: { authBaseUrl: 'https://loupe.example' 
 // qc_sessions answers `.in()`, qc_events answers `.limit()`.
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const chain: Record<string, unknown> = {}
-  for (const method of ['select', 'eq']) chain[method] = () => chain
-  chain.in = () => table === 'qc_sessions' ? mocks.sessions() : chain
+  for (const method of ['select', 'eq']) chain[method] = (...args: unknown[]) => { mocks.filters.push([table, method, ...args]); return chain }
+  chain.in = (...args: unknown[]) => { mocks.filters.push([table, 'in', ...args]); return table === 'qc_sessions' ? mocks.sessions() : chain }
   chain.limit = () => mocks.prior()
   return chain
 } }) }))
@@ -80,6 +80,26 @@ describe('which order a scan counts in', () => {
     expect(pickScanTarget([stale, fresh], 'v1')).toBe(fresh)
     expect(pickScanTarget([stale, fresh], null)).toBe(fresh)
   })
+  it('D201, pieces short: an order not on hold fills before an older held order that needs the same piece', () => {
+    const held = session(1, 'checking', [line('L1', 'v1', 2)]), clear = session(2, 'checking', [line('L2', 'v1', 1)])
+    const on = new Set([held.order_id])
+    expect(pickScanTarget([held, clear], 'v1', on)).toBe(clear)
+    expect(pickScanTarget([held, { ...clear, counts: { L2: 1 } }], 'v1', on)).toBe(held) // the clear order is full: the held one is still checked
+    expect(pickScanTarget([held, clear], 'v1')).toBe(held) // nothing held: oldest first, as before
+  })
+  it('D201: a piece only the held order needs counts there', () => {
+    const held = session(1, 'checking', [line('L1', 'v1', 1)]), clear = session(2, 'checking', [line('L2', 'v2', 1)])
+    expect(pickScanTarget([clear, held], 'v1', new Set([held.order_id]))).toBe(held)
+  })
+  it('D201, R5.2: a cancelled order never takes a piece; one only it needs goes where a piece no order needs goes', () => {
+    const clear = session(2, 'checking', [line('L2', 'v2', 1)])
+    for (const snapshot of [{ cancelledAt: '2026-12-07T09:00:00Z' }, { hold: { state: 'cancelled' as const, why: ['refunded'] } }]) {
+      const cancelled = { ...session(1, 'checking', [line('L1', 'v1', 1)]), snapshot: { lines: [line('L1', 'v1', 1)], ...snapshot } }
+      expect(pickScanTarget([cancelled, clear], 'v1')).toBe(pickScanTarget([cancelled, clear], 'v-on-no-order'))
+      expect(pickScanTarget([cancelled, clear], 'v1')).toBe(clear) // its checklist records "not on this order", as for any stray piece
+      expect(pickScanTarget([cancelled], 'v1')).toBeUndefined() // nothing else to count in: the scan is refused
+    }
+  })
   it('when every order has passed, an extra goes to the one that carries the variant', () => {
     const a = session(1, 'passed', [line('L1', 'v9', 1)]), b = session(2, 'passed', [line('L2', 'v1', 1)])
     expect(pickScanTarget([a, b], 'v1')).toBe(b)
@@ -94,12 +114,36 @@ describe('club scan', () => {
     await clubScan('7949', operator, scan)
     expect(mocks.view).toHaveBeenCalledWith(gid(7831), operator, { ...scan, expectedGeneration: 7831 })
   })
+  it('D201: the held set comes from the club read, so a held older member waits behind the clear newer one', async () => {
+    mocks.list.mockResolvedValue([order(7949, '9000000001'), order(7831, '9000000001', { tags: ['hold'] }), order(7900, '9000000002')])
+    mocks.sessions.mockResolvedValue(rows())
+    await clubScan('7949', operator, scan)
+    expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
+  })
   it('sends a retried request back to the order it counted in the first time', async () => {
     mocks.sessions.mockResolvedValue(rows())
-    mocks.prior.mockResolvedValue({ data: [{ session_id: 's7949' }], error: null })
+    mocks.prior.mockResolvedValue({ data: [{ generation: 7949, session: { order_id: gid(7949) } }], error: null })
     await clubScan('7831', operator, scan)
     expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
     expect(mocks.resolve).not.toHaveBeenCalled()
+  })
+  it('D168 fixed in D201: a retry answers what the first try counted in an order that has since left the club, and counts nothing again', async () => {
+    mocks.filters.length = 0
+    mocks.sessions.mockResolvedValue(rows())
+    mocks.prior.mockResolvedValue({ data: [{ generation: 2, session: { order_id: gid(5555) } }], error: null }) // 5555 is in no club now
+    await clubScan('7949', operator, scan)
+    expect(mocks.view).toHaveBeenCalledTimes(1)
+    expect(mocks.view).toHaveBeenCalledWith(gid(5555), operator, { ...scan, expectedGeneration: 2 }) // the checklist's own generation: the RPC replays it
+    expect(mocks.resolve).not.toHaveBeenCalled()
+    // The lookup is by request id across the shop, not only the club's checklists.
+    expect(mocks.filters).toContainEqual(['qc_events', 'eq', 'request_id', scan.requestId])
+    expect(mocks.filters).toContainEqual(['qc_events', 'eq', 'session.shop_domain', 'qc-test.myshopify.com'])
+    expect(mocks.filters.some(([table, method]) => table === 'qc_events' && method === 'in')).toBe(false)
+  })
+  it('a retry still answers when the order the screen opened from is no longer clubbed', async () => {
+    mocks.prior.mockResolvedValue({ data: [{ generation: 7949, session: { order_id: gid(7949) } }], error: null })
+    await expect(clubScan('7900', operator, scan)).resolves.toBeDefined() // 7900 has no club: a first try would be refused
+    expect(mocks.view).toHaveBeenCalledWith(gid(7949), operator, { ...scan, expectedGeneration: 7949 })
   })
   it('creates the checklist of a member nobody opened yet before choosing', async () => {
     mocks.sessions.mockResolvedValueOnce({ data: [session(7949, 'checking', [line('L2', 'v1', 1)])], error: null }).mockResolvedValue(rows())
@@ -109,6 +153,34 @@ describe('club scan', () => {
   })
   it('refuses an order that is no longer clubbed', async () => {
     await expect(clubScan('7900', operator, scan)).rejects.toThrow('no longer clubbed')
+  })
+})
+
+describe('D201: a hold placed while scanning reaches the routing within about a minute (controlled clock)', () => {
+  const start = new Date('2026-12-07T10:00:00Z').getTime()
+  let held = false
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000)
+  const target = () => (mocks.view.mock.calls.at(-1)![0] as string)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] }); at(0); held = false
+    mocks.list.mockImplementation(async () => [order(7949, '9000000001'), order(7831, '9000000001', held ? { tags: ['hold'] } : {}), order(7900, '9000000002')])
+    mocks.sessions.mockResolvedValue({ data: [session(7949, 'checking', [line('L2', 'v1', 3)]), session(7831, 'checking', [line('L1', 'v1', 3)])], error: null })
+  })
+  afterEach(() => { vi.useRealTimers() })
+  it('with no refresh landing: scans reuse the club read for at most a minute, then the hold moves them to the clear order', async () => {
+    await loadClubView('7949', operator) // the screen opened at 0 s
+    at(3); held = true // the older order is put on hold
+    for (const seconds of [5, 20, 45, 59]) { at(seconds); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7831)) }
+    at(61); await clubScan('7949', operator, scan)
+    expect(target()).toBe(gid(7949))
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+  it("with the screen's refresh at 31 s: the next scan already goes to the clear order", async () => {
+    await loadClubView('7949', operator)
+    at(3); held = true
+    at(20); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7831))
+    at(31); await loadClubView('7949', operator) // the 30-second refresh re-reads the club
+    at(32); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7949))
   })
 })
 

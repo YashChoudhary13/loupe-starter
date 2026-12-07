@@ -164,6 +164,106 @@ is carried out; with the contracts the other order-flow packages wire against.
 **Surprises:** none in the code; DTDC's account answer comes as `success: false` with reason `WRONG_INPUT`, which is why D184 read it as a refusal.
 
 **Next session should start with:** the review findings on `claude/flow-b`, then the twin proofs once the lead hands the twin over.
+## 2026-12-07 — D194: Delhivery adapter, label and wallet check (branch `claude/flow-d`, not pushed)
+
+**Goal this session:** order-flow package D, first half: book, find, label, cancel, track and read the wallet of
+Delhivery behind the `Courier` contract, draw Delhivery's label on the slip, and alert below Rs 1,000 (R1.5, R1.10, R2.5).
+
+**Built:**
+- `src/lib/couriers/delhivery.ts` → `delhiveryCourier(config, fetch)`, the pure readers (`readBooking` with the R2.1 classification, `readLabel`, `readCancel`, `readTrack`, `liveByReference`, `readToolText`, `readWallet`), `checkWallet`, `pickupToday` (null).
+- `src/lib/slips/label-delhivery.ts` → `delhiveryLabelBlock` in D190's boxes (was P0's stub).
+- `src/app/api/cron/delhivery-wallet/route.ts` + job `loupe-delhivery-wallet` in `scripts/configure-cron.ts`; `serverEnv.delhiveryOne` and the `D1_*` lines in `.env.local.example`.
+- `supabase/migrations/20261207160000_dispatch_delhivery.sql` → `dispatch_parcels.carrier` accepts `Delhivery` (not applied).
+- `tests/couriers-delhivery.test.ts` → 27 tests on invented fixtures in the saved answers' shapes; D194 in DECISIONS.
+
+**Verified:**
+- `npx vitest run tests/couriers-delhivery.test.ts`: 27 passed. Seven mutations of the rules (cancel guard, whole-request refusal as order, the floor, a cancelled booking returned, the address word, the network split, the threshold key) each fail at least one test.
+- `npx vitest run tests/slips-*.test.ts tests/cron-handler.test.ts tests/flow-day.test.ts`: all pass. Full `npx vitest run`: 23 files fail, 121 pass, the same 23 database and Shopify-secret files as on the base without `.env`.
+- `npx tsc --noEmit` and eslint on every changed file: clean. A sample slip rendered with the document stylesheet beside a D190 DTDC slip: same boxes, sort code fits.
+
+**Not finished / known broken:**
+- Not wired: `couriers/index.ts` (after B), `CARRIERS`, `detectCarrier`, the scan's carrier mapping (after A), the real `raiseAlert` in the route (after H). No twin file.
+- Not proven live: a booking with `DELHIVERY_API_KEY`, the packing slip JSON for this account, the wallet answer's field, a cancel, a track.
+
+**Surprises:** the wallet crash answer says "Package might have been partially saved": after a top-up the same reference may come back "Duplicate order id" with nothing findable, so B must move to the next reference (`-2`) when `findByReference` is null.
+
+**Second half (same day, lead's word):** merged B at 3ff40f0 and `claude/order-flow` at 8237285; Delhivery in `couriers(env)`,
+Dispatch's `CARRIERS`, `detectCarrier` (14 digits) and the scan (`scanCarrier`, the fulfilled line names the courier);
+`DELHIVERY_API_KEY` in `.env.local.example`; the scan world's rider courier id `DTDC` (B's type). Evidence: 23 dispatch,
+slips, flow and courier test files, 325 tests pass, including a Delhivery waybill scanned and fulfilled with company
+Delhivery; removing the scan mapping fails 2 of them. `tsc` and eslint clean.
+
+**Round 1 and the lead's decisions (same day):** review fixes `9681f6e`, `1585ece`; merged `claude/order-flow` at 4ca1d87 (H);
+`cf49079` the wallet route raises through `raiseAlert` (route test with H's module faked); `cc08d6b` `DELHIVERY_BOOKING=on`
+switch (off by default, exact value only, wallet either way); `edbd1b5` the scan takes the courier recorded on the slip
+(12-digit Delhivery waybill fulfilled, a DTDC row with a 14-digit number stops, old rows as before); `9c71363` the track
+comment for reads after a cancel. Evidence: `tests/couriers-delhivery.test.ts` 32 and A's 13 dispatch files 209 pass;
+dropping the recorded courier from the scan fails 3 tests. `tsc` and eslint clean.
+
+**Next session should start with:** review-d's answer on round 1 and the second half.
+## 2026-12-07 — D197: The hold list, second half: the office PC prints it (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the office PC's Print slips auto page prints the day's hold list by itself, once, with B's
+pipeline (05ae37d) merged; everything in G's files, two calls for B to add.
+
+**Built:**
+- `holdListDueNow` / `holdListDueToday` (never throws), `shouldPrintHoldList`, `holdListLate` and a day for an earlier
+  stored list in `printHoldList` (`src/lib/flow/hold-list.ts`, `hold-list-store.ts`); "PRINTED LATE" on the sheet.
+- `src/components/hold-list/useHoldListPrint.ts`: the hook B's `PrintScreen` calls.
+- `/api/slips/hold-list` takes `day=` from Dispatch.
+
+**Verified:** `npx vitest run tests/flow-hold-list*.test.ts` → 39 passed (PC on at 16:50 prints once; on at 18:00 the
+17:00 alert has fired and the sheet prints marked late; next morning not by itself, Dispatch prints it late; no list
+made for a past day; a failed read is not due; once per read, never while busy; the hook's wiring). B's two lines applied
+in a throwaway worktree: tsc and eslint clean on them, `tests/slips-screen-render.test.ts` still passes. The hook test
+fails when its once-per-read guard is removed.
+
+**Not finished / known broken:**
+- B adds the two calls (sent to `flow-b`).
+- Not proven on the twin: the 16:31 print from the auto page.
+- After merging 05ae37d, `tsc` reports three errors outside G's files (B's `slips/print.ts` reads `answer`, the contract
+  now says `answers`; A's `tests/helpers/scan-world.ts` casts `'dtdc'`): B's commit alone is clean, the integration
+  branch moved under it.
+
+**Surprises:** none.
+
+**Next session should start with:** with the twin handed over, open the auto page at 16:31 and see the sheet print once.
+
+---
+
+## 2026-12-07 — D197: The 4:30 pm hold list, first half (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the pure hold list, its sheet, its table, the print and cron routes and the "Hold list checked"
+action (order-flow rules R4.6 to R4.8, package G), with every read and the alert injected.
+
+**Built:**
+- `src/lib/flow/hold-list.ts` → `holdList` (who, which section, which order), `ensureHoldList`, `printHoldList`,
+  `checkHoldList`, `runHoldListCron`, `holdListDue` for the office PC's page.
+- `src/lib/flow/hold-list-render.ts` → the A4 sheet in the slips' look.
+- `src/lib/flow/hold-list-store.ts` → `hold_lists`, the slip rows read, `holdListFor`.
+- `src/app/api/slips/hold-list/route.ts` (POST, own origin), `src/app/api/cron/hold-list/route.ts`,
+  `src/app/(shell)/dispatch/hold-list-actions.ts`; two jobs in `scripts/configure-cron.ts`.
+- `supabase/migrations/20261207163000_hold_lists.sql` (not applied).
+
+**Verified:** `npx vitest run tests/flow-hold-list.test.ts tests/flow-hold-list-route.test.ts` → 25 passed (window
+section with D, Tirupati, India Post, International first; window edges 16:30:59 and 16:31; older section; unpaid
+section; R3.4 left out and its four counter-cases; no note text; sheet without customer details; one print a day, two
+at once, refused before 16:31, none today, truncated read; cron none today, 17:00 not checked printed and not printed,
+checked, could not be made, before 16:31; Hold list checked once; route origin, session, refusals). Two rules broken on
+purpose (same person in R3.4, the none-today refusal) each failed a test. `npx tsc --noEmit` and eslint on the files clean.
+A sample sheet rendered in headless Chrome looked as designed.
+
+**Not finished / known broken:**
+- The office PC's print (`holdListDue` read in `dispatch/print/page.tsx`, one effect in `PrintScreen.tsx`): package B's
+  files, waits for B and the lead.
+- Alerts go through package H's `raiseAlert` since the merge of `claude/order-flow` at 60672a4 (they were a logged stand-in before).
+- `slip_prints.held_at` is package B's column: the older section reads it, so G cannot go live before B's migration.
+- Not run against a database or the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** after B merges, wire `holdListDue` into the Print slips page and prove the 16:31
+print on the twin.
 
 ---
 
@@ -226,8 +326,128 @@ clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no pe
 **Surprises:** R3.6 and R4.5 cross: a released order can ride on a NEWER carrier, so the ask and the ride look both ways.
 
 **Next session should start with:** read B's caller against the five points under D193 item 5.
+## 2026-12-07 — D195: order watcher, proofs on the local twin (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** prove on the twin's Postgres and PostgREST what fakes cannot: the lease, the jsonb-path and
+`window_day` filters, the last print time, the sweep's reads, the one pass over old HOLD rows, state and events.
+
+**Built:** a `describe.skipIf(LOUPE_ENV !== 'twin')` block in `tests/flow-watch.test.ts` (4 tests), run inside the twin's
+sandbox with its `app.env` (`./up.sh loupe-flow-e --dev`, then vitest under `sandbox-exec`), on invented orders 99801+.
+
+**Verified:** 4 passed on the twin (dda82e3 plus these tests): the lease (one of two at once wins, a non-holder cannot
+free it, an expired lease is taken); riders by `strip->ridesOn->>order` (settled ones included) and a rider's
+`parcelCancelled`; the sweep returning exactly the live-number, today's-window, ridden and recently-printed rows (not an
+older window, settled or baseline row); `oldHoldRows` returning 1,005 rows past PostgREST's 1,000-row cap (red when
+paging is removed: "got 1000"); `lastPrintAt`; `held_at` written and one `order_flow.watched` event; a whole tick on the
+real tables cancelling through B's `flow_request_cancel` (number moved to `cancelled`, `number_cancels` due), queuing
+the rider's `club` page, stamping the cursor, freeing the lease, and a second tick changing nothing. `./down.sh` after.
+
+**Not finished / known broken:** the hold and release paper test ("Hold -> In progress" from the auto page) waits for a
+finished B pipeline; the Shopify reads against the fake store and their query cost are not proven here.
+
+**Surprises:** none; every filter worked as written on the first run.
+
+**Next session should start with:** the paper test once B's pipeline is merged.
+
+## 2026-12-07 — D195: order watcher, review round 1 and the lead's decisions (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** answer review-e's ten findings and the lead's decisions on them.
+
+**Built:**
+- `react.ts`: `held_at` stays until the released page prints; R4.8 window by `officeClosed` and window day; "left" counts
+  from print and from a rider's fulfilment; riders judged by their fresh order; a carrying order settles only when no
+  rider still going rides on it; an address change hands riders a `club` page; a rider's carrying slip's cancelled numbers are dead.
+- `watch.ts`: a lease (one tick at a time), batches of 25 read and acted on at once, the sweep stamped only when it all
+  went through, rows with riders and of the last two window days swept, the sweep run even when the changed read
+  fails, a tick that throws recorded, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 38 passed (react 17, watch 18,
+Shopify reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean.
+
+**Not finished / known broken:** the twin; the PostgREST filters of `supabaseWatchDeps` (lease, riders, ridden rows) are unproven until it.
+
+**Surprises:** none.
+
+**Next session should start with:** review-e's rerun of its probes (they need the new signatures), then the twin.
+
+## 2026-12-07 — D195: order watcher, second half: wired on B's contracts (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher on B's real queue, cancels and numbers, with its Shopify reads and cron route.
+
+**Built:**
+- merge of `claude/flow-b` at 3ff40f0 (B's contracts and migration).
+- `src/lib/flow/react.ts` → reads strips with B's `liveNumbers` / `assignedNumber`; `react(row, fresh, now, compareFrom)`.
+- `src/lib/flow/watch.ts` → `supabaseWatchDeps` (rows with riders, `held_at` / `settled_at`, events, `order_flow_state` stamps) and `runWatch`.
+- `src/lib/shopify/flow-orders.ts` → `updatedOrderIds`, `readFlowOrders`.
+- `src/app/api/cron/order-watch/route.ts`; `loupe-order-watch` (`*/3 * * * *`) in `scripts/configure-cron.ts`.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 25 passed (react 14, watch 8, Shopify
+reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean. The full suite fails the same 23 files as
+`claude/order-flow` (database and webhook-secret tests, no `.env` here).
+
+**Not finished / known broken:**
+- `supabaseWatchDeps`' PostgREST filters (jsonb paths for riders and the sweep) are unproven until the twin.
+- Shopify's query cost of `readFlowOrders` (25 orders with lines and fulfilments a call) is unproven until the first live tick.
+- The twin test (a hold and its release printing "Hold -> In progress") waits for the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** the twin, once the lead hands it over.
+
+## 2026-12-07 — D195: order watcher, first half (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher's rules as a pure function and its loop, with every outside call injected, proven with fakes.
+
+**Built:**
+- `src/lib/flow/react.ts` → `react`, `heldReason`, `addressHash`, `slipLines`, `lineChanges` (D195).
+- `src/lib/flow/watch.ts` → one tick: cursor with 10 minutes' overlap, the 30-minute sweep, actions applied in order, events per order.
+- `tests/flow-react.test.ts` (14), `tests/flow-watch.test.ts` (8).
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 22 passed; `npx tsc --noEmit` and
+eslint on the four files clean. Each row of the design's table has a test; a missed tick, a failed tick, a failed action
+and two ticks at once each end in the same state as one clean tick; a first tick over rows printed before B goes live queues nothing.
+
+**Not finished / known broken:**
+- B's `liveNumbers`, `assignedNumber`, `queuePage`, `dropPages`, `requestCancel` and H's `raiseAlert` are stand-ins in the tests.
+- Second half not started: `src/lib/shopify/flow-orders.ts`, `src/app/api/cron/order-watch/route.ts`, its pg_cron job, the twin.
+
+**Surprises:** none in the code; old rows (before B's migration) have no `held_at`, `address_key` or `lines`, handled in `react`.
+
+**Next session should start with:** B's commit: swap the stand-ins for B's functions and write the Shopify reads.
 
 ---
+## 2026-12-07 — D201: Order QC shows holds and cancels (order flow package K, branch `claude/flow-k`, not pushed)
+
+**Goal this session:** R4.2 and R5.2 in Order QC: a held order (any hold of the one rule, or not fully paid) shows as on
+hold before any piece is scanned and does not go to packing; a cancelled or refunded order shows "Cancelled, do not send".
+
+**Built:**
+- `src/lib/qc/types.ts` → `QcHold`, `QcOrder.hold?` (outside the fingerprint).
+- `src/lib/shopify/qc-orders.ts` → `qcHold` (one hold rule plus not fully paid; cancelled or full refund), fixed reason words; `readQcOrder` and `listQcOrders` read note, tags, financial status (and fulfilment orders for one order); a cancel locks through `blockedReason`.
+- `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
+- `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
+- `src/lib/qc/club.ts` → `pickScanTarget` fills a clear order before a held one and never a cancelled one; the held set rides in the club read's cache.
+- `ClubQcScreen` `mergeClub` → an order that leaves the club while the screen is open (cancelled, refunded, part paid; a club of two ends with 409) stays on screen, read alone, with the count of its pieces to take out; no green while any such pieces are in the box (review-k finding 1 and the lead's rule; `tests/qc-club-leave.test.ts` through the real club read).
+- Club scans: a scan uses a club read at most 60 s old (`SCAN_REUSE_MS`, was 5 min); scans, buttons, Confirm and the club refresh take turns in one lane (`clubLane`), so every refresh lands; a scan or Confirm answer only makes a hold worse, a club read (always fresh) makes it better (`answerMember`); green only after a club read that began after the last Confirm answer; a refused 21st code is said aloud; a failed read is always reported; a scan refused for a cancel reads in red (`tests/qc-club.test.ts`, `tests/qc-club-leave.test.ts`, controlled clock).
+- `clubScan`: a retried scan's request id is looked up across the shop before the club, so it counts once wherever the first try counted (the D168 gap). Index for that lookup: `supabase/migrations/20261207180000_qc_events_request_id.sql`, not applied (owner: `npm run db:push`; slow club scans until then).
+- Club refresh (`readClub`): when the order the screen opened from leaves, the club is read again through the oldest remaining order before it is taken as ended; the club is read once more at the end of Confirm QC.
+- QC list: the shop's held fulfilment orders are read beside the list, so a hold on part of an order gets its badge; any read that lost a hold fact reads "Hold not checked".
+- `src/app/(shell)/qc/page.tsx` → the list's Hold badge from the one rule, a red Cancelled badge, a checked cancelled order reads "Do not send".
+- `tests/qc-hold.test.ts` (new, 14 cases named by rule), `tests/qc-list-render.test.ts` (list badge case), fixtures given the field.
+
+**Verified:**
+- `npx vitest run` on the QC files: 61 passed. Whole suite: 1053 passed, 2 failed, 65 skipped; the 2 (webhook HMAC) and the DB-file failures fail the same on `claude/order-flow` (no `.env` in a worktree).
+- `npx tsc --noEmit` clean; `npx eslint` on every changed file clean.
+- Twin (`./up.sh loupe-flow-k --dev`, pretend store: a hold word put in #7317's note, #7320 cancelled through a new twin-only `orderCancel`), screenshots at 1180x820 and 820x1180 in `/private/tmp/claude-501/s/618882375075/scratchpad/flow-k/`: list with Hold badges (01), note-word hold (02, 08), club 7315 + 7319 with #7315 held (03, 09), cancelled #7320 (04, 10), unpaid #7318 searched (05, 11), Shopify set to 503 then Refresh → "Could not check the hold state" and back to clear when it answered (06), a hold tag added while the screen was open shows on Refresh (07). The note's invented phone number appears nowhere on screen.
+
+**Not finished / known broken:**
+- The held-parts read (`fulfillmentOrders(query: "status:on_hold")`) is proven against Shopify's reference and the twin's pretend store, not the live store; if Shopify ignored the filter, the extra statuses are dropped in code and at most 4 pages are read before every row reads "Hold not checked".
+- The club screen's wiring of `clubLane`, `answerMember` and `readClub` into its timers and buttons has no DOM test (none in the repository); the pieces themselves are tested with a controlled clock, and the refusal wording by render tests.
+- The failed-refresh wiring (the screen's `refreshError` / the club's `readFailed` into the panel) has no automated test: the repository has no DOM test environment. Twin screenshot 06 is its only proof.
+
+**Surprises:** the twin's pretend store had no way to cancel an order; `fakeworld/shopify.mjs` gained a demo-only `orderCancel` (backup `shopify.mjs.before-qc-holds-2026-12-07`).
+
+**Next session should start with:** the reviewer's findings on `claude/flow-k`.
 
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 

@@ -19,7 +19,7 @@ shipping message, so a wrong one cannot be taken back.
 | Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below is unchanged and keeps refusing anything not In progress (R7.12) |
 | Which numbers | Only a live X-series DTDC number on a slip (`strip.tracking.number`); the carrier comes from the number, never `strip.carrier`. D, Tirupati and India Post parcels stay on the hand list |
 | What travels | The carrying order plus the orders its slip recorded (`strip.with`). Nothing is guessed in |
-| Holds | Loupe never lifts a hold (owner, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read; not fully paid counts as held for a partner held at print |
+| Holds | Loupe lifts one hold only: an older partner recorded as held when the slip printed goes out with the parcel, its Shopify hold released at the confirm tap once the carrying order is fulfilled (owner, 7 Dec evening; R7.8, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read |
 | Trust | The server reads the slip rows and every order fresh. The browser sends only the code and, after a confirm, what it showed |
 | Machinery | The existing parcel tables, the row claim, the single-attempt `fulfillmentCreate`, the re-read that decides, `events`. No schema change |
 | Customer notice | Unchanged: `notifyCustomer: true` on every fulfilment |
@@ -83,10 +83,12 @@ Partner, first match wins:
 | cancelled | red: take its items out |
 | fulfilled with this number, or fully with another | already, skipped |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
-| held at print, older, still held (hold rule) or not fully paid | STOP the whole parcel: "lift its hold in Shopify, then scan again" (`HELD_PARTNER_STOPS_PARCEL`, the one place to change) |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
-| archived, partly fulfilled with another number, no longer paid, another address, its own live number | amber, not fulfilled |
-| held at print, older, hold lifted by staff, Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
+| held at print, older, a Shopify hold whose reason is not OTHER (or not read) | red: "on hold in Shopify for <reason>. Take its items out of the parcel; ask the owner." Never released (R7.8) |
+| no longer fully paid | red: take its items out (R7.7, R7.9) |
+| archived, partly fulfilled with another number, another address, its own live number (held at print or not) | amber, not fulfilled, nothing released |
+| held at print, older, still held, every Shopify hold OTHER (or only a note word or tag), Shopify would fulfil it once released | release: "Was on hold. Goes with this parcel." (plain, counted on the Send button); at the tap its Shopify hold is released, then it is fulfilled although not In progress (R7.8) |
+| held at print, older, hold lifted by staff (or released by an earlier scan), Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
 | In progress | fulfil |
 | anything else | amber: not In progress |
 
@@ -105,13 +107,44 @@ number and every order's verdict, and the server resolves and classifies again a
    A row Loupe marked fulfilled is re-checked in Shopify: if Shopify no longer shows the fulfilment (cancelled in
    Admin), the order fails loudly ("ask the owner"). Partners are sent only once the carrying order is fulfilled.
 3. Each partner to send: its row (`dispatch.grouped`), a fresh read, `pushRow`. A lifted partner is fulfilled from its
-   open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`).
+   open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`). A release partner first has
+   every held fulfilment released (`fulfillmentOrderReleaseHold`, single attempt; a hold that is only a note word or a
+   tag has nothing to release), then a re-read decides: still held, or not readable, and nothing is sent for it
+   (`dispatch.hold_release_failed`); free, `dispatch.hold_released`, then its fulfilment as a lifted partner. Released
+   but not fulfilled, its line says so ("its hold was released, but it was not fulfilled ... Scan this parcel again to
+   finish it"); the rescan reads it as lifted.
 4. `markPushed` once anything was fulfilled, so the parcel shows in "Pushed in the last 30 days"; `dispatch.pushed` or
    `dispatch.failed` with `origin: 'scan'` and each order's verdict and result. A scan that sends nothing records
    `dispatch.scanned` with its outcome, so every refusal is in `events`.
 
 At most one fulfilment per order per number (R7.11): one open Dispatch row per order (the unique index), one claim per
 row, one mutation per claim, and `sendPlan` treats any fulfilment with this number as done.
+
+Speed (owner, 7 Dec evening: "Checking" took several seconds; D133 measured 250 ms a database round trip and 470 ms a
+Shopify read). No decision or order of safety changes:
+- The signed cookie is checked first (no network); the operator's row is checked beside the first reads (D174's order),
+  and its answer comes before anything is written or answered.
+- The reads go out in waves, each side by side: what needs only the number (live and cancelled slips, open rows with the
+  number), then what needs the slip (the listing, the listed slips, the riders, the carrying order's rows and its Shopify
+  read), then the partners' rows and reads as soon as their slip rows are in. The checks run in the same order with the
+  same answers; a read started early is awaited only where the old order needed it.
+- The order read for the classification is the one the send uses: no second Shopify read before the fulfilment. The row
+  claim, the fulfilment's own refusal (a hold or a cancel placed in between) and the re-read after it guard that moment.
+  A row Loupe says is fulfilled is still checked against Shopify, and a released partner is still re-read.
+- A known parcel's rows come from the lookup; a new parcel's row comes back with its insert (no read of it again), and
+  a partner's row with its insert. The history rows (staged, grouped, hold released), the parcel's pushed mark and the
+  scan's own row go out beside the results they depend on and are awaited before the answer. Partners go side by side,
+  each under its own claim, started as soon as the carrying order is known fulfilled.
+- The answer carries the server's milliseconds per stage (`scan-timing.ts`: lookup, read, fulfil, save, total), also as
+  a `Server-Timing` header and in the scan's events row (the time up to that write); the row shows the total, "3.2 s".
+
+Measured under a controlled clock with those latencies and 1 s a Shopify write (`tests/dispatch-scan-timing.test.ts`):
+a plain parcel 6.2 s before, 3.2 s now; a club of three 2.5 s to the sheet and 13.3 s from the tap before, 1.2 s and
+5.7 s now; a club with a held older order 11.6 s from the tap before, 7.2 s now. What is left of a plain parcel's 3.2 s:
+sign-in and slips 0.25, the order read 0.47, the parcel and its row 0.5, the claim 0.25, the fulfilment 1.0, the re-read
+0.47, the results 0.25. Not changed: the re-read after the fulfilment (it is what decides a lost answer), the claim as its
+own write, and no database function (one would save about 0.25 s on a club, nothing on a plain parcel, where the
+Shopify read is the slower half of the second wave).
 
 ## Screen (R10)
 

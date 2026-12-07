@@ -1,0 +1,233 @@
+import { randomUUID } from 'node:crypto'
+import { istDay } from '@/lib/flow/day'
+import type { AlertInput } from '@/lib/flow/types'
+import { parcelGuess } from '@/lib/slips/dtdc'
+import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
+
+/**
+ * Delhivery at the slip printer (D194, R1.5): a parcel that goes by Delhivery is booked when its slip prints, the slip
+ * carries Delhivery's label content and barcode, and the prepaid wallet is watched (R2.5). The calls are the ones the
+ * owner's Mac scripts proved (`delhivery_book.py`, `delhivery_mcp.py`, the `d1-mcp-mint` proxy); the answers are read
+ * in the shapes saved in `Qimati SHIPPING/delhivery-bookings` and Delhivery's public API pages. Never a pickup (R1.10).
+ * Every failure is a CourierError whose kind decides R2.1: `account` waits in red with an alert, `order` moves the
+ * parcel to the next courier, `unknown` may have booked (the caller asks `findByReference` first).
+ */
+export interface DelhiveryOneConfig { clientId: string; clientSecret: string; authUrl: string; realm: string; clientCms: string; mcpUrl: string; userEmail: string }
+/** `one`: the Delhivery One gateway, needed only for the wallet; null = `balance` is absent. */
+export interface DelhiveryConfig { apiKey: string; one: DelhiveryOneConfig | null }
+const BASE = 'https://track.delhivery.com'
+const TIMEOUT_MS = 30_000
+/** One booking call waits at most 20 s (design 2.4 point 35); a later answer is a lost one (`unknown`). */
+const BOOK_TIMEOUT_MS = 20_000
+/** The registered Delhivery One facility (302004), as `delhivery_book.py` books. */
+export const PICKUP_LOCATION = 'Qimati'
+/** Every Loupe booking goes Express, as the Mac books by default. */
+export const MODE = 'Express'
+/** R2.5: below this many rupees the owner and the two team numbers are told. */
+export const WALLET_FLOOR = 1000
+const WAYBILL = /^\d{10,16}$/
+/** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
+const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
+/** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have
+ * arrived. The same list as B's DTDC adapter. */
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
+/** Shopify's Indian province codes (the 2023 ISO codes and the older ones) to the state names the Mac books with. */
+const STATE: Readonly<Record<string, string>> = {
+  AN: 'Andaman and Nicobar Islands', AP: 'Andhra Pradesh', AR: 'Arunachal Pradesh', AS: 'Assam', BR: 'Bihar', CH: 'Chandigarh', CG: 'Chhattisgarh', CT: 'Chhattisgarh',
+  DH: 'Dadra and Nagar Haveli and Daman and Diu', DN: 'Dadra and Nagar Haveli and Daman and Diu', DD: 'Dadra and Nagar Haveli and Daman and Diu', DL: 'Delhi', GA: 'Goa',
+  GJ: 'Gujarat', HR: 'Haryana', HP: 'Himachal Pradesh', JK: 'Jammu and Kashmir', JH: 'Jharkhand', KA: 'Karnataka', KL: 'Kerala', LA: 'Ladakh', LD: 'Lakshadweep',
+  MP: 'Madhya Pradesh', MH: 'Maharashtra', MN: 'Manipur', ML: 'Meghalaya', MZ: 'Mizoram', NL: 'Nagaland', OD: 'Odisha', OR: 'Odisha', PY: 'Puducherry', PB: 'Punjab',
+  RJ: 'Rajasthan', SK: 'Sikkim', TN: 'Tamil Nadu', TS: 'Telangana', TG: 'Telangana', TR: 'Tripura', UP: 'Uttar Pradesh', UK: 'Uttarakhand', UT: 'Uttarakhand', WB: 'West Bengal',
+}
+/** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
+const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
+
+/** One shipment in the shape `delhivery_book.py` books. Our own data missing (no name or address, no ten-digit phone, no
+ * six-digit pincode) throws `OUR_DATA` (B's code, as DTDC's adapter) before any call: no courier refused it, so it never moves courier (design 2.4
+ * point 34); the print pipeline checks the same first and shows what to correct in Shopify. */
+export function shipment(parcel: ParcelSpec): Record<string, string | number> {
+  const first = parcel.orders[0], a = first?.shippingAddress
+  const phone = (a?.phone ?? first?.phone ?? '').replace(/\D/g, '').slice(-10), pin = (a?.zip ?? '').replace(/\D/g, '')
+  if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'The order has no name or address. Correct it in Shopify.', 'OUR_DATA')
+  if (phone.length !== 10) throw new CourierError('account', 'The order has no ten-digit phone. Correct it in Shopify.', 'OUR_DATA')
+  if (pin.length !== 6) throw new CourierError('account', 'The order has no six-digit pincode. Correct it in Shopify.', 'OUR_DATA')
+  const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
+  return {
+    name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
+    order: parcel.reference, payment_mode: 'Prepaid', cod_amount: '0', order_date: first.createdAt,
+    total_amount: String(Math.round(parcel.orders.reduce((sum, order) => sum + order.total, 0) * 100) / 100),
+    products_desc: names.length > 1 ? `Artificial jewellery (${names.join(', ')})` : 'Artificial jewellery', hsn_code: '7117', quantity: String(parcel.pieces),
+    weight: String(Math.round(kg * 1000)), shipment_length: cm[0], shipment_width: cm[1], shipment_height: cm[2],
+    shipping_mode: MODE, address_type: 'home', seller_name: 'Qimati', seller_inv: first.name,
+  }
+}
+
+type Package = { status?: string; waybill?: string; remarks?: string | string[]; serviceable?: boolean }
+/** Delhivery's answer to a booking: the waybill, or a classified failure (design 2.2). A package refusal moves the parcel
+ * only on Delhivery's known destination answers, `serviceable: false` or a refusal naming the pin or the address (design
+ * 2.4 point 32); one naming our side (pickup, return, seller, client, warehouse, origin) or any other reason is
+ * `account` REFUSED, so it waits in red with Delhivery's own words instead of silently going by another courier. REFERENCE_TAKEN: see `liveByReference` for when a found waybill may be adopted. */
+export function readBooking(json: unknown): string {
+  const answer = json as { success?: boolean; rmk?: string; packages?: unknown[] } | null
+  const first = answer?.packages?.[0], pkg = first && typeof first === 'object' ? first as Package : undefined
+  if (answer?.success === true && pkg?.status === 'Success' && WAYBILL.test(pkg.waybill ?? '')) return pkg.waybill!
+  const remarks = [pkg?.remarks ?? []].flat().filter(Boolean).join(' ').trim(), why = `Delhivery did not book: ${mask(remarks || answer?.rmk || 'unexpected answer').slice(0, 200)}`
+  if (/manifest charge|insufficient balance|wallet/i.test(`${remarks} ${answer?.rmk ?? ''}`)) throw new CourierError('account', why, 'WALLET')
+  if (/duplicate order id|already exists/i.test(remarks)) throw new CourierError('unknown', why, 'REFERENCE_TAKEN')
+  if (pkg?.status === 'Fail' && pkg.serviceable === false) throw new CourierError('order', why, 'NOT_SERVICEABLE')
+  // Our side, or the person (phone, name, email), named anywhere in the refusal: it waits, even beside a pin or address.
+  if (/pickup|return|seller|client|warehouse|origin|phone|mobile|\bname\b|email/i.test(remarks)) throw new CourierError('account', why, 'REFUSED')
+  if (pkg?.status === 'Fail' && /\bpin\b|pin ?code|serviceab|address/i.test(remarks)) throw new CourierError('order', why, 'ADDRESS')
+  if (answer?.success === false) throw new CourierError('account', why, 'REFUSED')
+  throw new CourierError('unknown', why, 'UNEXPECTED')
+}
+/** Delhivery's packing slip as JSON (not the PDF): the sort code it routes by, and the few other label fields the slip
+ * prints. Throws a plain Error without the sort code (and `label()` a CourierError when the call fails): the caller
+ * catches both, the slip prints its plain header and the number stays good. */
+export function readLabel(json: unknown, number: string): CourierLabel {
+  const pkg = (json as { packages?: Record<string, unknown>[] } | null)?.packages?.find(item => String(item?.wbn) === number)
+  if (!pkg || typeof pkg.sort_code !== 'string' || !pkg.sort_code.trim()) throw new Error(`Delhivery label for ${number} without its sort code`)
+  const fields: Record<string, string> = {}
+  for (const key of LABEL_FIELDS) if (typeof pkg[key] === 'string' || typeof pkg[key] === 'number') fields[key] = String(pkg[key]).trim()
+  return { courier: 'Delhivery', fields }
+}
+/** Delhivery's answer to a cancel. Resolves only on the proven yes (status true, this waybill, "Shipment has been
+ * cancelled", 8 saved answers) or on "already cancelled"; "will be cancelled", "marked to be cancelled" and "cannot be
+ * cancelled" throw. A parcel must never travel on a number Loupe believes cancelled. Delhivery cancels a parcel in
+ * transit too (vault 7327), so a picked-up parcel shows only in `track`, never in this answer. */
+export function readCancel(json: unknown, number: string): void {
+  const answer = json as { status?: unknown; waybill?: unknown; remark?: string; error?: string } | null
+  const said = mask(String(answer?.remark || answer?.error || '')).slice(0, 200), waybill = String(answer?.waybill ?? '')
+  if (waybill && waybill !== number) throw new CourierError('unknown', `Delhivery answered for another waybill than ${number}.`, 'UNEXPECTED')
+  const yes = (answer?.status === true && waybill === number && /has been cancell?ed/i.test(said)) || /already\s+(been\s+)?cancell?ed/i.test(said)
+  if (yes && !/\bnot\b|cannot|can't|unable/i.test(said)) return
+  throw said ? new CourierError('order', `Delhivery did not cancel ${number}: ${said}`, 'REFUSED') : new CourierError('unknown', `Delhivery did not cancel ${number}: unexpected answer`, 'UNEXPECTED')
+}
+type Shipment = { AWB?: unknown; ReferenceNo?: unknown; Status?: { Status?: string; StatusType?: string; StatusDateTime?: string; Instructions?: string } }
+const shipments = (json: unknown): Shipment[] | null => {
+  const data = (json as { ShipmentData?: { Shipment?: Shipment }[] } | null)?.ShipmentData
+  return Array.isArray(data) ? data.flatMap(item => item?.Shipment ? [item.Shipment] : []) : null
+}
+/** Delhivery's status words to what Loupe shows and alerts on (R4.3, R6.7; nothing is fulfilled or cancelled from it).
+ * Seen in Qimati's own reads: Manifested/UD ("Manifest uploaded"), Not Picked (a cancelled booking, at once and weeks
+ * later, vault 7234, 6652), In Transit/UD ("Added to Bag", "Bag Received at Facility", "Vehicle Departed"; also a parcel
+ * cancelled in transit, vault 7327), Delivered/DL ("Delivered to consignee"). From Delhivery's lifecycle page only:
+ * Pending, Scheduled and Dispatched (on the move; "Out for delivery" seen as an instruction, vault 4207), Cancelled, RTO,
+ * DTO, Collected, and the types RT (a return leg, even when the status says In Transit), PU and CN (reverse pickups).
+ * Read after a cancel (design 2.4 point 23): a cancel before pickup stays "Not Picked", which reads 'booked' (vault 3659,
+ * 6652, 7234); 'returned' then means Delhivery had the parcel (vault 7358: picked up 12:43, cancelled 17:34, from then
+ * on type RT with ReverseInTransit). */
+export function trackedState(status: string, type: string): Tracked['state'] {
+  const s = status.trim().toLowerCase(), t = type.trim().toUpperCase()
+  if (s.includes('cancel') || t === 'CN') return 'cancelled'
+  if (/^(rto|dto|returned)/.test(s) || t === 'RT') return 'returned'
+  if (s === 'delivered' || s === 'collected' || t === 'DL') return 'delivered'
+  if (s === 'manifested' || s === 'not picked') return 'booked'
+  if (s === 'in transit' || s === 'pending' || s === 'scheduled' || s === 'dispatched' || t === 'PU') return 'picked_up'
+  return 'unknown'
+}
+/** One answer of the track call. An answer without shipments ("No such waybill or Order Id found") is nothing found for
+ * that call, so one unknown number never loses the others. */
+export function readTrack(json: unknown): Map<string, Tracked> {
+  return new Map((shipments(json) ?? []).map(s => [String(s.AWB), { state: trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? ''), raw: [s.Status?.Status, s.Status?.Instructions].filter(Boolean).join(': '), at: s.Status?.StatusDateTime || null }]))
+}
+/** A waybill booked under this reference that Delhivery reports as booked and not yet picked up (Manifested or Not
+ * Picked), or null; a parcel in transit, delivered or returned is never the answer just lost. It makes no claim about
+ * cancellation: a cancelled booking keeps its reference (vault 8405) and reads "Not Picked" like a live one not yet
+ * picked up (vault 7234). Which waybill to adopt is the caller's decision, on Loupe's own references (design 2.4 point 22). */
+export function liveByReference(json: unknown, reference: string): string | null {
+  const live = (shipments(json) ?? []).find(s => String(s.ReferenceNo) === reference && trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? '') === 'booked' && WAYBILL.test(String(s.AWB)))
+  return live ? String(live.AWB) : null
+}
+/** The text of a Delhivery One tool's answer, sent as server-sent events or as plain JSON-RPC (as `d1-mcp-mint` reads it). */
+export function readToolText(body: string): string {
+  const parse = (text: string) => { try { return JSON.parse(text) as { result?: { content?: { text?: unknown }[]; isError?: boolean }; error?: { message?: string } } } catch { return null } }
+  const rpc = body.split('\n').filter(line => line.startsWith('data: ')).map(line => parse(line.slice(6))).find(item => item?.result || item?.error) ?? parse(body)
+  const text = rpc?.result?.content?.[0]?.text
+  if (!rpc || rpc.error || rpc.result?.isError || typeof text !== 'string') throw new CourierError('account', `Delhivery One: ${String(rpc?.error?.message ?? (typeof text === 'string' ? text : 'unexpected answer')).slice(0, 200)}`, 'GATEWAY')
+  return text
+}
+/** The wallet in rupees from `get-wallet-details`. Its exact fields were never recorded (only "works", vault 1144), so
+ * every number labelled balance is a candidate (a JSON key, or the words before it in plain text), never one labelled a
+ * threshold, minimum, limit, hold, alert or low mark; an available, current or wallet balance (or a bare `balance`) wins,
+ * else the first. Nothing readable throws.
+ * ponytail: label search, not a fixed path; pin it to the field once the owner's first server read shows the answer. */
+export function readWallet(text: string): number {
+  const found: { label: string; amount: number }[] = []
+  const add = (label: string, value: unknown): void => {
+    if (!/balance/i.test(label) || /threshold|min|limit|hold|block|alert|low/i.test(label) || (typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '') return
+    const amount = typeof value === 'number' ? value : Number(value.replace(/rs\.?|₹|,|\s/gi, ''))
+    if (Number.isFinite(amount)) found.push({ label, amount })
+  }
+  const visit = (value: unknown, key: string): void => { if (value && typeof value === 'object') for (const [inner, item] of Object.entries(value)) visit(item, inner); else add(key, value) }
+  let json: unknown
+  try { json = JSON.parse(text) } catch { json = undefined }
+  if (json !== undefined) visit(json, '')
+  else for (const match of text.matchAll(/([a-z ]{0,30}balance[^\d-]{0,40}?)(-?[\d,]+(?:\.\d+)?)/gi)) add(match[1]!, match[2]!.replace(/,/g, ''))
+  const pick = found.find(item => /available|current|wallet|^balance$/i.test(item.label)) ?? found[0]
+  if (!pick) throw new CourierError('account', 'Delhivery One gave no wallet balance.', 'GATEWAY')
+  return pick.amount
+}
+
+export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): Courier {
+  /** One request; a network failure or a refused HTTP status becomes a classified CourierError. */
+  const request = async (url: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> => {
+    let response: Response
+    try { response = await send(url, { ...init, signal: AbortSignal.timeout(timeout) }) } catch (cause) {
+      const code = (cause as { cause?: { code?: string } } | null)?.cause?.code ?? ''
+      throw NOT_SENT.has(code) ? new CourierError('account', `Delhivery could not be reached (${code}).`, code) : new CourierError('unknown', 'Delhivery did not answer.', 'NO_ANSWER')
+    }
+    // 502 and 504 come from a gateway that may have passed the request on: the booking may exist (design 2.4 point 33).
+    if (!response.ok) throw new CourierError(response.status === 502 || response.status === 504 ? 'unknown' : 'account', `Delhivery answered ${response.status}.`, `HTTP_${response.status}`)
+    return response
+  }
+  const express = async (path: string, init: RequestInit = {}, timeout = TIMEOUT_MS): Promise<unknown> => {
+    const response = await request(BASE + path, { ...init, headers: { Authorization: `Token ${config.apiKey}`, Accept: 'application/json', ...init.headers } }, timeout)
+    return response.json().catch(() => { throw new CourierError('unknown', `Delhivery answered ${response.status} without JSON.`, 'NO_JSON') })
+  }
+  const track = (query: string) => express(`/api/v1/packages/json/?${query}`)
+  const one = config.one
+  return {
+    id: 'Delhivery',
+    book: async parcel => {
+      const data = JSON.stringify({ shipments: [shipment(parcel)], pickup_location: { name: PICKUP_LOCATION } })
+      return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
+    },
+    findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
+    label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`), number),
+    cancel: async number => readCancel(await express('/api/p/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ waybill: number, cancellation: 'true' }) }), number),
+    track: async numbers => {
+      const out = new Map<string, Tracked>()
+      for (let at = 0; at < numbers.length; at += 50) for (const [number, tracked] of readTrack(await track(`waybill=${numbers.slice(at, at + 50).map(encodeURIComponent).join(',')}`))) out.set(number, tracked)
+      return out
+    },
+    // The wallet lives only behind the Delhivery One MCP gateway (design risk 4): a client_credentials token, then one
+    // tools/call with the headers `d1-mcp-mint` sends. ponytail: a token minted per read; cache it if reads get frequent.
+    ...(one ? {
+      balance: async () => {
+        const auth = await request(`${one.authUrl.replace(/\/+$/, '')}/realms/${encodeURIComponent(one.realm)}/protocol/openid-connect/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'client_credentials', client_id: one.clientId, client_secret: one.clientSecret }).toString() })
+        const token = ((await auth.json().catch(() => null)) as { access_token?: unknown } | null)?.access_token
+        if (typeof token !== 'string' || !token) throw new CourierError('account', 'Delhivery One sign-in gave no token.', 'GATEWAY')
+        const answer = await request(one.mcpUrl, {
+          method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get-wallet-details', arguments: {} } }),
+          headers: { Authorization: `Bearer ${token}`, 'x-hq-client-id': one.clientCms, 'X-UCP-User-Email': one.userEmail || '--', 'X-UCP-Realm': one.realm, 'X-Request-ID': randomUUID(), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        })
+        return readWallet(readToolText(await answer.text()))
+      },
+    } : {}),
+  }
+}
+
+/** Delhivery's pickups are not readable yet (design risk 4): null = not known, until a read of the gateway is found. */
+export const pickupToday = async (): Promise<boolean | null> => null
+
+/** R2.5: one wallet read; below Rs 1,000 a `wallet_low` alert (owner's bot and the two team numbers), keyed by the IST day
+ * so it goes once a day however often the cron reads. Without the gateway settings nothing is read and the answer says so. */
+export async function checkWallet(courier: Pick<Courier, 'balance'>, alert: (input: AlertInput) => Promise<unknown>, now: Date = new Date()): Promise<{ balance: number | null; alerted: boolean; note?: string }> {
+  if (!courier.balance) return { balance: null, alerted: false, note: 'Delhivery One settings (D1_*) are not set, so the wallet is not read.' }
+  const balance = await courier.balance()
+  if (balance >= WALLET_FLOOR) return { balance, alerted: false }
+  const rupees = balance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  await alert({ kind: 'wallet_low', key: `wallet_low:${istDay(now)}`, headline: `Delhivery wallet is low: Rs ${rupees}. Top it up before the next Delhivery booking.` })
+  return { balance, alerted: true }
+}

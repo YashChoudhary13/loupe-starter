@@ -10,13 +10,13 @@ const stamp = '2026-10-02T10:30:00Z'
 const operator = { id: 'fixture', email: 'checker@example.test', name: 'Packing team', role: 'operator' as const }
 const illustration = (i: number) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" fill="${i % 2 ? '#eee5d8' : '#f0e6e8'}"/><ellipse cx="80" cy="81" rx="39" ry="47" fill="none" stroke="#b18c44" stroke-width="6"/><ellipse cx="80" cy="81" rx="34" ry="42" fill="none" stroke="#e0bd70" stroke-width="2"/><path d="M66 124l14 18 14-18-14-10z" fill="${i % 3 ? '#658071' : '#a67989'}" stroke="#b18c44" stroke-width="3"/></svg>`)
 const lines = Array.from({ length: 18 }, (_, i) => ({ id: `gid://shopify/LineItem/${i + 1}`, variantId: `v${i + 1}`, title: ['Necklace 104', 'Rings 028', 'Earrings 216', 'Chain Bracelet 083'][i % 4], variantTitle: ['Gold', 'Silver / 7', 'Rose Gold', 'Green'][i % 4], sku: `DEMO${i + 1}`, barcode: `DEMO${i + 1}`, required: i === 7 ? 3 : 1, image: illustration(i) }))
-const order = { id: 'gid://shopify/Order/90001', name: 'Demo90001', updatedAt: stamp, cancelledAt: null, fulfillmentStatus: 'ON_HOLD', blockedReason: null, lines }
+const order = { id: 'gid://shopify/Order/90001', name: 'Demo90001', updatedAt: stamp, cancelledAt: null, fulfillmentStatus: 'ON_HOLD', blockedReason: null, lines, hold: { state: 'held' as 'clear' | 'held' | 'cancelled', why: ['on hold in Shopify'] } }
 const event = (changes: Partial<QcEvent>): QcEvent => ({ id: crypto.randomUUID(), action: 'scan', outcome: 'accepted', message: 'Checked one unit.', code: 'DEMO1', line_id: lines[0].id, variant_id: 'v1', actor_id: operator.id, actor_name: 'Packing team', created_at: stamp, generation: 1, undo_of: null, ...changes })
 const shortage: QcShortage = { id: 'short-1', ref: 12, session_id: 'fixture', event_id: 'short-event', order_id: order.id, order_name: order.name, generation: 1, line_id: lines[6].id, variant_id: lines[6].variantId, sku: lines[6].sku, title: lines[6].title, variant_title: lines[6].variantTitle, quantity: 1, reason: 'Not in stock', reported_by: 'Packing team', reported_at: stamp, resolved_at: null, resolved_by: null, resolution: null, resolution_note: null }
 const initial: QcView = { order, session: { id: 'fixture', order_id: order.id, fingerprint: 'fixture', snapshot: order, counts: Object.fromEntries(lines.slice(0, 6).map(line => [line.id, 1])), status: 'checking', generation: 1, version: 1, checked_at: stamp, completed_at: null, completed_by: null }, events: [event({ id: 'extra-1', outcome: 'wrong', code: 'EXTRA-GOLD', line_id: null, variant_id: null, message: 'This item is not on the order. Remove it from the box.' })], shortages: [shortage], operatorId: operator.id }
 initial.event = initial.events[0]
 
-const summaries = Array.from({ length: 12 }, (_, i) => ({ id: `gid://shopify/Order/${90001 + i}`, name: `Demo${90001 + i}`, createdAt: stamp, updatedAt: stamp, displayFulfillmentStatus: i % 3 ? 'UNFULFILLED' : 'ON_HOLD', displayFinancialStatus: 'PAID' }))
+const summaries = Array.from({ length: 12 }, (_, i) => ({ id: `gid://shopify/Order/${90001 + i}`, name: `Demo${90001 + i}`, createdAt: stamp, updatedAt: stamp, displayFulfillmentStatus: i % 3 ? 'UNFULFILLED' : 'ON_HOLD', displayFinancialStatus: 'PAID', hold: { state: i % 3 ? 'clear' as const : 'held' as const, why: i % 3 ? [] : ['on hold in Shopify'] } }))
 export const listQcOrders = async () => ({ nodes: summaries, pageInfo: { hasNextPage: false, endCursor: null } })
 export const qcShopifyError = (error: unknown) => String(error)
 export const qcOrderStatuses = async () => Object.fromEntries(summaries.slice(0, 8).map((item, i) => [item.id, { status: i < 4 ? 'passed' : i < 6 ? 'checking' : 'stale', checked_at: stamp, snapshotUpdatedAt: stamp }]))
@@ -30,7 +30,7 @@ if (params.has('ready') || params.has('passed')) {
   state.events = []; state.shortages = []; delete state.event
 }
 if (params.has('passed')) { state.session.status = 'passed'; state.session.completed_at = stamp }
-if (params.has('shipping')) { state.order.fulfillmentStatus = 'UNFULFILLED' }
+if (params.has('shipping')) { state.order.fulfillmentStatus = 'UNFULFILLED'; state.order.hold = { state: 'clear', why: [] } }
 window.fetch = async (input, init) => {
   if (!String(input).startsWith('/api/qc/')) throw new Error('Only fictional QC requests are allowed.')
   await new Promise(resolve => setTimeout(resolve, 40))

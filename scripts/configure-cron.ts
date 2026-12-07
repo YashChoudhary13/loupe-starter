@@ -75,6 +75,34 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/number-cancels',
     timeoutMilliseconds: 110_000,
   },
+  {
+    // D194, R2.5: the Delhivery wallet every half hour, 08:30 to 17:00 Asia/Kolkata; below Rs 1,000 one alert a day.
+    name: 'loupe-delhivery-wallet',
+    schedule: '*/30 3-11 * * *',
+    path: '/api/cron/delhivery-wallet',
+    timeoutMilliseconds: 60_000,
+  },
+  {
+    // Every 3 minutes, day and night (D195): the order watcher. Dispatch shows it red when its cursor is 15 minutes old.
+    name: 'loupe-order-watch',
+    schedule: '*/3 * * * *',
+    path: '/api/cron/order-watch',
+    timeoutMilliseconds: 120_000,
+  },
+  {
+    // 16:31 Asia/Kolkata, after the 4:30 pm cutoff (D197, R4.8): makes the day's hold list, or "Hold list: none today".
+    name: 'loupe-hold-list',
+    schedule: '1 11 * * *',
+    path: '/api/cron/hold-list',
+    timeoutMilliseconds: 110_000,
+  },
+  {
+    // 17:00 Asia/Kolkata (D197, R4.8): the same route alerts when nobody pressed Hold list checked.
+    name: 'loupe-hold-list-check',
+    schedule: '30 11 * * *',
+    path: '/api/cron/hold-list',
+    timeoutMilliseconds: 110_000,
+  },
 ]
 
 function required(key: string): string {

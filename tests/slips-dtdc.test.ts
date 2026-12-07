@@ -166,7 +166,8 @@ describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from t
     expect(tracked.get('X1')).toEqual({ state: 'picked_up', raw: 'pickup_completed', at: '2026-12-07T09:00:00Z' })
   })
   it('couriers(env) holds DTDC only when every DTDC value is set', () => {
-    expect(Object.keys(couriers({ dtdc: config }))).toEqual(['DTDC']); expect(couriers({ dtdc: { ...config, apiKey: '' } })).toEqual({})
+    const none = { delhiveryApiKey: '', delhiveryOne: null }
+    expect(Object.keys(couriers({ dtdc: config, ...none }))).toEqual(['DTDC']); expect(couriers({ dtdc: { ...config, apiKey: '' }, ...none })).toEqual({})
   })
 })
 
