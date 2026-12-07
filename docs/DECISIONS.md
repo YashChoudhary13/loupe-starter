@@ -4250,8 +4250,10 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    for the note and tags on its 250 rows, and reads the shop's held fulfilment orders beside them in parallel
    (`fulfillmentOrders(query: "status:on_hold")`, each node's status checked again): an order's display status reads
    ON_HOLD only when all of it is held, so this is what gives a hold on part of an order its badge. Fulfilment orders
-   cannot ride on the 250 rows (query cost over 1,000). Only the first 10 fulfilment orders of one order are read, as
-   Print slips and the club read do; more is not reached on a one-location store.
+   cannot ride on the 250 rows (query cost over 1,000). This query is checked against Shopify's reference only, not the
+   live store: if the live store refuses it (or it needs more than 4 pages), every row reads "Hold not checked" and a
+   checked row "QC done"; nothing reads clear. Only the first 10 fulfilment orders of one order are read, as Print slips
+   and the club read do; more is not reached on a one-location store.
 2. **Fixed words, never the note.** The reasons are "on hold in Shopify", "scheduled in Shopify", "hold word in note",
    "hold tag" (the same words as the hold list's paper, G) and "not fully paid". `holdReason`'s own text quotes the note,
    which can carry a phone number, and the order read is stored as the checklist's snapshot. The words are matched on
@@ -4290,7 +4292,9 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
    60 seconds (`SCAN_REUSE_MS`, five minutes before), the screen's refresh re-reads one older than 30 seconds, and a
    refresh skipped while a scan or Confirm was in flight, or overtaken by a scan, runs as soon as that scan ends
-   (`refreshGate`; tested with a controlled clock: under a scan every 2 seconds each 30-second tick lands 0.5 seconds late). **Pieces
+   (`refreshGate`; tested with a controlled clock: under a scan every 2 seconds each 30-second tick lands 0.5 seconds late).
+   A due refresh waits until the screen's scan queue is empty, so under a queue that never drains the screen's news
+   waits; the routing stays bounded by `SCAN_REUSE_MS` on the server either way. **Pieces
    can still be counted into a cancelled order** for up to 15 seconds after that order's last read: a scan reuses the
    order's read (D133), kept on the lead's word because the fulfilment scan, which reads fresh, is the gate that sends.
    What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only

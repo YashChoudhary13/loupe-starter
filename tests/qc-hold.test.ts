@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown }) => createElement('a', { href: props.href }, props.children as string) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
-import { listQcOrders, readQcOrder } from '@/lib/shopify/qc-orders'
+import { heldOrderIds, listQcOrders, readQcOrder } from '@/lib/shopify/qc-orders'
 import { HoldPanel, holdState, QcScreen } from '@/components/qc/QcScreen'
 import { ClubQcScreen } from '@/components/qc/ClubQcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
@@ -185,6 +185,17 @@ describe('the QC list badge', () => {
     expect(Object.fromEntries(nodes.map(order => [order.id, order.hold?.state]))).toEqual({ note: 'held', tag: 'held', unpaid: 'held', shopify: 'held', refunded: 'cancelled', part: 'clear', clear: 'clear', 'part-held': 'held' })
     expect(nodes.find(order => order.id === 'part-held')?.hold?.why).toEqual(['on hold in Shopify'])
     expect(JSON.stringify(nodes)).not.toContain('90000') // the note is read for the rule and never handed to the page
+  })
+  it('held parts past 4 pages are an incomplete read: it fails, and every row reads "not checked" rather than a partial clear', async () => {
+    const more = (n: number) => ({ fulfillmentOrders: { pageInfo: { hasNextPage: true, endCursor: `c${n}` }, nodes: [{ status: 'ON_HOLD', order: { id: `held-${n}` } }] } })
+    let page = 0
+    const parts = vi.fn(async () => more(++page))
+    await expect(heldOrderIds(client(parts))).rejects.toThrow('did not return every held fulfilment order')
+    expect(parts).toHaveBeenCalledTimes(4)
+    const rows = { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'held-9', name: 'x', createdAt: '', updatedAt: '', cancelledAt: null, note: null, tags: [], displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID' }] } }
+    page = 0
+    const graphql = vi.fn(async (query: string) => query.includes('LoupeQcHeldParts') ? more(++page) : rows)
+    expect((await listQcOrders(client(graphql))).nodes[0].hold).toBeUndefined()
   })
   it('the held read failing, or a row that lost its tags, reads "not checked" (never clear); a cancel still reads cancelled', async () => {
     const page = { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
