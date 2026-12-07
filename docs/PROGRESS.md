@@ -57,6 +57,52 @@ the courier change's same-customer filter (both survived review-b's mutants).
 
 ---
 
+## 2026-12-07 — D196: Dispatch read side and By hand, package F first half (branch `claude/flow-f`, not pushed)
+
+**Goal this session:** the server side of the Dispatch screens: the day summary (R8), the hand list (R6.4), the red
+lists, and fulfilling an order by hand (R6.5); no screen yet.
+
+**Built:**
+- `src/lib/flow/summary.ts` → pure: every order of a window day in one place, the hand list with the orders each parcel carries, every red source in one list.
+- `src/lib/flow/dispatch-views.ts` → `daySummary(day)`, `handList(now?)`, `redLists()`: slip rows, pages, cancels, alerts, the watcher's stamp, Loupe's By hand rows, and fresh Shopify reads (the window's orders in at most 3 calls of 50; the open orders Print slips reads).
+- `src/lib/dispatch/by-hand.ts`, `src/app/(shell)/dispatch/by-hand-actions.ts` → `fulfilByHandAction(orderId, travelsWith?)`.
+- `src/lib/shopify/dispatch-orders.ts` → `createFulfillment` takes company "By hand" with no number.
+- `supabase/migrations/20261207170000_dispatch_by_hand.sql` → the carrier check with Delhivery and By hand; a By hand parcel has no number. Not applied.
+
+**Verified:** `npx vitest run tests/flow-summary.test.ts tests/dispatch-by-hand.test.ts tests/dispatch-by-hand-action.test.ts tests/flow-dispatch-views.test.ts`
+→ 48 passed: 32 orders placed around one window (X booked and fulfilled, D, Tirupati, India Post, International, roll,
+rider, held, unpaid, red, question, stuck page, re-sent, two boxes, By hand twice, cancelled, Need Address, address
+changed, Delhivery booked and not, failed mark, baseline, 16:29, 16:31 and 16:30:59 the day before) gives every R8.1
+figure and the places add up to the day's 30 orders; a stale watch shows red; the hand list's order, age, couriers and
+travellers (held, waiting for its In progress page, In progress; no order vanishes); every red source; By hand refused in each case (R7.12 first), a club with a held and a lifted traveller,
+two clicks at once fulfil once, a lost answer, a second click. `npx vitest run tests/dispatch-*.test.ts tests/flow-*.test.ts tests/slips-*.test.ts`
+→ 29 files, 490 passed. `npx tsc --noEmit` clean on these files; eslint clean on them.
+
+**Review round 1 (review-f):** 3 blockers, 6 should-fix and 7 notes answered: an X slip with its number cancelled and
+a page waiting is never fulfilled by hand nor listed; travellers only In progress (2.10 amended); two orders naming each
+other no longer vanish (the review's random model of the paper is now `tests/flow-hand-list-model.test.ts`); refunded
+counts as cancelled; `travelsWith` is required; a failed mark counts only while still not In progress; the day read is
+slim; a truncated open list refuses. Tests after: 61 in my five files, 503 in the dispatch, flow and slips suites; the
+review's missed mutations (unpaid traveller, red order, waiting page) and eight more on the new guards are caught.
+Round 2: By hand reads the travellers from the still-open named orders only (a carrier that had left made the list and
+By hand disagree for good); fixed cases for two slips naming one order, a truncated open list, and the action's own
+check of a missing list; By hand only on D-series rows (R6.5, lead's ruling), every other row and a non-D traveller
+told to type its number. 72 tests in my files, 514 in the dispatch, flow and slips suites; each of the review's last
+missed breakages, and the new guard, is caught when broken on purpose.
+
+**Adapting round (after B, the scan fixes, D, E and G on `claude/order-flow` 21a6172):** merged; By hand adds a
+traveller's row through one function over the scan's insert-only `addScanRow`; `personOf` gone (B narrowed `personKey`);
+fixtures follow B's `SlipPage` and `NumberCancel`. tsc and eslint clean, `npm run build` passes, dispatch, flow, slips
+and couriers suites 810 passed (4 skipped).
+
+**Not finished / known broken:**
+- No screen (after the owner's word on the screen draft and B's pipeline). Nothing applied, pushed or called live.
+- `tsc` reports `tests/helpers/scan-world.ts:29` (`courier: 'dtdc'` against B's `CourierId`): it comes from merging B's contracts into A's helper, not from F; reported to the lead.
+- Not proven: Shopify's answer for a fulfilment with a company and no number, and the `created_at` range search.
+
+**Surprises:** a D number booked before D186 is live on its slip but the scan does not take it (R7.1), so "no booked number" in the hand list means "no number the scan takes".
+
+**Next session should start with:** the screens, once the owner has answered on the screen draft; then one day's summary against a hand count and one By hand on a nearby D order, on the owner's word.
 ## 2026-12-07 — D192 review fixes: hard rule 6, paper only with a live number, one print at a time (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** close review-b's open blockers (rounds 1 to 3) and the lead's rulings after them (points 38, 39,

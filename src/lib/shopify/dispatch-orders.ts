@@ -99,12 +99,16 @@ export async function releaseHolds(client: ShopifyClient, holds: readonly { fulf
   }
 }
 
-/** Fulfils every remaining item of the given fulfilment orders. Call only with a single-attempt client. */
-export async function createFulfillment(client: ShopifyClient, input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string }): Promise<{ id: string }> {
+/** A courier and its number, or (D196, R6.5) a hand-over: company "By hand" and no number. */
+export type FulfilmentInput = { fulfillmentOrderIds: readonly string[] } & ({ company: Carrier; number: string } | { company: 'By hand'; number: null })
+/** Fulfils every remaining item of the given fulfilment orders. Call only with a single-attempt client. The customer is
+ * notified either way: the shipped message carries the GST bill (R6.5). */
+export async function createFulfillment(client: ShopifyClient, input: FulfilmentInput): Promise<{ id: string }> {
+  const trackingInfo = input.number === null ? { company: input.company } : { company: input.company, number: input.number }
   const data = await client.graphql<{ fulfillmentCreate: { fulfillment: { id: string } | null; userErrors: { message: string }[] } }>(`
     mutation LoupeDispatchFulfil($fulfillment: FulfillmentInput!) {
       fulfillmentCreate(fulfillment: $fulfillment) { fulfillment { id } userErrors { field message } }
-    }`, { fulfillment: { notifyCustomer: true, trackingInfo: { company: input.company, number: input.number }, lineItemsByFulfillmentOrder: input.fulfillmentOrderIds.map(id => ({ fulfillmentOrderId: id })) } })
+    }`, { fulfillment: { notifyCustomer: true, trackingInfo, lineItemsByFulfillmentOrder: input.fulfillmentOrderIds.map(id => ({ fulfillmentOrderId: id })) } })
   if (data.fulfillmentCreate.userErrors.length) throw new Error(data.fulfillmentCreate.userErrors.map(error => error.message).join(' '))
   if (!data.fulfillmentCreate.fulfillment) throw new Error('Shopify returned no fulfilment.')
   return { id: data.fulfillmentCreate.fulfillment.id }

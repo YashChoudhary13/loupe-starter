@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+const m = vi.hoisted(() => ({ graphql: vi.fn(), tables: {} as Record<string, { data?: unknown; count?: number }>, calls: [] as { table: string; method: string; args: unknown[] }[], parcels: vi.fn() }))
+vi.mock('server-only', () => ({}))
+vi.mock('react', () => ({ cache: <T>(fn: T) => fn }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'views-test.myshopify.com' }; graphql = m.graphql } }))
+vi.mock('@/lib/dispatch/store', () => ({ parcelRowsOf: m.parcels }))
+vi.mock('@/lib/flow/alerts', () => ({ openAlerts: vi.fn(async () => []) }))
+vi.mock('@/lib/flow/pages', () => ({ openPages: vi.fn(async () => []), PAGE_FIELDS: 'id' }))
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
+  const builder: Record<string, unknown> = {}
+  for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'not', 'limit']) builder[method] = (...args: unknown[]) => { m.calls.push({ table, method, args }); return builder }
+  const answer = () => ({ data: m.tables[table]?.data ?? [], count: m.tables[table]?.count ?? 0, error: null })
+  builder.maybeSingle = () => Promise.resolve(answer())
+  builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(answer()).then(resolve)
+  return builder
+} }) }))
+import { windowDay } from '@/lib/flow/day'
+import { openAlerts } from '@/lib/flow/alerts'
+import { daySummary, handList, redLists, windowBounds } from '@/lib/flow/dispatch-views'
+
+const raw = (n: number, createdAt: string, changes: Record<string, unknown> = {}) => ({
+  id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, createdAt, cancelledAt: null, note: null, tags: [], email: null, phone: null, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'FULFILLED',
+  currentTotalPriceSet: { shopMoney: { amount: '100' } }, customer: null, shippingAddress: { name: 'Test Buyer', phone: null, address1: '1 Test Lane', address2: null, city: 'Jaipur', provinceCode: 'RJ', zip: '302001', country: 'India' }, billingAddress: null,
+  fulfillmentOrders: { nodes: [] }, lineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, fulfillments: [{ status: 'SUCCESS', trackingInfo: [] }], ...changes })
+const page = (nodes: unknown[], next: string | null) => ({ orders: { nodes, pageInfo: { hasNextPage: !!next, endCursor: next } } })
+beforeEach(() => { vi.clearAllMocks(); m.tables = {}; m.calls = []; m.parcels.mockResolvedValue([]) })
+
+describe('the window of a print day', () => {
+  it('agrees with windowDay at both edges', () => {
+    const { opens, closes } = windowBounds('2026-12-07')
+    expect([opens, closes]).toEqual(['2026-12-06T11:01:00.000Z', '2026-12-07T11:01:00.000Z']) // 16:31 IST the day before, 16:31 IST on the day
+    expect(windowDay(opens)).toBe('2026-12-07')
+    expect(windowDay(new Date(Date.parse(opens) - 1000))).toBe('2026-12-06')
+    expect(windowDay(new Date(Date.parse(closes) - 1000))).toBe('2026-12-07')
+    expect(windowDay(closes)).toBe('2026-12-08')
+    expect(windowBounds('2027-01-01').opens).toBe('2026-12-31T11:01:00.000Z')
+  })
+})
+
+describe('daySummary', () => {
+  it('reads the window\'s orders in at most 3 calls of 50 and says when there were more', async () => {
+    m.graphql.mockResolvedValueOnce(page([raw(1, '2026-12-07T05:00:00Z')], 'c1')).mockResolvedValueOnce(page([], 'c2')).mockResolvedValueOnce(page([], 'c3'))
+    const summary = await daySummary('2026-12-07', new Date('2026-12-07T09:00:00Z'))
+    expect(m.graphql).toHaveBeenCalledTimes(3)
+    expect(m.graphql.mock.calls[0][1]).toEqual({ query: "created_at:>='2026-12-06T11:01:00Z' created_at:<'2026-12-07T11:01:00Z'", after: null })
+    expect(m.graphql.mock.calls[0][0]).toMatch(/orders\(first: 50, [^]*fulfillments\(first: 10\) \{ status trackingInfo \{ company number \} \}/)
+    expect(summary).toMatchObject({ complete: false, orders: 1 })
+  })
+  it('counts an order Loupe fulfilled By hand from its own record, and reads the watcher\'s stamp and the re-sends', async () => {
+    m.graphql.mockResolvedValueOnce(page([raw(2, '2026-12-07T05:00:00Z')], null))
+    m.parcels.mockResolvedValue([{ parcel_id: 'p1', order_id: 'gid://shopify/Order/2', status: 'fulfilled', tracking_number: null, carrier: 'By hand' }])
+    m.tables.order_flow_state = { data: { value: { at: '2026-12-07T08:55:00Z' } } }
+    m.tables.slip_pages = { data: [], count: 2 }
+    const summary = await daySummary('2026-12-07', new Date('2026-12-07T09:00:00Z'))
+    expect(summary).toMatchObject({ complete: true, orders: 1, byHand: 1, resent: 2, watchLastRun: '2026-12-07T08:55:00Z', watchStale: false })
+    expect(m.calls).toContainEqual({ table: 'order_flow_state', method: 'eq', args: ['key', 'watch:cursor'] })
+    expect(m.calls).toContainEqual({ table: 'slip_pages', method: 'eq', args: ['kind', 'resend'] })
+  })
+  it('refuses a day that is not a date before any read', async () => {
+    for (const day of ['2026-02-30', '07-12-2026', '', 'today']) await expect(daySummary(day)).rejects.toThrow('Pick a day.')
+    expect(m.graphql).not.toHaveBeenCalled()
+  })
+})
+
+describe('the hand list and the red lists', () => {
+  it('refuse in words when the open orders are more than Print slips\' read can hold, instead of dropping some', async () => {
+    m.graphql.mockResolvedValue(page([], 'more'))
+    await expect(handList()).rejects.toThrow('More than 1,000 orders are open, so Loupe cannot list them all here. Ask the owner.')
+    await expect(redLists()).rejects.toThrow('More than 1,000 orders are open')
+  })
+  it('read every open order once per request, refused cancels still tried, waiting address pages, and every alert but the good news', async () => {
+    m.graphql.mockResolvedValue(page([], null))
+    m.tables.number_cancels = { data: [{ id: 'c1', order_id: 'gid://shopify/Order/3', order_number: 3, courier: 'DTDC', number: 'X1000003', reason: 'hold', state: 'due', tries: 1, next_try_at: '2026-12-07T08:00:00Z', last_error: 'refused', lease_token: null, created_at: '2026-12-07T07:00:00Z' }] }
+    expect(await handList()).toEqual([])
+    expect((await redLists()).map(row => [row.kind, row.orderName])).toEqual([['cancel', 'Qimati3']])
+    expect(m.calls).toEqual(expect.arrayContaining([
+      { table: 'number_cancels', method: 'in', args: ['state', ['due', 'working']] }, { table: 'number_cancels', method: 'not', args: ['last_error', 'is', null] },
+      { table: 'slip_pages', method: 'eq', args: ['kind', 'address'] }, { table: 'slip_pages', method: 'eq', args: ['state', 'queued'] },
+    ]))
+    const kinds = vi.mocked(openAlerts).mock.calls[0][0]
+    expect(kinds).toContain('mismatch')
+    expect(kinds).toContain('still_in_office')
+    expect(kinds).not.toContain('hold_list_none')
+  })
+})
