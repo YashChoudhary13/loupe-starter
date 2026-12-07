@@ -59,6 +59,7 @@ describe('a partner (R7.7 to R7.9)', () => {
     ['cancelled', { cancelledAt: '2026-12-07T05:00:00Z' }, {}, 'out', /Take its items out/],
     ['put on hold after the slip printed', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, {}, 'out', /put on hold after the slip printed[\s\S]*Take its items out/],
     ['held by a note word after the slip printed', { note: 'hold for now' }, {}, 'out', /put on hold after the slip printed/],
+    ['a rider the slip does not record, on hold: its hold may be older than the slip', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, { rider: true }, 'out', /^Qimati1 is on hold \(on hold in Shopify\) and does not go with this parcel\. If its pieces are in the box, take them out\.$/],
     ['older, held at print, still held in Shopify: goes with the parcel, its hold released at the tap (R7.8)', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'release', /^Was on hold\. Goes with this parcel\.$/],
     ['older, held at print by its note, note still there: goes with the parcel', { note: 'pending payment', fulfillmentOrders: [openFo] }, lifted, 'release', /^Was on hold\. Goes with this parcel\.$/],
     ['older, held at print by a tag, In progress: goes with the parcel', { tags: ['HOLD'] }, lifted, 'release', /Goes with this parcel/],

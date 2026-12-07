@@ -113,6 +113,9 @@ export interface PartnerFacts {
   parcelAddress: string
   /** A live number on the partner's own slip, other than the scanned one. */
   ownNumber?: string
+  /** It reaches the parcel as a rider (`ridesOn`), and the carrying slip does not record it: what the slip did not record,
+   * it cannot say about (review-c, 7 Dec). */
+  rider?: boolean
 }
 const LEFT = 'Loupe leaves it unfulfilled'
 export function partnerLine(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
@@ -124,7 +127,11 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
   if (other && !unsent(order)) return line('already', `${n} is already fulfilled with ${other}.`)
   const hold = held(order), paid = PAID.has(order.financialStatus)
   if (facts.heldAtPrint && !facts.older) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
-  if (hold && !facts.heldAtPrint) return line('out', `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
+  // A partner the slip recorded as not held was put on hold after it printed. A rider's hold may be older than this slip
+  // (it rode on a number since cancelled, or on a carrier that now rides itself), and its pieces may not be in the box.
+  if (hold && !facts.heldAtPrint) return line('out', facts.rider
+    ? `${n} is on hold (${hold}) and does not go with this parcel. If its pieces are in the box, take them out.`
+    : `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
   const reasons = hold ? unreleasable(order) : ''
   if (reasons) return line('out', heldFor(n, reasons))
   if (order.closed) return skip(`${n} is archived in Shopify. ${LEFT}; ask the owner.`)
