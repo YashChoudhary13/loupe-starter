@@ -69,11 +69,40 @@ export function refreshGate(run: () => Promise<void>) {
   return { tick }
 }
 
-/** A refresh lands whole, except the members a scan or Confirm answered after it started (`newer`): their view is newer
- * than the refresh's read, so it stays. Membership, the anchor and who left come from the refresh. */
-export function landClub(current: ClubView, next: ClubView, newer: ReadonlySet<string>): ClubView {
-  return { ...next, members: next.members.map(member => newer.has(member.order.id) ? current.members.find(item => item.order.id === member.order.id) ?? member : member) }
+const SEVERITY = { cancelled: 3, held: 2, clear: 0 } as const
+const severity = (view: QcView) => view.order.hold ? SEVERITY[view.order.hold.state] : 1 // not checked: worse than clear
+const readTime = (view: QcView) => view.order.readAt ? Date.parse(view.order.readAt) : NaN
+/**
+ * One member as two answers saw it (D201, lead's ruling). Its order (hold, cancel, block) comes from the newer Shopify read
+ * by the server's read time, so an answer built from a snapshot taken before a cancel never clears a member a later read
+ * saw cancelled, whichever arrives first; on equal or unknown times the worse state wins (cancelled, held, not checked,
+ * clear). Its checklist comes from the newer session (every change bumps `version`), so no count goes back.
+ */
+export function newerMember(have: QcView, incoming: QcView): QcView {
+  const checklist = incoming.session.version >= have.session.version ? incoming : have
+  const a = readTime(have), b = readTime(incoming)
+  const order = a < b ? incoming : b < a ? have : severity(incoming) >= severity(have) ? incoming : have
+  return { ...checklist, order: order.order }
 }
+
+/** A refresh lands whole: membership, the anchor and who left come from it, and each member it shares with the screen is
+ * whichever view is newer, part by part (`newerMember`). Arrival order does not matter. */
+export function landClub(current: ClubView, next: ClubView): ClubView {
+  return { ...next, members: next.members.map(member => { const have = current.members.find(item => item.order.id === member.order.id); return have ? newerMember(have, member) : member }) }
+}
+
+/**
+ * Green (or the red take-out box) only on a club read that started after the last Confirm answer landed (D201): Confirm
+ * passes one order on a fresh read of that order alone; whether the others were cancelled meanwhile is known only from the
+ * club read that follows. `confirms` counts Confirm answers; `readAfter` is that count when the latest landed read began.
+ */
+export interface PackChecks { confirms: number; readAfter: number }
+export const afterConfirm = (checks: PackChecks): PackChecks => ({ ...checks, confirms: checks.confirms + 1 })
+export const afterRead = (checks: PackChecks, startedAt: number): PackChecks => ({ ...checks, readAfter: Math.max(checks.readAfter, startedAt) })
+export const readyToPack = (checks: PackChecks) => checks.readAfter >= checks.confirms
+/** A club read that failed (D201): always reported, so the members no scan answered meanwhile read "not checked";
+ * scanning stops only when nothing was answered meanwhile (the server is then unreachable). */
+export const failedRead = (answeredMeanwhile: boolean) => ({ readFailed: true as const, stopScanning: !answeredMeanwhile })
 
 /** Pieces counted into this checklist, so into the club's box (a checklist that went stale keeps its counts). */
 export const inBox = (view: QcView) => Object.values(view.session.counts).reduce((sum, count) => sum + count, 0)
@@ -125,12 +154,14 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // Keyed by the order the screen opened from: the club's anchor can move to another order when that one leaves (readClub).
   const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${initialClub.anchorId}`
   const signal = (tone: QcTone) => { void playQcTone(tone); vibrateQc(tone) }
-  // Every answer of a scan or Confirm is stamped, so a refresh that was reading meanwhile keeps that member's newer view.
-  const answers = useRef({ count: 0, at: new Map<string, number>() })
+  // Every answer meets the screen here: per member, the newer read and the newer checklist win (newerMember).
+  const answered = useRef(0)
   const merge = (view: QcView) => {
-    answers.current.at.set(view.order.id, ++answers.current.count)
-    setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
+    answered.current++
+    setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? newerMember(member, view) : member) }))
   }
+  const [checks, setChecks] = useState<PackChecks>({ confirms: 0, readAfter: 0 })
+  const confirms = useRef(0)
   const latest = useRef(club)
   useEffect(() => { latest.current = club }, [club])
 
@@ -138,15 +169,17 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // a refresh runs beside the scans and always lands.
   const gate = useRef<ReturnType<typeof refreshGate> | null>(null)
   const refresh = useCallback(async () => {
-    const since = answers.current.count
+    const since = answered.current, startedAt = confirms.current
     try {
       const next = await readClub(latest.current, browserGet)
-      const newer = new Set([...answers.current.at].filter(([, at]) => at > since).map(([id]) => id))
-      setClub(current => landClub(current, next, newer)); setVerified(true); setReadFailed(false)
-      if (!newer.size) setError(null) // a scan's own message (a refusal, an extra) stays when it answered meanwhile
+      setClub(current => landClub(current, next)); setVerified(true); setReadFailed(false); setChecks(current => afterRead(current, startedAt))
+      if (answered.current === since) setError(null) // a scan's own message (a refusal, an extra) stays when it answered meanwhile
     } catch (cause) {
-      if (answers.current.count > since) return // a scan was answered meanwhile: the server is reachable, the screen is current
-      setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
+      // A failed read is always reported: members no scan answered meanwhile read "not checked" (D201). Scanning stays open
+      // when a scan was answered meanwhile, since the server is reachable.
+      const failed = failedRead(answered.current > since)
+      setReadFailed(failed.readFailed)
+      if (failed.stopScanning) { setVerified(false); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.') }
     }
   }, [])
   useEffect(() => { gate.current = refreshGate(refresh) }, [refresh])
@@ -225,6 +258,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const apart = [...flagged, ...departed].map(member => member.view.order.name)
   const packLine = apart.length ? `Pack the others in one parcel. Keep ${apart.join(', ')} out of it.` : 'Pack them in one parcel.'
   // Pieces of an order that left the club, or was cancelled, may be in the box: no green until the screen has said to take them out.
+  const ready = readyToPack(checks)
   const toTakeOut = [...departed, ...members.filter(member => holdState(member.view.order.hold, false) === 'cancelled')].filter(member => inBox(member.view) > 0)
 
   function submitCode(scanned: string): boolean {
@@ -259,7 +293,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     try {
       for (const member of open) {
         const view = await post(`/api/qc/${path(member.view.order.id)}`, { action: 'complete', requestId: crypto.randomUUID(), expectedVersion: member.view.session.version })
-        merge(view)
+        merge(view); confirms.current++; setChecks(afterConfirm) // no green until a club read that starts after this lands
         if (view.event?.outcome !== 'passed') throw new Error(`${view.order.name}: ${view.event?.message ?? 'QC did not pass.'}`)
         if (view.botNotice) said.push(view.botNotice)
       }
@@ -347,10 +381,11 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       {flagged.map(member => <HoldPanel key={member.view.order.id} hold={member.view.order.hold} readFailed={false} order={member.view.order.name} />)}
       {unchecked && <HoldPanel hold={undefined} readFailed />}
       {/* An unchecked hold state wins over a pass, and pieces to take out come before packing. */}
-      {allPassed && !unchecked && toTakeOut.length > 0 && <div role="alert" className="rounded-panel bg-[#b3261e] p-5 text-white" data-club-take-out><h2 className="text-[24px] font-medium leading-tight">Take these pieces out first</h2>
+      {allPassed && !unchecked && !ready && <div role="status" className="rounded-panel bg-chip p-5 text-ink" data-club-checking><h2 className="text-[20px] font-medium leading-tight">Checking the club with Shopify…</h2><p className="mt-2 text-[15px]">Pack once this says what to pack.</p></div>}
+      {allPassed && !unchecked && ready && toTakeOut.length > 0 && <div role="alert" className="rounded-panel bg-[#b3261e] p-5 text-white" data-club-take-out><h2 className="text-[24px] font-medium leading-tight">Take these pieces out first</h2>
         <ul className="mt-3 text-[16px] font-semibold">{toTakeOut.map(member => <li key={member.view.order.id}>{member.view.order.name}: {inBox(member.view)} piece{inBox(member.view) === 1 ? '' : 's'}</li>)}</ul>
         <p className="mt-3 text-[15px]">Then pack the others in one parcel.</p></div>}
-      {allPassed && !unchecked && !toTakeOut.length && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
+      {allPassed && !unchecked && ready && !toTakeOut.length && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
       <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => gate.current?.tick()} className={`${button} px-2 underline`}>Refresh</button></div>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.some(message => String(message).includes('Cancelled, do not send.')) ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">

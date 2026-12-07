@@ -103,6 +103,7 @@ export async function heldOrderIds(client: ShopifyClient): Promise<Set<string>> 
 export async function readQcOrder(client: ShopifyClient, id: string): Promise<QcOrder> {
   const gid = orderGid(id)
   for (let attempt = 0; attempt < 3; attempt++) {
+    const readAt = new Date().toISOString() // before the first page is asked: the hold facts come from that page
     let after: string | null = null
     let first: RawOrder | null = null
     const lines: QcLine[] = []
@@ -151,7 +152,7 @@ export async function readQcOrder(client: ShopifyClient, id: string): Promise<Qc
           : lines.some(line => !line.variantId) ? 'This order includes a custom or deleted variant. Resolve that line in Shopify before barcode QC.'
           : null
         return { id: gid, name: first.name, updatedAt: first.updatedAt, cancelledAt: first.cancelledAt,
-          fulfillmentStatus: first.displayFulfillmentStatus, lines, blockedReason, hold }
+          fulfillmentStatus: first.displayFulfillmentStatus, lines, blockedReason, hold, readAt }
       }
       const next = order.lineItems.pageInfo.endCursor
       if (!next || after === next) throw new Error('Shopify could not load every order line. No QC changes were saved.')
