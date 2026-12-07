@@ -40,7 +40,9 @@ hold before any piece is scanned and does not go to packing; a cancelled or refu
 - `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
 - `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
 - `src/lib/qc/club.ts` → `pickScanTarget` fills a clear order before a held one and never a cancelled one; the held set rides in the club read's cache.
-- `ClubQcScreen` `mergeClub` → an order that leaves the club while the screen is open (cancelled, refunded, part paid; a club of two ends with 409) stays on screen, read alone, apart from the parcel (review-k finding 1, `tests/qc-club-leave.test.ts` through the real club read).
+- `ClubQcScreen` `mergeClub` → an order that leaves the club while the screen is open (cancelled, refunded, part paid; a club of two ends with 409) stays on screen, read alone, with the count of its pieces to take out; no green while any such pieces are in the box (review-k finding 1 and the lead's rule; `tests/qc-club-leave.test.ts` through the real club read).
+- Club scans: a scan uses a club read at most 60 s old (`SCAN_REUSE_MS`, was 5 min); a refresh skipped during a scan runs when it ends; a scan refused for a cancel reads in red (`tests/qc-club.test.ts`, controlled clock).
+- QC list: the shop's held fulfilment orders are read beside the list, so a hold on part of an order gets its badge; any read that lost a hold fact reads "Hold not checked".
 - `src/app/(shell)/qc/page.tsx` → the list's Hold badge from the one rule, a red Cancelled badge, a checked cancelled order reads "Do not send".
 - `tests/qc-hold.test.ts` (new, 14 cases named by rule), `tests/qc-list-render.test.ts` (list badge case), fixtures given the field.
 
@@ -50,7 +52,8 @@ hold before any piece is scanned and does not go to packing; a cancelled or refu
 - Twin (`./up.sh loupe-flow-k --dev`, pretend store: a hold word put in #7317's note, #7320 cancelled through a new twin-only `orderCancel`), screenshots at 1180x820 and 820x1180 in `/private/tmp/claude-501/s/618882375075/scratchpad/flow-k/`: list with Hold badges (01), note-word hold (02, 08), club 7315 + 7319 with #7315 held (03, 09), cancelled #7320 (04, 10), unpaid #7318 searched (05, 11), Shopify set to 503 then Refresh → "Could not check the hold state" and back to clear when it answered (06), a hold tag added while the screen was open shows on Refresh (07). The note's invented phone number appears nowhere on screen.
 
 **Not finished / known broken:**
-- The list read has no fulfilment orders, so a hold on part of an order shows only when the order opens; a checked row that reads clear therefore says "QC done", not "Ready to ship".
+- The held-parts read (`fulfillmentOrders(query: "status:on_hold")`) is proven against Shopify's reference and the twin's pretend store, not the live store; if Shopify ignored the filter, the extra statuses are dropped in code and at most 4 pages are read before every row reads "Hold not checked".
+- The club screen's deferred refresh and red refused-cancel message have no automated test (no DOM test environment); the routing bound they serve is tested server-side with a controlled clock.
 - The failed-refresh wiring (the screen's `refreshError` / the club's `readFailed` into the panel) has no automated test: the repository has no DOM test environment. Twin screenshot 06 is its only proof.
 
 **Surprises:** the twin's pretend store had no way to cancel an order; `fakeworld/shopify.mjs` gained a demo-only `orderCancel` (backup `shopify.mjs.before-qc-holds-2026-12-07`).

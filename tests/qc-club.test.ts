@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
@@ -135,6 +135,34 @@ describe('club scan', () => {
   })
   it('refuses an order that is no longer clubbed', async () => {
     await expect(clubScan('7900', operator, scan)).rejects.toThrow('no longer clubbed')
+  })
+})
+
+describe('D201: a hold placed while scanning reaches the routing within about a minute (controlled clock)', () => {
+  const start = new Date('2026-12-07T10:00:00Z').getTime()
+  let held = false
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000)
+  const target = () => (mocks.view.mock.calls.at(-1)![0] as string)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] }); at(0); held = false
+    mocks.list.mockImplementation(async () => [order(7949, '9000000001'), order(7831, '9000000001', held ? { tags: ['hold'] } : {}), order(7900, '9000000002')])
+    mocks.sessions.mockResolvedValue({ data: [session(7949, 'checking', [line('L2', 'v1', 3)]), session(7831, 'checking', [line('L1', 'v1', 3)])], error: null })
+  })
+  afterEach(() => { vi.useRealTimers() })
+  it('with no refresh landing: scans reuse the club read for at most a minute, then the hold moves them to the clear order', async () => {
+    await loadClubView('7949', operator) // the screen opened at 0 s
+    at(3); held = true // the older order is put on hold
+    for (const seconds of [5, 20, 45, 59]) { at(seconds); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7831)) }
+    at(61); await clubScan('7949', operator, scan)
+    expect(target()).toBe(gid(7949))
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+  it("with the screen's refresh at 31 s: the next scan already goes to the clear order", async () => {
+    await loadClubView('7949', operator)
+    at(3); held = true
+    at(20); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7831))
+    at(31); await loadClubView('7949', operator) // the 30-second refresh re-reads the club
+    at(32); await clubScan('7949', operator, scan); expect(target()).toBe(gid(7949))
   })
 })
 

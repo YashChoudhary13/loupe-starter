@@ -31,11 +31,13 @@ export function clubsOf(open: readonly SlipOrder[]): Map<string, Club> {
   return clubs
 }
 
-/** How old a club read may be and still be used: a scan, five minutes; an order opened straight after the list, 30 seconds (D171). */
-const SCAN_REUSE_MS = 5 * 60_000
+/** How old a club read may be and still be used: a scan, one minute (D201: it carries the hold state scans are routed by;
+ * five minutes before); an order opened straight after the list, and the screen's refresh, 30 seconds (D171). */
+export const SCAN_REUSE_MS = 60_000
 const OPEN_REUSE_MS = 30_000
 // `held`: the open orders held now by the one hold rule (D201), from the same read. The screen's 30-second refresh re-reads
-// it (OPEN_REUSE_MS), so a hold placed while scanning reaches the routing within about a minute.
+// it (OPEN_REUSE_MS) and a scan never uses one older than SCAN_REUSE_MS, so a hold or cancel placed while scanning reaches
+// the routing within about a minute even when no refresh lands.
 let cache: { clubs: Map<string, Club>; held: Set<string>; at: number } | null = null
 export function clearClubCache(): void { cache = null }
 

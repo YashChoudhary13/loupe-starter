@@ -68,13 +68,17 @@ describe('R4.2: Order QC shows a held order as on hold, before any piece is scan
     expect((await read({ note: 'please wait; tag 2 boxes' })).hold).toEqual({ state: 'held', why: ['hold word in note'] })
     expect((await read({ note: 'pack well; on hold in Shopify' })).hold?.why).toEqual(['hold word in note'])
   })
-  it('a read that lost a hold fact fails instead of reading clear', async () => {
+  it('a read that lost a hold fact reads "not checked", never clear; a known cancel still wins', async () => {
     for (const lost of ['note', 'tags', 'fulfillmentOrders']) {
       const answer = raw(); delete (answer.order as Record<string, unknown>)[lost]
-      await expect(readQcOrder(client(vi.fn().mockResolvedValueOnce(answer)), '1')).rejects.toThrow('did not say whether this order is on hold')
+      const order = await readQcOrder(client(vi.fn().mockResolvedValueOnce(answer)), '1')
+      expect(order.hold).toBeUndefined()
+      const html = render(createElement(QcScreen, { initialView: view(order) }))
+      expect(html).toContain('Could not check the hold state.')
+      expect(html).not.toContain('QC passed')
+      const gone = raw({ cancelledAt: '2026-12-07T09:00:00Z' }); delete (gone.order as Record<string, unknown>)[lost]
+      expect((await readQcOrder(client(vi.fn().mockResolvedValueOnce(gone)), '1')).hold?.state).toBe('cancelled')
     }
-    const listed = { id: 'x', name: 'x', createdAt: '', updatedAt: '', cancelledAt: null, note: null, displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID' } // no tags
-    await expect(listQcOrders(client(vi.fn().mockResolvedValue({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [listed] } })))).rejects.toThrow('did not say whether')
   })
   it('every reason at once is named, each in its fixed word', async () => {
     expect((await read({ note: NOTE, tags: ['hold'], displayFinancialStatus: 'PENDING', fulfillmentOrders: { nodes: [{ status: 'ON_HOLD' }] } })).hold?.why)
@@ -167,13 +171,30 @@ describe('a failed read never shows the order as clear', () => {
 describe('the QC list badge', () => {
   it('Hold by the one hold rule (note word, tag, unpaid, Shopify), Cancelled for a cancel or full refund, nothing for a part refund', async () => {
     const node = (id: string, changes: Record<string, unknown>) => ({ id, name: id, createdAt: '2026-12-07T08:00:00Z', updatedAt: '2026-12-07T08:00:00Z', cancelledAt: null, note: null, tags: [], displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID', ...changes })
-    const graphql = vi.fn().mockResolvedValue({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+    const orders = { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
       node('note', { note: NOTE }), node('tag', { tags: ['wait'] }), node('unpaid', { displayFinancialStatus: 'PARTIALLY_PAID' }), node('shopify', { displayFulfillmentStatus: 'ON_HOLD' }),
-      node('refunded', { displayFinancialStatus: 'REFUNDED' }), node('part', { displayFinancialStatus: 'PARTIALLY_REFUNDED' }), node('clear', {}),
-    ] } })
+      node('refunded', { displayFinancialStatus: 'REFUNDED' }), node('part', { displayFinancialStatus: 'PARTIALLY_REFUNDED' }), node('clear', {}), node('part-held', {}),
+    ] } }
+    // The shop's held fulfilment orders: Shopify keeps a part-held order's display status UNFULFILLED. A node another
+    // status (a filter Shopify ignored) is not taken as held.
+    const parts = { fulfillmentOrders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ status: 'ON_HOLD', order: { id: 'part-held' } }, { status: 'OPEN', order: { id: 'clear' } }] } }
+    const graphql = vi.fn(async (query: string) => query.includes('LoupeQcHeldParts') ? parts : orders)
     const { nodes } = await listQcOrders(client(graphql))
-    expect(graphql.mock.calls[0][0]).toMatch(/cancelledAt note tags/)
-    expect(Object.fromEntries(nodes.map(order => [order.id, order.hold.state]))).toEqual({ note: 'held', tag: 'held', unpaid: 'held', shopify: 'held', refunded: 'cancelled', part: 'clear', clear: 'clear' })
+    expect(graphql.mock.calls.find(([query]) => query.includes('LoupeQcOrders'))![0]).toMatch(/cancelledAt note tags/)
+    expect(graphql.mock.calls.find(([query]) => query.includes('LoupeQcHeldParts'))![0]).toContain('fulfillmentOrders(first: 250, after: $after, query: "status:on_hold") { nodes { status order { id } }')
+    expect(Object.fromEntries(nodes.map(order => [order.id, order.hold?.state]))).toEqual({ note: 'held', tag: 'held', unpaid: 'held', shopify: 'held', refunded: 'cancelled', part: 'clear', clear: 'clear', 'part-held': 'held' })
+    expect(nodes.find(order => order.id === 'part-held')?.hold?.why).toEqual(['on hold in Shopify'])
     expect(JSON.stringify(nodes)).not.toContain('90000') // the note is read for the rule and never handed to the page
+  })
+  it('the held read failing, or a row that lost its tags, reads "not checked" (never clear); a cancel still reads cancelled', async () => {
+    const page = { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+      { id: 'a', name: 'a', createdAt: '', updatedAt: '', cancelledAt: null, note: null, tags: [], displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID' },
+      { id: 'b', name: 'b', createdAt: '', updatedAt: '', cancelledAt: '2026-12-07T09:00:00Z', note: null, tags: [], displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID' },
+    ] } }
+    const failing = vi.fn(async (query: string) => { if (query.includes('LoupeQcHeldParts')) throw new Error('Throttled'); return page })
+    expect((await listQcOrders(client(failing))).nodes.map(order => order.hold?.state)).toEqual([undefined, 'cancelled'])
+    const noTags = { orders: { ...page.orders, nodes: [{ ...page.orders.nodes[0], tags: undefined }] } }
+    const parts = { fulfillmentOrders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }
+    expect((await listQcOrders(client(vi.fn(async (query: string) => query.includes('LoupeQcHeldParts') ? parts : noTags)))).nodes[0].hold).toBeUndefined()
   })
 })

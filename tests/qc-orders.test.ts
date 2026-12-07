@@ -71,13 +71,16 @@ describe('whole-order Shopify QC snapshots', () => {
     await expect(readQcOrder(client(vi.fn().mockResolvedValue(page([line('1', { unfulfilledQuantity: -1 })]))), '1')).rejects.toThrow(/invalid remaining/)
   })
   it('lists paid open orders with unfulfilled units, on hold included, shows any searched order, and preserves safe cursor pagination', async () => {
-    const graphql = vi.fn().mockResolvedValue({ orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } })
+    // The held parts are read beside the list (D201); `variables` are typed so the calls can be read back.
+    const graphql = vi.fn<(query: string, variables?: unknown) => Promise<unknown>>(async query => query.includes('LoupeQcHeldParts')
+      ? { fulfillmentOrders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } : { orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } })
+    const lists = () => graphql.mock.calls.filter(([query]) => query.includes('LoupeQcOrders'))
     await listQcOrders(client(graphql), '#Qimati5019', 'Y3Vyc29y')
-    expect(graphql.mock.calls[0][1]).toEqual({ query: 'status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) name:"Qimati5019"', after: 'Y3Vyc29y' })
+    expect(lists()[0][1]).toEqual({ query: 'status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) name:"Qimati5019"', after: 'Y3Vyc29y' })
     await listQcOrders(client(graphql))
-    expect(graphql.mock.calls[1][1].query).toBe('status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) (financial_status:paid OR financial_status:partially_paid OR financial_status:partially_refunded)')
-    expect(graphql.mock.calls[1][0]).toContain('displayFinancialStatus')
-    expect(graphql.mock.calls[1][0]).toContain('orders(first: 250,')
+    expect((lists()[1][1] as { query: string }).query).toBe('status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold) (financial_status:paid OR financial_status:partially_paid OR financial_status:partially_refunded)')
+    expect(lists()[1][0]).toContain('displayFinancialStatus')
+    expect(lists()[1][0]).toContain('orders(first: 250,')
     await expect(listQcOrders(client(graphql), 'foo OR status:any')).rejects.toThrow(/Search by/)
   })
   it('turns a missing order scope into an operator action', () => {

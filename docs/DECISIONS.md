@@ -4246,12 +4246,12 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
 
 1. **One hold rule.** `qcHold` (`src/lib/shopify/qc-orders.ts`) reads `holdReason` from `slips/plan.ts` and adds "not
    fully paid" (RULES section 0: Shopify hold, a hold word in the note, a hold tag, scheduled, or not fully paid). The
-   order read (`readQcOrder`) asks Shopify for the note, tags, financial status and fulfilment orders; the QC list's read
-   asks for the note and tags only (no fulfilment orders on 250 rows), so a hold on only part of an order shows when the
-   order opens, not in the list; for that reason a checked row that reads clear says **"QC done"**, never "Ready to
-   ship" (held: "HOLD box", cancelled: "Do not send"). A read that lost the note, the tags or the fulfilment orders
-   throws ("Shopify did not say whether this order is on hold") instead of reading clear. Only the first 10 fulfilment
-   orders are read, as Print slips and the club read do; more is not reached on a one-location store.
+   order read (`readQcOrder`) asks Shopify for the note, tags, financial status and fulfilment orders. The QC list asks
+   for the note and tags on its 250 rows, and reads the shop's held fulfilment orders beside them in parallel
+   (`fulfillmentOrders(query: "status:on_hold")`, each node's status checked again): an order's display status reads
+   ON_HOLD only when all of it is held, so this is what gives a hold on part of an order its badge. Fulfilment orders
+   cannot ride on the 250 rows (query cost over 1,000). Only the first 10 fulfilment orders of one order are read, as
+   Print slips and the club read do; more is not reached on a one-location store.
 2. **Fixed words, never the note.** The reasons are "on hold in Shopify", "scheduled in Shopify", "hold word in note",
    "hold tag" (the same words as the hold list's paper, G) and "not fully paid". `holdReason`'s own text quotes the note,
    which can carry a phone number, and the order read is stored as the checklist's snapshot. The words are matched on
@@ -4261,29 +4261,36 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    default, flagged for the owner): staff check a held order's pieces and put them in the HOLD box, as D138 decided; what
    must be impossible is missing that it is held. The hold rides in its own field, `QcOrder.hold`, outside the
    fingerprint, so a hold placed or lifted never turns a passed checklist stale.
-4. **Never clear without an answer.** The state is read when the screen opens and on the screen's existing refresh (30 s,
-   focus, the Refresh button); no new polling. When a refresh fails, an order last read clear shows "Could not check the
-   hold state. Do not pack it yet."; a known hold or cancel stays on screen.
+4. **Never clear without an answer.** `QcOrder.hold` absent means "not checked": a read that lost the note, the tags or the
+   fulfilment orders, a list whose held-parts read failed, or a refresh that failed after the order read clear. Such an
+   order shows "Could not check the hold state. Do not pack it yet." (the list: "Hold not checked", and a checked row
+   "QC done", never "Ready to ship"). A known cancel still reads cancelled, and a known hold or cancel stays on screen.
+   **An unchecked state wins over a pass**: neither screen shows green beside it. The state is read when the screen opens
+   and on the screen's existing refresh (30 s, focus, the Refresh button); no new polling.
 5. **Club QC:** each order carries its own state on its own checklist, and the held or cancelled one is also named in
-   the left column, above the scan field. The others stay normal. **An order that leaves the club while the screen is
-   open stays on it** (review-k): the server's club read drops a cancelled, refunded or part-paid order (and a club of
-   two ends, 409), so the screen keeps every order it showed (`mergeClub`), reads a missing one alone through
-   `/api/qc/<order>`, and shows it apart: "Cancelled, do not send" or "On hold" when its read says so, otherwise "Not in
-   this club now. Open it alone.", always "its pieces do not go in this parcel". It is counted nowhere, and the green box
-   then reads "Pack the others in one parcel. Keep <order> out of it." While any hold state is unknown the green box reads
-   "Press Refresh before packing", and the single screen never says "ready to ship".
+   the left column, above the scan field. The others stay normal. **An order that was on the club screen never leaves
+   it** (lead, after review-k): the server's club read drops a cancelled, refunded or part-paid order (a club of two
+   ends: 409), so the screen keeps every order it showed (`mergeClub`), reads a missing one alone through
+   `/api/qc/<order>`, and shows it apart in its own words: red "Cancelled, do not send", amber "On hold. Do not pack." with
+   the reason, or "Not in this club now. Open it alone." It says how many of its pieces were checked into the box ("Take
+   its 2 checked pieces out of the parcel."), and it is counted nowhere. While such an order, or a cancelled member, has
+   pieces in the box, the green "QC passed · Pack them in one parcel" does not show: a red "Take these pieces out first"
+   names each order and its count, then "Then pack the others in one parcel." A scan refused because its order was
+   cancelled reads in red "Cancelled, do not send. Take its pieces out.", never "order changed, recount".
 6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
    is never alone.
 7. **Club scans fill the order that ships today first** (lead, 7 Dec): `pickScanTarget` counts a piece in the oldest
    unfinished order that is not held and still needs it, then in a held one (still checked into the HOLD box), never in a
    cancelled one: a piece only a cancelled order needs goes where a piece no order needs goes (recorded "not on this
-   order"). Held comes from the club read by the one rule (re-read with the screen's 30-second refresh); cancelled from
-   the checklist's own snapshot, which is safe because a cancel never reverses. One window stays: an order cancelled after
-   the last club read, whose checklist has not been re-read since. A scan reuses an order's read for up to 15 seconds
-   (D133), so within 15 seconds of the cancel a scan can still be counted in that checklist; the background re-read then
-   marks it stale and later scans skip it. The desk is told by the screen (point 5), not by the routing. A hold on only
-   part of an order is not in the club read either, so routing may prefer such an order like a clear one: fairness
-   only, the order's own panel still says it is on hold.
+   order"). Held comes from the club read by the one rule; cancelled from the checklist's own snapshot, which is safe
+   because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
+   60 seconds (`SCAN_REUSE_MS`, five minutes before), the screen's refresh re-reads one older than 30 seconds, and a
+   refresh skipped while a scan was in flight runs as soon as that scan ends (tested with a controlled clock). **Pieces
+   can still be counted into a cancelled order** for up to 15 seconds after that order's last read: a scan reuses the
+   order's read (D133), kept on the lead's word because the fulfilment scan, which reads fresh, is the gate that sends.
+   What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only
+   part of an order is not in the club read, so routing may prefer such an order like a clear one: fairness only, the
+   order's own panel still says it is on hold.
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).

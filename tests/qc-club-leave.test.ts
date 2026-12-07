@@ -45,7 +45,7 @@ describe('a club member that leaves the club while the screen is open stays on i
     ['left part paid', { displayFinancialStatus: 'PARTIALLY_PAID' }, ['On hold · Probe3', 'Why: not fully paid.']],
   ] as const
   for (const [what, change, says] of cases) {
-    it(`club of three, one ${what}: said by name, counted nowhere, kept out of "Pack them in one parcel"`, async () => {
+    it(`club of three, one ${what} after a piece of it was checked into the box: said by name with its pieces to take out, and no green`, async () => {
       mocks.graphql.mockResolvedValueOnce(page(node(1), node(2), node(3)))
       const before = (await loadClubView(gid(1), operator))!
       clearClubCache() // the screen's 30-second refresh, past OPEN_REUSE_MS
@@ -57,14 +57,30 @@ describe('a club member that leaves the club while the screen is open stays on i
       expect(club.members.map(member => member.order.id)).toEqual([gid(1), gid(2), gid(3)])
       const html = render(club)
       for (const text of says) expect(html).toContain(text)
-      expect(html).toContain('It left this club: its pieces do not go in this parcel.')
+      expect(html).toContain('It left this club. Take its 1 checked piece out of the parcel.')
       expect(html).toContain('CLUB · 2 orders')
-      expect(html).toContain('QC passed · all 2 orders')
-      expect(html).toContain('Pack the others in one parcel. Keep Probe3 out of it.')
-      expect(html).not.toContain('Pack them in one parcel.')
       expect(html).toContain('data-club-member="left"')
+      // Its piece may be in the box: no green until the screen has said to take it out.
+      expect(html).toContain('Take these pieces out first')
+      expect(html).toContain('Probe3: 1 piece')
+      expect(html).toContain('Then pack the others in one parcel.')
+      expect(html).not.toContain('QC passed')
+      expect(html).not.toContain('Pack them in one parcel.')
     })
   }
+  it('an order that left with none of its pieces checked in: green may show, and it says to keep that order out', async () => {
+    mocks.graphql.mockResolvedValueOnce(page(node(1), node(2), node(3)))
+    const before = (await loadClubView(gid(1), operator))!
+    clearClubCache()
+    mocks.graphql.mockResolvedValueOnce(page(node(1), node(2), node(3, { cancelledAt: '2026-12-07T09:00:00Z' })))
+    const after = await loadClubView(gid(1), operator)
+    const untouched = await alone(3, { cancelledAt: '2026-12-07T09:00:00Z' })
+    const html = render(mergeClub(before, after, [{ ...untouched, session: { ...untouched.session, counts: {} } }]))
+    expect(html).toContain('It left this club. None of its pieces were checked in. Keep them out of the parcel.')
+    expect(html).toContain('QC passed · all 2 orders')
+    expect(html).toContain('Pack the others in one parcel. Keep Probe3 out of it.')
+    expect(html).not.toContain('Take these pieces out first')
+  })
   it('club of two, one cancelled: the club ends (409), and the screen shows both, the cancelled one in red', async () => {
     mocks.graphql.mockResolvedValueOnce(page(node(1), node(2)))
     const before = (await loadClubView(gid(1), operator))!
@@ -86,7 +102,8 @@ describe('a club member that leaves the club while the screen is open stays on i
     const fresh: ClubView = { ...had, members: [view(clear(1)), view(clear(2))] }
     const html = render(mergeClub(had, fresh, [])) // the single read failed: the old view is kept
     expect(html).toContain('Not in this club now · Probe3')
-    expect(html).toContain('Keep Probe3 out of it.')
+    expect(html).toContain('Probe3: 1 piece')
+    expect(html).not.toContain('QC passed')
   })
   it('an order that joins again is a member again', () => {
     const had: ClubView = { anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [view(clear(1)), view(clear(2)), view(clear(3))], left: [gid(3)] }
@@ -95,12 +112,11 @@ describe('a club member that leaves the club while the screen is open stays on i
 })
 
 describe('D201 review, finding 4: green never says to pack while a hold state is unknown', () => {
-  it('a club whose hold state could not be read says "Press Refresh before packing" in place of "Pack them"', () => {
+  it('a club whose hold state could not be read shows no green at all, only "Could not check the hold state"', () => {
     const unknown = { ...clear(2), hold: undefined }
     const html = render({ anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [view(clear(1)), view(unknown)] })
-    expect(html).toContain('QC passed · all 2 orders')
-    expect(html).toContain('Press Refresh before packing.')
-    expect(html).not.toContain('Pack them in one parcel.')
     expect(html).toContain('Could not check the hold state.')
+    expect(html).not.toContain('QC passed')
+    expect(html).not.toContain('Pack them')
   })
 })
