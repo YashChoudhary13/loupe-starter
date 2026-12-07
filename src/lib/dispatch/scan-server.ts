@@ -6,6 +6,7 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, dispatchShopifyError, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { cancelledSlips, liveSlips, loadRowsByNumbers, slipsListing } from '@/lib/slips/store'
 import { scanParcel, type ScanOutcome } from './scan'
+import { ridersOf } from './scan-slips'
 import type { ScanExpectation, ScanKind } from './scan-plan'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
 
@@ -38,7 +39,7 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
     const { reader, writer } = shopifyClients()
     const outcome = await scanParcel(raw, by, {
       store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID,
-      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
+      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
     }, expected)
     if (outcome.fulfilled) revalidatePath('/dispatch')
     return outcome

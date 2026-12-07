@@ -33,15 +33,21 @@ The code is normalised with `normalizeTracking`. Then, in order:
 2. Not a tracking number (`trackingProblem`). This also keeps an empty or short scan away from rows whose number is `''`;
    `liveSlips('')` answers nothing without asking the database.
 3. Slip rows whose live number is the scan (`strip->tracking->>number`). None: a row listing it in `cancelled`
-   (`strip @> {"tracking":{"cancelled":[n]}}`) is a STOP naming the order and the live slip whose `with` lists it ("now
-   travels with"); otherwise "Loupe did not assign this number", pointing to the hand list.
+   (`strip @> {"tracking":{"cancelled":[n]}}`) is a STOP naming the order and where it now travels: the order its
+   `ridesOn` names (R3.3), else the live slip whose `with` lists it; otherwise "Loupe did not assign this number",
+   pointing to the hand list.
 4. Two rows with the number live: STOP, "Two orders carry this number".
 5. Not an X number (a D-series number main still books): amber, nothing written, "Not fulfilled here. Send it as usual;
    its number goes in the hand list tomorrow." The parcel is meant to leave (R7.1).
 6. `tracking.error` beside the number: STOP, the address changed after the slip printed, reprint the slip.
 7. The carrying order also on another live slip's `with`: STOP until the owner says which parcel it is in.
 8. Partners: `strip.with`, each mapped by order number to its own `slip_prints` row (every order in `with` got a slip or
-   a baseline row in the same print). "Held at print" is `with[].status === 'HOLD'` / `heldWith`.
+   a baseline row in the same print), plus the riders: every slip row whose `strip.ridesOn.number` is the scan
+   (`src/lib/dispatch/scan-slips.ts`, `strip->ridesOn->>number`). A rider joined after the carrying slip printed (R3.3),
+   so `with` never names it; it goes through the same partner checks, is never "held at print", and is left amber when
+   its `ridesOn.order` is not the carrying order. `ridesOn` (written by order-flow package B, nothing on main writes it
+   yet) is read through a narrow local shape (`ridesOnOf`) and checked field by field. "Held at print" is
+   `with[].status === 'HOLD'` / `heldWith`.
 9. A number typed by hand in the list below against the carrying order or a partner (an open Dispatch row in another
    parcel, with another number or none) is a STOP: "Clear it there first, then scan again." The scan never pushes or
    overwrites it. The same goes for the scanned number typed against any other order, in any open parcel: once this
@@ -146,8 +152,7 @@ actor, confirm shape). The jsonb lookups are proven against the twin's PostgREST
 - The fulfilment-mismatch check and its WhatsApp alert (R6.3): a reader over `slip_prints` live numbers and Shopify
   fulfilments; `scan-plan.ts` `sameNumber` / `otherNumber` are the comparison.
 - Delhivery booking at print (R1.5): `scanCarrier` gains the Delhivery number shape.
-- The new club booking rule (R3.3, a new order riding on an older slip's live number): partners would then also come
-  from rows that name the carrying order, in step 8.
+- Writing `ridesOn` (R3.3): order-flow package B; the scan already reads it.
 - Cancelling a number when an order goes on hold (R4.1): `bookTracking` / a hold webhook; the scan already stops a held
   order.
 - The Dispatch day summary and date picker (R8): `listParcels`.

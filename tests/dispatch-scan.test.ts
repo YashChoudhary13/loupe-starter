@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { scanParcel } from '@/lib/dispatch/scan'
-import { gid, shopOrder, slip, world } from './helpers/scan-world'
+import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 
 const X = 'X1000000001', X2 = 'X1000000002'
 const by = 'packing@example.test'
@@ -168,6 +168,44 @@ describe("Loupe's record against Shopify", () => {
     expect(tones(done.lines)).toEqual(['Qimati2 green', 'Qimati1 green']); expect(done.lines[0].say).toMatch(/already fulfilled with this number/)
     expect(w.rows.map(row => [row.order_id, row.status, row.fulfillment_id])).toEqual([[gid(2), 'fulfilled', 'f-outside'], [gid(1), 'fulfilled', 'f-Qimati1-0']])
     expect(w.calls).toEqual(['fulfil fo1'])
+  })
+})
+
+describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
+  it('a rider is a partner although the carrying slip never names it, and goes after one tap with the same number', async () => {
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), rider(2, 1, X)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet).toMatchObject({ title: 'Confirm', sends: 2 }); expect(sheet.confirm?.lines).toEqual([{ orderId: gid(1), kind: 'fulfil' }, { orderId: gid(2), kind: 'fulfil' }])
+    expect(w.fulfil).not.toHaveBeenCalled()
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'green', fulfilled: 2 })
+    expect(w.calls).toEqual(['fulfil fo1', 'fulfil fo2'])
+  })
+  it('a rider goes through the same checks: on hold now, it is red and stays out', async () => {
+    const w = world([shopOrder(1), shopOrder(2, 'ON_HOLD')], [slip(1, { number: X }), rider(2, 1, X)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 red']); expect(sheet.lines[1].say).toMatch(/put on hold after the slip printed/)
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo1'])
+  })
+  it('an order both listed and riding counts once', async () => {
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }, [[2, 'In progress']]), rider(2, 1, X)])
+    expect((await scanParcel(X, by, w.deps)).confirm?.lines.map(line => line.orderId)).toEqual([gid(1), gid(2)])
+  })
+  it('a rider whose slip names another carrying order is left for the owner', async () => {
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), rider(2, 5, X)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/rides on order 5, not Qimati1/) })
+  })
+  it('a rider with a malformed record is not read as a rider', async () => {
+    const odd = rider(2, 1, X); (odd.strip as unknown as { ridesOn: unknown }).ridesOn = { order: '1', number: X }
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), odd])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+  })
+  it('a cancelled number on a rider\'s row names the order it now rides on', async () => {
+    const gone = rider(2, 1, X); gone.strip.tracking = { number: '', addressKey: '', cancelled: [X2] }
+    const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), gone])
+    const outcome = await scanParcel(X2, by, w.deps)
+    expect(outcome).toMatchObject({ tone: 'red', say: 'This number was cancelled. Do not send this parcel with this slip.', order: 'Qimati2' })
+    expect(outcome.lines[0].say).toBe(`It was Qimati2's number. Qimati2 now travels with Qimati1 (${X}).`)
   })
 })
 
