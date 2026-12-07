@@ -37,7 +37,7 @@ is carried out; with the contracts the other order-flow packages wire against.
 
 **Built:**
 - `supabase/migrations/20261207110000_order_flow_queue.sql` (not applied) → `slip_pages`, `number_cancels`, `order_flow_state`, five new `slip_prints` columns, seven SQL functions.
-- `src/lib/slips/print.ts` → the print request: new rows and first pages, the due-page claim, courier choice, `decideParcel`, booking with R2.1 to R2.3, crash and lost-answer recovery, In progress, one `slips.printed` event.
+- `src/lib/slips/print.ts` → the print request: new rows and first pages, the due-page claim, customers worked in order, paper, In progress, one `slips.printed` event. `src/lib/slips/book.ts` → one page: courier choice, `decideParcel` carried out, booking with R2.1 to R2.3, crash and lost-answer recovery.
 - `src/lib/couriers/{dtdc,fake,index}.ts` → DTDC as a `Courier` with the R2.1 classification and track; the fake courier; `couriers(env)`.
 - `src/lib/flow/{pages,cancels,numbers,no-alert}.ts` → `queuePage`, `dropPages`, Retry, roll sticker, the question answer; `requestCancel`, `runDueCancels`; `assignedNumber`, `liveNumbers`, references; the alert stand-in until package H.
 - `src/lib/slips/{render,store,types,carrier}.ts`, `src/lib/shopify/slip-orders.ts` (exports `ORDER`, `toOrder`), the three slips routes, `src/app/api/cron/number-cancels/route.ts`, Print slips page, actions and screen (waiting pages, Need Address, same customer at other addresses).
