@@ -4,7 +4,8 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { orderGid } from '@/lib/qc/validation'
 import { normalizeTracking, resolveCarrier, trackingProblem } from './carrier'
 import type { PushStore } from './push'
-import type { ParcelRow } from './types'
+import type { ScanParcelRow } from './scan'
+import type { Carrier, ParcelOrderRow, ParcelRow } from './types'
 
 const ORDER_FIELDS = 'id,parcel_id,order_id,order_name,position,status,fulfillment_id,error,push_started_at,finished_at'
 const PARCEL_FIELDS = `id,tracking_number,carrier,carrier_source,staged_by,staged_at,pushed_by,pushed_at,orders:dispatch_parcel_orders(${ORDER_FIELDS})`
@@ -170,6 +171,56 @@ export async function discardParcel(input: { parcelId: string; by: string }): Pr
   }
   await deleteParcelIfEmpty(db, parcel.id, 'The parcel could not be discarded. Try again.')
   await record(parcel.id, 'dispatch.discarded', { orders: open.map(item => item.order_name) }, input.by)
+}
+
+/** Scan to fulfil (D191). Every row of these orders, any status, with its parcel's number and carrier. */
+export async function parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]> {
+  if (!orderIds.length) return []
+  const { data, error } = await supabaseServer().from('dispatch_parcel_orders').select('parcel_id,order_id,status,parcel:dispatch_parcels(tracking_number,carrier)').eq('shop_domain', shop()).in('order_id', [...orderIds])
+  if (error) throw new Error(READ_FAILED)
+  return ((data ?? []) as unknown as { parcel_id: string; order_id: string; status: ScanParcelRow['status']; parcel: { tracking_number: string | null; carrier: string | null } | null }[])
+    .map(row => ({ parcel_id: row.parcel_id, order_id: row.order_id, status: row.status, tracking_number: row.parcel?.tracking_number ?? null, carrier: row.parcel?.carrier ?? null }))
+}
+/** The orders whose hold a scan released for this parcel: the `dispatch.hold_releasing` record written before each release. */
+export async function releasedIn(parcelId: string): Promise<Set<string>> {
+  const { data, error } = await supabaseServer().from('events').select('detail').eq('entity_type', 'dispatch_parcel').eq('entity_id', parcelId).eq('event', 'dispatch.hold_releasing')
+  if (error) throw new Error(READ_FAILED)
+  return new Set((data ?? []).map(row => String((row.detail as { order_id?: unknown }).order_id)))
+}
+const logged = (work: Promise<void>) => work.catch(cause => console.error('dispatch audit write failed', cause))
+/** The carrying order's parcel for this number (its open row first), or a new one with that row. Two scans creating it at
+ * once meet at the order's unique open row: the loser's empty parcel is deleted by createParcel and it adopts the winner's. */
+export async function openScanParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const mine = (await parcelRowsOf([input.order.id])).filter(row => row.tracking_number === input.number)
+    const found = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
+    if (found) return found.parcel_id
+    try {
+      const id = await createParcel(input.order, { tracking_number: input.number, carrier: input.carrier, carrier_source: 'auto' }, input.by)
+      await logged(record(id, 'dispatch.staged', { origin: 'scan', order: input.order.name, tracking: input.number, carrier: input.carrier, carrier_source: 'auto' }, input.by))
+      return id
+    } catch (cause) { if (attempt) throw cause }
+  }
+}
+/** The order's row in this parcel (the open one first), added at the end when missing; null when the order is open in
+ * another parcel. A position taken by a racing insert is read again, at most three times. */
+export async function addScanRow(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const parcel = await loadParcel(parcelId)
+    if (!parcel) throw new Error(READ_FAILED)
+    const mine = parcel.orders.filter(row => row.order_id === order.id)
+    const here = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
+    if (here) return here
+    if (await openRowFor(order.id)) return null
+    const position = Math.max(-1, ...parcel.orders.map(row => row.position)) + 1
+    const added = await supabaseServer().from('dispatch_parcel_orders').insert({ parcel_id: parcelId, shop_domain: shop(), order_id: order.id, order_name: order.name, position }).select(ORDER_FIELDS).single()
+    if (!added.error && added.data) {
+      await logged(record(parcelId, 'dispatch.grouped', { origin: 'scan', parcel_of: parcel.orders[0]?.order_name ?? null, added: order.name, tracking: parcel.tracking_number }, by))
+      return added.data as unknown as ParcelOrderRow
+    }
+    if (added.error?.code !== '23505') throw new Error(`${order.name} could not be added to the parcel. Try again.`)
+  }
+  throw new Error(`${order.name} could not be added to the parcel. Try again.`)
 }
 
 export function supabasePushStore(): PushStore {

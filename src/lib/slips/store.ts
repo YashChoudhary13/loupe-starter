@@ -76,4 +76,23 @@ export async function saveOrderStrip(orderId: string, strip: SlipStrip): Promise
   const { error } = await supabaseServer().from('slip_prints').update({ strip }).eq('shop_domain', shop()).eq('order_id', orderId)
   if (error) throw new Error('The slip could not be updated. Try again.')
 }
+/** Scan to fulfil (D191): slip rows whose live DTDC number is this one. A jsonb path filter, proven on the twin's PostgREST.
+ * ponytail: no index on the path; slip_prints grows by ~100 rows a day, add an expression index if a scan ever feels slow. */
+export async function liveSlips(number: string): Promise<SlipPrintRow[]> {
+  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
+  if (error) throw new Error(READ_FAILED)
+  return (data ?? []) as unknown as SlipPrintRow[]
+}
+/** Slip rows that list this number among the numbers cancelled on them (`strip @> {"tracking":{"cancelled":[n]}}`). */
+export async function cancelledSlips(number: string): Promise<SlipPrintRow[]> {
+  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { tracking: { cancelled: [number] } }).limit(5)
+  if (error) throw new Error(READ_FAILED)
+  return (data ?? []) as unknown as SlipPrintRow[]
+}
+/** Slip rows holding a live number whose `with` lists this order number: the parcel an order travels in. */
+export async function slipsListing(orderNumber: number): Promise<SlipPrintRow[]> {
+  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).contains('strip', { with: [{ number: orderNumber }] }).neq('strip->tracking->>number', '').limit(5)
+  if (error) throw new Error(READ_FAILED)
+  return (data ?? []) as unknown as SlipPrintRow[]
+}
 export type { SlipPrintRow }
