@@ -319,24 +319,31 @@ describe('the wallet cron route', () => {
   })
 })
 
-describe('couriers(env) and the booking switch (D194, design 2.4 point 19)', () => {
+describe('couriers(env) and the booking switch (D194, design 2.4 point 31)', () => {
   const dtdc = { apiKey: '', customerCode: '', serviceType: '', senderPhone: '' }
-  it('books Delhivery only with the switch on and the key set; the wallet read only with the D1 settings', async () => {
+  it('holds Delhivery whenever the key is set, so numbers already booked can be cancelled and tracked; the wallet read only with the D1 settings', async () => {
     const { couriers } = await import('@/lib/couriers/index')
-    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one, delhiveryBooking: false }).Delhivery).toBeUndefined()
-    expect(couriers({ dtdc, delhiveryApiKey: '', delhiveryOne: null, delhiveryBooking: true }).Delhivery).toBeUndefined()
-    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null, delhiveryBooking: true }).Delhivery).toMatchObject({ id: 'Delhivery' })
-    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null, delhiveryBooking: true }).Delhivery!.balance).toBeUndefined()
-    expect(typeof couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one, delhiveryBooking: true }).Delhivery!.balance).toBe('function')
+    expect(couriers({ dtdc, delhiveryApiKey: '', delhiveryOne: one }).Delhivery).toBeUndefined()
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery).toMatchObject({ id: 'Delhivery' })
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery!.balance).toBeUndefined()
+    expect(typeof couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one }).Delhivery!.balance).toBe('function')
   })
-  it('is off by default and on only for exactly "on"', async () => {
+  it('books Delhivery only when DELHIVERY_BOOKING is exactly "on"; DTDC always; with it off the key still gives a courier that cancels', async () => {
     vi.resetModules(); vi.doMock('server-only', () => ({}))
     const { serverEnv } = await import('@/lib/env')
-    const saved = process.env.DELHIVERY_BOOKING
+    const { canBook, couriers } = await import('@/lib/couriers/index')
+    const saved = { booking: process.env.DELHIVERY_BOOKING, key: process.env.DELHIVERY_API_KEY }
     try {
-      const at = (value: string | undefined) => { if (value === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = value; return serverEnv.delhiveryBooking }
+      process.env.DELHIVERY_API_KEY = 'k'
+      const at = (value: string | undefined) => { if (value === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = value; return canBook('Delhivery', serverEnv) }
       expect([undefined, '', 'ON', 'On', 'true', '1', 'yes', ' on', 'on '].map(at)).toEqual(Array(9).fill(false))
+      expect(canBook('DTDC', serverEnv)).toBe(true)
+      const { seen, send } = network(() => json({ status: true, waybill: WAYBILL, order_id: 'Qimati9001-L', remark: 'Shipment has been cancelled.' }))
+      await couriers(serverEnv, send).Delhivery!.cancel(WAYBILL)
+      expect(seen[0].url).toBe('https://track.delhivery.com/api/p/edit')
       expect(at('on')).toBe(true)
-    } finally { if (saved === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = saved }
+    } finally {
+      for (const [name, value] of [['DELHIVERY_BOOKING', saved.booking], ['DELHIVERY_API_KEY', saved.key]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
+    }
   })
 })

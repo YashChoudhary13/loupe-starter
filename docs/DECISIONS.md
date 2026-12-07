@@ -4284,11 +4284,12 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    are masked before they become a reason (R9); one track call that finds nothing keeps the others.
    `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
    dropped). `pickupToday()` answers null until a read of Delhivery's pickups is found (design risk 4).
-7. **Wired (second half, on B's contracts at 3ff40f0 and A at 72c7dd4):** `couriers(env)` holds Delhivery only when
-   `DELHIVERY_BOOKING=on` (exactly that value) and `DELHIVERY_API_KEY` is set, with the wallet read when the D1 settings
-   are there (lead, design 2.4 point 19: the key is on the server for the pin check already, so without the switch the
-   deploy alone would start paid bookings). Off, Delhivery slips print naming the courier with no number, as before; the
-   wallet cron reads either way. Dispatch's `CARRIERS` gains `Delhivery` (sent to Shopify as company "Delhivery", as
+7. **Wired (second half, on B's contracts at 3ff40f0 and A at 72c7dd4):** `couriers(env)` holds Delhivery whenever
+   `DELHIVERY_API_KEY` is set, with the wallet read when the D1 settings are there, so numbers already booked are always
+   cancelled, tracked and labelled. Only booking is switched: `canBook(courier, env)` is true for DTDC, and for Delhivery
+   only when `DELHIVERY_BOOKING` is exactly `on` (lead, design 2.4 points 19 and 31: the key is on the server for the
+   pin check already, so without the switch the deploy alone would start paid bookings). B asks it before every booking;
+   off, new Delhivery slips print naming the courier with no number, as before. The wallet cron reads either way. Dispatch's `CARRIERS` gains `Delhivery` (sent to Shopify as company "Delhivery", as
    `fulfil_one.py` does); `detectCarrier` preselects exactly 14 digits as Delhivery for a typed number (all 130 of
    Qimati's waybills; Tirupati's are 12; design risk 16). The scan fulfils a number under the courier its slip recorded
    (`tracking.courier`, a row without it is DTDC), a Delhivery waybill of any length, and stops when that courier and a
@@ -4298,7 +4299,8 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    with carrier Delhivery fails the old check (Delhivery numbers booked on the Mac and typed by hand too); the six `D1_*`
    values in `~/loupe/shared/.env` and `.env.railway`, then `sudo systemctl restart loupe`; `npm run cron:configure`;
    then, for the first booking, `DELHIVERY_BOOKING=on` in the same files and a restart, watching that first Delhivery
-   slip against Delhivery's own label. To stop booking, remove the line and restart.
+   slip against Delhivery's own label. To stop new Delhivery bookings, remove the line and restart; cancels of numbers
+   already booked keep working.
 
 Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), the wallet
 answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
