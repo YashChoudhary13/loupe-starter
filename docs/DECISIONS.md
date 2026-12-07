@@ -4253,13 +4253,17 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    call) and `?ref_ids=` for `findByReference`, all with `DELHIVERY_API_KEY` as `Token`. `/fm/request/new/` is never called.
 2. **Failures are classified for R2.1** (`CourierError.kind`): the wallet crash ("Prepaid client manifest charge … insufficient
    balance"), 401/403/5xx, no connection and a whole-request refusal (client not active, waybills used up) are `account`;
-   `serviceable: false` or a refusal naming the pin, address, city, state, phone or consignee is `order`; a timeout,
+   `serviceable: false` or a refusal naming the pin, address, city, state, phone or consignee is `order`, unless it names
+   our side (pickup, return, seller, client, warehouse, origin), which stays `account` (review round 1); a timeout,
    a reset connection, an answer without JSON or a success without a waybill is `unknown`, and so is "Duplicate order
-   id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (lead's to confirm):** any other package refusal
-   is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
+   id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (confirmed by the lead, design 2.4 point 10):** any
+   other package refusal is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
 3. **Delhivery refuses a second booking under one reference**, so an `unknown` can never become two parcels: the caller
-   asks `findByReference`, which returns only a live waybill (a cancelled booking keeps its reference taken, vault 8405,
-   and is never returned); a failed look-up throws rather than answering "not found".
+   asks `findByReference`. Tracking cannot tell a cancelled booking from a live one (a cancelled booking keeps its
+   reference, vault 8405, and reads "Not Picked" at once and weeks later, vault 7234, 6652), so only a waybill still
+   "Manifested" is returned; a failed look-up throws rather than answering "not found". The caller adopts it only after
+   its own attempt with that reference got no answer; a taken reference after a definite failure, or one Loupe never
+   sent, goes to the next reference or red (review round 1).
 4. **The label** keeps only `sort_code`, `pt`, `weight` and `cd` from the packing slip; nothing about the customer is
    stored, the slip reads that from the order. `delhiveryLabelBlock` draws it in D190's boxes: receiver and big
    pincode, the waybill as Code 128 and in type, SORT, Pre-paid / Don't collect money (only when the label says prepaid),
@@ -4267,12 +4271,15 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    Without a sort code `label()` throws and the block is `''`: the slip prints its plain header and the number stays.
 5. **The wallet** is read through the Delhivery One MCP gateway: a client_credentials token, then `tools/call
    get-wallet-details` with the proxy's headers, SSE or JSON. The answer's fields were never recorded, so the balance is
-   the first number under a key that says balance and not threshold, minimum, limit or hold (`ponytail`: pin it to the
-   field after the first server read). `D1_*` in the server env (six values plus an optional `D1_USER_EMAIL`, both URLs on
+   a number labelled balance and not threshold, minimum, limit, hold, alert or low, an available, current or wallet
+   balance first (`ponytail`: pin it to the field after the first server read). `D1_*` in the server env (six values plus an optional `D1_USER_EMAIL`, both URLs on
    https) or `balance` is absent. `POST /api/cron/delhivery-wallet` (pg_cron `loupe-delhivery-wallet`, every 30 minutes
    08:30 to 17:00 IST) raises `wallet_low` keyed `wallet_low:<IST day>`, so one alert a day. Until package H is on the
    branch the route's alert is a server-log stand-in.
-6. `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
+6. Review round 1 also: the state goes by name (Shopify's old and new Indian codes), as the Mac books; a cancel resolves
+   only on "has been cancelled" for the same waybill or "already cancelled"; phone-like digit runs in Delhivery's words
+   are masked before they become a reason (R9); one track call that finds nothing keeps the others.
+   `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
    dropped). `pickupToday()` answers null until a read of Delhivery's pickups is found (design risk 4).
 7. **Wired (second half, on B's contracts at 3ff40f0 and A at 72c7dd4):** `couriers(env)` holds Delhivery whenever
    `DELHIVERY_API_KEY` is set (the key the pin check already uses), with the wallet read when the D1 settings are there.
@@ -4283,5 +4290,5 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    on the server, so Delhivery booking starts with the first print after D's deploy; that first Delhivery slip is the
    live proof and should be watched.
 
-Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), `state` sent
-as the province code, the wallet answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
+Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), the wallet
+answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
