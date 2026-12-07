@@ -204,15 +204,25 @@ function refresh(ctx: Read, order: SlipOrder, strip: SlipStrip): Patch[] {
   return [...dropped.filter(o => !packed.includes(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)).map((o): Patch => [o, { ridesOn: null }]),
     [order, { ...carrierPaper(ctx, order, going, packed) }]]
 }
+/** The carrier of the parcel numbered by hand that `o` travels in by F's rule (`paperTravellers`), on the slips as this
+ * request read them, or (`now`) as they stand. */
+function handIn(ctx: Read, o: SlipOrder, now: boolean): number | undefined {
+  const slips = [...ctx.open.values()].filter(c => personKey(c) === personKey(o)).flatMap(c => { const row = ctx.rows.get(c.id); return row ? [{ order_id: c.id, order_number: num(c.name), mark: row.mark, strip: (now && ctx.strips.get(c.id)) || row.strip }] : [] })
+  return slips.find(c => c.order_id !== o.id && paperTravellers(c, slips).some(t => t.order_id === o.id))?.order_number
+}
+/** R5.4 (the lead, 8 Dec): a courier change is an act on a parcel, never on one order inside it. A courier page of an order
+ * that travels in another order's parcel at this moment (it rides on it, or F's rule puts it in a parcel by hand) is
+ * dropped with this reason (`workPage`): nothing is booked, printed or changed; the change is made on the carrier. */
+export function courierRefused(ctx: Read, o: SlipOrder): string | null {
+  const k = ctx.strips.get(o.id)?.ridesOn?.order ?? handIn(ctx, o, true)
+  return k ? `${o.name} travels in Qimati${k}'s parcel. Change the courier on Qimati${k}: the whole parcel changes courier.` : null
+}
 /** What a page that prints writes besides its decision (`work`): a first page with no number Loupe booked keeps the
  * packing-list lines and gets the words of its parcel; a courier change to a courier Loupe does not book makes a parcel
  * numbered by hand (S3); any other page drops what may no longer travel (S5). The order's own patch comes last. */
 export function afterPage(ctx: Read & Pick<Ctx, 'planned' | 'ahead'>, kind: string, first: boolean, ready: Ready): Patch[] {
-  const { order, strip } = ready, planned = ctx.planned.get(order.id)?.strip, k = num(order.name)
-  // F (lead): a rider's own courier change makes it the carrier of a parcel of its own, booked or numbered by hand: no ride,
-  // nobody else in its `with`, the carrier's words (the S4 sentence for the box it rode in). Its old carrier's `with` is left.
-  const alone = kind === 'courier' && read(ctx, order)?.ridesOn ? (ready.booked ? carrierPaper(ctx, order, []) : parcelPaper('hand', k, k, [{ ...member(order, 'hand'), ...fromOf(ctx, order, [order]) }], staysOf(ctx, order, 'hand'))) : null
-  const patches = alone ? [[order, { ridesOn: null, ...alone }] as Patch] : ready.booked || strip.ridesOn || (!first && kind !== 'courier') ? refresh(ctx, order, strip) : kind === 'courier' ? courierChange(ctx, order, strip)
+  const { order, strip } = ready, planned = ctx.planned.get(order.id)?.strip
+  const patches = ready.booked || strip.ridesOn || (!first && kind !== 'courier') ? refresh(ctx, order, strip) : kind === 'courier' ? courierChange(ctx, order, strip)
     : planned ? [[order, { with: planned.with, heldWith: planned.heldWith, words: strip.flags.includes(NEED_ADDRESS) ? null : unbookedPaper(ctx, order, ready.mark, strip) }] as Patch] : []
   // B3 (lead): the orders this page's paper takes out carry the mark; the order's own page that places it clears its own.
   const placed = (first || kind === 'courier') && !isHeld(ready.mark) && !!takenOut(ctx, order)

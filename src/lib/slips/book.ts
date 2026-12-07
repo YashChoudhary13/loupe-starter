@@ -7,7 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
-import { afterPage, carrierPaper, forget, goesIn, riderPaper, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, forget, goesIn, riderPaper, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -83,6 +83,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
   let strip = ctx.strips.get(order.id) ?? row.strip

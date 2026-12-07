@@ -410,7 +410,8 @@ describe('B3 (lead, scan-reviewer): the take-out lives in the data; the order\'s
     await print(w) // 7321 books X1; 7322 and 7323 ride, packed
     const before = words(w, 7321)
     swap(w, 7323, unpaid) // no watcher pass; no printed paper names it
-    await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'courier', detail: { courier: 'DTDC' }, by: 'owner' })
+    swap(w, 7322, o => ({ ...o, shippingAddress: { ...o.shippingAddress!, address1: '9 Other Lane' } })) // R5.1: a new address, another person
+    await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'address', by: 'watcher' })
     w.advance(3_600_000); expect((await print(w)).rows.map(row => row.order_number)).toEqual([7322]) // 7322 books its own number: it leaves 7321's parcel
     expect([w.row(7322).strip.ridesOn ?? null, words(w, 7321), mark(w, 7323)]).toEqual([null, before, [null, false]])
   })
