@@ -8,7 +8,7 @@ import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf,
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
-import { routeScannerKeys } from './scannerKeys'
+import { pointerOnly, routeScannerKeys, tabEndsScan } from './scannerKeys'
 import { useScanRows } from './useScanRows'
 
 /**
@@ -79,7 +79,8 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
     {outcome.confirm && <p className="mt-1.5 max-w-[52ch] text-[15px] leading-snug opacity-95">Shopify emails each customer and the WhatsApp bot sends the shipped message. This cannot be taken back.</p>}
     {showsLines(outcome) && <Lines outcome={outcome} />}
     {outcome.confirm && <div className="sticky bottom-0 -mx-4 -mb-4 mt-3 flex flex-col gap-1 rounded-b-card bg-inherit px-4 pb-3.5 pt-2.5">
-      <button type="button" onClick={onConfirm} className={`min-h-14 w-full rounded-pill bg-ink px-5 text-[17px] font-semibold text-white ${ink} ${on}`}>{confirmLabel(outcome)}</button>
+      {/* A send answers only a tap or a click: a scanner's Enter or Tab can never press it. */}
+      <button type="button" onClick={pointerOnly(onConfirm)} className={`min-h-14 w-full rounded-pill bg-ink px-5 text-[17px] font-semibold text-white ${ink} ${on}`}>{confirmLabel(outcome)}</button>
       <button type="button" onClick={onDismiss} className={`min-h-11 self-start px-1.5 text-[15px] font-semibold underline underline-offset-[3px] ${ink} ${on}`}>Not now, set it aside</button>
     </div>}
   </li>
@@ -153,6 +154,7 @@ export function ScanPanel() {
       <form className={`${showType ? 'flex' : 'hidden'} gap-2 min-[860px]:flex`} onSubmit={event => { event.preventDefault(); scan(value); setValue('') }}>
         <input ref={field} aria-label="Tracking number" value={value} onChange={event => setValue(event.target.value)} maxLength={64}
           onBlur={event => { if (!event.relatedTarget) setTimeout(refocus, 0) }}
+        onKeyDown={event => { if (tabEndsScan(event, value)) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }}
           placeholder="Scan or type a tracking number" autoComplete="off" autoCapitalize="characters" spellCheck={false} enterKeyHint="go"
           className="min-h-[52px] min-w-0 flex-1 rounded-pill bg-surface px-[18px] font-mono text-[18px] font-semibold uppercase tracking-[.03em] placeholder:font-sans placeholder:text-[16px] placeholder:font-medium placeholder:normal-case placeholder:tracking-normal placeholder:text-ink-soft focus:outline-[3px] focus:outline-ink" />
         <button type="submit" className={`min-h-[52px] rounded-pill bg-ink px-5 text-[16px] font-semibold text-white ${ink}`}>Check</button>

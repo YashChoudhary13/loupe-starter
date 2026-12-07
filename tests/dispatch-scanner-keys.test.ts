@@ -1,31 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { BURST_MS, routeScannerKeys } from '@/components/dispatch/scannerKeys'
+import { BURST_MS, pointerOnly, routeScannerKeys, tabEndsScan } from '@/components/dispatch/scannerKeys'
 
 /** Just enough of a browser to replay a scanner: keys go to the focused element; a character the page did not take is
- * typed into a focused field; Enter in the field submits its form, Enter on a button presses it. */
+ * typed into a focused field; in the scan field Enter submits and Tab runs its handler (tabEndsScan) or moves on; Enter or
+ * Space on a button clicks it with detail 0, as a browser does for a key, and a tap clicks it with detail 1. */
 function desk(withRouter: boolean) {
   const own = (tags: string[]) => (selector: string) => (tags.some(tag => selector.split(',').map(part => part.trim()).includes(tag)) ? {} : null)
-  const field = { name: 'field', value: '', closest: own(['input']) }
-  const stop = { name: 'Stop', closest: own([]) }
-  const typeBox = { name: 'Type field', value: '', closest: own(['input']) }
-  const dialog = { name: 'dialog button', closest: own(['dialog[open]']) }
-  const log = { submitted: [] as string[], pressed: [] as string[] }
-  let focused: { name: string; value?: string; closest: (selector: string) => unknown } = stop
+  const log = { submitted: [] as string[], pressed: [] as string[], sent: 0 }
+  type Element = { name: string; value?: string; closest: (selector: string) => unknown; click?: (event: { detail: number }) => void }
+  const field: Element = { name: 'field', value: '', closest: own(['input']) }
+  const stop: Element = { name: 'Stop', closest: own([]), click: () => log.pressed.push('Stop') }
+  const send: Element = { name: 'Send 2 orders', closest: own([]), click: pointerOnly(() => { log.sent++ }) }
+  const typeBox: Element = { name: 'Type field', value: '', closest: own(['input']) }
+  const dialog: Element = { name: 'dialog button', closest: own(['dialog[open]']), click: () => log.pressed.push('dialog button') }
+  let focused: Element = stop
   let clock = 0
   const listeners: ((event: Event) => void)[] = []
   const doc = { addEventListener: (_: string, fn: (event: Event) => void) => listeners.push(fn), removeEventListener: () => {} } as unknown as Document
-  if (withRouter) routeScannerKeys(doc, character => { field.value += character; focused = field }, () => { log.submitted.push(field.value); field.value = '' }, () => clock)
-  const key = (k: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => {
+  const submit = () => { log.submitted.push(field.value!); field.value = '' }
+  if (withRouter) routeScannerKeys(doc, character => { field.value += character; focused = field }, submit, () => clock)
+  const key = (k: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; metaKey: boolean; shiftKey: boolean }> = {}) => {
     let prevented = false
-    const event = { key: k, ctrlKey: false, altKey: false, metaKey: false, ...mods, target: focused, preventDefault: () => { prevented = true } }
+    const event = { key: k, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, ...mods, target: focused, preventDefault: () => { prevented = true } }
     for (const listener of listeners) listener(event as unknown as Event)
     clock += 5
     if (prevented) return
-    if (k === 'Enter') { if (focused === field) { log.submitted.push(field.value); field.value = '' } else log.pressed.push(focused.name); return }
+    if (focused === field && tabEndsScan(event, field.value!)) { submit(); return } // the scan field's own onKeyDown
+    if (k === 'Enter') { if (focused === field) submit(); else focused.click?.({ detail: 0 }); return }
+    if (k === 'Tab') { focused = stop; return } // focus moves on
     if (k.length === 1 && 'value' in focused) focused.value += k
   }
-  const scan = (code: string) => { for (const k of code) key(k); key('Enter') }
-  return { field, stop, typeBox, dialog, log, key, scan, focus: (element: typeof focused) => { focused = element }, wait: (ms: number) => { clock += ms } }
+  const scan = (code: string, end = 'Enter') => { for (const k of code) key(k); key(end) }
+  return { field, stop, send, typeBox, dialog, log, key, scan, focus: (element: Element) => { focused = element }, tap: (element: Element) => element.click?.({ detail: 1 }), wait: (ms: number) => { clock += ms } }
 }
 
 describe('a USB scanner at the desk (D191)', () => {
@@ -61,5 +67,27 @@ describe('a USB scanner at the desk (D191)', () => {
     const page = desk(true)
     page.key('X'); page.focus(page.stop); page.wait(BURST_MS + 1); page.key('Enter')
     expect(page.log.pressed).toEqual(['Stop']); expect(page.log.submitted).toEqual([])
+  })
+})
+
+describe('a club waiting for its tap: only a tap or click sends it (D191)', () => {
+  it('a scan while Send has focus sends nothing and is submitted as its own scan, ended by Enter', () => {
+    const page = desk(true)
+    page.focus(page.send); page.scan('X40000731701')
+    expect(page.log.sent).toBe(0); expect(page.log.submitted).toEqual(['X40000731701'])
+  })
+  it('the same with a scanner that ends with Tab', () => {
+    const page = desk(true)
+    page.focus(page.send); page.scan('X40000731701', 'Tab')
+    expect(page.log.sent).toBe(0); expect(page.log.submitted).toEqual(['X40000731701'])
+  })
+  it('a lone Enter or Space on a focused Send sends nothing; a real tap sends once', () => {
+    const page = desk(true)
+    page.focus(page.send); page.key('Enter'); expect(page.log.sent).toBe(0)
+    page.tap(page.send); expect(page.log.sent).toBe(1)
+  })
+  it('Shift+Tab in the scan field still moves focus back, never sends', () => {
+    expect(tabEndsScan({ key: 'Tab', ctrlKey: false, altKey: false, metaKey: false, shiftKey: true }, 'X1')).toBe(false)
+    expect(tabEndsScan({ key: 'Tab', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false }, '')).toBe(false)
   })
 })
