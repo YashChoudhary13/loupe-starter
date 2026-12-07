@@ -170,6 +170,24 @@ button focus. A screen reader's activation (VoiceOver, TalkBack) also arrives wi
 that is the rule's cost, not a bug. Live test: scan with the real desk scanner while Stop and while Send has focus (it
 may end a scan with Enter or Tab, both submit), and send one club by tap on the phone and by click at the desk.
 
+Camera (`src/lib/dispatch/finder-scan.ts`, `src/components/dispatch/finderDecoder.ts`; Order QC's camera is untouched):
+- Reader: the browser's own `BarcodeDetector` where it lists Code 128 (Android Chrome), which sees every barcode in the
+  frame with its box; only what the finder shows counts, even as "in view". Elsewhere (iPhone Safari) zxing, Code 128
+  only, on the visible width and the aiming frame's height again above and below it: every few rows, both ways round,
+  every barcode along each row; one value read on rows one under the other is one barcode, its top and bottom rows give
+  its height, and one that runs off the band has no known centre. A detector that throws hands over to zxing; while the
+  detector runs, zxing looks about once a second, and when twice it reads a tracking number in the aim that the detector
+  did not, the detector is dropped for the session (one that lists Code 128 yet reads nothing). No look stops the camera.
+- Which barcode: only one whose own centre, on both axes, is inside the corners. A tracking number by the scan's own rules
+  first, the one nearest the centre (the order barcode beside it is ignored); the order barcode alone is sent as before.
+- When it counts: read twice at least 150 ms apart. The same number is not read again while it is in view or for 3 s
+  after; a different number counts only once the last one has been out of view 400 ms (lead, 7 Dec: the reader never
+  hops to a second slip while the first is in view, and a parcel under the one just moved counts after the gap). QC's
+  "clear the view" rule does not apply: a second read of a parcel is answered ALREADY SENT.
+- The list: the number of a club waiting for its tap, read again, folds into that row ("read ×2"); once a parcel goes,
+  no other row of its number is left waiting (it reads ALREADY SENT).
+- The finder says "Read. Next parcel." after a read.
+
 Not built from the screen draft's "feels instant" list (`fulfilment-ux/notes.md` section 7): today's slip index on the
 phone (naming the order at 0 ms), answering the order barcode and D pattern on the phone without the server (the server
 answers them in one database read and records them in `events`), a request id kept in IndexedDB across reloads and

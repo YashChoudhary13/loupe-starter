@@ -18,9 +18,12 @@ export interface ScanRow {
 export const SAME_SCAN_MS = 2500
 export const MAX_ROWS = 30
 
-/** A code starts a new row unless the same code is still being checked or was answered a moment ago. */
+/** A club waiting for its tap (review, 7 Dec): its number read again folds into it, never a second waiting row. */
+const waiting = (row: ScanRow) => row.state === 'settled' && !!row.outcome?.confirm
+/** A code starts a new row unless the same code is still being checked, was answered a moment ago, or is a club still
+ * waiting for its tap. */
 export function admits(rows: readonly ScanRow[], code: string, now: number): boolean {
-  return !rows.some(row => row.code === code && (row.state === 'checking' || (row.answeredAt !== null && now - row.answeredAt < SAME_SCAN_MS)))
+  return !rows.some(row => row.code === code && (row.state === 'checking' || waiting(row) || (row.answeredAt !== null && now - row.answeredAt < SAME_SCAN_MS)))
 }
 export const started = (rows: readonly ScanRow[], id: string, code: string): ScanRow[] => [{ id, code, state: 'checking' as const, outcome: null, answeredAt: null, reads: 1 }, ...rows].slice(0, MAX_ROWS)
 /** A read the same-parcel rule did not take is counted on the row it belongs to, so the screen can say "read ×2". */
@@ -28,7 +31,16 @@ export function repeated(rows: readonly ScanRow[], code: string): ScanRow[] {
   const at = rows.findIndex(row => row.code === code)
   return at === -1 ? [...rows] : rows.map((row, i) => (i === at ? { ...row, reads: (row.reads ?? 1) + 1 } : row))
 }
-export const settled = (rows: readonly ScanRow[], id: string, outcome: ScanOutcome, now: number): ScanRow[] => rows.map(row => (row.id === id ? { ...row, state: 'settled' as const, outcome, answeredAt: now } : row))
+/** A parcel that went (or was already sent) leaves no other row of its number waiting for a tap: those read ALREADY SENT. */
+const SENT: readonly string[] = ['Fulfilled', 'Already fulfilled']
+export const settled = (rows: readonly ScanRow[], id: string, outcome: ScanOutcome, now: number): ScanRow[] => {
+  const code = rows.find(row => row.id === id)?.code
+  return rows.map(row => {
+    if (row.id === id) return { ...row, state: 'settled' as const, outcome, answeredAt: now }
+    if (row.code === code && waiting(row) && SENT.includes(outcome.title)) return { ...row, answeredAt: now, outcome: { ...row.outcome!, tone: 'green' as const, title: 'Already fulfilled', say: `Nothing left to fulfil for ${row.outcome!.number}.`, confirm: undefined, sends: undefined } }
+    return row
+  })
+}
 /** One deliberate tap on a row that asks for it; the row checks again with what it showed. */
 export function confirming(rows: readonly ScanRow[], id: string): { rows: ScanRow[]; ask: { code: string; confirm: NonNullable<ScanOutcome['confirm']> } | null } {
   const row = rows.find(item => item.id === id)
