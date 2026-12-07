@@ -181,6 +181,18 @@ describe('discarding', () => {
     expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.discarded', detail: { orders: ['Qimati1'] } })
   })
 })
+describe('F3: "Remove this row" on a card without a number', () => {
+  it('a grouped card: both open rows go in one delete limited to staged and failed, the parcel goes, and dispatch.discarded names both', async () => {
+    const card = { ...solo, tracking_number: null, carrier: null, orders: [{ ...solo.orders[0], status: 'failed', error: 'Refused.' }, { ...solo.orders[0], id: 'r2', order_id: 'gid://shopify/Order/2', order_name: 'Qimati2', position: 1 }] }
+    db.queue.push({ data: card }, { data: [{ id: 'r1' }, { id: 'r2' }] }, { data: [] }, { error: null }, { error: null })
+    await discardParcel({ parcelId: 'p1', by: 'op' })
+    expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(1)
+    expect(did('dispatch_parcel_orders', 'eq')[0].args).toEqual(['parcel_id', 'p1'])
+    expect(did('dispatch_parcel_orders', 'in')[0].args).toEqual(['status', ['staged', 'failed']])
+    expect(did('dispatch_parcels', 'delete')).toHaveLength(1)
+    expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.discarded', detail: { orders: ['Qimati1', 'Qimati2'] } })
+  })
+})
 describe('ungrouping', () => {
   it('refuses when the row started pushing between the read and the delete, and writes no event', async () => {
     db.queue.push({ data: { id: 'r2', parcel_id: 'p1', position: 1, status: 'staged' } }, { data: [] })

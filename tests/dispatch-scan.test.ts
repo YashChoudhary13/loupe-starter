@@ -130,6 +130,29 @@ describe('refusals before anything is sent', () => {
     expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed in the list below. Clear it there first, then scan again.' })
     expect(w.fulfil).not.toHaveBeenCalled()
   })
+  describe('F3: a row without a number in the list below', () => {
+    const numberless = (w: ReturnType<typeof world>, n: number, status: 'staged' | 'failed') => {
+      w.stage('X0000000', [n]); Object.assign(w.parcels.at(-1)!, { tracking_number: null, carrier: 'DTDC', carrier_source: 'manual' })
+      w.rows.find(row => row.order_id === `gid://shopify/Order/${n}`)!.status = status
+    }
+    const SAY = (n: number) => `Qimati${n} has a row without a number in the list below. Press "Remove this row" on it there, then scan again.`
+    it('a courier picked with no number on the carrying order: the stop names the one way out', async () => {
+      const w = world([shopOrder(1)], [slip(1, { number: X })]); numberless(w, 1, 'staged')
+      expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: SAY(1) })
+      expect(w.fulfil).not.toHaveBeenCalled()
+    })
+    it('the tester: a partner whose refused row is still there blocks the parcel; once removed, the carrier\'s scan sends both', async () => {
+      const w = world([shopOrder(2), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)]); numberless(w, 1, 'failed')
+      expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: SAY(1) })
+      expect(w.fulfil).not.toHaveBeenCalled()
+      const row = w.rows.findIndex(item => item.order_id === 'gid://shopify/Order/1' && item.status === 'failed'); const parcel = w.parcels.findIndex(item => item.id === w.rows[row].parcel_id)
+      w.rows.splice(row, 1); w.parcels.splice(parcel, 1)
+      const sheet = await scanParcel(X, by, w.deps)
+      expect(sheet.confirm?.lines.map(line => line.kind)).toEqual(['fulfil', 'fulfil'])
+      expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+      expect(w.fulfil).toHaveBeenCalledTimes(2)
+    })
+  })
   it('the scanned number typed by hand against a third order stops the scan, so that row can never push it later', async () => {
     const w = world([shopOrder(1), shopOrder(9)], [slip(1, { number: X })])
     w.stage(X, [9])

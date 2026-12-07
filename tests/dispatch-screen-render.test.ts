@@ -43,6 +43,22 @@ describe('Dispatch screen', () => {
     expect(html).toMatch(/<input[^>]*aria-label="Select Qimati2"(?![^>]*disabled)[^>]*>/)
     expect(html).toContain('Discard the remaining order')
   })
+  describe('F3: a row without a number always shows one way out', () => {
+    const open = (tracking: string | null, orders: unknown[], pushed = false): DispatchScreenProps['open'] => [{ id: 'p1', tracking_number: tracking, carrier: tracking ? 'DTDC' as const : null, carrier_source: 'manual' as const, staged_by: 'op', staged_at: '2026-09-21T05:00:00Z', pushed_by: pushed ? 'owner@example.test' : null, pushed_at: pushed ? '2026-09-21T06:00:00Z' : null, orders: orders as never }]
+    it('a refused row whose number was emptied, and a courier picked with no number: "Remove this row"', () => {
+      expect(render(props({ open: open(null, [{ ...item(1, 0, 'failed'), error: 'Refused.' }]) }))).toContain('No tracking number yet. <button type="button" class="underline">Remove this row</button>')
+      expect(render(props({ open: open(null, [item(1, 0)]) }))).toContain('Remove this row')
+    })
+    it('a grouped card without a number shows it once', () => {
+      expect(render(props({ open: open(null, [item(1, 0), item(2, 1)]) })).match(/Remove this row/g)).toHaveLength(1)
+    })
+    it('absent on a row with a number, on a pushed parcel and while an order is pushing', () => {
+      expect(render(props())).not.toContain('Remove this row')
+      expect(render(props({ orders: [order(2)], open: open(null, [item(1, 0, 'fulfilled'), item(2, 1, 'failed')], true) }))).not.toContain('Remove this row')
+      expect(render(props({ open: open(null, [item(1, 0, 'pushing')]) }))).not.toContain('Remove this row')
+      expect(render(props({ open: open(null, [item(1, 0), item(2, 1, 'pushing')]) }))).not.toContain('Remove this row')
+    })
+  })
   it('does not invite a discard while the Shopify order list itself failed to load', () => {
     const html = render(props({ orders: [], ordersLoaded: false }))
     expect(html).not.toContain('no longer In progress'); expect(html).not.toContain('Discard')

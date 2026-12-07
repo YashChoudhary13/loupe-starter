@@ -59,7 +59,11 @@ The code is normalised with `normalizeTracking`. Then, in order:
    parcel, with another number or none) is a STOP: "Clear it there first, then scan again." The scan never pushes or
    overwrites it. The same goes for the scanned number typed against any other order, in any open parcel: once this
    parcel left, that row would push the number to another customer. The scan's parcel is the carrying order's own
-   parcel for this number, or none yet.
+   parcel for this number, or none yet. A row with no number has one way out that always works, and the stop names
+   it: "<n> has a row without a number in the list below. Press "Remove this row" on it there, then scan again." The
+   card shows that link (the existing discard) whenever its parcel has no number, is not pushed and has no order
+   pushing; emptying a number the row had removes a lone, never-pushed row (staged or failed) whatever the courier
+   source (F3, 8 Dec).
 
 ## Classifying (pure, `src/lib/dispatch/scan-plan.ts`)
 
