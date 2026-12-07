@@ -1,10 +1,16 @@
-/** Packing slips (D146): the open-order shape the rules read, the mark each order gets, and the printed rows. */
-export interface SlipAddress { name: string | null; phone: string | null; address1: string | null; address2: string | null; city: string | null; provinceCode: string | null; zip: string | null; country: string | null }
+import type { CourierId, CourierLabel } from '@/lib/couriers/types'
+import type { PageDetail, PageKind } from '@/lib/flow/types'
+
+/** Packing slips (D146): the open-order shape the rules read, the mark each order gets, and the printed rows.
+ * `countryCode` (D192): ISO code of the country, read since the print queue; absent on older fixtures, then `country` decides. */
+export interface SlipAddress { name: string | null; phone: string | null; address1: string | null; address2: string | null; city: string | null; provinceCode: string | null; zip: string | null; country: string | null; countryCode?: string | null }
 export interface SlipLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; imageUrl: string | null }
 export interface SlipFulfillmentOrder { id: string; status: string; holdReasons: string[] }
 /** One open Shopify order as the rules see it. Read fresh on every print; never stored. */
 export interface SlipOrder {
   id: string; name: string; createdAt: string; note: string | null; tags: string[]; email: string | null; phone: string | null
+  /** D192: read so a page whose order left the open list can say why it dropped; absent on older fixtures. */
+  cancelledAt?: string | null
   financialStatus: string; fulfillmentStatus: string; total: number
   customer: { id: string | null; displayName: string | null; email: string | null; phone: string | null } | null
   shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
@@ -13,24 +19,46 @@ export interface SlipOrder {
 export const MARKS = ['PACK', 'HOLD', 'CLUB', 'CLUB + HOLD'] as const
 export type Mark = (typeof MARKS)[number]
 export const NEED_ADDRESS = 'Need Address'
-export const SLIP_CARRIERS = ['DTDC', 'Delhivery', 'Speed Post', 'Tirupati'] as const
+export const SLIP_CARRIERS = ['DTDC', 'Delhivery', 'Speed Post', 'Tirupati', 'International'] as const
 export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
 /** What the strip on the slip says, besides the mark. Stored with the printed row so a reprint shows exactly what was printed.
- * `carrier` (D162): the courier the pincode check picked (DTDC prints nothing); null = the check failed (prints CHECK COURIER);
- * absent = nothing was checked (no pincode, or the slip asks for the address). */
-/** The DTDC booking made for a slip (D184). `number` is the live tracking number, '' when there is none: `error` says why a
- * booking was not made (the slip then prints without a number and the packer uses a sticker from the roll), `cancelled`
- * lists numbers this order carried that were cancelled at DTDC (a newer order of the customer took the parcel, or the
- * address changed). `addressKey` is what the live number was booked for. */
-export interface SlipTracking { number: string; addressKey: string; cancelled?: string[]; error?: string; label?: SlipLabel }
+ * `carrier` (D162): the courier chosen for the parcel (DTDC prints nothing); null = the check got no answer, which since
+ * D192 never prints: the page waits red and is tried again (R1.9); absent = nothing was checked (the slip asks for its address).
+ * `dTracking` (D186): a Delhi, NCR or Rajasthan parcel going by DTDC; never booked, the strip says D tracking - DTDC and the
+ * desk gives it a D-series number by hand. `ridesOn` (D192, R3.3): this order travels in an older order's parcel and has no
+ * number of its own; its slip names that order and number in type only. `roll` (R2.4): printed with a roll sticker, no number. */
+/** The booking made for a slip (D184; Delhivery and the courier field since D192). `number` is the live tracking number, ''
+ * when there is none. `cancelled` lists numbers this order carried that were cancelled at the courier: from D192 on, a number
+ * moves there (in the same SQL statement that queues its cancel) the moment it must no longer travel. `addressKey` is what
+ * the live number was booked for; `ref` the reference it was booked with (Qimati9801, then -2, -3 …). `error` is D184's
+ * printed warning, kept for rows printed before D192 (A stops a scan on it). */
+export interface SlipTracking {
+  number: string; addressKey: string; cancelled?: string[]; error?: string; label?: SlipLabel | CourierLabel
+  /** absent = DTDC (every row before D192) */
+  courier?: CourierId
+  ref?: string
+  /** R5.5, package I: further boxes of the same parcel. */
+  boxes?: { number: string; label?: CourierLabel }[]
+  /** R5.6, package I: numbers booked to send a returned parcel again. */
+  resent?: { number: string; at: string; label?: CourierLabel }[]
+}
 /** What only DTDC's own label knows about a booked parcel (D190): the sorting codes of the origin and destination
  * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
  * With it the slip prints the label's content in place of its header and addresses. */
 export interface SlipLabel { org: string; dst: string; mode: string; service: string; weight: string; date: string }
-export interface SlipStrip { detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking }
+export interface SlipStrip {
+  detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
+  dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true
+}
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
 export interface SlipPrintRow { id: string; batch_id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; progress: Progress; progress_error: string | null; printed_at: string }
+/** What a page adds to a printed row (D192): its kind (the top line), the first slip's print time (for "N more lines on
+ * the slip printed …"; null when no full slip printed before), and the number the page booked (a box, a re-send). */
+export interface DocumentPage { kind: PageKind; detail: PageDetail & { roll?: true }; firstPrinted: string | null; number: string | null }
 /** What rendering one slip needs from a printed row: the stored row has it, and so does the row still in memory on the click that printed it. */
-export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'order_number' | 'mark' | 'strip' | 'progress'>
-export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; rows: SlipPrintRow[] }
+export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'order_number' | 'mark' | 'strip' | 'progress'> & { page?: DocumentPage }
+/** A print request that printed something, or recorded baseline rows. `rows`: the slip rows it created; `pages` (D192): the
+ * pages it printed, which may belong to rows of earlier batches. A batch before D192 has no pages: its rows are its paper. */
+export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail & { roll?: true }; booked_number: string | null; printed_at: string | null }
+export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; rows: SlipPrintRow[]; pages?: BatchPage[] }

@@ -1,9 +1,14 @@
 import { deflateSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
-import { addressKey, consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, readLabel, type DtdcClient } from '@/lib/slips/dtdc'
-import { bookTracking, reprintOne } from '@/lib/slips/print'
-import { labelBlock, renderSlipDocument, trackingBlock } from '@/lib/slips/render'
-import type { Mark, SlipOrder, SlipPrintRow, SlipRow, SlipStrip } from '@/lib/slips/types'
+import { describe, expect, it, vi } from 'vitest'
+import { dtdcCourier, readBookingAnswer, sendFailure, trackedState } from '@/lib/couriers/dtdc'
+import { couriers } from '@/lib/couriers'
+import { CourierError } from '@/lib/couriers/types'
+import type { ParcelDecision } from '@/lib/slips/club'
+import { consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, readLabel } from '@/lib/slips/dtdc'
+import { printSlips } from '@/lib/slips/print'
+import { labelBlock, printedNumber, renderSlipDocument, trackingBlock } from '@/lib/slips/render'
+import type { SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
+import { order as worldOrder, printWorld, sameAs, seedRow } from './helpers/print-world'
 
 const config = { apiKey: 'k', customerCode: 'QO0000', serviceType: 'PRIORITY', senderPhone: '9000000000' }
 const order = (n: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({
@@ -13,17 +18,7 @@ const order = (n: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({
   lines: [{ title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 10, unfulfilledQuantity: 10, requiresShipping: true, imageUrl: null }], ...changes,
 })
 const strip = (changes: Partial<SlipStrip> = {}): SlipStrip => ({ detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...changes })
-const row = (n: number, mark: Mark = 'PACK', changes: Partial<SlipStrip> = {}, o: Partial<SlipOrder> = {}): SlipRow => ({ order: order(n, o), mark, strip: strip(changes) })
-const stored = (n: number, s: SlipStrip, mark: Mark = 'PACK'): SlipPrintRow => ({ id: `row${n}`, batch_id: 'b0', order_id: `gid://shopify/Order/${n}`, order_name: `Qimati${n}`, order_number: n, mark, strip: s, progress: 'marked', progress_error: null, printed_at: '2026-12-02T06:00:00Z' })
-function fakeDtdc(options: { refuseBook?: number[]; refuseCancel?: string[] } = {}) {
-  const calls = { booked: [] as string[], cancelled: [] as string[] }
-  let next = 100
-  const dtdc: DtdcClient = {
-    book: async o => { if ((options.refuseBook ?? []).some(n => o.name === `Qimati${n}`)) throw new Error('DTDC did not book: pincode'); calls.booked.push(o.name); return `X1011849${next++}` },
-    cancel: async number => { if ((options.refuseCancel ?? []).includes(number)) throw new Error(`DTDC did not cancel ${number}: picked up`); calls.cancelled.push(number) },
-  }
-  return { dtdc, calls }
-}
+const stored = (n: number, s: SlipStrip, mark: SlipPrintRow['mark'] = 'PACK'): SlipPrintRow => ({ id: `row${n}`, batch_id: 'b0', order_id: `gid://shopify/Order/${n}`, order_name: `Qimati${n}`, order_number: n, mark, strip: s, progress: 'marked', progress_error: null, printed_at: '2026-12-02T06:00:00Z' })
 
 describe('DTDC booking: the consignment and the answers', () => {
   it('guesses weight and box from the piece count, never under 250 g', () => {
@@ -83,119 +78,106 @@ describe('Delhi, NCR and Rajasthan go by GROUND EXPRESS, the D series (owner, 20
   })
 })
 
-describe('bookTracking: which slips get a number (D184)', () => {
-  it('books DTDC parcels being packed and nothing else', async () => {
-    const { dtdc, calls } = fakeDtdc()
-    const rows = [row(1), row(2, 'PACK', { carrier: 'Delhivery' }), row(3, 'HOLD'), row(4, 'PACK', { carrier: undefined, flags: ['Need Address'] }), row(5, 'PACK', { carrier: 'Tirupati' }), row(6, 'PACK', { carrier: null })]
-    const saved: string[] = []
-    const outcome = await bookTracking(rows, { dtdc, saveOrderStrip: async id => { saved.push(id) } })
-    expect(calls.booked).toEqual(['Qimati1']); expect(outcome).toEqual({ booked: 1, numbers: { Qimati1: 'X1011849100' }, cancelled: [], failed: [] })
-    expect(rows[0].strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(rows[0].order) }); expect(rows.slice(1).every(r => r.strip.tracking === undefined)).toBe(true)
-    expect(saved).toEqual(['gid://shopify/Order/1'])
+describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from the answers saved on the Mac', () => {
+  const answer = (row: Record<string, unknown>) => ({ status: 'OK', data: [row] })
+  const kind = (status: number, json: unknown) => { try { return readBookingAnswer(status, json) } catch (cause) { return cause instanceof CourierError ? `${cause.kind}:${cause.code}` : 'thrown' } }
+  it('a number only from a plain success', () => {
+    expect(readBookingAnswer(200, answer({ success: true, reference_number: 'X1011864824', customer_reference_number: 'Qimati9765' }))).toBe('X1011864824')
   })
-  it('does nothing when DTDC is not configured', async () => {
-    const rows = [row(1)]
-    expect(await bookTracking(rows, {})).toEqual({ booked: 0, numbers: {}, cancelled: [], failed: [] }); expect(rows[0].strip.tracking).toBeUndefined()
+  it('NO_SERIES_AVAILABLE is the account, though it arrives with reason WRONG_INPUT (7 Dec); any other refusal is this order', () => {
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'NO_SERIES_AVAILABLE', reference_number: '' }))).toBe('account:NO_SERIES_AVAILABLE')
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'TAT data not found for source pincode 302004, destination pincode 110001 and service type B2C PREMIUM' }))).toBe('order:WRONG_INPUT')
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: "SERVICE TYPE 'GROUND_EXPRESS' NOT APPLICABLE FOR THIS PINCODE PAIR" }))).toBe('order:WRONG_INPUT')
+    expect(kind(200, answer({ success: false, message: 'Special destination not enabled' }))).toBe('order:REFUSED')
   })
-  it('club: only the newest order printed together is booked, and an older order\'s live number is cancelled first', async () => {
-    const { dtdc, calls } = fakeDtdc()
-    const older = stored(7, strip({ tracking: { number: 'X1011849001', addressKey: 'a' } }))
-    const rows = [row(8, 'CLUB', { with: [{ number: 7, status: 'In progress' }, { number: 9, status: 'Unfulfilled' }] }), row(9, 'CLUB', { with: [{ number: 7, status: 'In progress' }, { number: 8, status: 'Unfulfilled' }] })]
-    const saved = new Map<string, SlipStrip>()
-    const outcome = await bookTracking(rows, { dtdc, loadRows: async numbers => (numbers.includes(7) ? [older] : []), saveOrderStrip: async (id, s) => { saved.set(id, s) } })
-    expect(calls).toEqual({ cancelled: ['X1011849001'], booked: ['Qimati9'] }); expect(outcome).toMatchObject({ booked: 1, cancelled: ['X1011849001'], failed: [] })
-    expect(rows[0].strip.tracking).toBeUndefined(); expect(rows[1].strip.tracking?.number).toBe('X1011849100')
-    expect(saved.get('gid://shopify/Order/7')?.tracking).toEqual({ number: '', addressKey: 'a', cancelled: ['X1011849001'] })
+  it('a refused key, any HTTP error, DTDC down or an error object are the account; an answer without a number or a refusal is unknown', () => {
+    expect(kind(401, null)).toBe('account:HTTP_401'); expect(kind(403, {})).toBe('account:HTTP_403'); expect(kind(503, null)).toBe('account:HTTP_503')
+    expect(kind(400, { error: { message: 'bad request' } })).toBe('account:HTTP_400'); expect(kind(200, { error: { message: 'Wrong api key' } })).toBe('account:HTTP_200')
+    expect(kind(200, { status: 'OK' })).toBe('unknown:NO_ANSWER'); expect(kind(200, null)).toBe('unknown:NO_ANSWER')
   })
-  it('a cancel DTDC refuses is reported by order and old number, and the new order is booked all the same', async () => {
-    const { dtdc, calls } = fakeDtdc({ refuseCancel: ['X1011849001'] })
-    const older = stored(7, strip({ tracking: { number: 'X1011849001', addressKey: 'a' } }))
-    const rows = [row(8, 'CLUB', { with: [{ number: 7, status: 'In progress' }] })]
-    const outcome = await bookTracking(rows, { dtdc, loadRows: async () => [older], saveOrderStrip: async () => {} })
-    expect(calls.booked).toEqual(['Qimati8']); expect(outcome.failed).toEqual([{ name: 'Qimati7 (old number X1011849001 not cancelled)', error: 'DTDC did not cancel X1011849001: picked up' }])
-    expect(older.strip.tracking?.number).toBe('X1011849001')
+  it('no connection before sending is the account; a timeout or a broken connection after sending is unknown', () => {
+    expect(sendFailure(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))).toMatchObject({ kind: 'account', code: 'NETWORK' })
+    expect(sendFailure(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))).toMatchObject({ kind: 'account' })
+    expect(sendFailure(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))).toMatchObject({ kind: 'unknown', code: 'TIMEOUT' })
+    expect(sendFailure(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }))).toMatchObject({ kind: 'unknown', code: 'CONNECTION' })
   })
-  it('a booking DTDC refuses leaves the slip without a number and says why; a failed save never stops the print', async () => {
-    const { dtdc } = fakeDtdc({ refuseBook: [1] })
-    const rows = [row(1), row(2)]
-    const outcome = await bookTracking(rows, { dtdc, saveOrderStrip: async () => { throw new Error('db down') } })
-    expect(rows[0].strip.tracking).toMatchObject({ number: '', error: 'DTDC did not book: pincode' }); expect(rows[1].strip.tracking?.number).toBe('X1011849100')
-    expect(outcome).toMatchObject({ booked: 1, failed: [{ name: 'Qimati1', error: 'DTDC did not book: pincode' }] })
+  const fake = (answers: Record<string, { status?: number; json?: unknown; throws?: Error }>) => {
+    const seen: { url: string; method: string; body: Record<string, unknown> | null; key: string }[] = []
+    const send = (async (url: string, init: RequestInit) => {
+      seen.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(String(init.body)) : null, key: (init.headers as Record<string, string>)['api-key']! })
+      const path = Object.keys(answers).find(part => url.includes(part))!, a = answers[path]!
+      if (a.throws) throw a.throws
+      return new Response(JSON.stringify(a.json ?? null), { status: a.status ?? 200 })
+    }) as unknown as typeof fetch
+    return { seen, courier: dtdcCourier(config, send) }
+  }
+  it('books with the booking\'s own reference and the parcel\'s pieces, always the account\'s service, never GROUND EXPRESS (D186)', async () => {
+    const { seen, courier } = fake({ softdata: { json: { status: 'OK', data: [{ success: true, reference_number: 'X1011864830' }] } } })
+    const delhi = { ...order(9812), shippingAddress: { ...order(9812).shippingAddress!, provinceCode: 'DL', zip: '110030' } }
+    expect(await courier.book({ reference: 'Qimati9812-2', orders: [delhi], pieces: 33 })).toBe('X1011864830')
+    const sent = (seen[0]!.body!.consignments as Record<string, unknown>[])[0]!
+    expect(sent).toMatchObject({ service_type_id: 'PRIORITY', customer_reference_number: 'Qimati9812-2', invoice_number: 'Qimati9812', weight: '0.93', length: '24' }); expect(seen[0]!.key).toBe('k')
+  })
+  it('a timeout is unknown, an address DTDC cannot take is this order, a cancel refused is classified and BOOKING_NOT_SYNCED named', async () => {
+    await expect(fake({ softdata: { throws: Object.assign(new Error('x'), { name: 'TimeoutError' }) } }).courier.book({ reference: 'Qimati1', orders: [order(1)], pieces: 1 })).rejects.toMatchObject({ kind: 'unknown' })
+    await expect(fake({}).courier.book({ reference: 'Qimati1', orders: [order(1, { shippingAddress: null })], pieces: 1 })).rejects.toMatchObject({ kind: 'order', code: 'ADDRESS' })
+    await expect(fake({ cancel: { json: { status: 'OK', failures: [{ reference_number: 'X1', message: 'BOOKING_NOT_SYNCED' }] } } }).courier.cancel('X1')).rejects.toMatchObject({ kind: 'order', code: 'BOOKING_NOT_SYNCED' })
+    await expect(fake({ cancel: { status: 502 } }).courier.cancel('X1')).rejects.toMatchObject({ kind: 'account', code: 'HTTP_502' })
+    await expect(fake({ cancel: { json: { status: 'OK', success: true, successConsignments: [{ success: true, reference_number: 'X1' }] } } }).courier.cancel('X1')).resolves.toBeUndefined()
+    expect(await fake({}).courier.findByReference('Qimati1')).toBeNull()
+  })
+  it('reads the label as a DTDC CourierLabel, and the track status loosely, shown only', async () => {
+    const send = (async () => new Response(labelPdf(LABEL_TEXTS) as unknown as BodyInit)) as unknown as typeof fetch
+    expect(await dtdcCourier(config, send).label('X1011849386')).toEqual({ courier: 'DTDC', ...LABEL })
+    expect(['softdata_upload', 'pickup_completed', 'rtb_manifested', 'in_transit', 'delivered', 'rto_delivered', 'cancelled', '', 'weird'].map(trackedState)).toEqual(['booked', 'picked_up', 'picked_up', 'picked_up', 'delivered', 'returned', 'cancelled', 'unknown', 'unknown'])
+    const tracked = await fake({ track: { json: { data: { status: 'pickup_completed', event_time: '2026-12-07T09:00:00Z' } } } }).courier.track(['X1'])
+    expect(tracked.get('X1')).toEqual({ state: 'picked_up', raw: 'pickup_completed', at: '2026-12-07T09:00:00Z' })
+  })
+  it('couriers(env) holds DTDC only when every DTDC value is set', () => {
+    expect(Object.keys(couriers({ dtdc: config }))).toEqual(['DTDC']); expect(couriers({ dtdc: { ...config, apiKey: '' } })).toEqual({})
   })
 })
 
-describe('a parcel DTDC refuses to book goes to the next courier (owner, 2026-12-02)', () => {
-  const refused = async (serves: boolean | null | 'throws') => {
-    const { dtdc } = fakeDtdc({ refuseBook: [1] }); const rows = [row(1)]
-    await bookTracking(rows, { dtdc, saveOrderStrip: async () => {}, delhiveryServes: async () => { if (serves === 'throws') throw new Error('down'); return serves } })
-    return rows[0].strip
-  }
-  it('Delhivery when it serves the pincode, India Post when it does not, CHECK COURIER when it could not be asked', async () => {
-    expect((await refused(true)).carrier).toBe('Delhivery'); expect((await refused(false)).carrier).toBe('Speed Post')
-    expect((await refused(null)).carrier).toBeNull(); expect((await refused('throws')).carrier).toBeNull()
-    expect((await refused(true)).tracking).toMatchObject({ number: '', error: 'DTDC did not book: pincode' })
+describe('the club rule of D184 is replaced by the owner\'s final rules (7 Dec 2026)', () => {
+  it('an older order\'s live number is never cancelled because a newer order of the customer prints', async () => {
+    const w = printWorld({ open: [worldOrder(1), sameAs(1, 2)] })
+    seedRow(w, worldOrder(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', courier: 'DTDC' } })
+    await printSlips('staff', null, w.deps)
+    expect(w.state.cancels).toEqual([]); expect(w.row(1).strip.tracking?.number).toBe('X1000000001')
   })
-  it('a booking that failed because DTDC did not answer stays DTDC, to be tried again', async () => {
-    const rows = [row(1)]
-    await bookTracking(rows, { dtdc: { book: async () => { throw new Error('The operation was aborted due to timeout') }, cancel: async () => {} }, delhiveryServes: async () => true })
-    expect(rows[0].strip).toMatchObject({ carrier: 'DTDC', tracking: { number: '', error: 'The operation was aborted due to timeout' } })
+  it('R3.3: decided "ride", the newer order travels on the older number: no booking, nothing cancelled', async () => {
+    const w = printWorld({ open: [worldOrder(1), sameAs(1, 2)], decide: () => ({ kind: 'ride', on: 1, cancel: [], rebook: false }) })
+    seedRow(w, worldOrder(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', courier: 'DTDC' } })
+    await printSlips('staff', null, w.deps)
+    expect(w.dtdc!.calls.book).toEqual([]); expect(w.state.cancels).toEqual([]); expect(w.row(2).strip.ridesOn?.number).toBe('X1000000001')
   })
-})
-
-describe('reprintOne: the number follows the address (D184)', () => {
-  const carrierFor = async () => ({ carrier: 'DTDC' as const, dtdc: 'served' as const, delhivery: 'not asked' as const })
-  const run = (row0: SlipPrintRow, current: SlipOrder, dtdc?: DtdcClient) => {
-    const saved: SlipStrip[] = []
-    return { saved, result: reprintOne(row0.order_number, { loadRow: async () => row0, saveStrip: async (_id, s) => { saved.push(s) }, readOrders: async () => [current], carrierFor, dtdc }) }
-  }
-  it('prints as stored when the address is the one the number was booked for', async () => {
-    const { dtdc, calls } = fakeDtdc(); const o = order(5)
-    const { result, saved } = run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(o) } })), o, dtdc)
-    expect((await result).refreshed).toBe(false); expect(calls).toEqual({ booked: [], cancelled: [] }); expect(saved).toEqual([])
-  })
-  it('address changed: cancels the old number, books a new one, keeps the old one on record', async () => {
-    const { dtdc, calls } = fakeDtdc(); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, address1: '9 New Road', zip: '110045' } })
-    const { result, saved } = run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(was) } })), now, dtdc)
-    const out = await result
-    expect(calls).toEqual({ cancelled: ['X1011849001'], booked: ['Qimati5'] })
-    expect(out.row.strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(now), cancelled: ['X1011849001'] }); expect(saved).toHaveLength(1)
-  })
-  it('address changed but DTDC refuses the cancel: the old number stays, no second booking, the reason is on the slip record', async () => {
-    const { dtdc, calls } = fakeDtdc({ refuseCancel: ['X1011849001'] }); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, zip: '110045' } })
-    const out = await run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(was) } })), now, dtdc).result
-    expect(calls.booked).toEqual([]); expect(out.row.strip.tracking).toMatchObject({ number: 'X1011849001', error: expect.stringContaining('old number was not cancelled') })
-  })
-  it('a slip whose booking failed is booked on reprint; a fulfilled order, a held slip and a slip from before D184 are left alone', async () => {
-    const a = fakeDtdc(); const o = order(5)
-    expect((await run(stored(5, strip({ tracking: { number: '', addressKey: addressKey(o), error: 'DTDC did not answer.' } })), o, a.dtdc).result).row.strip.tracking).toEqual({ number: 'X1011849100', addressKey: addressKey(o) })
-    const b = fakeDtdc(); const moved = order(5, { fulfillmentStatus: 'FULFILLED', shippingAddress: { ...o.shippingAddress!, zip: '110045' } })
-    expect((await run(stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(o) } })), moved, b.dtdc).result).refreshed).toBe(false); expect(b.calls).toEqual({ booked: [], cancelled: [] })
-    const c = fakeDtdc()
-    expect((await run(stored(5, strip({ tracking: { number: '', addressKey: '', error: 'x' } }), 'HOLD'), o, c.dtdc).result).row.strip.tracking?.number).toBe(''); expect(c.calls.booked).toEqual([])
-    const d = fakeDtdc()
-    expect((await run(stored(5, strip()), o, d.dtdc).result).refreshed).toBe(false); expect(d.calls.booked).toEqual([])
-  })
-  it('address changed to a pincode DTDC does not carry: the number is cancelled and none is booked', async () => {
-    const { dtdc, calls } = fakeDtdc(); const was = order(5), now = order(5, { shippingAddress: { ...was.shippingAddress!, zip: '796005' } })
-    const saved: SlipStrip[] = []
-    const out = await reprintOne(5, { loadRow: async () => stored(5, strip({ tracking: { number: 'X1011849001', addressKey: addressKey(was) } })), saveStrip: async (_id, s) => { saved.push(s) }, readOrders: async () => [now], dtdc,
-      carrierFor: async () => ({ carrier: 'Delhivery', dtdc: 'not served', delhivery: 'served' }) })
-    expect(calls).toEqual({ cancelled: ['X1011849001'], booked: [] }); expect(out.row.strip).toMatchObject({ carrier: 'Delhivery', tracking: { number: '', cancelled: ['X1011849001'] } })
+  it('R3.5: club orders printing together are decided one by one in order number, so the newer sees the number the older just got', async () => {
+    const seen: (string | null)[] = []
+    const decide = vi.fn((self: { number: number }, group: readonly { number: number; live: { number: string } | null }[]): ParcelDecision => {
+      seen.push(group.find(m => m.number === 1)?.live?.number ?? null)
+      return self.number === 1 ? { kind: 'book' } : { kind: 'ride', on: 1, cancel: [], rebook: false }
+    })
+    const w = printWorld({ open: [sameAs(1, 2), worldOrder(1)], decide })
+    await printSlips('staff', null, w.deps)
+    expect(decide.mock.calls.map(call => call[0].number)).toEqual([1, 2]); expect(seen).toEqual([null, 'X9000000001'])
+    expect(w.dtdc!.calls.book).toEqual([expect.objectContaining({ reference: 'Qimati1', pieces: 4 })]); expect(w.row(2).strip.ridesOn?.number).toBe('X9000000001')
   })
 })
 
 describe('the slip shows the number', () => {
-  it('draws DTDC, a barcode and the number in the header, and nothing without a live number', () => {
-    const block = trackingBlock(strip({ tracking: { number: 'X1011849275', addressKey: 'a' } }))
+  const show = (strip: SlipStrip) => trackingBlock(printedNumber(strip))
+  it('draws the courier, a barcode and the number in the header, and nothing without a live number', () => {
+    const block = show(strip({ tracking: { number: 'X1011849275', addressKey: 'a' } }))
     expect(block).toContain('<small>DTDC</small>'); expect(block).toContain('<svg class=tbar'); expect(block).toContain('<b>X1011849275</b>')
-    expect(trackingBlock(strip())).toBe(''); expect(trackingBlock(strip({ tracking: { number: '', addressKey: 'a', cancelled: ['X1'] } }))).toBe(''); expect(trackingBlock(strip({ tracking: { number: '<x>', addressKey: 'a' } }))).toBe('')
+    expect(show(strip({ tracking: { number: '53190000000001', addressKey: 'a', courier: 'Delhivery' } }))).toContain('<small>DELHIVERY</small>')
+    expect(show(strip())).toBe(''); expect(show(strip({ tracking: { number: '', addressKey: 'a', cancelled: ['X1'] } }))).toBe(''); expect(show(strip({ tracking: { number: '<x>', addressKey: 'a' } }))).toBe('')
   })
-  it('puts the block between the shop name and the order number, and warns by order when a booking failed', () => {
+  it('puts the block between the shop name and the order number; a slip printed before the queue without a number says to use a roll sticker', () => {
     const rows = [stored(1, strip({ tracking: { number: 'X1011849275', addressKey: 'a' } })), stored(2, strip({ tracking: { number: '', addressKey: 'a', error: 'DTDC did not book: pincode' } }))]
     const html = renderSlipDocument({ rows, orders: [order(1), order(2)], title: 't', printedBy: 'me', printedAt: '2026-12-02T06:00:00Z', backHref: '/dispatch/print' })
     const first = html.slice(html.indexOf('data-order="Qimati1"'), html.indexOf('data-order="Qimati2"'))
     expect(first.indexOf('QIMATI')).toBeLessThan(first.indexOf('X1011849275')); expect(first.indexOf('X1011849275')).toBeLessThan(first.indexOf('Order Qimati1'))
-    expect(html).toContain('DTDC number problem'); expect(html).toContain('Qimati2 (DTDC did not book: pincode)'); expect(html.slice(html.indexOf('data-order="Qimati2"'))).not.toContain('class=track')
+    expect(html).toContain('use a sticker from the roll. Qimati2 (DTDC did not book: pincode)'); expect(html.slice(html.indexOf('data-order="Qimati2"'))).not.toContain('class=track')
   })
 })
 
@@ -219,15 +201,15 @@ describe('the slip carries the content of DTDC\'s label (D190)', () => {
     await expect(dtdcClient(config, (async () => new Response('no', { status: 500 })) as unknown as typeof fetch).label!('X1')).rejects.toThrow('500')
   })
   it('keeps the label with the booked number, and keeps the number when the label cannot be read', async () => {
-    const { dtdc } = fakeDtdc()
-    const good = [row(1)], bad = [row(2)]
-    await bookTracking(good, { dtdc: { ...dtdc, label: async () => LABEL } }); await bookTracking(bad, { dtdc: { ...dtdc, label: async () => { throw new Error('down') } } })
-    expect(good[0]!.strip.tracking).toMatchObject({ number: 'X1011849100', label: LABEL }); expect(bad[0]!.strip.tracking).toMatchObject({ number: 'X1011849101' }); expect(bad[0]!.strip.tracking!.label).toBeUndefined()
+    const w = printWorld({ open: [worldOrder(1), worldOrder(2)], dtdc: { label: [{ courier: 'DTDC', ...LABEL }, new CourierError('account', 'label down', 'HTTP_500')] } })
+    await printSlips('staff', null, w.deps)
+    expect(w.row(1).strip.tracking).toMatchObject({ number: 'X9000000001', label: { courier: 'DTDC', ...LABEL } })
+    expect(w.row(2).strip.tracking).toMatchObject({ number: 'X9000000002' }); expect(w.row(2).strip.tracking!.label).toBeUndefined()
   })
   it('draws the label in place of the shop name, the order block and the addresses, and keeps the old header without a label', () => {
-    const block = labelBlock(strip({ tracking: { number: 'X1011849386', addressKey: 'a', label: LABEL } }), order(9520))
+    const block = labelBlock(printedNumber(strip({ tracking: { number: 'X1011849386', addressKey: 'a', label: LABEL } })), order(9520))
     for (const text of ['<b>Q01</b>', '<b>C48</b>', '<b>PRIORITY</b>', 'Mode: <b>AR</b>', 'Weight: <b>1.2/1.584</b>', '<strong>110030</strong>', '<b>X1011849386</b>', '<i>X</i>', 'Don&#39;t collect money', 'Ref. No: Qimati9520', 'Ship value: 1365.40', 'PIN:302004', 'svg class=tbar', 'svg class=bar']) expect(block).toContain(text)
-    expect(labelBlock(strip({ tracking: { number: 'X1011849386', addressKey: 'a' } }), order(1))).toBe(''); expect(labelBlock(strip({ tracking: { number: '', addressKey: 'a', label: LABEL } }), order(1))).toBe('')
+    expect(labelBlock(printedNumber(strip({ tracking: { number: 'X1011849386', addressKey: 'a' } })), order(1))).toBe(''); expect(labelBlock(printedNumber(strip({ tracking: { number: '', addressKey: 'a', label: LABEL } })), order(1))).toBe('')
     const html = renderSlipDocument({ rows: [stored(1, strip({ tracking: { number: 'X1011849386', addressKey: 'a', label: LABEL } })), stored(2, strip({ tracking: { number: 'X1011849387', addressKey: 'a' } }))], orders: [order(1), order(2)], title: 't', printedBy: 'me', printedAt: '2026-12-02T06:00:00Z', backHref: '/' })
     const first = html.slice(html.indexOf('data-order="Qimati1"'), html.indexOf('data-order="Qimati2"')), second = html.slice(html.indexOf('data-order="Qimati2"'))
     expect(first).toContain('class=dl-main'); expect(first).not.toContain('Ship to'); expect(first).not.toContain('class=shop'); expect(second).toContain('Ship to'); expect(second).toContain('class=track'); expect(second).not.toContain('class=dl-main')
