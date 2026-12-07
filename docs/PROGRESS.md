@@ -29,6 +29,35 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
+
+**Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
+parcel, club orders together, a held or cancelled parcel stopped first.
+
+**Built:**
+- `src/lib/dispatch/scan-plan.ts` → pure verdicts for the carrying order and each partner, the plain/confirm/stop step, the confirm comparison.
+- `src/lib/dispatch/scan.ts` → resolve (slip by live number, cancelled number, partners from `strip.with`, hand-staged conflicts), classify, send (carrying first, hold released after a recorded intent, `pushRow`), events.
+- `src/lib/dispatch/push.ts` → `pushRow` extracted from `pushParcel` (unchanged behaviour); `plan.ts` → `planPush` takes the statuses it may fulfil.
+- `src/lib/shopify/dispatch-orders.ts` → the order read adds payment, note, tags, phone, shipping address; `releaseHolds`.
+- `src/lib/slips/store.ts` (`liveSlips`, `cancelledSlips`, `slipsListing`), `src/lib/dispatch/store.ts` (`parcelRowsOf`, `releasedIn`, `openScanParcel`, `addScanRow`).
+- `src/app/(shell)/dispatch/actions.ts` → `scanParcelAction`; `src/components/dispatch/ScanPanel.tsx` at the top of `DispatchScreen`.
+- Spec `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`, D191.
+
+**Verified:**
+- `npx vitest run tests/dispatch-*.test.ts`: all pass, including `dispatch-scan.test.ts` (24) with parallel scans and confirms against an in-memory world counting `fulfil` calls; repeated 20 times; the parallel tests fail when the fake claim is made to always succeed.
+- Full `npm test`: 993 passed, 2 failed in 23 failing files, the same 23 files that fail on `dcbd643` without `.env` (database and Shopify-secret tests). `tsc --noEmit`, `npm run lint`, `npm run build`: clean.
+- Twin (`./up.sh loupe-scan-fulfil --dev`, phone viewport 390×844): slips printed through Print slips, DTDC bookings written into the strips by SQL (the twin has no booking API); held order → STOP; unknown number → amber; cancelled number → STOP naming `#7319 (X40000731901)`; plain parcel blocked by a hand-staged number, then fulfilled; same parcel again → ignored within 2.5 s, then "Already fulfilled"; club `#7319` + held `#7315` → sheet → carrying fulfilled, hold released, partner fulfilled (fake Shopify log in that order). Raw jsonb filters proven with curl against the twin's PostgREST. Screenshots and the SQL under the session scratchpad `scan-fulfil/`.
+
+**Not finished / known broken:**
+- Not proven on a real phone camera or a real handheld scanner; the twin run typed into the field.
+- A partner whose fulfilment fails after its hold was released is covered by tests, not shown on the twin.
+
+**Surprises:** after the confirm sheet closed, Chrome gave the field focus but typed keys inserted nothing until it was
+focused afresh; fixed by blur and refocus on close. On `main` Delhi, NCR and Rajasthan are still booked as D-series
+(D186 is on a branch); the scan treats every live number alike.
+
+**Next session should start with:** the owner's answers on the open questions in the D191 report, then deploy.
+
 ## 2026-12-04 — D188: Demand gallery of "Want this?" requests (branch `claude/demand-gallery`, not pushed)
 
 **Goal this session:** the owner's "section in loupe where I can see in gallery view the demand on each product, just the product and the quantity below each product", reading the account service's new `GET /loupe/wants` (built in parallel on the account repo's `claude/wants`).
