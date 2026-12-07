@@ -449,7 +449,7 @@ function alertDown(ctx: Ctx, id: CourierId, error: CourierError, order: SlipOrde
 }
 
 export async function patch(ctx: Ctx, order: SlipOrder | { id: string }, fields: Record<string, unknown>): Promise<SlipStrip> {
-  const after = await ctx.deps.store.patchStrip(order.id, fields)
+  const after = await ctx.deps.store.patchStrip(order.id, 'words' in fields && !('waits' in fields) ? { ...fields, waits: null } : fields) // F1: new words, waits no more
   if (after) ctx.strips.set(order.id, after)
   return ctx.strips.get(order.id) ?? after!
 }

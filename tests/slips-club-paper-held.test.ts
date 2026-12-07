@@ -5,6 +5,7 @@ import { decideParcel } from '@/lib/slips/club'
 import { addressKey } from '@/lib/slips/dtdc'
 import { num } from '@/lib/slips/plan'
 import { printSlips } from '@/lib/slips/print'
+import { renderSlipDocument } from '@/lib/slips/render'
 import type { SlipCarrier, SlipOrder } from '@/lib/slips/types'
 import { ON_HOLD, X1, X2, as, cancelled, fo, onHold, print, rows, scan, swap, words, type World } from './helpers/club-world'
 import { gid, order, printWorld, seedRow, T0 } from './helpers/print-world'
@@ -274,5 +275,36 @@ describe('HF (review-c, the lead): the fallback of a parcel numbered by hand nev
     expect(words(w, 7402)).toBe('Goes in 7401\'s parcel.')
     await away(w)
     expect([w.row(7402).strip.tracking?.number, words(w, 7402)]).toEqual([X1, 'Carries the number. 7402 no longer travels with 7401. If its pieces are still in 7401\'s parcel, move them into this one.'])
+  })
+})
+
+describe('F1 (lead): a slip never shows in its header a number its own words say not to use', () => {
+  type Outcome = Awaited<ReturnType<typeof print>>
+  /** The header of `n`'s slip as this print renders it: the "Travels with" block, or none. */
+  const header = (out: Outcome, n: number) => {
+    const html = renderSlipDocument({ rows: out.rows.filter(row => row.order_number === n), orders: out.orders, title: 'slips', printedBy: 'staff', printedAt: out.printedAt, backHref: '/' })
+    return /<div class=track><small>Travels with<\/small><b>(Qimati\d+)<\/b><span>(\w+ \w+)<\/span>/.exec(html)?.slice(1) ?? (html.includes(X1) ? 'number elsewhere' : null)
+  }
+  const edit = async (w: World, n: number) => {
+    swap(w, n, lines); await w.store.queuePage({ orderId: gid(n), orderNumber: n, kind: 'added', by: 'watcher' })
+    w.advance(60_000); return print(w)
+  }
+  it('a rider waiting in its held carrier\'s parcel: no number before the cancel or after it; an ordinary rider keeps it', async () => {
+    const w = printWorld({ open: [as(7331), as(7332)], decide: decideParcel })
+    expect(header(await print(w), 7332)).toEqual(['Qimati7331', `DTDC ${X1}`]) // 7331 books X1, 7332 rides
+    swap(w, 7331, onHold); Object.assign(w.row(7331), { held_at: w.state.now.toISOString() })
+    const before = await edit(w, 7332)
+    expect([words(w, 7332), header(before, 7332), w.row(7332).strip.ridesOn?.number]).toEqual(['Waits in 7331\'s parcel: 7331 is on hold. Do not send it; a new slip will say where it goes.', null, X1])
+    cancelled(w, 7331)
+    const after = await edit(w, 7332)
+    expect([words(w, 7332), header(after, 7332)]).toEqual(['Waits in 7331\'s parcel: 7331 is on hold and its number is cancelled. Do not send it; a new slip will say where it goes.', null])
+  })
+  it('once other words are written for it, its header shows its number again', async () => {
+    const w = printWorld({ open: [as(7331), as(7332)], decide: decideParcel })
+    await print(w)
+    swap(w, 7331, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' }))
+    expect(header(await edit(w, 7332), 7332)).toBe(null)
+    swap(w, 7331, o => ({ ...o, financialStatus: 'PAID' }))
+    expect([header(await edit(w, 7332), 7332), w.row(7332).strip.waits]).toEqual([['Qimati7331', `DTDC ${X1}`], undefined])
   })
 })

@@ -300,7 +300,7 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
   // only once it is (the watcher cancels it at its next pass, R4.1 with R1.3).
   if (strip.ridesOn && carrying && heldNow(carrying)) {
     const k = num(carrying.name), gone = ctx.strips.get(carrying.id)?.tracking?.cancelled?.includes(strip.ridesOn.number)
-    return [[order, { words: `Waits in ${k}'s parcel: ${k} is ${holdReason(carrying) ? 'on hold' : 'not fully paid'}${gone ? ' and its number is cancelled' : ''}. Do not send it; a new slip will say where it goes.` }]]
+    return [[order, { words: `Waits in ${k}'s parcel: ${k} is ${holdReason(carrying) ? 'on hold' : 'not fully paid'}${gone ? ' and its number is cancelled' : ''}. Do not send it; a new slip will say where it goes.`, waits: true }]] // F1: no number in its header
   }
   if (strip.ridesOn) return carrying && ctx.strips.get(carrying.id)?.tracking?.number === strip.ridesOn.number ? [[order, { words: riderPaper(ctx, order, carrying, []).words }], ...marks(ctx, order)] : []
   const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => goesIn(ctx, o, order) && !takenOut(ctx, o))

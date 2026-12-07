@@ -59,6 +59,8 @@ export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
   dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
   takenOut?: { order: number; number: string | null } | null
+  /** F1 (lead): its words say it waits in a held or unpaid carrier's parcel (`restate`), so its header names no number. */
+  waits?: true | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
