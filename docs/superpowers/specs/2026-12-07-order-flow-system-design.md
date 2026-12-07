@@ -263,10 +263,12 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
     cancelled forward booking reads "Not Picked" for weeks), and the Mac scripts have already used the bare order name
     and `-B`, `-C`, `-E`. So Loupe's Delhivery references are a space of their own: `Qimati9801-L`, then `-L2`, `-L3`;
     boxes `-LB2`; resend `-LR1`. B records the reference on the page before the call. A found waybill is adopted only
-    when Loupe recorded sending that reference, the adapter reports it as booked, and it is not in the row's own
-    cancelled list; otherwise the next reference is booked. A retry after an account or unknown failure reuses the same
-    reference, because Delhivery's duplicate refusal is what prevents a double booking; a booking after a deliberate
-    cancel takes the next reference.
+    when Loupe's own attempt with that reference ended without an answer (`unknown`, the attempt recorded), the adapter
+    reports it as booked ("Manifested"), and it is not in the row's own cancelled list. A retry after an account or
+    unknown failure reuses the same reference, because Delhivery's duplicate refusal is what prevents a double booking.
+    If that retry is refused as a duplicate after a definite failure (the wallet failure's "might have been partially
+    saved"), nothing is adopted and the next reference is booked. A booking after a deliberate cancel takes the next
+    reference.
 23. *A cancel after pickup (R4.3).* Delhivery accepts a cancel for a parcel already in transit and answers "cancelled".
     So after every successful cancel, B's cancel run reads the number's tracking once; picked up, in transit or
     delivered raises the owner's alert that the parcel has left with a cancelled number.
