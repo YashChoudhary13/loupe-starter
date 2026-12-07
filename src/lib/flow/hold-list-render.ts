@@ -14,7 +14,7 @@ export function renderHoldList(list: HoldList, backHref = '/dispatch'): string {
   const sections = (Object.keys(SECTION) as HoldSection[]).map(section => {
     const rows = list.rows.filter(row => row.section === section)
     if (!rows.length) return ''
-    const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}</td></tr>`).join('')
+    const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${row.parcel ? `<small>in parcel ${row.parcel}</small>` : ''}</td></tr>`).join('')
     return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')
   const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''
@@ -29,7 +29,7 @@ table{width:100%;border-collapse:collapse;border-top:2px solid #000}
 tr{break-inside:avoid;border-bottom:1px solid #000}td{padding:2.5mm 0;vertical-align:middle}
 td.box{width:14mm}td.box i{display:block;width:9mm;height:9mm;border:2px solid #000;border-radius:2px}
 td.no{font-size:32px;font-weight:700;line-height:1;letter-spacing:.02em;font-variant-numeric:tabular-nums;white-space:nowrap;padding-right:6mm}
-td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white-space:nowrap}
+td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white-space:nowrap}td.co small{display:block;font-size:13px;letter-spacing:.02em;margin-top:1mm}
 .end{margin-top:8mm;font-size:12px}
 @media screen{body{background:#e9e7e3}.sheet{background:#fff;max-width:150mm;margin:16px auto;padding:12mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
 @media print{.toolbar{display:none}.sheet{padding:12mm 24mm 14mm;box-sizing:border-box}}

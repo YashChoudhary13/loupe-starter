@@ -1,7 +1,7 @@
 import { CUTOFF_IST, istClock, istMinutes } from '@/lib/slips/auto'
 import { personKey } from '@/lib/slips/club'
 import { holdReason, num, paid } from '@/lib/slips/plan'
-import { NEED_ADDRESS, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
+import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
 import type { AlertInput } from './types'
 
@@ -11,13 +11,14 @@ import type { AlertInput } from './types'
  * no number Loupe could cancel. The list is pure; the flow functions below take every read and write as `deps`. */
 
 export type HoldSection = 'window' | 'older' | 'unpaid'
-/** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection }
+/** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
+ * whose parcel holds this order's items (R7.9), so staff know which parcel to open. */
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number }
 export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; checkedAt: string | null; checkedBy: string | null }
 /** `dTracking` (D186), `ridesOn`, `roll` and the International carrier arrive on the strip with package B. */
 type FlowStrip = SlipStrip & { dTracking?: boolean; ridesOn?: { order: number; number: string; courier: string }; roll?: true }
 /** What the list reads from an order's stored slip row. `heldAt`: when Loupe saw the current hold (B at print, E after). */
-export interface HoldSlip { orderId: string; orderNumber: number; strip: FlowStrip; heldAt: string | null }
+export interface HoldSlip { orderId: string; orderNumber: number; mark: Mark | 'BASELINE'; strip: FlowStrip; heldAt: string | null }
 
 const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI', International: 'INTERNATIONAL' }
 /** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
@@ -28,8 +29,8 @@ const SECTION_ORDER: readonly HoldSection[] = ['window', 'older', 'unpaid']
 export function courierWord(slip: HoldSlip | undefined): string {
   if (!slip) return 'No slip'
   const strip = slip.strip
-  if (strip.roll) return 'Roll sticker'
   if (strip.ridesOn) return CARRIER_WORD[strip.ridesOn.courier] ?? strip.ridesOn.courier
+  if (strip.roll) return 'Roll sticker'
   if (strip.flags?.includes(NEED_ADDRESS)) return NEED_ADDRESS
   if (strip.dTracking) return 'D tracking - DTDC'
   return (strip.carrier && CARRIER_WORD[strip.carrier]) || 'Courier not set'
@@ -45,14 +46,20 @@ export function reasonWord(o: SlipOrder): string {
 
 /** When the day's window opened: 16:31 IST the day before (R0). IST has no summer time. */
 export const windowOpens = (day: string): number => Date.parse(`${day}T16:31:00+05:30`) - 86_400_000
+/** E stamps `held_at` with its tick's start and writes it after the tick's reads, so a hold seen by a tick that began
+ * just before 16:31 can land after that day's list read the rows. 15 minutes covers a slow tick; a hold inside the
+ * margin is on both days' lists, which is harmless. */
+const HELD_AT_MARGIN = 15 * 60_000
 
 /** R4.7. `orders` is a fresh read of every open order, `slips` the stored slip rows of those orders.
  * - window: every order of the day's window held now (the one hold rule, `holdReason`);
- * - older: an order placed before the window, held now, whose slip row saw the hold since the window opened, so its
- *   parcel was printed and is still in the office (open = not fulfilled);
+ * - older: an order placed before the window, held now or not fully paid (R0), whose slip row saw the hold since the
+ *   window opened, so its parcel was printed and is still in the office (open = not fulfilled);
  * - unpaid: an order of the window not fully paid (R1.3; owner's question 4, default yes).
  * Left out (R3.4): a held order that travels in a newer parcel of the same person (R0) carrying a live number, not held,
- * whose slip names it as held; the scan stops that parcel until its hold is lifted (R7.8). */
+ * whose slip names it as held; the scan stops that parcel until its hold is lifted (R7.8).
+ * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
+ * told the packer "bring from hold". The courier is then that parcel's. */
 export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
@@ -63,18 +70,19 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
     return !!carrier && carrier.id !== o.id && slip.orderNumber > num(o.name) && !!slip.strip.heldWith?.includes(num(o.name))
       && !!slip.strip.tracking?.number && paid(carrier) && !held(carrier) && personKey(carrier) === personKey(o)
   })
-  const rows: (HoldRow & { rank: number; number: number })[] = []
+  const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name)))
+  const rows: HoldRow[] = []
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
     const section: HoldSection | null = placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
-      : placed < day && paid(o) && held(o) && slip?.heldAt && Date.parse(slip.heldAt) >= opens ? 'older' : null
+      : placed < day && (held(o) || !paid(o)) && slip?.heldAt && Date.parse(slip.heldAt) >= opens - HELD_AT_MARGIN ? 'older' : null
     if (!section || travels(o)) continue
-    const courier = courierWord(slip), known = COURIER_ORDER.indexOf(courier)
-    rows.push({ orderName: o.name, courier, reason: reasonWord(o), section, rank: known < 0 ? COURIER_ORDER.length : known, number: num(o.name) })
+    const inside = slip?.strip.ridesOn ? undefined : host(o)
+    const parcel = slip?.strip.ridesOn?.order ?? inside?.orderNumber
+    rows.push({ orderName: o.name, courier: courierWord(inside ?? slip), reason: reasonWord(o), section, ...(parcel ? { parcel } : {}) })
   }
-  return rows
-    .sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section) || a.rank - b.rank || a.number - b.number)
-    .map(({ orderName, courier, reason, section }) => ({ orderName, courier, reason, section }))
+  const rank = (row: HoldRow) => { const known = COURIER_ORDER.indexOf(row.courier); return known < 0 ? COURIER_ORDER.length : known }
+  return rows.sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section) || rank(a) - rank(b) || num(a.orderName) - num(b.orderName))
 }
 
 /** The list can be made once the day's window has closed: from 16:31 IST, so an order placed at 16:30:59 is on it. */
@@ -160,7 +168,7 @@ export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(in
     await deps.alert({
       kind: 'hold_list_unchecked', key: `hold_list_unchecked:${day}`, headline: 'Hold list not checked by 5:00 pm',
       lines: list
-        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Printed ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
+        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Printed ${istClock(new Date(list.printedAt))} IST${list.printedBy ? ` by ${list.printedBy}` : ''}.` : 'It was not printed. Use Print hold list in Dispatch.']
         : [`Loupe could not make today's hold list: ${failed}`, 'Use Print hold list in Dispatch.'],
       orders: list?.rows.map(row => num(row.orderName)),
     })

@@ -4247,13 +4247,17 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
    prints, and the 16:31 cron says "Hold list: none today".
 2. **Who is on it** (`src/lib/flow/hold-list.ts`, pure) comes from one read of every open Shopify order plus their slip
    rows: window = every order of the day's window held now by the one hold rule (`holdReason`); older = an order placed
-   before the window, held now, whose slip row's `held_at` (package B's column) falls since the window opened (16:31 IST
-   the day before), so a printed parcel is still in the office; unpaid = an order of the window not PAID or
+   before the window, held now or no longer fully paid (R0: an order edited after print shows PARTIALLY_PAID), whose slip
+   row's `held_at` (package B's column) falls since the window opened (16:31 IST the day before, less 15 minutes: E
+   stamps `held_at` with its tick's start and writes it after, so a hold seen just before 16:31 could otherwise miss both
+   days' lists; one inside the margin is on both), so a printed parcel is still in the office; unpaid = an order of the window not PAID or
    PARTIALLY_REFUNDED (owner's question 4, default yes). An older order held on an earlier day, or never printed, is not
    on it.
 3. **R3.4 left out**: a held order whose number is in `heldWith` of a newer slip of the same person (R0, `personKey`) that
    carries a live number and is open, paid and not held. A held newer partner, a different-address group member, a
-   carrying slip without a live number or itself held: listed.
+   carrying slip without a live number or itself held: listed. A listed order whose items sit in another parcel (R7.9)
+   names it, "in parcel 102" under the courier, and takes that parcel's courier: the order it rides on (`ridesOn`, read
+   before `roll`), or a newer open CLUB slip whose paper said "bring from hold" (`heldWith`).
 4. **Order**: sections window, older, unpaid; in each, couriers without a number Loupe could cancel first (D tracking -
    DTDC, TIRUPATI, INDIA POST, INTERNATIONAL, then Roll sticker, which has none either), then DTDC, DELHIVERY, then Need
    Address, No slip, Courier not set; then by number. "CHECK COURIER" never appears.
@@ -4262,7 +4266,9 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
    customer name, phone, address, note or reason. The stored `reason` is a fixed word for the screens; the hold rule's own
    text quotes the note, which can hold a phone number, so it is never stored.
 6. **Print door**: `POST /api/slips/hold-list` from Loupe's own origin (a GET could be triggered from elsewhere and mark
-   the list printed, which would stop the office PC printing it). The first print records `printed_at/by`.
+   the list printed, which would stop the office PC printing it). The first print records `printed_at/by`, when the
+   document is served: a print from Dispatch whose dialog is cancelled still counts, so the office PC will not print it
+   again; the 17:00 alert then names who printed it and when.
 7. **Hold list checked** (`markHoldListCheckedAction(day)`): only a stored, printed list with orders; the first press is
    kept with who and when; a second answers "Already checked by …".
 8. **Cron**: one route, `loupe-hold-list` (16:31) and `loupe-hold-list-check` (17:00). From 17:00 a list with orders and

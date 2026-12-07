@@ -17,7 +17,7 @@ const O = (n: number, { at = WINDOW, fin = 'PAID', hold = 'shopify', note, stree
   shippingAddress: { name: 'Test Buyer', phone: null, address1: street, address2: null, city: 'Testpur', provinceCode: null, zip: '302001', country: null },
   fulfillmentOrders: [{ id: `gid://shopify/FulfillmentOrder/${n}`, status: hold === 'shopify' ? 'ON_HOLD' : 'OPEN', holdReasons: [] }], lines: [],
 })
-const S = (n: number, strip: Partial<HoldSlip['strip']> = {}, heldAt: string | null = null): HoldSlip => ({ orderId: gid(n), orderNumber: n, heldAt, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...strip } })
+const S = (n: number, strip: Partial<HoldSlip['strip']> = {}, heldAt: string | null = null, mark: HoldSlip['mark'] = 'PACK'): HoldSlip => ({ orderId: gid(n), orderNumber: n, mark, heldAt, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...strip } })
 const live = (number = 'X12345678') => ({ tracking: { number, addressKey: '' } })
 const names = (rows: { orderName: string }[]) => rows.map(row => Number(row.orderName.replace(/\D/g, '')))
 
@@ -35,11 +35,15 @@ describe('hold list: who is on it (R4.7)', () => {
     expect(rows.every(row => row.section === 'window' && row.reason === 'on hold in Shopify')).toBe(true)
     expect(JSON.stringify(rows)).not.toContain('CHECK COURIER')
   })
-  it('puts an older order held since the window opened in its own section, and no other older order', () => {
-    const orders = [O(201), O(150, { at: OLDER }), O(151, { at: OLDER }), O(152, { at: OLDER }), O(153, { at: OLDER }), O(154, { at: OLDER, hold: 'none' }), O(155, { at: OLDER, fin: 'PENDING' })]
-    const slips = [S(201), S(150, {}, '2026-12-07T04:00:00Z'), S(151, { carrier: 'Tirupati' }, '2026-12-06T11:01:00Z'), S(152, {}, '2026-12-06T11:00:59Z'), S(154, {}, '2026-12-07T04:00:00Z'), S(155, {}, '2026-12-07T04:00:00Z')]
+  it('puts an older printed order held (or no longer fully paid) since the window opened in its own section, and no other older order', () => {
+    const orders = [O(201), O(150, { at: OLDER }), O(151, { at: OLDER }), O(152, { at: OLDER }), O(153, { at: OLDER }), O(154, { at: OLDER, hold: 'none' }),
+      O(155, { at: OLDER, fin: 'PARTIALLY_PAID', hold: 'none' }), O(156, { at: OLDER }), O(158, { at: OLDER, fin: 'PENDING', hold: 'none' })]
+    const slips = [S(201), S(150, {}, '2026-12-07T04:00:00Z'), S(151, { carrier: 'Tirupati' }, '2026-12-06T11:01:00Z'), S(152, {}, '2026-12-06T10:45:59Z'), S(154, {}, '2026-12-07T04:00:00Z'),
+      S(155, { dTracking: true }, '2026-12-07T04:00:00Z'), S(156, {}, '2026-12-06T11:00:00Z'), S(158, {}, '2026-12-01T04:00:00Z')]
     const rows = holdList(DAY, orders, slips)
-    expect(rows.map(row => [row.section, row.orderName])).toEqual([['window', 'Qimati201'], ['older', 'Qimati151'], ['older', 'Qimati150']])
+    // 155: edited after print, now partially paid (R0); 156: a hold E stamped 16:30:00 yesterday but wrote after yesterday's list read the rows
+    expect(rows.map(row => [row.section, row.orderName, row.reason])).toEqual([['window', 'Qimati201', 'on hold in Shopify'], ['older', 'Qimati155', 'partially paid'],
+      ['older', 'Qimati151', 'on hold in Shopify'], ['older', 'Qimati150', 'on hold in Shopify'], ['older', 'Qimati156', 'on hold in Shopify']])
   })
   it('puts window orders not fully paid in their own section, last', () => {
     const rows = holdList(DAY, [O(222, { fin: 'PARTIALLY_REFUNDED', hold: 'none' }), O(221, { fin: 'PARTIALLY_PAID' }), O(220, { fin: 'PENDING', hold: 'none' }), O(201)], [S(201)])
@@ -47,14 +51,21 @@ describe('hold list: who is on it (R4.7)', () => {
       ['window', 'Qimati201', 'DTDC', 'on hold in Shopify'], ['unpaid', 'Qimati220', 'No slip', 'pending'], ['unpaid', 'Qimati221', 'No slip', 'partially paid']])
   })
   it('leaves out a held older order that travels in a newer, booked, unheld parcel of the same person (R3.4)', () => {
-    const carrier = S(230, { heldWith: [160, 225, 231], ...live() })
+    const carrier = S(230, { heldWith: [160, 225, 231], ...live() }, null, 'CLUB')
     const orders = [O(160, { at: OLDER }), O(225), O(230, { hold: 'none' }), O(231)]
     const slips = [S(160, {}, '2026-12-07T04:00:00Z'), S(225), carrier, S(231)]
     expect(names(holdList(DAY, orders, slips))).toEqual([231]) // a held newer partner does not travel: still listed
-    expect(names(holdList(DAY, orders, [...slips.slice(0, 2), S(230, { heldWith: [160, 225, 231], ...live('') }), S(231)]))).toEqual([225, 231, 160]) // no live number
-    expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(230), O(231)], slips))).toEqual([225, 230, 231, 160]) // the carrying order is held itself
+    expect(names(holdList(DAY, orders, [...slips.slice(0, 2), S(230, { heldWith: [160, 225, 231], ...live('') }, null, 'CLUB'), S(231)]))).toEqual([225, 231, 160]) // no live number
+    const carrierHeld = holdList(DAY, [O(160, { at: OLDER }), O(225), O(230), O(231)], slips) // the carrying order is held itself: its paper said "bring from hold"
+    expect(carrierHeld.map(row => [Number(row.orderName.slice(6)), row.parcel])).toEqual([[225, 230], [230, undefined], [231, undefined], [160, 230]])
     expect(names(holdList(DAY, [O(160, { at: OLDER, street: '9 Other Road' }), O(225), O(230, { hold: 'none' }), O(231)], slips))).toEqual([231, 160]) // not the same person
     expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(231)], slips))).toEqual([225, 231, 160]) // the carrying order has left
+  })
+  it('names the parcel that holds the items of an order riding on another (R7.9), with that parcel\'s courier', () => {
+    const slips = [S(100, { roll: true, ridesOn: { order: 102, number: 'X12345678', courier: 'DTDC' } }, '2026-12-07T06:30:00Z'), S(102, { ...live() })]
+    expect(holdList(DAY, [O(100, { at: OLDER }), O(102, { hold: 'none' })], slips)).toEqual([{ orderName: 'Qimati100', courier: 'DTDC', reason: 'on hold in Shopify', section: 'older', parcel: 102 }])
+    const dClub = [S(110, {}, '2026-12-07T04:00:00Z', 'HOLD'), S(112, { dTracking: true, heldWith: [110] }, null, 'CLUB'), S(113, { heldWith: [110] }, null, 'HOLD')]
+    expect(holdList(DAY, [O(110), O(112, { hold: 'none' }), O(113)], dClub).map(row => `${row.orderName} ${row.courier} ${row.parcel}`)).toEqual(['Qimati110 D tracking - DTDC 112', 'Qimati113 DTDC undefined'])
   })
   it('gives the reason in fixed words, never the note text', () => {
     const rows = holdList(DAY, [O(240, { hold: 'note', note: 'hold please, call 9000000001 at 12 Test Street' }), O(241, { hold: 'tag' }), O(242, { note: 'wait for colour' })], [])
@@ -66,13 +77,14 @@ describe('hold list: who is on it (R4.7)', () => {
 describe('hold list on paper', () => {
   const list: HoldList = { id: 'l1', day: DAY, printedAt: '2026-12-07T11:01:00Z', printedBy: 'desk@example.test', checkedAt: null, checkedBy: null,
     rows: [{ orderName: 'Qimati202', courier: 'D tracking - DTDC', reason: 'on hold in Shopify', section: 'window' }, { orderName: 'Qimati201', courier: '<b>X</b>', reason: 'hold tag', section: 'window' },
-      { orderName: 'Qimati150', courier: 'TIRUPATI', reason: 'on hold in Shopify', section: 'older' }] }
+      { orderName: 'Qimati150', courier: 'TIRUPATI', reason: 'on hold in Shopify', section: 'older', parcel: 9801 }] }
   it('shows the count on top, each order large with its courier and a tick box, sections with orders only', () => {
     const html = renderHoldList(list)
     expect(html).toContain('<strong>3 held</strong>')
     expect(html).toContain('<td class=box><i></i></td><td class=no>202</td><td class=co>D tracking - DTDC</td>')
     expect(html).toContain("Today's orders on hold · 2"); expect(html).toContain('Older orders put on hold today · 1'); expect(html).not.toContain('Not fully paid')
     expect(html).toContain('&lt;b&gt;X&lt;/b&gt;'); expect(html).toContain('7 December 2026')
+    expect(html).toContain('<td class=co>TIRUPATI<small>in parcel 9801</small></td>'); expect(html.match(/in parcel/g)).toHaveLength(1)
   })
   it('prints no customer name, phone, address or reason', () => {
     const html = renderHoldList(list)
@@ -163,7 +175,7 @@ describe('hold list cron at 16:31 and 17:00 (R4.8)', () => {
     await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
     await runHoldListCron(IST('17:00'), w.deps)
     expect(w.alerts).toEqual([{ kind: 'hold_list_unchecked', key: `hold_list_unchecked:${DAY}`, headline: 'Hold list not checked by 5:00 pm',
-      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST\.$/i)], orders: [201, 150] }])
+      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST by pc@example\.test\.$/i)], orders: [201, 150] }])
   })
   it('says the list was not printed when the office PC did not print it', async () => {
     const w = world([O(201)], [S(201)])
