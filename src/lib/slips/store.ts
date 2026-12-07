@@ -1,4 +1,5 @@
 import 'server-only'
+import { ridersOf } from '@/lib/dispatch/scan-slips'
 import { requestCancel } from '@/lib/flow/cancels'
 import { queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -66,18 +67,24 @@ export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promis
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as SlipPrintRow[]
 }
-/** Slip rows of these orders, each with when its first slip printed: the `slip` page's time; null while it has not
- * printed; a row from before D192 (no pages) its own printed_at. */
+/** Slip rows of these orders with the columns the pipeline reads, each with when its first page that could leave printed
+ * (design 2.4 point 2): the earliest printed page that was not a HOLD slip; null while there is none; a row from before
+ * D192 (no pages at all) its own printed_at, unless it printed HOLD. */
 export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> {
   const out: StoredRow[] = []
   for (const part of chunks([...new Set(orderIds)])) {
     const [rows, pages] = await Promise.all([
-      db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).in('order_id', part),
-      db().from('slip_pages').select('order_id,state,printed_at').eq('shop_domain', shop()).eq('kind', 'slip').in('order_id', part),
+      db().from('slip_prints').select(`${ROW_FIELDS},held_at,lines`).eq('shop_domain', shop()).in('order_id', part),
+      db().from('slip_pages').select('order_id,state,printed_at,printed_mark').eq('shop_domain', shop()).in('order_id', part),
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
-    const first = new Map(((pages.data ?? []) as { order_id: string; state: string; printed_at: string | null }[]).map(page => [page.order_id, page.state === 'printed' ? page.printed_at : null]))
-    for (const row of (rows.data ?? []) as unknown as SlipPrintRow[]) out.push({ ...row, firstPrinted: first.has(row.order_id) ? first.get(row.order_id) ?? null : row.printed_at })
+    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null }[]
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) {
+      const mine = all.filter(page => page.order_id === row.order_id)
+      const leaving = mine.filter(page => page.state === 'printed' && page.printed_at && page.printed_mark !== 'HOLD' && page.printed_mark !== 'CLUB + HOLD').map(page => page.printed_at!).sort()
+      const legacy = !mine.length && row.mark !== 'HOLD' && row.mark !== 'CLUB + HOLD' ? row.printed_at : null
+      out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: leaving[0] ?? legacy })
+    }
   }
   return out
 }
@@ -122,19 +129,48 @@ export function supabasePrintStore(): PrintStore {
       if (error) throw new Error('The pages waiting to print could not be read. Try again.')
       return (data ?? []) as SlipPage[]
     },
+    lockPerson: async (key, token) => {
+      const { data, error } = await db().rpc('flow_lock', { p_shop: shop(), p_key: key, p_token: token, p_seconds: 300 })
+      if (error) throw new Error('The orders of this customer could not be claimed. Try again.')
+      return data === true
+    },
+    unlockPerson: async (key, token) => {
+      const { error } = await db().rpc('flow_unlock', { p_shop: shop(), p_key: key, p_token: token })
+      if (error) console.error('person claim not released', error.message)
+    },
+    unclaim: async (pageIds, token) => {
+      const { error } = await db().rpc('slip_unclaim', { p_shop: shop(), p_token: token, p_ids: [...pageIds] })
+      if (error) console.error('pages not left for a later request', error.message) // their claim runs out in 5 minutes
+    },
+    claimWaiting: async (orderIds, token) => {
+      const { data, error } = await db().rpc('slip_claim_waiting', { p_shop: shop(), p_token: token, p_order_ids: [...orderIds] })
+      if (error) throw new Error('The pages waiting on a parcel could not be read. Try again.')
+      return (data ?? []) as SlipPage[]
+    },
+    ridersOf,
+    dropFirstPages: async (orderId, keptPageId, reason, by) => {
+      const { data, error } = await db().from('slip_pages').update({ state: 'dropped', dropped_reason: reason.slice(0, 300), next_try_at: null })
+        .eq('shop_domain', shop()).eq('order_id', orderId).in('kind', ['slip', 'released', 'address', 'club']).in('state', ['queued', 'red', 'question']).neq('id', keptPageId).select('id,order_number,kind')
+      if (error) { console.error('other first pages not dropped', error.message); return }
+      for (const page of data ?? []) await recordPage(page.id as string, 'page.dropped', { order: page.order_number, kind: page.kind, reason }, by)
+    },
+    setHeld: async (orderId, at) => {
+      const { error } = await db().from('slip_prints').update({ held_at: at }).eq('shop_domain', shop()).eq('order_id', orderId).is('held_at', null)
+      if (error) console.error('held_at not set', orderId, error.message)
+    },
     markPage: async (pageId, token, fields) => {
       const { data, error } = await db().from('slip_pages').update(fields).eq('id', pageId).eq('claim_token', token).select('id')
       if (error) throw new Error('The page could not be updated. Try again.')
       return (data ?? []).length === 1
     },
-    setTracking: (orderId, tracking) => rpcStrip('flow_set_tracking', { p_order_id: orderId, p_tracking: tracking }),
+    setTracking: (orderId, tracking, patch = {}) => rpcStrip('flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
     patchStrip: (orderId, patch) => rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
     moveRiders: async (on, number, courier) => {
       const { error } = await db().rpc('flow_move_riders', { p_shop: shop(), p_on: on, p_number: number, p_courier: courier })
       if (error) throw new Error('The orders riding on this parcel could not be moved to its new number.')
     },
     settle: async (page, token, outcome) => {
-      const fields = outcome.state === 'printed' ? { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: new Date().toISOString() }
+      const fields = outcome.state === 'printed' ? { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: new Date().toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) }
         : outcome.state === 'red' ? { state: 'red', red_kind: outcome.kind, red_reason: outcome.reason, red_code: outcome.code, next_try_at: outcome.nextTryAt, red_since: outcome.redSince, booking_ref: outcome.bookingRef }
           : outcome.state === 'question' ? { state: 'question', detail: outcome.detail }
             : { state: 'dropped', dropped_reason: outcome.reason.slice(0, 300), next_try_at: null }
@@ -148,7 +184,7 @@ export function supabasePrintStore(): PrintStore {
       return true
     },
     setPrinted: async (orderId, fields) => {
-      const { error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, address_key: fields.addressKey, ...(fields.heldAt ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
+      const { error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
       if (error) console.error('slip row not updated after print', orderId, error.message)
     },
     health: async id => {

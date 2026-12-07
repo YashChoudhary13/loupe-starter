@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
-import { couriers } from '@/lib/couriers'
+import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
-import { noAlert } from '@/lib/flow/no-alert'
+import { raiseAlert } from '@/lib/flow/alerts'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
@@ -50,7 +50,8 @@ export async function POST(request: Request) {
       reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined),
       carrierFor: carrierLookup(serverEnv.delhiveryApiKey), delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey),
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),
-      couriers: couriers(serverEnv), decide: decideParcel, alert: noAlert,
+      couriers: couriers(serverEnv), canBook: id => canBook(id, serverEnv), decide: decideParcel,
+      alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
       now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
     })
     if (!outcome.printed) return text(nothingPrinted(outcome), 409)

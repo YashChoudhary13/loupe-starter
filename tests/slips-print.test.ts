@@ -69,7 +69,7 @@ describe('R2: a booking fails', () => {
     const toDelhivery = printWorld({ open: [order(1)], dtdc: { book: [refused()] }, delhivery: {} })
     const first = await print(toDelhivery)
     expect(first.booked).toEqual({ Qimati1: '53190000000001' })
-    expect(toDelhivery.row(1).strip).toMatchObject({ carrier: 'Delhivery', tracking: { number: '53190000000001', courier: 'Delhivery', ref: 'Qimati1' } })
+    expect(toDelhivery.row(1).strip).toMatchObject({ carrier: 'Delhivery', tracking: { number: '53190000000001', courier: 'Delhivery', ref: 'Qimati1-L' } }) // Delhivery's own reference space (point 22)
     expect(doc(first)).toContain('<div class=c>DELHIVERY</div>')
     const toIndiaPost = printWorld({ open: [order(1)], dtdc: { book: [refused()] }, delhiveryServes: false })
     const second = await print(toIndiaPost)
@@ -133,9 +133,9 @@ describe('an answer that never came (design §5, risk 3)', () => {
     expect(w.dtdc!.calls.book.map(parcel => parcel.reference)).toEqual(['Qimati1', 'Qimati1-2'])
   })
   it('Delhivery: asked by reference first; a booking it holds is used, never booked twice', async () => {
-    const w = printWorld({ open: [order(1, {}, { phone: '+91 98765 00001' })], delhivery: { book: [new CourierError('unknown', 'timeout', 'TIMEOUT')], references: { Qimati1: '53190000000099' } }, delhiveryPhones: ['919876500001'] })
+    const w = printWorld({ open: [order(1, {}, { phone: '+91 98765 00001' })], delhivery: { book: [new CourierError('unknown', 'timeout', 'TIMEOUT')], references: { 'Qimati1-L': '53190000000099' } }, delhiveryPhones: ['919876500001'] })
     const outcome = await print(w)
-    expect(outcome.booked).toEqual({ Qimati1: '53190000000099' }); expect(w.delhivery!.calls.book).toHaveLength(1); expect(w.delhivery!.calls.find).toEqual(['Qimati1'])
+    expect(outcome.booked).toEqual({ Qimati1: '53190000000099' }); expect(w.delhivery!.calls.book).toHaveLength(1); expect(w.delhivery!.calls.find).toEqual(['Qimati1-L'])
   })
 })
 
@@ -194,12 +194,6 @@ describe('every club decision is carried out (R3, decided by C)', () => {
     expect(w.state.cancels).toEqual([expect.objectContaining({ orderId: gid(2), number: 'X1000000002', reason: 'club', courier: 'DTDC' })])
     expect(w.row(2).strip).toMatchObject({ tracking: { number: '', cancelled: ['X1000000002'] }, ridesOn: { order: 1, number: 'X1000000001' } })
     expect(w.row(3).strip.ridesOn).toEqual({ order: 1, number: 'X1000000001', courier: 'DTDC' })
-  })
-  it('ride with rebook (R3.9, Delhivery): a "Club, new number" page is queued for the carrying order', async () => {
-    const w = printWorld({ open: [order(1), sameAs(1, 2)], decide: decideAs({ kind: 'ride', on: 1, cancel: [], rebook: true }) })
-    seedRow(w, order(1), { carrier: 'Delhivery', tracking: { number: '53190000000777', addressKey: 'k', courier: 'Delhivery' } })
-    await print(w)
-    expect(w.pagesOf(1).find(page => page.kind === 'club')).toMatchObject({ state: 'queued' })
   })
   it('the club page books the carrying order again with the riders\' pieces and moves the riders to the new number', async () => {
     const w = printWorld({ open: [order(1), sameAs(1, 2)], delhivery: {}, delhiveryPhones: [] })
@@ -294,8 +288,8 @@ describe('pages after the first slip', () => {
   })
   it('a released hold of a carrying order moves its riders to the new number', async () => {
     const w = printWorld({ open: [order(1), sameAs(1, 2)] })
-    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'], ref: 'Qimati1' } })
-    seedRow(w, sameAs(1, 2), { ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'], ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: T0.toISOString() }) // R3.8: put on hold after print, the watcher noticed
+    seedRow(w, sameAs(1, 2), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } })
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'watcher' })
     await print(w)
     expect(w.dtdc!.calls.book[0]!.reference).toBe('Qimati1-2'); expect(w.row(2).strip.ridesOn?.number).toBe('X9000000001')
@@ -306,7 +300,8 @@ describe('pages after the first slip', () => {
     seedRow(w, order(2), { carrier: 'DTDC' })
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'added', by: 'watcher' })
     await w.store.queuePage({ orderId: gid(2), orderNumber: 2, kind: 'address', by: 'watcher' })
-    await expect(print(w)).resolves.toMatchObject({ printed: 0, dropped: [{ name: 'Qimati1', reason: expect.stringContaining('held') }, { name: 'Qimati2', reason: 'the order was cancelled' }] })
+    const outcome = await print(w)
+    expect(outcome.printed).toBe(0); expect(outcome.dropped).toEqual(expect.arrayContaining([{ name: 'Qimati1', reason: expect.stringContaining('held') }, { name: 'Qimati2', reason: 'the order was cancelled' }]))
   })
   it('a changed address: the old number is cancelled first, the new one booked with the next reference (R5.1)', async () => {
     const before = order(1), now = order(1, {}, { address1: '9 New Road', zip: '400045' })

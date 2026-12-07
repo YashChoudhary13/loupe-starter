@@ -55,10 +55,10 @@ export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
 export interface SlipPrintRow { id: string; batch_id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; progress: Progress; progress_error: string | null; printed_at: string }
 /** What a page adds to a printed row (D192): its kind (the top line), the first slip's print time (for "N more lines on
  * the slip printed …"; null when no full slip printed before), and the number the page booked (a box, a re-send). */
-export interface DocumentPage { kind: PageKind; detail: PageDetail & { roll?: true }; firstPrinted: string | null; number: string | null }
+export interface DocumentPage { kind: PageKind; detail: PageDetail; firstPrinted: string | null; number: string | null }
 /** What rendering one slip needs from a printed row: the stored row has it, and so does the row still in memory on the click that printed it. */
 export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'order_number' | 'mark' | 'strip' | 'progress'> & { page?: DocumentPage }
 /** A print request that printed something, or recorded baseline rows. `rows`: the slip rows it created; `pages` (D192): the
  * pages it printed, which may belong to rows of earlier batches. A batch before D192 has no pages: its rows are its paper. */
-export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail & { roll?: true }; booked_number: string | null; printed_at: string | null }
+export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; booked_number: string | null; printed_at: string | null }
 export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; rows: SlipPrintRow[]; pages?: BatchPage[] }

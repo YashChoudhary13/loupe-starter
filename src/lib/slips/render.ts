@@ -115,7 +115,9 @@ function items(order: SlipOrder, page: DocumentPage | undefined): string {
 }
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
   const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll
-  const top = kind === 'slip' ? '' : `<div class=topline>${esc(TOP_LINE[kind])}</div>`
+  // Design 2.4 point 11: an edit that only took pieces out says so on top.
+  const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length
+  const top = kind === 'slip' ? '' : `<div class=topline>${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`
   if (!order) return `<section class="slip PACK">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
   const note = (order.note ?? '').split(/\s+/).filter(Boolean).join(' ')
   const printed = roll ? null : printedNumber(row.strip, row.page)

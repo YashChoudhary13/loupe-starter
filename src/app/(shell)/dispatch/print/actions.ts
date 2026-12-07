@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
-import { noAlert } from '@/lib/flow/no-alert'
+import { raiseAlert } from '@/lib/flow/alerts'
 import { answerPage, retryPage, rollPage } from '@/lib/flow/pages'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
@@ -59,7 +59,7 @@ export async function answerStillHereAction(pageId: string, answer: 'here' | 'le
     if (!UUID.test(String(pageId)) || (answer !== 'here' && answer !== 'left')) throw new Error('Reload Print slips and try again.')
     const page = await answerPage(pageId, answer, by)
     const older = page.detail.older
-    if (answer === 'left' && older) await noAlert({ kind: 'left_without_scan', key: `left_without_scan:${older}`, headline: `Qimati${older} left the office without the fulfilment scan.`, lines: [`Said on Print slips by ${by} while clubbing Qimati${page.order_number}.`, 'Fulfil it by hand in Dispatch with the number it went with.'], orders: [older, page.order_number] })
+    if (answer === 'left' && older) void raiseAlert({ kind: 'left_without_scan', key: `left_without_scan:${older}`, headline: `Qimati${older} left the office without the fulfilment scan.`, lines: [`Said on Print slips by ${by} while clubbing Qimati${page.order_number}.`, 'Fulfil it by hand in Dispatch with the number it went with.'], orders: [older, page.order_number] })
     revalidatePath('/dispatch/print')
     return { ok: true, message: answer === 'here' ? `Qimati${page.order_number} is decided again with Qimati${older} in the office; it prints with the next print.` : `Qimati${page.order_number} is booked on its own with the next print.` }
   } catch (cause) { return fail(cause) }

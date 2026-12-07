@@ -69,6 +69,13 @@ export const serverEnv = {
     const read = (name: string) => (process.env[name] ?? '').trim()
     return { apiKey: read('DTDC_API_KEY'), customerCode: read('DTDC_CUSTOMER_CODE'), serviceType: read('DTDC_SERVICE_TYPE'), senderPhone: read('DTDC_SENDER_PHONE').replace(/\D/g, '').slice(-10) }
   },
+  /** Delhivery booking at print (D194, design 2.4 points 19 and 31): on only for exactly `on`, read through `canBook`. The
+   * key above is on the server for the pin check already, so without this switch a deploy alone would start paid
+   * bookings. Off: new Delhivery slips print naming the courier with no number, as before; numbers already booked are
+   * still cancelled and tracked, and the wallet check reads either way. */
+  get delhiveryBooking(): boolean {
+    return process.env.DELHIVERY_BOOKING === 'on'
+  },
   /** Phone numbers, comma-separated, of customers whose every parcel goes by Delhivery (owner, 2026-11-25). Raw text; the slips route normalises it. */
   get delhiveryPhones(): string {
     return (process.env.DELHIVERY_PHONES ?? '').trim()

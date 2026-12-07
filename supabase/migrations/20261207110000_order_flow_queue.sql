@@ -14,7 +14,7 @@ alter table public.slip_prints
   add column lines       jsonb,
   add column settled_at  timestamptz;
 comment on column public.slip_prints.window_day is 'R8.3: the print day of the order''s window (placed 16:31 IST one day to 16:30 the next = the second day). Null on rows before D192.';
-comment on column public.slip_prints.held_at is 'Set when a HOLD slip printed (D192) or when the watcher noticed a hold (E); cleared by the watcher when the hold is lifted.';
+comment on column public.slip_prints.held_at is 'Set in the statement that records a HOLD or CLUB + HOLD row (D192, design 2.4 point 15), or by the watcher when it notices a hold (E); cleared by the print queue in the write that records a printed released page.';
 comment on column public.slip_prints.address_key is 'sha256 of the address the last printed page carried; the watcher compares it with the order now (R5.1).';
 comment on column public.slip_prints.lines is 'The items as last printed: [{key, title, sku, quantity}], key = sku, title and variant (R5.3). No prices, no customer.';
 comment on column public.slip_prints.settled_at is 'Set by the watcher when nothing about the order is pending any more (fulfilled, or cancelled with its numbers cancelled).';
@@ -32,8 +32,9 @@ create table public.slip_pages (
   -- question waits for a person's answer (R3.6); a claim older than 5 minutes is taken back by the next request.
   state          text not null default 'queued' check (state in ('queued','working','printed','red','question','dropped')),
   -- account: the courier's account or system (R2.1, R2.3) · check: the courier check got no answer (R1.9) ·
-  -- answer_lost: a booking was sent and no answer came back; never tried again by itself (design §5, risk 3) ·
-  -- wait: the order rides in a parcel whose carrying order is red (one parcel, one fate).
+  -- answer_lost: a booking was sent and no answer came back; DTDC waits for a person (design §5, risk 3), Delhivery is
+  -- asked again with the same reference (design 2.4 point 22) · wait: the order rides in a parcel whose carrying order is
+  -- red (one parcel, one fate; it is decided again when its carrying order books).
   red_kind       text check (red_kind in ('account','check','answer_lost','wait')),
   red_reason     text,
   red_code       text,
@@ -46,6 +47,9 @@ create table public.slip_pages (
   -- The number this page booked (a first slip, a re-booking, a box, a re-send): the audit trail and what a reprint of a
   -- box or re-send page prints.
   booked_number  text,
+  -- The mark the page printed with: R3.6's printedAt counts from the first page that could leave, never a HOLD slip
+  -- (design 2.4 point 2).
+  printed_mark   text check (printed_mark in ('PACK','HOLD','CLUB','CLUB + HOLD')),
   claim_token    uuid,
   claimed_at     timestamptz,
   batch_id       uuid references public.slip_batches(id) on delete restrict,
@@ -72,9 +76,11 @@ create table public.number_cancels (
   courier      text not null check (courier in ('DTDC','Delhivery')),
   number       text not null check (number ~ '^[0-9A-Z]{6,30}$'),
   reason       text not null check (reason in ('club','hold','address','cancelled','courier','rebook')),
-  -- due → working (leased by one run) → done | picked_up (the courier has the parcel, R4.3) | gave_up (2 hours of refusals)
-  state        text not null default 'due' check (state in ('due','working','done','picked_up','gave_up')),
+  -- due → working (leased by one run) → done | picked_up (the courier has the parcel, R4.3) | gave_up (2 hours of refusals).
+  -- tracking: cancelled at the courier, its tracking read still owed (design 2.4 point 23; three reads in all).
+  state        text not null default 'due' check (state in ('due','working','tracking','done','picked_up','gave_up')),
   tries        integer not null default 0 check (tries >= 0),
+  track_tries  integer not null default 0 check (track_tries >= 0),
   next_try_at  timestamptz not null default now(),
   last_error   text,
   lease_token  uuid,
@@ -85,10 +91,10 @@ create table public.number_cancels (
   check ((lease_token is null) = (lease_until is null)),
   unique (shop_domain, courier, number)
 );
-create index number_cancels_due_idx on public.number_cancels (shop_domain, next_try_at) where state in ('due','working');
+create index number_cancels_due_idx on public.number_cancels (shop_domain, next_try_at) where state in ('due','working','tracking');
 
--- Small facts the flow keeps between requests: courier:<id> health (R2.3), the watcher's cursor and last run (E),
--- pickup:<day> (J).
+-- Small facts the flow keeps between requests: courier:<id> health (R2.3), person:<hash> claims (design 2.4 point 7), the
+-- watcher's cursor and last run (E), pickup:<day> (J).
 create table public.order_flow_state (
   shop_domain text not null,
   key         text not null check (length(btrim(key)) > 0),
@@ -114,8 +120,9 @@ returns setof text
 language sql volatile security invoker set search_path = public, pg_temp
 as $$
   with inserted as (
-    insert into public.slip_prints (batch_id, shop_domain, order_id, order_name, order_number, mark, strip, window_day)
-    select p_batch, p_shop, r.order_id, r.order_name, r.order_number, r.mark, coalesce(r.strip, '{}'::jsonb), r.window_day
+    insert into public.slip_prints (batch_id, shop_domain, order_id, order_name, order_number, mark, strip, window_day, held_at)
+    select p_batch, p_shop, r.order_id, r.order_name, r.order_number, r.mark, coalesce(r.strip, '{}'::jsonb), r.window_day,
+           case when r.mark in ('HOLD', 'CLUB + HOLD') then now() end -- point 15: a HOLD row is never readable without held_at
       from jsonb_to_recordset(p_rows) as r(order_id text, order_name text, order_number integer, mark text, strip jsonb, window_day date)
     on conflict (shop_domain, order_id) do nothing
     returning slip_prints.order_id, slip_prints.order_number, slip_prints.mark
@@ -154,20 +161,22 @@ returns jsonb
 language sql volatile security invoker set search_path = public, pg_temp
 as $$
   update public.slip_prints
-     set strip = (strip || (p_patch - 'tracking')) - coalesce((select array_agg(k) from jsonb_each(p_patch) e(k, v) where v = 'null'::jsonb), '{}'::text[])
+     set strip = (strip || (p_patch - 'tracking')) - coalesce((select array_agg(k) from jsonb_each(p_patch) e(k, v) where v = 'null'::jsonb and k <> 'tracking'), '{}'::text[])
    where shop_domain = p_shop and order_id = p_order_id
   returning strip;
 $$;
 
 -- strip.tracking takes the given keys (a key given as null is removed: a stale label, D184's error); the numbers
--- cancelled before stay cancelled (the union of both lists).
-create function public.flow_set_tracking(p_shop text, p_order_id text, p_tracking jsonb)
+-- cancelled before stay cancelled (the union of both lists). p_patch sets top-level keys in the same statement, so a
+-- booked order is never read with its new number and a ridesOn at once (design 2.4 points 6 and 12).
+create function public.flow_set_tracking(p_shop text, p_order_id text, p_tracking jsonb, p_patch jsonb default '{}'::jsonb)
 returns jsonb
 language sql volatile security invoker set search_path = public, pg_temp
 as $$
   update public.slip_prints s
-     set strip = jsonb_set(s.strip, '{tracking}', t.merged - (case when t.cancelled = '[]'::jsonb then 'cancelled' else '' end)
+     set strip = (jsonb_set(s.strip, '{tracking}', t.merged - (case when t.cancelled = '[]'::jsonb then 'cancelled' else '' end)
                                                    || (case when t.cancelled = '[]'::jsonb then '{}'::jsonb else jsonb_build_object('cancelled', t.cancelled) end))
+                  || (p_patch - 'tracking')) - coalesce((select array_agg(k) from jsonb_each(p_patch) e(k, v) where v = 'null'::jsonb and k <> 'tracking'), '{}'::text[])
     from (select (coalesce(x.strip->'tracking', '{}'::jsonb) || p_tracking) - coalesce((select array_agg(k) from jsonb_each(p_tracking) e(k, v) where v = 'null'::jsonb), '{}'::text[]) as merged,
                  (select coalesce(jsonb_agg(n order by n), '[]'::jsonb) from (select distinct n from jsonb_array_elements_text(coalesce(x.strip->'tracking'->'cancelled', '[]'::jsonb) || coalesce(p_tracking->'cancelled', '[]'::jsonb)) n) u) as cancelled
             from public.slip_prints x where x.shop_domain = p_shop and x.order_id = p_order_id) t
@@ -175,7 +184,8 @@ as $$
   returning s.strip;
 $$;
 
--- R3.3 and every re-booking of a carrying order: each row riding on this order now travels on its new number.
+-- A carrying order given a new number outside a club decision (the owner's courier change, design 2.4 point 6): every row
+-- riding on it now travels on that number. Inside a decision `travellers` names who moves (point 4).
 create function public.flow_move_riders(p_shop text, p_on integer, p_number text, p_courier text)
 returns integer
 language sql volatile security invoker set search_path = public, pg_temp
@@ -223,24 +233,79 @@ as $$
      set state = 'working', lease_token = p_token, lease_until = now() + make_interval(secs => least(greatest(coalesce(p_lease_seconds, 120), 30), 900)), tries = c.tries + 1
    where c.id in (
      select d.id from public.number_cancels d
-      where d.shop_domain = p_shop and ((d.state = 'due' and d.next_try_at <= now()) or (d.state = 'working' and d.lease_until < now()))
+      where d.shop_domain = p_shop and ((d.state in ('due', 'tracking') and d.next_try_at <= now()) or (d.state = 'working' and d.lease_until < now()))
       order by d.next_try_at
       limit least(greatest(coalesce(p_limit, 50), 1), 200)
       for update skip locked)
   returning c.*;
 $$;
 
+-- Design 2.4 point 7: one person's pages are decided by one request at a time. A request takes person:<hash> for five
+-- minutes (renewable by the same token); a second request finds it taken and leaves that person's pages to a later one.
+create function public.flow_lock(p_shop text, p_key text, p_token uuid, p_seconds integer default 300)
+returns boolean
+language plpgsql volatile security invoker set search_path = public, pg_temp
+as $$
+begin
+  insert into public.order_flow_state as s (shop_domain, key, value, updated_at)
+  values (p_shop, p_key, jsonb_build_object('token', p_token, 'until', now() + make_interval(secs => least(greatest(coalesce(p_seconds, 300), 30), 900))), now())
+  on conflict (shop_domain, key) do update set value = excluded.value, updated_at = now()
+   where (s.value->>'until')::timestamptz < now() or s.value->>'token' = p_token::text;
+  return found;
+end;
+$$;
+create function public.flow_unlock(p_shop text, p_key text, p_token uuid)
+returns void
+language sql volatile security invoker set search_path = public, pg_temp
+as $$
+  delete from public.order_flow_state where shop_domain = p_shop and key = p_key and value->>'token' = p_token::text;
+$$;
+-- Pages a request claimed but leaves (their person is another request's): back as they were, the try not counted.
+create function public.slip_unclaim(p_shop text, p_token uuid, p_ids uuid[])
+returns integer
+language sql volatile security invoker set search_path = public, pg_temp
+as $$
+  with back as (
+    update public.slip_pages
+       set state = case when red_kind is null then 'queued' else 'red' end, claim_token = null, claimed_at = null, tries = greatest(tries - 1, 0)
+     where shop_domain = p_shop and claim_token = p_token and state = 'working' and id = any(p_ids)
+    returning 1
+  )
+  select count(*)::integer from back;
+$$;
+-- Design 2.4 point 8: a page waiting on its carrying order (red, wait) is decided again in the request that books that
+-- order, before its own next try: the request holding the person's claim takes it too.
+create function public.slip_claim_waiting(p_shop text, p_token uuid, p_order_ids text[])
+returns setof public.slip_pages
+language sql volatile security invoker set search_path = public, pg_temp
+as $$
+  update public.slip_pages p
+     set state = 'working', claim_token = p_token, claimed_at = now(), tries = p.tries + 1
+   where p.id in (select d.id from public.slip_pages d
+                   where d.shop_domain = p_shop and d.order_id = any(p_order_ids) and d.state = 'red' and d.red_kind = 'wait'
+                   for update skip locked)
+  returning p.*;
+$$;
+
 revoke all on function public.slip_claim(text, uuid, jsonb, text) from public, anon, authenticated;
 revoke all on function public.slip_claim_due(text, uuid, integer) from public, anon, authenticated;
 revoke all on function public.flow_patch_strip(text, text, jsonb) from public, anon, authenticated;
-revoke all on function public.flow_set_tracking(text, text, jsonb) from public, anon, authenticated;
+revoke all on function public.flow_set_tracking(text, text, jsonb, jsonb) from public, anon, authenticated;
+revoke all on function public.flow_lock(text, text, uuid, integer) from public, anon, authenticated;
+revoke all on function public.flow_unlock(text, text, uuid) from public, anon, authenticated;
+revoke all on function public.slip_unclaim(text, uuid, uuid[]) from public, anon, authenticated;
+revoke all on function public.slip_claim_waiting(text, uuid, text[]) from public, anon, authenticated;
 revoke all on function public.flow_move_riders(text, integer, text, text) from public, anon, authenticated;
 revoke all on function public.flow_request_cancel(text, text, integer, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.flow_claim_cancels(text, uuid, integer, integer) from public, anon, authenticated;
 grant execute on function public.slip_claim(text, uuid, jsonb, text) to service_role;
 grant execute on function public.slip_claim_due(text, uuid, integer) to service_role;
 grant execute on function public.flow_patch_strip(text, text, jsonb) to service_role;
-grant execute on function public.flow_set_tracking(text, text, jsonb) to service_role;
+grant execute on function public.flow_set_tracking(text, text, jsonb, jsonb) to service_role;
+grant execute on function public.flow_lock(text, text, uuid, integer) to service_role;
+grant execute on function public.flow_unlock(text, text, uuid) to service_role;
+grant execute on function public.slip_unclaim(text, uuid, uuid[]) to service_role;
+grant execute on function public.slip_claim_waiting(text, uuid, text[]) to service_role;
 grant execute on function public.flow_move_riders(text, integer, text, text) to service_role;
 grant execute on function public.flow_request_cancel(text, text, integer, text, text, text, text) to service_role;
 grant execute on function public.flow_claim_cancels(text, uuid, integer, integer) to service_role;

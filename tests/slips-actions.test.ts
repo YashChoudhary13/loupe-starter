@@ -9,7 +9,7 @@ vi.mock('@/lib/flow/pages', () => ({
   retryPage: async (id: string) => { calls.retry.push(id); return { order_number: 9 } },
   answerPage: async (id: string, answer: string) => { calls.answer.push([id, answer]); return { order_number: 9, detail: { older: 5 } } },
 }))
-vi.mock('@/lib/flow/no-alert', () => ({ noAlert: async (input: { kind: string; key: string }) => { calls.alerts.push({ kind: input.kind, key: input.key }) } }))
+vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: async (input: { kind: string; key: string }) => { calls.alerts.push({ kind: input.kind, key: input.key }); return 'raised' } }))
 vi.mock('@/lib/slips/store', () => ({}))
 vi.mock('@/lib/shopify/slip-orders', () => ({ slipShopifyError: (e: Error) => e.message }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {} }))

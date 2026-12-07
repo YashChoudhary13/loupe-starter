@@ -10,13 +10,17 @@ import type { AlertInput, CancelReason } from './types'
  * slip row and queues its cancel in one SQL call, so from that moment no scan can send on it; `runDueCancels` (the
  * number-cancels cron, every 3 minutes) does the courier call under a lease. A refusal is tried again every 5 minutes for
  * 2 hours, each time asking the courier whether the parcel was picked up; then the owner gets one alert and Loupe does
- * nothing more (R4.3, hard rule 4).
+ * nothing more (R4.3, hard rule 4). A cancel the courier accepts is followed by one tracking read, because Delhivery
+ * accepts a cancel for a parcel already in transit: any state but booked or cancelled alerts the owner (design 2.4 point
+ * 23); a read that fails is tried on the next runs, three reads in all.
  */
 export interface CancelInput { orderId: string; orderNumber: number; courier: CourierId; number: string; reason: CancelReason; by: string }
-export type CancelState = 'due' | 'working' | 'done' | 'picked_up' | 'gave_up'
-export interface NumberCancel { id: string; order_id: string; order_number: number; courier: CourierId; number: string; reason: CancelReason; state: CancelState; tries: number; next_try_at: string; last_error: string | null; lease_token: string | null; created_at: string }
+export type CancelState = 'due' | 'working' | 'tracking' | 'done' | 'picked_up' | 'gave_up'
+/** `done_at` set while the row is claimed: the courier cancelled it and its tracking read is still owed (`track_tries` so far). */
+export interface NumberCancel { id: string; order_id: string; order_number: number; courier: CourierId; number: string; reason: CancelReason; state: CancelState; tries: number; track_tries: number; next_try_at: string; last_error: string | null; lease_token: string | null; created_at: string; done_at: string | null }
 export const RETRY_MS = 5 * 60_000
 export const GIVE_UP_MS = 2 * 60 * 60_000
+const TRACK_READS = 3
 const shop = () => new ShopifyClient().config.storeDomain
 const record = async (cancelId: string | null, event: string, detail: Record<string, unknown>, by: string) => {
   const { error } = await supabaseServer().from('events').insert({ entity_type: 'number_cancel', entity_id: cancelId, event, detail, actor: by })
@@ -35,7 +39,7 @@ export async function requestCancel(input: CancelInput): Promise<'requested' | '
 export interface CancelDeps {
   claim(token: string): Promise<NumberCancel[]>
   /** Writes the outcome while the lease is still this run's; false when another run took the row. */
-  settle(id: string, token: string, fields: { state: CancelState; next_try_at?: string; last_error?: string | null; done_at?: string | null }): Promise<boolean>
+  settle(id: string, token: string, fields: { state: CancelState; next_try_at?: string; last_error?: string | null; done_at?: string | null; track_tries?: number }): Promise<boolean>
   couriers: Couriers
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
@@ -54,29 +58,48 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
     let error: string
     try {
       if (!courier) throw new Error(`${cancel.courier} is not set up in Loupe, so the number cannot be cancelled from here.`)
-      await courier.cancel(cancel.number)
-      if (await deps.settle(cancel.id, token, { state: 'done', done_at: at, last_error: null })) { run.done++; await deps.record(cancel.id, 'cancel.done', what) }
+      if (!cancel.done_at) {
+        await courier.cancel(cancel.number)
+        await deps.record(cancel.id, 'cancel.done', what)
+      }
+    } catch (cause) { error = why(cause); await refused(cancel, error); continue }
+    // Point 23: cancelled at the courier; one read says whether the parcel had already left.
+    const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number]).then(found => found.get(cancel.number) ?? { state: 'unknown' as const, raw: 'not in the answer', at: null }, (cause: unknown) => why(cause))
+    if (typeof read === 'string') {
+      const last = reads >= TRACK_READS
+      if (await deps.settle(cancel.id, token, { state: last ? 'done' : 'tracking', done_at: cancel.done_at ?? at, track_tries: reads, last_error: `tracking not read: ${read}`, ...(last ? {} : { next_try_at: new Date(now.getTime() + RETRY_MS).toISOString() }) })) { if (last) run.done++; else run.retried++ }
       continue
-    } catch (cause) { error = why(cause) }
+    }
+    if (!(await deps.settle(cancel.id, token, { state: 'done', done_at: cancel.done_at ?? at, track_tries: reads, last_error: null }))) continue
+    run.done++
+    if (read.state === 'booked' || read.state === 'cancelled') continue
+    run.pickedUp++
+    await deps.record(cancel.id, 'cancel.left', { ...what, tracked: read.state, raw: read.raw })
+    await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} cancelled ${cancel.number} (Qimati${cancel.order_number}), but its parcel reads "${read.raw}": it may have left with a cancelled number.`, lines: [`Why it was cancelled: ${cancel.reason}.`, 'Check the parcel with the courier; Loupe does nothing more.'], orders: [cancel.order_number] })
+  }
+  return run
+
+  async function refused(cancel: NumberCancel, error: string): Promise<void> {
+    const courier = deps.couriers[cancel.courier]
+    const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     // R4.3: refused. Has the courier got the parcel? Then the owner is told once and Loupe does nothing more.
     const state = courier ? await courier.track([cancel.number]).then(found => found.get(cancel.number)?.state, () => undefined) : undefined
     if (state === 'picked_up' || state === 'delivered' || state === 'returned') {
-      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', last_error: error, done_at: at }))) continue
+      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', last_error: error, done_at: at }))) return
       run.pickedUp++
       await deps.record(cancel.id, 'cancel.picked_up', { ...what, error, tracked: state })
       await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} has picked up Qimati${cancel.order_number}'s parcel, but its number ${cancel.number} was meant to be cancelled.`, lines: [`Why it was cancelled: ${cancel.reason}.`, `The courier said: ${error}`, 'Loupe does nothing more; check the parcel with the courier.'], orders: [cancel.order_number] })
-      continue
+      return
     }
     if (now.getTime() - Date.parse(cancel.created_at) >= GIVE_UP_MS) {
-      if (!(await deps.settle(cancel.id, token, { state: 'gave_up', last_error: error, done_at: at }))) continue
+      if (!(await deps.settle(cancel.id, token, { state: 'gave_up', last_error: error, done_at: at }))) return
       run.gaveUp++
       await deps.record(cancel.id, 'cancel.gave_up', { ...what, error })
       await deps.alert({ kind: 'cancel_failed', key: `cancel_failed:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} would not cancel ${cancel.number} (Qimati${cancel.order_number}) for 2 hours.`, lines: [`Why it was cancelled: ${cancel.reason}.`, `The courier said: ${error}`, 'Cancel it on the courier\'s site; Loupe has stopped trying.'], orders: [cancel.order_number] })
-      continue
+      return
     }
     if (await deps.settle(cancel.id, token, { state: 'due', next_try_at: new Date(now.getTime() + RETRY_MS).toISOString(), last_error: error })) { run.retried++; await deps.record(cancel.id, 'cancel.refused', { ...what, error }) }
   }
-  return run
 }
 
 /** The cancel queue in Supabase, for the cron route. */

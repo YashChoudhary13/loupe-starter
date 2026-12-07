@@ -11,15 +11,13 @@ export type PageState = 'queued' | 'working' | 'printed' | 'red' | 'question' | 
 /** account: the courier's account or system (R2.1) · check: no courier answer (R1.9) · answer_lost: a booking may exist
  * (never tried by itself) · wait: rides in a parcel whose carrying order is red. */
 export type RedKind = 'account' | 'check' | 'answer_lost' | 'wait'
-/** `roll` (R2.4): the owner chose "Print with roll sticker" for this page; P0's PageDetail has no field for it yet. */
-export type SlipPageDetail = PageDetail & { roll?: true }
 export interface SlipPage {
-  id: string; order_id: string; order_number: number; kind: PageKind; detail: SlipPageDetail; state: PageState
+  id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; state: PageState
   red_kind: RedKind | null; red_reason: string | null; red_code: string | null; tries: number; next_try_at: string | null; red_since: string | null
-  booking_ref: string | null; booked_number: string | null; claim_token: string | null; claimed_at: string | null; batch_id: string | null
+  booking_ref: string | null; booked_number: string | null; printed_mark?: string | null; claim_token: string | null; claimed_at: string | null; batch_id: string | null
   created_by: string; created_at: string; printed_by: string | null; printed_at: string | null; dropped_reason: string | null
 }
-export const PAGE_FIELDS = 'id,order_id,order_number,kind,detail,state,red_kind,red_reason,red_code,tries,next_try_at,red_since,booking_ref,booked_number,claim_token,claimed_at,batch_id,created_by,created_at,printed_by,printed_at,dropped_reason'
+export const PAGE_FIELDS = 'id,order_id,order_number,kind,detail,state,red_kind,red_reason,red_code,tries,next_try_at,red_since,booking_ref,booked_number,printed_mark,claim_token,claimed_at,batch_id,created_by,created_at,printed_by,printed_at,dropped_reason'
 const WAITING = ['queued', 'working', 'red', 'question'] as const
 const shop = () => new ShopifyClient().config.storeDomain
 const db = () => supabaseServer()

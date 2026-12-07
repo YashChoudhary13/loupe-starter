@@ -12,7 +12,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
 } }) }))
 import { fakeCourier } from '@/lib/couriers/fake'
 import { CourierError } from '@/lib/couriers/types'
-import { assignedNumber, boxReference, liveNumbers, nextReference, resendReference } from '@/lib/flow/numbers'
+import { addressHash, assignedNumber, boxReference, lineChanges, liveNumbers, nextReference, resendReference, slipLines } from '@/lib/flow/numbers'
 import { answerPage, dropPages, duePageCount, queuePage, retryPage, rollPage } from '@/lib/flow/pages'
 import type { SlipStrip } from '@/lib/slips/types'
 
@@ -90,6 +90,22 @@ describe('numbers on a slip row (flow/numbers.ts)', () => {
     expect(nextReference('Qimati9801', strip(), 'Qimati9801')).toBe('Qimati9801-2') // a booking whose answer was lost
     expect(boxReference('Qimati9801', strip({ tracking: { number: 'X1', addressKey: 'k', boxes: [{ number: 'X2' }] } }))).toBe('Qimati9801-B3')
     expect(resendReference('Qimati9801', strip())).toBe('Qimati9801-R1')
+  })
+  it('Delhivery has its own space (design 2.4 point 22): -L, -L2, -L3; boxes -LB2; re-sends -LR1; DTDC numbers do not count there', () => {
+    expect(nextReference('Qimati9801', strip(), null, 'Delhivery')).toBe('Qimati9801-L')
+    expect(nextReference('Qimati9801', strip({ tracking: { number: 'X1', addressKey: 'k', ref: 'Qimati9801' } }), null, 'Delhivery')).toBe('Qimati9801-L')
+    expect(nextReference('Qimati9801', strip({ tracking: { number: '', addressKey: 'k', courier: 'Delhivery', ref: 'Qimati9801-L', cancelled: ['53190000000001'] } }), null, 'Delhivery')).toBe('Qimati9801-L2')
+    expect(nextReference('Qimati9801', strip(), 'Qimati9801-L2', 'Delhivery')).toBe('Qimati9801-L3')
+    expect(nextReference('Qimati9801', strip({ tracking: { number: '', addressKey: 'k', courier: 'Delhivery', ref: 'Qimati9801-L', cancelled: ['53190000000001', 'X1'] } }))).toBe('Qimati9801-2') // one DTDC number held before
+    expect(boxReference('Qimati9801', strip(), 'Delhivery')).toBe('Qimati9801-LB2'); expect(resendReference('Qimati9801', strip(), 'Delhivery')).toBe('Qimati9801-LR1')
+  })
+  it('E\'s three functions: the address hash is pinned, lines merge by SKU, title and variant, changes count units both ways', () => {
+    expect(addressHash({ phone: '+91 90000 00001', shippingAddress: { name: 'Buyer 1', phone: null, address1: '1 Main Road', address2: null, city: 'Mumbai', provinceCode: 'MH', zip: '400001', country: 'India' } }))
+      .toBe('4b758ff8f11575aa58b59a4f8c602a86796e186ee697a8ff5189da7db6bab20c') // sha256 of 'buyer1|1mainroad||mumbai|400001|9000000001'
+    const line = (sku: string, quantity: number, variantTitle: string | null = null) => ({ title: 'Ring', variantTitle, sku, quantity, unfulfilledQuantity: quantity, requiresShipping: true, imageUrl: null })
+    const before = slipLines({ lines: [line('RS1', 2), line('RS1', 1), line('RS2', 1, 'Red'), { ...line('TIP', 1), requiresShipping: false }] })
+    expect(before).toEqual([{ key: 'RS1|Ring|', title: 'Ring', sku: 'RS1', quantity: 3 }, { key: 'RS2|Ring|Red', title: 'Ring / Red', sku: 'RS2', quantity: 1 }])
+    expect(lineChanges(before, slipLines({ lines: [line('RS1', 1), line('AK9', 2)] }))).toEqual({ added: [{ title: 'Ring', sku: 'AK9', quantity: 2 }], removed: [{ title: 'Ring', sku: 'RS1', quantity: 2 }, { title: 'Ring / Red', sku: 'RS2', quantity: 1 }] })
   })
 })
 
