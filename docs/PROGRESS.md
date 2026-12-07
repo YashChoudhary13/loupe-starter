@@ -87,6 +87,16 @@ carrying the number for an order outside the parcel (`openRowsWithNumber`). Prov
 against #7316 → STOP; cleared → #7317 fulfilled. Its other items (S1, S2, N1 to N3, the D sentence) were already fixed in
 `7ff330a` / `7b7a741`, which no review round has seen.
 
+**Riders (lead, R3.3, after round 2):** partners also include slip rows whose `strip.ridesOn.number` is the scan
+(`src/lib/dispatch/scan-slips.ts`, `ridesOnOf` in `scan-plan.ts`), with the same checks; a cancelled number on a rider's
+row names the order it rides on. Proven on the twin (rows written by SQL, nothing on main writes `ridesOn` yet): the
+cancelled number named "#7316 (X40000731601)"; scanning X40000731601 sent #7316 and its rider #7320 after one tap and left
+#7317 (another address) amber. The `strip->ridesOn->>number` filter was also proven by curl against the twin's PostgREST.
+Riders review (on `31b5ddf`): R1 a listed partner riding on another parcel could leave on this number; now any partner
+whose `ridesOn` names another order or number is amber, and so is a rider another live slip lists. R3 an unreadable
+rider record is shown amber, never dropped. R2 a carrying slip that itself rides elsewhere stops. R4 riders still on the
+carrying order's old number are read by `strip->ridesOn->>order` and shown amber (filter proven by curl on the twin).
+
 **Not finished / known broken:**
 - Not proven on a real phone camera or a real handheld scanner; the twin run typed into the field.
 - That Shopify fulfils an open (released) item is not documented; the code fulfils it only when Shopify lists the create-fulfilment action, otherwise the partner stays amber. The first real club with a lifted partner proves it.

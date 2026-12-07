@@ -9,6 +9,7 @@ vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), cr
 vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
 vi.mock('@/lib/slips/store', () => ({ liveSlips: vi.fn(), cancelledSlips: vi.fn(), slipsListing: vi.fn(), loadRowsByNumbers: vi.fn() }))
 vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
+vi.mock('@/lib/dispatch/scan-slips', () => ({ ridersOf: vi.fn() }))
 import { POST } from '@/app/api/dispatch/scan/route'
 
 const post = (body: unknown, headers: Record<string, string> = {}) => POST(new Request('https://ship.qimati-eng.site/api/dispatch/scan', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', host: 'ship.qimati-eng.site', 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) }))

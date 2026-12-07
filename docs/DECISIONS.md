@@ -4196,8 +4196,9 @@ fulfilment process"); staff had fulfilled order by order in the Shopify app. The
 rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-to-fulfil-design.md`.
 
 1. **The number finds the order.** A scan is looked up in `slip_prints` by live number (`strip->tracking->>number`); the
-   carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row).
-   Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
+   carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row)
+   plus the riders, slip rows whose `strip.ridesOn.number` is the scan (R3.3: a newer order joining a printed parcel,
+   which `with` never names; `src/lib/dispatch/scan-slips.ts`). Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
    `strip.carrier`; a D-series number on a slip is amber, nothing written ("Not fulfilled here. Send it as usual; its
    number goes in the hand list tomorrow."), because that parcel is meant to leave. A cancelled number stops and
    names the parcel the order now travels with. Two slips with one live number stop.

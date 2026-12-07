@@ -4,7 +4,8 @@ export const TOP_LINE: Readonly<Record<Exclude<PageKind, 'slip'>, string>> = {
   released: 'Hold -> In progress', address: 'Address changed, new slip', added: 'Order edited, added items',
   courier: 'Courier changed, new slip', box: 'Second box', resend: 'Sent again', club: 'Club, new number' }
 export interface PageLine { title: string; sku: string | null; quantity: number }
-export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answer?: 'here' | 'left' }
+/** `older` is the order being asked about now (R3.6); `answers` keeps every answer given, by order number, so two old orders of one customer are each asked once. */
+export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>> }
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
   | 'hold_list_none' | 'hold_list_unchecked' | 'still_in_office' | 'mismatch' | 'left_without_scan' | 'fulfilled_still_here' | 'no_pickup'
