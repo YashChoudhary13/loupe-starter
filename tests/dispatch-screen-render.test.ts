@@ -24,6 +24,11 @@ describe('Dispatch screen', () => {
     expect(html).toContain('Push 0 parcels'); expect(html).toContain('Select all staged (1)')
     expect(html).toContain('<option value="DTDC" selected="">DTDC</option>')
   })
+  it('puts the scan field above the list (D191)', () => {
+    const html = render(props())
+    expect(html).toMatch(/Scan a parcel[\s\S]*aria-label="Tracking number"[\s\S]*Use phone camera instead[\s\S]*In progress · /)
+    expect(html).not.toMatch(/fulfilment order/i)
+  })
   it('lists the last 30 days of pushes', () => { const html = render(props()); expect(html).toContain('Qimati7'); expect(html).toContain('Tirupati Courier 884512209'); expect(html).toContain('owner@example.test') })
   it('says when Shopify access is missing or the list was cut short', () => {
     expect(render(props({ orders: [], open: [], error: 'Loupe cannot read or fulfil orders yet.' }))).toContain('role="alert"')

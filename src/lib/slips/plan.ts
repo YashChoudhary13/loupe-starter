@@ -77,11 +77,14 @@ export function customers(orders: SlipOrder[]): { group: Map<string, SlipOrder[]
   return { group: new Map(orders.map(o => [o.id, groups.get(find(o.id))!])), how: new Map(orders.map(o => [o.id, [...(hows.get(find(o.id)) ?? [])].sort()])) }
 }
 
-export function holdReason(o: SlipOrder): string {
+/** What the hold rule reads. A packing slip's order has it all; so has the fresh read a scan makes at the fulfilment
+ * station (D191), which reuses this rule so "held" means one thing everywhere. */
+export type HoldFacts = Pick<SlipOrder, 'note' | 'tags' | 'fulfillmentStatus'> & { fulfillmentOrders: readonly { id?: string; status: string; holdReasons?: readonly string[] }[] }
+export function holdReason(o: HoldFacts): string {
   const why: string[] = []
   const held = o.fulfillmentOrders.filter(fo => fo.status === 'ON_HOLD')
   if (held.length || o.fulfillmentStatus === 'ON_HOLD') {
-    const said = [...new Set(held.flatMap(fo => fo.holdReasons))].filter(reason => reason !== 'other').sort()
+    const said = [...new Set(held.flatMap(fo => fo.holdReasons ?? []))].filter(reason => reason !== 'other').sort()
     why.push('on hold in Shopify' + (said.length ? ` (${said.join(', ')})` : ''))
   }
   if (o.fulfillmentStatus === 'SCHEDULED') why.push('scheduled in Shopify')

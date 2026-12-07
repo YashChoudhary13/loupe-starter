@@ -2,14 +2,15 @@ import { createHash } from 'node:crypto'
 import type { ShopifyClient } from './client'
 import { PAID } from './qc-orders'
 import { orderGid } from '@/lib/qc/validation'
-import type { Carrier, DispatchOrderSnapshot, DispatchOrderSummary } from '@/lib/dispatch/types'
+import type { Carrier, DispatchOrderDetail, DispatchOrderSummary } from '@/lib/dispatch/types'
+import type { SlipAddress } from '@/lib/slips/types'
 
 const MAX_PAGES = 10
 interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawAddress { name: string | null; zip: string | null; address1: string | null }
 interface RawListed { id: string; name: string; createdAt: string; shippingAddress: RawAddress | null; fulfillmentOrders: { nodes: { id: string; status: string }[] } }
 interface RawFulfillmentOrder { id: string; status: string; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
-interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
+interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
 
 export function dispatchShopifyError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Shopify did not answer.'
@@ -51,11 +52,14 @@ export async function listDispatchOrders(client: ShopifyClient): Promise<{ order
   return { orders, truncated: true }
 }
 
-export async function readDispatchOrder(client: ShopifyClient, id: string): Promise<DispatchOrderSnapshot> {
+/** One order, fresh, for a push or a scan (D191): fulfilment orders and fulfilments, and what a scan also checks — payment,
+ * what the packing list's hold rule reads (status, note, tags), and the delivery address the DTDC number was booked for. */
+export async function readDispatchOrder(client: ShopifyClient, id: string): Promise<DispatchOrderDetail> {
   const data = await client.graphql<{ order: RawOrder | null }>(`
     query LoupeDispatchOrder($id: ID!) {
       order(id: $id) {
-        id name closed cancelledAt
+        id name closed cancelledAt displayFinancialStatus displayFulfillmentStatus note tags phone
+        shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
         fulfillmentOrders(first: 10) {
           nodes { id status supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
@@ -67,6 +71,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
   if (!order) throw new Error('This order is unavailable. It may have been deleted, or the app cannot read orders this old.')
   return {
     id: order.id, name: order.name, closed: order.closed, cancelledAt: order.cancelledAt,
+    financialStatus: order.displayFinancialStatus ?? '', fulfillmentStatus: order.displayFulfillmentStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
     fulfillmentOrdersComplete: !order.fulfillmentOrders.pageInfo.hasNextPage,
     fulfillmentOrders: order.fulfillmentOrders.nodes.map(item => ({
       id: item.id, status: item.status, canFulfil: item.supportedActions.some(action => action.action === 'CREATE_FULFILLMENT'),

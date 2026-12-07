@@ -1,4 +1,6 @@
-export const CARRIERS = ['DTDC', 'India Post', 'Tirupati Courier'] as const
+import type { SlipAddress } from '@/lib/slips/types'
+
+export const CARRIERS =['DTDC', 'India Post', 'Tirupati Courier'] as const
 export type Carrier = (typeof CARRIERS)[number]
 export type ParcelOrderStatus = 'staged' | 'pushing' | 'fulfilled' | 'failed'
 
@@ -15,6 +17,11 @@ export interface DispatchOrderSnapshot {
   fulfillmentOrders: DispatchFulfillmentOrder[]
   fulfillmentOrdersComplete: boolean
   fulfillments: { id: string; status: string; tracking: { company: string | null; number: string | null }[] }[]
+}
+/** A fresh read with what a scan (D191) also checks: payment, what the packing list's hold rule reads (`holdReason`:
+ * Shopify's fulfilment status, note, tags), and the delivery address the slip's DTDC number was booked for. Never stored. */
+export interface DispatchOrderDetail extends DispatchOrderSnapshot {
+  financialStatus: string; fulfillmentStatus: string; note: string | null; tags: string[]; phone: string | null; shippingAddress: SlipAddress | null
 }
 export type PushPlan =
   | { kind: 'fulfil'; fulfillmentOrderIds: string[] }

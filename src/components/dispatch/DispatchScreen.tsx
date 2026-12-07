@@ -8,6 +8,7 @@ import { buildRows, canPush, duplicateTracking, isStaged, parcelFrozen, rowLocke
 import { runPush, type PushTarget } from '@/lib/dispatch/push-loop'
 import { CARRIERS, type DispatchOrderSummary, type ParcelRow } from '@/lib/dispatch/types'
 import type { PushResult } from '@/lib/dispatch/push'
+import { ScanPanel } from './ScanPanel'
 
 export interface DispatchScreenProps { orders: DispatchOrderSummary[]; qcPassed: Record<string, boolean>; open: ParcelRow[]; recent: ParcelRow[]; truncated: boolean; ordersLoaded: boolean; error?: string }
 
@@ -90,6 +91,8 @@ export function DispatchScreen({ orders, qcPassed, open, recent, truncated, orde
     <p className="mt-2 max-w-2xl text-[13px] text-ink-soft">Orders marked In progress in Shopify. Type or scan a tracking number to stage it, select the staged rows, then push: each order is fulfilled with its carrier and number, and the customer is notified.</p>
     {error && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">{error}</p>}
     {truncated && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">There are more than 300 open orders, so this list may be incomplete. Archive old fulfilled orders in Shopify.</p>}
+
+    <ScanPanel />
 
     <div className="mt-6 rounded-card bg-surface p-4 md:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

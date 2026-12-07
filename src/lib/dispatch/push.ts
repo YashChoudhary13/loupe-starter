@@ -1,5 +1,5 @@
 import { confirmsPush, planPush } from './plan'
-import type { Carrier, DispatchOrderSnapshot, ParcelRow, PushPlan } from './types'
+import type { Carrier, DispatchOrderSnapshot, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
 export interface PushStore {
   loadParcel(parcelId: string): Promise<ParcelRow | null>
@@ -11,7 +11,7 @@ export interface PushStore {
   finish(rowId: string, requestId: string, result: { fulfillmentId: string } | { error: string }, now: Date): Promise<void>
   /** Records who pushed and when, and re-asserts the carrier and number actually sent, so an edit that raced this push cannot survive as the parcel's history. */
   markPushed(parcelId: string, by: string, now: Date, sent: { carrier: Carrier; number: string }): Promise<void>
-  record(parcelId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void>
+  record(parcelId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void>
 }
 export interface PushDeps {
   store: PushStore
@@ -26,7 +26,9 @@ export interface PushResult { orderId: string; orderName: string; status: 'fulfi
  * refresh, so this travels with the push and is checked against the row before anything is read from Shopify. */
 export interface PushExpectation { carrier: string; tracking: string; orderIds: string[] }
 
-const CHECK = 'Check the order in Shopify, then push again.'
+/** What a result tells the operator to do next: push again from the list, or scan again at the table (D191). */
+export interface NextStep { again: string; check: string; unsaved: string }
+export const LIST_STEP: NextStep = { again: 'Push again.', check: 'Check the order in Shopify, then push again.', unsaved: 'Reload Dispatch; the Shopify order is the truth.' }
 const CHANGED = 'This parcel changed on another screen. Reload Dispatch and check it before pushing.'
 
 export async function pushParcel(parcelId: string, by: string, deps: PushDeps, expected: PushExpectation): Promise<PushResult[]> {
@@ -57,43 +59,46 @@ export async function pushParcel(parcelId: string, by: string, deps: PushDeps, e
 
   // 2. One order at a time. Only a fresh read decides the outcome: a mutation may land although its response was lost.
   const results: PushResult[] = []
-  for (const item of pending) {
-    const plan = plans.get(item.id)!
-    const requestId = deps.newId()
-    // A claim that throws is the one store call before anything is sent, so saying nothing went out is true —
-    // and skipping to the next order keeps an earlier order's fulfilment, markPushed and audit event.
-    let claimed: boolean
-    try { claimed = await deps.store.claim(item.id, requestId, deps.now()) }
-    catch (cause) { console.error('dispatch claim failed', cause); results.push({ orderId: item.order_id, orderName: item.order_name, status: 'failed', message: 'Loupe could not start this order, so nothing was sent for it. Push again.' }); continue }
-    if (!claimed) { results.push({ orderId: item.order_id, orderName: item.order_name, status: 'busy', message: 'Another push is handling this order.' }); continue }
-    let fulfillmentId = plan.kind === 'done' ? plan.fulfillmentId : null
-    let failure: string | null = null
-    if (plan.kind === 'fulfil') {
-      try { await deps.fulfil({ fulfillmentOrderIds: plan.fulfillmentOrderIds, company: carrier, number }) }
-      catch (cause) { failure = cause instanceof Error ? cause.message : 'Shopify did not answer.' }
-      try { fulfillmentId = confirmsPush(await deps.readOrder(item.order_id), carrier, number) }
-      catch { failure ??= 'Shopify could not be re-read after the push.' }
-    }
-    if (fulfillmentId) {
-      const saved = await guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { fulfillmentId }, deps.now()))
-      results.push({ orderId: item.order_id, orderName: item.order_name, status: 'fulfilled', message: saved ? `Fulfilled with ${carrier} ${number}.` : `Fulfilled with ${carrier} ${number}, but Loupe could not save the result. Reload Dispatch; the Shopify order is the truth.` })
-    } else {
-      const message = failure ? `${failure} ${CHECK}` : `Shopify did not confirm the fulfilment. ${CHECK}`
-      await guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { error: message }, deps.now()))
-      results.push({ orderId: item.order_id, orderName: item.order_name, status: 'failed', message })
-    }
-  }
+  for (const item of pending) results.push(await pushRow(item, plans.get(item.id) as SendPlan, carrier, number, deps))
   if (results.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier, number }))
   await audit(deps, parcelId, results.every(result => result.status === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { tracking: number, carrier, orders: results.map(result => ({ order: result.orderName, status: result.status })) }, by)
   return results
 }
 
+export type SendPlan = Exclude<PushPlan, { kind: 'refuse' }>
+/** One order of a parcel, already checked: claim its row, send the fulfilment at most once, and let only a re-read
+ * decide the outcome. Never throws. Shared by the push and the scan (D191). */
+export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP): Promise<PushResult> {
+  const requestId = deps.newId()
+  // A claim that throws is the one store call before anything is sent, so saying nothing went out is true —
+  // and skipping to the next order keeps an earlier order's fulfilment, markPushed and audit event.
+  let claimed: boolean
+  try { claimed = await deps.store.claim(item.id, requestId, deps.now()) }
+  catch (cause) { console.error('dispatch claim failed', cause); return { orderId: item.order_id, orderName: item.order_name, status: 'failed', message: `Loupe could not start this order, so nothing was sent for it. ${step.again}` } }
+  if (!claimed) return { orderId: item.order_id, orderName: item.order_name, status: 'busy', message: 'Another push is handling this order.' }
+  let fulfillmentId = plan.kind === 'done' ? plan.fulfillmentId : null
+  let failure: string | null = null
+  if (plan.kind === 'fulfil') {
+    try { await deps.fulfil({ fulfillmentOrderIds: plan.fulfillmentOrderIds, company: carrier, number }) }
+    catch (cause) { failure = cause instanceof Error ? cause.message : 'Shopify did not answer.' }
+    try { fulfillmentId = confirmsPush(await deps.readOrder(item.order_id), carrier, number) }
+    catch { failure ??= 'Shopify could not be re-read after the push.' }
+  }
+  if (fulfillmentId) {
+    const saved = await guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { fulfillmentId }, deps.now()))
+    return { orderId: item.order_id, orderName: item.order_name, status: 'fulfilled', message: saved ? `Fulfilled with ${carrier} ${number}.` : `Fulfilled with ${carrier} ${number}, but Loupe could not save the result. ${step.unsaved}` }
+  }
+  const message = failure ? `${failure} ${step.check}` : `Shopify did not confirm the fulfilment. ${step.check}`
+  await guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { error: message }, deps.now()))
+  return { orderId: item.order_id, orderName: item.order_name, status: 'failed', message }
+}
+
 /** The fulfilment already happened; a failed audit write must not turn the result into an error. */
-async function audit(deps: PushDeps, parcelId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
+export async function audit(deps: Pick<PushDeps, 'store'>, parcelId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
   try { await deps.store.record(parcelId, event, detail, by) } catch (cause) { console.error('dispatch audit write failed', event, cause) }
 }
 
 /** The Shopify outcome is already known; a Loupe write recording it must not turn a known result into a thrown error. */
-async function guard(label: string, action: () => Promise<void>): Promise<boolean> {
+export async function guard(label: string, action: () => Promise<void>): Promise<boolean> {
   try { await action(); return true } catch (cause) { console.error(label, cause); return false }
 }
