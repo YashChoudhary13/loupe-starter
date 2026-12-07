@@ -30,7 +30,7 @@ export const dtdcConfigured = (config: DtdcConfig): boolean => !!(config.apiKey 
 
 /** What the booking was made for. A reprint compares it with the order as it stands: a difference means the customer's
  * address changed after the number was issued, so the number is cancelled and a new one booked. */
-export function addressKey(order: SlipOrder): string {
+export function addressKey(order: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string {
   const a = order.shippingAddress
   return [a?.name, a?.address1, a?.address2, a?.city, a?.zip, tenDigits(a?.phone ?? order.phone)].map(part => norm(part)).join('|')
 }
