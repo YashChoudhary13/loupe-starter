@@ -4235,3 +4235,43 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D194 — Delhivery booked at print: the adapter, its label on the slip and the wallet alert (2026-12-07)
+
+Order-flow package D (design `docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.2, §3 D). Owner's rules
+R1.5 (Delhivery parcels booked when the slip prints, the slip carrying Delhivery's label content and barcode, as DTDC's
+since D190), R1.10 (never a pickup) and R2.5 (wallet below Rs 1,000: the owner's bot and the two team numbers). First half
+only: the adapter, the label block, the wallet route and the migration; wiring into `couriers/index.ts`, Dispatch's
+`CARRIERS`, `detectCarrier` and the scan follows after packages B and A.
+
+1. **The calls are the Mac's** (`delhivery_book.py`, `delhivery_mcp.py`, the `d1-mcp-mint` proxy), read never run, with
+   answer shapes from the saved `delhivery-bookings` and Delhivery's public API pages: book `POST /api/cmu/create.json`
+   (form `format=json&data=`, Express, `pickup_location: Qimati`, reference as `order`), label `GET /api/p/packing_slip?wbns=`
+   as JSON, cancel `POST /api/p/edit {waybill, cancellation: "true"}`, track `GET /api/v1/packages/json/?waybill=` (50 a
+   call) and `?ref_ids=` for `findByReference`, all with `DELHIVERY_API_KEY` as `Token`. `/fm/request/new/` is never called.
+2. **Failures are classified for R2.1** (`CourierError.kind`): the wallet crash ("Prepaid client manifest charge … insufficient
+   balance"), 401/403/5xx, no connection and a whole-request refusal (client not active, waybills used up) are `account`;
+   `serviceable: false` or a refusal naming the pin, address, city, state, phone or consignee is `order`; a timeout,
+   a reset connection, an answer without JSON or a success without a waybill is `unknown`, and so is "Duplicate order
+   id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (lead's to confirm):** any other package refusal
+   is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
+3. **Delhivery refuses a second booking under one reference**, so an `unknown` can never become two parcels: the caller
+   asks `findByReference`, which returns only a live waybill (a cancelled booking keeps its reference taken, vault 8405,
+   and is never returned); a failed look-up throws rather than answering "not found".
+4. **The label** keeps only `sort_code`, `pt`, `weight` and `cd` from the packing slip; nothing about the customer is
+   stored, the slip reads that from the order. `delhiveryLabelBlock` draws it in D190's boxes: receiver and big
+   pincode, the waybill as Code 128 and in type, SORT, Pre-paid / Don't collect money (only when the label says prepaid),
+   Express, pieces, weight, the return address, ship and invoice lines, and the D180 order barcode with the reference.
+   Without a sort code `label()` throws and the block is `''`: the slip prints its plain header and the number stays.
+5. **The wallet** is read through the Delhivery One MCP gateway: a client_credentials token, then `tools/call
+   get-wallet-details` with the proxy's headers, SSE or JSON. The answer's fields were never recorded, so the balance is
+   the first number under a key that says balance and not threshold, minimum, limit or hold (`ponytail`: pin it to the
+   field after the first server read). `D1_*` in the server env (six values plus an optional `D1_USER_EMAIL`, both URLs on
+   https) or `balance` is absent. `POST /api/cron/delhivery-wallet` (pg_cron `loupe-delhivery-wallet`, every 30 minutes
+   08:30 to 17:00 IST) raises `wallet_low` keyed `wallet_low:<IST day>`, so one alert a day. Until package H is on the
+   branch the route's alert is a server-log stand-in.
+6. `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
+   dropped). `pickupToday()` answers null until a read of Delhivery's pickups is found (design risk 4).
+
+Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), `state` sent
+as the province code, the wallet answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.

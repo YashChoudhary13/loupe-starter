@@ -29,6 +29,33 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D194: Delhivery adapter, label and wallet check (branch `claude/flow-d`, not pushed)
+
+**Goal this session:** order-flow package D, first half: book, find, label, cancel, track and read the wallet of
+Delhivery behind the `Courier` contract, draw Delhivery's label on the slip, and alert below Rs 1,000 (R1.5, R1.10, R2.5).
+
+**Built:**
+- `src/lib/couriers/delhivery.ts` → `delhiveryCourier(config, fetch)`, the pure readers (`readBooking` with the R2.1 classification, `readLabel`, `readCancel`, `readTrack`, `liveByReference`, `readToolText`, `readWallet`), `checkWallet`, `pickupToday` (null).
+- `src/lib/slips/label-delhivery.ts` → `delhiveryLabelBlock` in D190's boxes (was P0's stub).
+- `src/app/api/cron/delhivery-wallet/route.ts` + job `loupe-delhivery-wallet` in `scripts/configure-cron.ts`; `serverEnv.delhiveryOne` and the `D1_*` lines in `.env.local.example`.
+- `supabase/migrations/20261207160000_dispatch_delhivery.sql` → `dispatch_parcels.carrier` accepts `Delhivery` (not applied).
+- `tests/couriers-delhivery.test.ts` → 27 tests on invented fixtures in the saved answers' shapes; D194 in DECISIONS.
+
+**Verified:**
+- `npx vitest run tests/couriers-delhivery.test.ts`: 27 passed. Seven mutations of the rules (cancel guard, whole-request refusal as order, the floor, a cancelled booking returned, the address word, the network split, the threshold key) each fail at least one test.
+- `npx vitest run tests/slips-*.test.ts tests/cron-handler.test.ts tests/flow-day.test.ts`: all pass. Full `npx vitest run`: 23 files fail, 121 pass, the same 23 database and Shopify-secret files as on the base without `.env`.
+- `npx tsc --noEmit` and eslint on every changed file: clean. A sample slip rendered with the document stylesheet beside a D190 DTDC slip: same boxes, sort code fits.
+
+**Not finished / known broken:**
+- Not wired: `couriers/index.ts` (after B), `CARRIERS`, `detectCarrier`, the scan's carrier mapping (after A), the real `raiseAlert` in the route (after H). No twin file.
+- Not proven live: a booking with `DELHIVERY_API_KEY`, the packing slip JSON for this account, the wallet answer's field, a cancel, a track.
+
+**Surprises:** the wallet crash answer says "Package might have been partially saved": after a top-up the same reference may come back "Duplicate order id" with nothing findable, so B must move to the next reference (`-2`) when `findByReference` is null.
+
+**Next session should start with:** the second half once B and A are on `claude/order-flow` and the lead says go.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
