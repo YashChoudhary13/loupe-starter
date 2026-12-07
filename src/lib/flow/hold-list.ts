@@ -54,8 +54,9 @@ export const windowOpens = (day: string): number => Date.parse(`${day}T16:31:00+
 const HELD_AT_MARGIN = 15 * 60_000
 
 /** R4.7. `orders` is a fresh read of every open order, `slips` the stored slip rows of those orders.
- * - brought (design 2.4 point 24): a held order, of any day, that the CLUB slip of a newer order of the same person,
- *   placed in today's window, open and not held, tells the desk to bring along (its `heldWith`), where that parcel goes
+ * - brought (design 2.4 point 24): a held order, of any day, that the CLUB slip of a newer order placed in today's
+ *   window, open and not held, tells the desk to bring along (its `heldWith`; the paper shows "→ 100 HOLD" for the
+ *   packing-list group whatever the address, so the person is not checked here), where that parcel goes
  *   by D-series, Tirupati, India Post, International or a roll sticker. No scan stops a parcel without a number, so
  *   this row is the only check; for DTDC X and Delhivery the scan stops it (R3.4, R7.8) and R4.7's exception stands;
  * - window: every order of the day's window held now (the one hold rule, `holdReason`);
@@ -79,7 +80,7 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
   const broughtInto = (o: SlipOrder) => slips.find(other => {
     const newer = orderOf.get(other.orderId)
     return !!newer && newer.id !== o.id && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
-      && windowDay(newer.createdAt) === day && paid(newer) && !held(newer) && personKey(newer) === personKey(o) && NO_NUMBER.has(courierWord(other))
+      && windowDay(newer.createdAt) === day && paid(newer) && !held(newer) && NO_NUMBER.has(courierWord(other))
   })
   const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name)))
   const rows: HoldRow[] = []

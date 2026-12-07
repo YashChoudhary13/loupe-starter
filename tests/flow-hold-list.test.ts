@@ -86,13 +86,15 @@ describe('held orders packed into a parcel with no number (design 2.4 point 24)'
     const rows = holdList(DAY, [O(300, { at: LAST_WEEK }), O(302, { hold: 'none' }), O(201)], [held, club({ carrier: 'Tirupati' }), S(201, { dTracking: true })])
     expect(rows.map(row => [row.section, row.orderName])).toEqual([['brought', 'Qimati300'], ['window', 'Qimati201']])
   })
-  it('does not list it when the newer parcel goes by X or Delhivery, is held, is not of today, or is another person', () => {
+  it('does not list it when the newer parcel goes by X or Delhivery, is held, is not of today, or its slip does not name it', () => {
     expect(run({ carrier: 'DTDC' })).toEqual([])
     expect(run({ carrier: 'DTDC', ...live() })).toEqual([])
     expect(run({ carrier: 'Delhivery' })).toEqual([])
     expect(names(run({ dTracking: true }, {}))).toEqual([302]) // the newer order is held itself: it is listed, 300 is not
     expect(run({ dTracking: true }, { hold: 'none', at: '2026-12-06T05:00:00Z' })).toEqual([]) // the newer order is of yesterday's window
-    expect(run({ dTracking: true }, { hold: 'none' }, { at: LAST_WEEK, street: '9 Other Road' })).toEqual([])
+    expect(run({ dTracking: true, heldWith: [] })).toEqual([]) // the newer slip does not bring it
+    // another address, same packing-list group: the slip still prints "→ 300 HOLD", so the packer may bring it
+    expect(run({ dTracking: true }, { hold: 'none' }, { at: LAST_WEEK, street: '9 Other Road' }).map(row => [row.section, row.parcel])).toEqual([['brought', 302]])
     expect(run({ dTracking: true }, { hold: 'none' }, { at: LAST_WEEK, hold: 'none' })).toEqual([]) // its hold was lifted: it may go
   })
   it('counts in "N held" and in the 5:00 pm alert', async () => {

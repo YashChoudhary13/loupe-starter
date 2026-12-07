@@ -4259,8 +4259,9 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
    names it, "in 102's parcel: lift the hold or take it out" under the courier, and takes that parcel's courier: the
    order it rides on (`ridesOn`, read before `roll`), or a newer open CLUB slip whose paper said "bring from hold"
    (`heldWith`).
-   **Brought (lead, design 2.4 point 24)**: a held order of any day that the CLUB slip of a newer order of the same
-   person, placed in today's window, open and not held, tells the desk to bring along, where that parcel goes by
+   **Brought (lead, design 2.4 point 24)**: a held order of any day that the CLUB slip of a newer order placed in
+   today's window, open and not held, tells the desk to bring along (its `heldWith`, the packing-list group: the slip
+   prints "→ 100 HOLD" whatever the address, so the person is not checked), where that parcel goes by
    D-series, Tirupati, India Post, International or a roll sticker, is listed in its own section, first, marked with the
    newer order. No scan stops a parcel without a number, so the sheet is the only check; for DTDC X and Delhivery the
    scan stops it and R3.4's exception stands. It counts in "N held" and in the 5:00 pm alert.
