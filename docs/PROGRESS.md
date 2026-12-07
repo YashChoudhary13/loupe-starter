@@ -58,7 +58,14 @@ Dispatch's `CARRIERS`, `detectCarrier` (14 digits) and the scan (`scanCarrier`, 
 slips, flow and courier test files, 325 tests pass, including a Delhivery waybill scanned and fulfilled with company
 Delhivery; removing the scan mapping fails 2 of them. `tsc` and eslint clean.
 
-**Next session should start with:** H's `raiseAlert` in the wallet route once H is merged (one marked line).
+**Round 1 and the lead's decisions (same day):** review fixes `9681f6e`, `1585ece`; merged `claude/order-flow` at 4ca1d87 (H);
+`cf49079` the wallet route raises through `raiseAlert` (route test with H's module faked); `cc08d6b` `DELHIVERY_BOOKING=on`
+switch (off by default, exact value only, wallet either way); `edbd1b5` the scan takes the courier recorded on the slip
+(12-digit Delhivery waybill fulfilled, a DTDC row with a 14-digit number stops, old rows as before); `9c71363` the track
+comment for reads after a cancel. Evidence: `tests/couriers-delhivery.test.ts` 32 and A's 13 dispatch files 209 pass;
+dropping the recorded courier from the scan fails 3 tests. `tsc` and eslint clean.
+
+**Next session should start with:** review-d's answer on round 1 and the second half.
 
 ---
 
