@@ -36,8 +36,8 @@ The code is normalised with `normalizeTracking`. Then, in order:
    (`strip @> {"tracking":{"cancelled":[n]}}`) is a STOP naming the order and the live slip whose `with` lists it ("now
    travels with"); otherwise "Loupe did not assign this number", pointing to the hand list.
 4. Two rows with the number live: STOP, "Two orders carry this number".
-5. Not an X number: STOP, "D tracking parcels are numbered by hand at the desk. Type the number against the order in the
-   list below."
+5. Not an X number (a D-series number main still books): amber, nothing written, "Not fulfilled here. Send it as usual;
+   its number goes in the hand list tomorrow." The parcel is meant to leave (R7.1).
 6. `tracking.error` beside the number: STOP, the address changed after the slip printed, reprint the slip.
 7. The carrying order also on another live slip's `with`: STOP until the owner says which parcel it is in.
 8. Partners: `strip.with`, each mapped by order number to its own `slip_prints` row (every order in `with` got a slip or
@@ -90,7 +90,9 @@ number and every order's verdict, and the server resolves and classifies again a
 1. The parcel is found or created (`dispatch.staged`, origin scan). Two phones creating it at once meet at the carrying
    order's unique open row; the loser adopts the winner's parcel.
 2. The carrying order first: its row, a fresh read, then `pushRow` (the loop body of `pushParcel`): claim, send once,
-   a re-read decides. Partners are sent only once it is fulfilled now or was fulfilled with this number before.
+   a re-read decides. An already-fulfilled carrying order goes through too (`sendPlan`: done), so its row is settled.
+   A row Loupe marked fulfilled is re-checked in Shopify: if Shopify no longer shows the fulfilment (cancelled in
+   Admin), the order fails loudly ("ask the owner"). Partners are sent only once the carrying order is fulfilled.
 3. Each partner to send: its row (`dispatch.grouped`), a fresh read, `pushRow`. A lifted partner is fulfilled from its
    open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`).
 4. `markPushed` once anything was fulfilled, so the parcel shows in "Pushed in the last 30 days"; `dispatch.pushed` or
@@ -107,7 +109,15 @@ the next parcel must not wait. The route takes the page's own origin (Loupe's fa
 the check Next makes for server actions) and JSON only. Each scan is its own row at once ("Checking"), settles to green,
 amber or red, and is told by colour, a word, a sound (Web Audio, the QC tones) and a vibration together. The newest
 answer and any row awaiting its tap are shown in full; older rows shrink. The same code while it is being checked, or
-within 2.5 s of its answer, is ignored. The field keeps focus for a handheld scanner, except while the camera runs.
+within 2.5 s of its answer, is ignored. A row says "Still checking. The network is slow. Keep scanning." after 2 s and
+gives up after 20 s with an amber "No answer … scan it again" (safe: idempotent). The list below refreshes once the
+table has been quiet for 4 s, not once per parcel. The field keeps focus for a handheld scanner, except while the camera
+runs. Messages at the table say "scan again", never the list's "push again" (`pushRow` takes the wording).
+
+Not built from the screen draft's "feels instant" list (`fulfilment-ux/notes.md` section 7): today's slip index on the
+phone (naming the order at 0 ms), answering the order barcode and D pattern on the phone without the server (the server
+answers them in one database read and records them in `events`), a request id kept in IndexedDB across reloads and
+offline, a cap on parallel requests. Each plugs into `useScanRows`.
 
 Split for the fulfilment screen design to restyle: row states `src/lib/dispatch/scan-rows.ts` (pure), behaviour
 `src/components/dispatch/useScanRows.ts`, markup `src/components/dispatch/ScanPanel.tsx`.
@@ -115,7 +125,8 @@ Split for the fulfilment screen design to restyle: row states `src/lib/dispatch/
 ## Deviations, and facts the code gave
 
 - On `main` (`a80e393`) Delhi, NCR and Rajasthan are still booked as GROUND EXPRESS and their D numbers stored on the
-  slip; the scan stops them (step 5). D186, which stops booking them, is on a branch.
+  slip; the scan does not fulfil them (step 5), and since 3 Dec those bookings may be cancelled outside Loupe
+  (`dtdc_cancel.py`), which never updates `slip_prints`. D186, which stops booking them, is on a branch.
 - "Already fulfilled with this number" comes before "archived" for the carrying order: Shopify can archive an order once
   it is fulfilled, and a rescan of a parcel that went must say so.
 - Stricter than the rules as written: two slips with one number, the carrying order on another live slip, a partner

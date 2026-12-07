@@ -3,13 +3,13 @@
 import { useCallback, useRef, useState } from 'react'
 import { normalizeTracking } from '@/lib/dispatch/carrier'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
-import { admits, confirming, dismissed, noAnswer, refused, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
+import { admits, confirming, dismissed, GIVE_UP_MS, noAnswer, refused, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { playQcTone } from '@/lib/qc/sound'
 
 /** One scan or confirm against `/api/dispatch/scan`. A route, so several run at once (server actions queue per page). */
 async function ask(code: string, confirm?: ScanOutcome['confirm']): Promise<ScanOutcome> {
   try {
-    const response = await fetch('/api/dispatch/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, confirm }), signal: AbortSignal.timeout(90_000) })
+    const response = await fetch('/api/dispatch/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, confirm }), signal: AbortSignal.timeout(GIVE_UP_MS) })
     if (response.ok) return await response.json() as ScanOutcome
     const body = await response.json().catch(() => null) as { error?: string } | null
     return refused(code, body?.error ?? 'Loupe refused the scan.')

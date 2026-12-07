@@ -205,7 +205,9 @@ export async function addScanRow(parcelId: string, order: { id: string; name: st
     const mine = parcel.orders.filter(row => row.order_id === order.id)
     const here = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
     if (here) return here
-    if (await openRowFor(order.id)) return null
+    const open = await openRowFor(order.id)
+    if (open?.parcel_id === parcelId) continue // another scan just added it here: read the parcel again
+    if (open) return null
     const position = Math.max(-1, ...parcel.orders.map(row => row.position)) + 1
     const added = await supabaseServer().from('dispatch_parcel_orders').insert({ parcel_id: parcelId, shop_domain: shop(), order_id: order.id, order_name: order.name, position }).select(ORDER_FIELDS).single()
     if (!added.error && added.data) {

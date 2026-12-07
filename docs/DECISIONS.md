@@ -4198,7 +4198,8 @@ rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-t
 1. **The number finds the order.** A scan is looked up in `slip_prints` by live number (`strip->tracking->>number`); the
    carrying order is that row's, the partners exactly the orders its `strip.with` recorded (each by its own slip row).
    Nothing is guessed in. Only a live X-series number is fulfilled and the carrier comes from the number, never from
-   `strip.carrier`; a D-series number on a slip stops ("numbered by hand at the desk"). A cancelled number stops and
+   `strip.carrier`; a D-series number on a slip is amber, nothing written ("Not fulfilled here. Send it as usual; its
+   number goes in the hand list tomorrow."), because that parcel is meant to leave. A cancelled number stops and
    names the parcel the order now travels with. Two slips with one live number stop.
 2. **Loupe never lifts a hold** (owner, R4.4). "Held" is `holdReason` from `src/lib/slips/plan.ts` applied to a fresh
    read (Shopify hold on any part, a hold word in the note, a hold tag, scheduled): one definition. A held carrying order
@@ -4217,7 +4218,8 @@ rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-t
    is unchanged and keeps refusing anything not In progress (R7.12); `planPush` defaults to In progress.
 5. **The Dispatch machinery, not a parallel path.** `pushRow` (the loop body of `pushParcel`, extracted) claims the row,
    sends `fulfillmentCreate` once through the single-attempt client and lets a re-read decide. The carrying order goes
-   first; partners only once it is fulfilled. The parcel is the carrying order's own `dispatch_parcels` row for this
+   first (an already-fulfilled one too, so its row is settled); partners only once it is fulfilled. A row Loupe marked
+   fulfilled is re-checked in Shopify before it counts. The parcel is the carrying order's own `dispatch_parcels` row for this
    number (`dispatch.staged` / `dispatch.grouped` with origin scan), and `markPushed` puts it in the 30-day history. At
    most one fulfilment per order per number rests on the unique open row, the claim, and `sendPlan` treating a
    fulfilment with this number as done. No schema change.

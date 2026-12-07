@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CameraScan } from '@/components/qc/CameraScan'
 import type { ScanOutcomeLine, ScanTone } from '@/lib/dispatch/scan'
-import type { ScanRow } from '@/lib/dispatch/scan-rows'
+import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { useScanRows } from './useScanRows'
 
 /** Scan to fulfil (D191), the packing table's end of it: one scan of the slip's tracking barcode per parcel. Markup only;
@@ -19,12 +19,19 @@ function Lines({ lines }: { lines: ScanOutcomeLine[] }) {
   </li>)}</ul>
 }
 
+function Checking({ code }: { code: string }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => { const timer = setTimeout(() => setSlow(true), SLOW_MS); return () => clearTimeout(timer) }, [])
+  return <li role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card bg-chip p-4">
+    <span aria-hidden="true" className="h-3 w-3 shrink-0 rounded-full bg-ink-soft motion-safe:animate-pulse" />
+    <span className="text-[16px] font-semibold uppercase tracking-wide">Checking</span><span className="break-all font-mono text-[17px]">{code}</span>
+    {slow && <span className="w-full text-[14px] text-ink-soft">Still checking. The network is slow. Keep scanning.</span>}
+  </li>
+}
+
 function Row({ row, large, onConfirm, onDismiss }: { row: ScanRow; large: boolean; onConfirm: () => void; onDismiss: () => void }) {
   const outcome = row.outcome
-  if (row.state === 'checking' || !outcome) return <li role="status" className="flex items-center gap-3 rounded-card bg-chip p-4">
-    <span aria-hidden="true" className="h-3 w-3 shrink-0 animate-pulse rounded-full bg-ink-soft" />
-    <span className="text-[16px] font-semibold uppercase tracking-wide">Checking</span><span className="break-all font-mono text-[17px]">{row.code}</span>
-  </li>
+  if (row.state === 'checking' || !outcome) return <Checking code={row.code} />
   if (!large) return <li className={`flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-card p-3 ${CARD[outcome.tone]}`}>
     <span className="text-[14px] font-semibold uppercase tracking-wide">{outcome.title}</span>
     {outcome.order && <span className="text-[16px] font-semibold">{outcome.order}</span>}
@@ -54,7 +61,11 @@ export function ScanPanel() {
   const [camera, setCamera] = useState(false)
   const [cameraError, setCameraError] = useState('')
   const cameraOpen = useRef(false)
-  const refresh = useCallback(() => router.refresh(), [router])
+  // The list below follows the scans, but one refresh after the table goes quiet, not one per parcel: a refresh reads
+  // every In-progress order from Shopify again.
+  const quiet = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refresh = useCallback(() => { if (quiet.current) clearTimeout(quiet.current); quiet.current = setTimeout(() => router.refresh(), 4000) }, [router])
+  useEffect(() => () => { if (quiet.current) clearTimeout(quiet.current) }, [])
   const { rows, scan, confirm, dismiss } = useScanRows(refresh)
 
   /** A handheld scanner types into whatever has focus, so the field takes it back — but not while the camera runs (the

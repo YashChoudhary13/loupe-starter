@@ -32,9 +32,12 @@ export function dismissed(rows: readonly ScanRow[], id: string, now: number): Sc
   return rows.map(row => (row.id === id && row.state === 'settled' && row.outcome?.confirm ? { ...row, answeredAt: now, outcome: { ...row.outcome, tone: 'amber' as const, title: 'Not sent', say: 'Not confirmed. Nothing was fulfilled.', confirm: undefined } } : row))
 }
 
+/** How long a row may say "Checking" before it says the network is slow, and before it gives up on the answer. */
+export const SLOW_MS = 2000
+export const GIVE_UP_MS = 20_000
 /** What the screen says when the server's answer never came: a rescan is safe, Loupe never fulfils twice. */
-export const noAnswer = (number: string): ScanOutcome => ({ tone: 'red', title: 'No answer', number, order: null, lines: [], fulfilled: 0,
-  say: 'Loupe did not answer, so this phone does not know what happened. Scan the parcel again: Loupe checks Shopify first and never fulfils an order twice.' })
+export const noAnswer = (number: string): ScanOutcome => ({ tone: 'amber', title: 'No answer', number, order: null, lines: [], fulfilled: 0,
+  say: 'No answer from Loupe yet. Keep this parcel aside and scan it again: Loupe checks Shopify first and never fulfils an order twice.' })
 /** A refusal of the request itself (signed out, wrong page): nothing was read or sent. */
 export const refused = (number: string, message: string): ScanOutcome => ({ tone: 'red', title: 'Not sent', number, order: null, lines: [], fulfilled: 0, say: `${message} Nothing was sent.` })
 

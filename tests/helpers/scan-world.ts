@@ -43,6 +43,17 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     const mine = rows.filter(row => row.order_id === orderId && parcels.find(p => p.id === row.parcel_id)?.tracking_number === number)
     return (mine.find(row => row.status !== 'fulfilled') ?? mine[0])?.parcel_id ?? null
   }
+  /** `gate(n)`: every claim waits until n claims have arrived (or 200 ms passed), then each is judged in turn, so phones that
+   * scan at one instant really meet at the claim, the one thing that must keep them apart. */
+  let gateSize = 0, waiting: (() => void)[] = []
+  const arrive = () => {
+    if (gateSize < 2) return Promise.resolve()
+    return new Promise<void>(resolve => {
+      waiting.push(resolve)
+      const release = () => { const all = waiting; waiting = []; all.forEach(go => go()) }
+      if (waiting.length >= gateSize) release(); else setTimeout(release, 200)
+    })
+  }
   /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. */
   const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails' }
   const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string }) => {
@@ -85,7 +96,10 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
         await tick()
         const here = rows.find(row => row.parcel_id === parcelId && row.order_id === order.id)
         if (here) return { ...here }
-        if (open(order.id)) return null
+        await tick() // the real store reads the parcel and the order's open row in two requests
+        const elsewhere = open(order.id)
+        if (elsewhere?.parcel_id === parcelId) continue
+        if (elsewhere) return null
         try { return { ...insertRow(parcelId, order) } } catch { /* raced: read again */ }
       }
       throw new Error('could not add')
@@ -94,6 +108,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
       loadParcel,
       claim: async (rowId, requestId) => {
         await tick()
+        await arrive()
         const row = rows.find(item => item.id === rowId)!
         if (row.status !== 'staged' && row.status !== 'failed') return false
         Object.assign(row, { status: 'pushing', request_id: requestId }); return true
@@ -111,7 +126,8 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   /** Staff lifting a hold by hand in Shopify: the held items read open again. */
   const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true }) }
-  return { deps, shop, parcels, rows, events, calls, fulfil, behaviour, lift, stage: (number: string, orderIds: number[]) => {
+  const gate = (n: number) => { gateSize = n }
+  return { deps, shop, parcels, rows, events, calls, fulfil, behaviour, lift, gate, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })
