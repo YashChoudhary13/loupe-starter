@@ -16,7 +16,7 @@ shipping message, so a wrong one cannot be taken back.
 
 | Question | Answer |
 |---|---|
-| Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below is unchanged and keeps refusing anything not In progress (R7.12) |
+| Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below keeps refusing anything not In progress (R7.12), and since 7 Dec anything held by the one definition (a Shopify hold on any part, a hold word in the note, a hold tag, or not fully paid) in its precheck (`handPlan` in `push.ts`) |
 | Which numbers | Only a live X-series DTDC number on a slip (`strip.tracking.number`); the carrier comes from the number, never `strip.carrier`. D, Tirupati and India Post parcels stay on the hand list |
 | What travels | The carrying order plus the orders its slip recorded (`strip.with`). Nothing is guessed in |
 | Holds | Loupe lifts one hold only: an older partner recorded as held when the slip printed goes out with the parcel, its Shopify hold released at the confirm tap once the carrying order is fulfilled (owner, 7 Dec evening; R7.8, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read |

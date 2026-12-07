@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { pushParcel, type PushDeps, type PushExpectation, type PushStore } from '@/lib/dispatch/push'
-import type { DispatchOrderSnapshot, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
+import type { DispatchOrderDetail, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
 
 const row = (n: number, changes: Partial<ParcelOrderRow> = {}): ParcelOrderRow => ({ id: `r${n}`, parcel_id: 'p1', order_id: `gid://shopify/Order/${n}`, order_name: `Qimati${n}`, position: n - 1, status: 'staged', fulfillment_id: null, error: null, push_started_at: null, finished_at: null, ...changes })
 const parcelOf = (orders: ParcelOrderRow[], changes: Partial<ParcelRow> = {}): ParcelRow => ({ id: 'p1', tracking_number: 'X1234567', carrier: 'DTDC', carrier_source: 'auto', staged_by: 'op@example.test', staged_at: '2026-09-21T05:00:00Z', pushed_by: null, pushed_at: null, orders, ...changes })
-const snapshot = (n: number, changes: Partial<DispatchOrderSnapshot> = {}): DispatchOrderSnapshot => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', canFulfil: true, remaining: 2, locationId: 'loc1', complete: true }], ...changes })
+/** A fresh read as `readDispatchOrder` gives it: paid, no note, no tags, unless a test says otherwise. */
+const snapshot = (n: number, changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', canFulfil: true, remaining: 2, locationId: 'loc1', complete: true }], financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', note: null, tags: [], phone: null, shippingAddress: null, ...changes })
 
-function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderSnapshot>, fulfilBehaviour: 'lands' | 'throws-but-lands' | 'throws' | 'silent' = 'lands') {
+function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderDetail>, fulfilBehaviour: 'lands' | 'throws-but-lands' | 'throws' | 'silent' = 'lands') {
   const events: string[] = []
   const find = (id: string) => parcel.orders.find(item => item.id === id)!
   const store: PushStore = {
@@ -82,6 +83,35 @@ describe('pushParcel', () => {
   it('stands aside for an order another push holds', async () => {
     const h = harness(parcelOf([row(1, { status: 'pushing' })]), { 'gid://shopify/Order/1': snapshot(1) })
     expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('busy'); expect(h.fulfil).not.toHaveBeenCalled()
+  })
+  it('refuses an In-progress order no longer fully paid, sends nothing, and pushes none of the parcel (R1.3, R7.12)', async () => {
+    const h = harness(parcelOf([row(1), row(2)]), { ...two(), 'gid://shopify/Order/2': snapshot(2, { financialStatus: 'PENDING' }) })
+    const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
+    expect(h.fulfil).not.toHaveBeenCalled()
+    expect(results.map(r => [r.orderName, r.status])).toEqual([['Qimati1', 'failed'], ['Qimati2', 'failed']])
+    expect(results[1].message).toBe('Qimati2 is not fully paid (pending). It stays in the office until it is paid.')
+    expect(results[0].message).toMatch(/Not pushed: Qimati2/)
+    expect(h.parcel.pushed_at).toBeNull(); expect(h.events).toEqual(['dispatch.failed'])
+  })
+  it('refuses an order held by a hold word in its note, or by a hold tag, the same way', async () => {
+    const cases: [Partial<DispatchOrderDetail>, string][] = [[{ note: 'hold for next order' }, 'note says "hold for next order"'], [{ tags: ['HOLD'] }, 'tag HOLD']]
+    for (const [changes, reason] of cases) {
+      const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': snapshot(1, changes) })
+      const [result] = await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))
+      expect(result).toMatchObject({ status: 'failed', message: `Qimati1 is on hold (${reason}). It stays in the office until its hold is lifted.` })
+      expect(h.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('refuses an order with part of it on hold in Shopify, instead of sending the rest', async () => {
+    const part = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 1, locationId: 'loc1', complete: true }, { id: 'fo1b', status: 'ON_HOLD', canFulfil: false, remaining: 1, locationId: 'loc1', complete: true }] })
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': part })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati1 is on hold (on hold in Shopify). It stays in the office until its hold is lifted.' })
+    expect(h.fulfil).not.toHaveBeenCalled()
+  })
+  it('an order already fulfilled with this number stays done even if it is now unpaid or held', async () => {
+    const already = snapshot(1, { financialStatus: 'REFUNDED', note: 'hold', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': already })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('fulfilled'); expect(h.fulfil).not.toHaveBeenCalled()
   })
   it('records an order someone already fulfilled with the same number, without fulfilling again', async () => {
     const already = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })

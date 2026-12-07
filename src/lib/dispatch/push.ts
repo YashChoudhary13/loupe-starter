@@ -1,5 +1,6 @@
+import { holdReason, PAID } from '@/lib/slips/plan'
 import { confirmsPush, planPush } from './plan'
-import type { Carrier, DispatchOrderSnapshot, ParcelOrderRow, ParcelRow, PushPlan } from './types'
+import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
 export interface PushStore {
   loadParcel(parcelId: string): Promise<ParcelRow | null>
@@ -15,7 +16,8 @@ export interface PushStore {
 }
 export interface PushDeps {
   store: PushStore
-  readOrder(orderId: string): Promise<DispatchOrderSnapshot>
+  /** A fresh read with payment, note, tags and status (`readDispatchOrder`): the hand list refuses a held order on them. */
+  readOrder(orderId: string): Promise<DispatchOrderDetail>
   /** Must be a single-attempt call: a blind retry is never sent. */
   fulfil(input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string }): Promise<{ id: string }>
   now(): Date
@@ -31,6 +33,19 @@ export interface NextStep { again: string; check: string; unsaved: string }
 export const LIST_STEP: NextStep = { again: 'Push again.', check: 'Check the order in Shopify, then push again.', unsaved: 'Reload Dispatch; the Shopify order is the truth.' }
 const CHANGED = 'This parcel changed on another screen. Reload Dispatch and check it before pushing.'
 
+/** The hand list's plan for one order (R7.12, RULES.md's one definition of held): `planPush`, and an order it would
+ * fulfil is refused while it is held by the packing list's rule (a Shopify hold on any part, a hold word in the note, a
+ * hold tag, scheduled) or not fully paid, as the scan and By hand refuse it. `done` stays `done`. Here and not in
+ * `planPush`, which the scan uses for partners under its own rules. */
+export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: string): PushPlan {
+  const plan = planPush(order, carrier, number)
+  if (plan.kind !== 'fulfil') return plan
+  const hold = holdReason(order)
+  if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). It stays in the office until its hold is lifted.` }
+  if (!PAID.has(order.financialStatus)) return { kind: 'refuse', reason: `${order.name} is not fully paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()}). It stays in the office until it is paid.` }
+  return plan
+}
+
 export async function pushParcel(parcelId: string, by: string, deps: PushDeps, expected: PushExpectation): Promise<PushResult[]> {
   const parcel = await deps.store.loadParcel(parcelId)
   if (!parcel) throw new Error('This parcel no longer exists. Reload Dispatch.')
@@ -43,7 +58,7 @@ export async function pushParcel(parcelId: string, by: string, deps: PushDeps, e
 
   // 1. The whole parcel is checked against fresh Shopify reads before anything is written.
   const plans = new Map<string, PushPlan>()
-  for (const item of pending) plans.set(item.id, planPush(await deps.readOrder(item.order_id), carrier, number))
+  for (const item of pending) plans.set(item.id, handPlan(await deps.readOrder(item.order_id), carrier, number))
   const refused = pending.filter(item => plans.get(item.id)!.kind === 'refuse')
   if (refused.length) {
     const results: PushResult[] = []
