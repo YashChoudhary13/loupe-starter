@@ -4732,6 +4732,11 @@ After Loupe cancelled the waybill under a reference, the page says it asks again
 presses Retry (which books the next one). A HOLD slip whose booking was sent without an answer waits on the Waiting list
 for a person to look the reference up; Retry prints it. A DTDC number (X or D and digits) stays readable in stored
 courier texts; phone numbers are still hidden.
+The recovery print (the office PC printing a batch that was not on paper) also marks In progress the orders its request
+did not get to, by the first print's rules: first slips, releases and added items only, never a held or unpaid order
+(read at that moment), a fulfilment order already In progress left alone, the result in the `slips.reprinted` event and a
+failed mark on the batch's Retry as at the first print (the lead, after the twin's restart proof: a slip on paper whose
+order is not In progress is refused at the scan). A reprint of a batch that was on paper still marks nothing.
 
 ### D195 — The order watcher: what Loupe does when an order changes after its slip printed (2026-12-07)
 

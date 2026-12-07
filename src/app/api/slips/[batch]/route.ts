@@ -2,10 +2,10 @@ import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/au
 import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
-import { readOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
-import { notReprinted } from '@/lib/slips/print'
-import { ackBatch, loadBatch, record, rowsOf, waitingOrders } from '@/lib/slips/store'
+import { markRecovered, notReprinted } from '@/lib/slips/print'
+import { ackBatch, loadBatch, record, rowsOf, setProgress, waitingOrders } from '@/lib/slips/store'
 import type { SlipDocumentRow } from '@/lib/slips/types'
 
 export const dynamic = 'force-dynamic'
@@ -38,8 +38,10 @@ export async function GET(_request: Request, context: Context) {
       await ackBatch(batch.id, actorFor(operator)) // nothing of it can go to paper again: the office PC stops trying (point 37)
       return new Response(`Nothing reprinted: ${left.join('; ')}.`, { status: 409, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
     }
-    const orders = await readOrders(new ShopifyClient(), [...new Set(rows.map(row => row.order_id))])
-    await record(batchId, 'slips.reprinted', { pages: rows.length, left }, actorFor(operator))
+    const client = new ShopifyClient(), orders = await readOrders(client, [...new Set(rows.map(row => row.order_id))])
+    // A batch never on paper (point 37): this is its first paper, so the orders its request did not mark are marked now.
+    const recovery = batch.acked_at === null ? await markRecovered(rows, orders, actorFor(operator), { reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined), setProgress }) : null
+    await record(batchId, 'slips.reprinted', { pages: rows.length, left, ...(recovery ? { recovery: true, marked: recovery.marked, failed: recovery.failed.map(item => item.name) } : {}) }, actorFor(operator))
     const html = renderSlipDocument({ rows, orders, title: `Qimati packing slips ${batch.printed_at.slice(0, 10)}`, printedBy: batch.printed_by, printedAt: batch.printed_at, backHref: '/dispatch/print', notes: left.length ? [`Not reprinted: ${left.join('; ')}.`] : [] })
     return new Response(html, { headers: { ...SLIP_DOCUMENT_HEADERS, 'X-Loupe-Batch': batch.id } })
   } catch (error) {

@@ -6,7 +6,7 @@ import { gid, order } from './helpers/print-world'
 /** Design 2.4 point 37: paper follows every batch. The store functions run against a pretend database that records each
  * call; the routes run with the sign-in, Shopify and the batch read pretended. */
 const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
-const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn() }))
+const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS') }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: string, args: unknown) => { db.calls.push({ table: 'rpc', method: fn, args: [args] }); return Promise.resolve(db.queue.shift() ?? { data: null, error: null }) }, from: (table: string) => {
@@ -21,7 +21,7 @@ vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => (
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: { delhiveryPhones: '', delhiveryApiKey: '' } }))
 vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC' }))
-vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders }))
+vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))
 vi.mock('@/lib/slips/print', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/print')>()), printSlips: mocks.printSlips }))
 vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/store')>()), loadBatch: mocks.loadBatch, rowsOf: mocks.rowsOf, record: mocks.record }))
 import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
@@ -119,6 +119,20 @@ describe('a batch reprinted (by hand, or by the office PC when it is not on pape
     expect(html).toContain('Not reprinted: Qimati2 (a new slip of it is waiting and prints instead).')
     expect(mocks.readOrders).toHaveBeenCalledWith(expect.anything(), [gid(1)])
     expect(did('slip_batches', 'update')).toEqual([])
+  })
+  it('the office PC\'s print of a batch never on paper marks its orders In progress; a reprint of one on paper marks nothing', async () => {
+    mocks.loadBatch.mockResolvedValue(batchOf(1)); mocks.rowsOf.mockResolvedValue([stored(1)])
+    db.queue.push({ data: [] })
+    expect((await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))).status).toBe(200)
+    expect(mocks.reportProgress).toHaveBeenCalledWith(expect.anything(), 'fo1', 'Packing slip printed from Loupe by op@example.test')
+    expect(did('slip_prints', 'update').map(call => call.args[0])).toContainEqual({ progress: 'marked', progress_error: null })
+    expect(mocks.record).toHaveBeenCalledWith(BATCH, 'slips.reprinted', expect.objectContaining({ recovery: true, marked: ['Qimati1'], failed: [] }), 'op@example.test')
+    vi.clearAllMocks(); db.calls.length = 0
+    mocks.readOrders.mockImplementation(async (_client: unknown, ids: string[]) => ids.map(id => order(Number(id.split('/').pop()))))
+    mocks.loadBatch.mockResolvedValue({ ...batchOf(1), acked_at: '2026-12-07T05:01:00Z' }); mocks.rowsOf.mockResolvedValue([stored(1)])
+    db.queue.push({ data: [] })
+    expect((await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))).status).toBe(200)
+    expect(mocks.reportProgress).not.toHaveBeenCalled(); expect(mocks.record).toHaveBeenCalledWith(BATCH, 'slips.reprinted', { pages: 1, left: [] }, 'op@example.test')
   })
   it('with nothing it may print, answers so and acknowledges the batch, so the office PC stops trying', async () => {
     mocks.loadBatch.mockResolvedValue(batchOf(2)); mocks.rowsOf.mockResolvedValue([{ ...stored(2), strip: { ...stored(2).strip, tracking: { number: '', addressKey: 'k', cancelled: ['X9000000002'] } } }])

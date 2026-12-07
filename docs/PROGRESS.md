@@ -50,8 +50,10 @@ the courier change's same-customer filter (both survived review-b's mutants).
   restart. Screenshots in the session's scratch folder (twin/shots).
 
 **Not finished / known broken:**
-- A stop between a page's settle and its In-progress mark leaves the row's progress unwritten; the reprint never marks
-  (offered to the lead as a small change in the batch reprint route).
+- None in B. A stop between a page's settle and its In-progress mark is now put right by the recovery print, which marks
+  the batch's orders the first print did not get to (the lead's ruling; `markRecovered`, tested as rules and through the
+  route). After merging `claude/order-flow` at 674e0c3: 44 files, 713 tests pass; full suite 1541 pass with the same 23
+  database or secret files failing.
 
 **Next session should start with:** review-b's look at this follow-up, if the lead asks for one.
 
