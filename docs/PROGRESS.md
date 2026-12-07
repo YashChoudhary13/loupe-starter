@@ -55,10 +55,22 @@ packages; 32 to 37 from review round 1) in package B, with a test per rule.
 - On my own scratch Postgres (all migrations, not the twin), through PostgREST and supabase-js: two print requests,
   riders, a release, the cancel worker, A's lookups, and the paper calls (`unackedBatches` lists the batch only after two
   minutes, `ackBatch` once, `waitingOrders`); `acked_at` defaults for an older build's insert and stays null for this one.
+- On the twin (`--dev`, a scratch copy of `e2ff8a7` with the 4:30 pm cutoff moved to midnight for the evening run, then
+  removed), against the new pretend DTDC API: the office PC's auto page booked and printed today's orders by itself
+  (#7319 `X4000000001` with its label read, #7315 held and riding on it, #7320 Tirupati, #7317 Need Address); with DTDC at
+  503 an address page cancelled the old number first, tried twice 10 s apart, went red with one `courier_down` alert;
+  DTDC back and Retry booked `#7319-2` and moved the rider; #7315's release (hold lifted in the fake store, the page queued
+  as E's watcher would) printed CLUB on the new number with no booking and marked In progress; two requests at once
+  booked one number, and with DTDC slowed a second request over the same customer printed nothing and left that
+  customer's page queued under the first one's claim; batches printed by requests that never acknowledged showed as
+  "Not on paper" and the auto page printed them by itself. Found and fixed there: a document replaced in the print frame
+  before it loaded was acknowledged without printing (`62e2fc9`).
 
 **Not finished / known broken:**
-- Twin proofs (the twin is mine since this afternoon): the pretend DTDC API, the auto page printing a queued page, 503 then
-  back, two requests at once, riders, a release, Delhivery's switch off.
+- Delhivery's switch on the twin: this branch has no Delhivery adapter, so a Delhivery parcel prints unbooked either way;
+  the switch is proven by unit tests and belongs on the integration branch once D is merged.
+- The number-cancels cron did not run on the twin (it needs the twin's cron secret, which was not read); the cancels it
+  queued stayed `due`.
 - flow-g's hold-list hook waits for G's files on `claude/order-flow`.
 - Delhivery's adapter (package D) must classify its own 502/504 as unknown and wait at most 20 s per booking (points 33, 35).
 
