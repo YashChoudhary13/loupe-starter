@@ -345,7 +345,7 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
 34. *Our own data.* An order Loupe cannot send to a courier because its own data is missing (no ten-digit phone, no
     name, no pincode) is red `check`, with words that say what to correct in Shopify, and is retried on the red
     schedule. It never moves courier, because no courier refused it.
-    It does not count towards R2.3 either (code `OWN_DATA`): three orders in a row with a missing phone say nothing
+    It does not count towards R2.3 either (code `OUR_DATA`): three orders in a row with a missing phone say nothing
     about the courier (review-d, 7 Dec).
 35. *Unknowns count.* Three unknown answers in a row from one courier (timeout, 502, 504) mark it down for the rest of
     the request like three account failures (R2.3); each of the three is answer-lost, the rest wait without a call. One
