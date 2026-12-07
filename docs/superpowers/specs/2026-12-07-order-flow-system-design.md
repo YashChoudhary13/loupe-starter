@@ -250,7 +250,9 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     other bookable courier is left out (section 3 of the rules) and the pair is shown to the owner.
 14. *Roll stickers (R3.10).* Another same-person order, older or newer, printed with a roll sticker, not held and not
     fulfilled, always gets R3.6's question whatever its age: `here` makes it an order printed without a number (R3.4), `left` takes it out.
-15. *`held_at`* is set at print for a HOLD mark and by the watcher when it notices a hold. It is cleared by B, in the
+15. *`held_at`* is set by B for a HOLD or CLUB + HOLD mark in the same statement that records the printed row (never in a
+    later write: the watcher reads a null `held_at` as a hold it has not seen, and would alert the owner for a HOLD slip
+    printed after 4:30 pm), and by the watcher when it notices a hold. It is cleared by B, in the
     write that records a printed `released` page and stores `address_key` and `lines`; the watcher never clears it and
     queues no `address` or `added` page while it is set. A `released` page whose order is held again at print is dropped.
     For rows printed as HOLD before this build, the watcher sets `held_at` to the HOLD slip's print time when the order
@@ -474,6 +476,23 @@ interface HoldList { day: string; printedAt: string | null; checkedBy: string | 
 
 Counts come from slip rows, pages, cancels and alerts, plus one fresh Shopify read of the day's orders (at most 3 calls of
 50); Delhivery picked up through `track` on the day's numbers. A past day is read the same way (R8.2).
+
+**Amended 7 Dec, for package F** (the architect's readings where the design was silent; the lead agrees):
+1. *The hand list's travellers (R6.4).* Same person is `personKey` (R0). The hand list follows R7.12 strictly: only an
+   In progress order is fulfilled there; R7.8's exception belongs to the scan alone. A traveller that was held at print
+   and whose hold staff have lifted becomes In progress when its "Hold -> In progress" page prints (R4.5) and is shown as
+   waiting for that page until then; the carrying row can be pushed without it, and it is fulfilled later with the same
+   number. Every order is a row of its own unless it travels in another row, so no order can vanish: an order printed
+   later that says "put in 100 parcel" but is not on 100's slip stays its own row. A Delhivery order printed with no
+   booking (2.4 points 19 and 31) is a hand-list row too.
+2. *The day summary (R8.1).* Each order of the window is counted in exactly one place, in this order of precedence:
+   cancelled, By hand, held (not fully paid included), Need Address, red booking, red address, waiting, then the slip's
+   courier, then no courier known. "Fulfilled" is a split inside each courier's place, not a place of its own; a
+   fulfilled order whose slip names no courier goes under its fulfilment's tracking company. Riders are counted under
+   their parcel's courier, as booked. A failed In progress mark is a highlight inside its courier. Counts are of orders,
+   never of parcels or boxes.
+3. *The red lists* also carry, for each alert, the state of each of its channels and the channel's note (off, failed),
+   and the same-customer pairs that were not clubbed because the address or the courier differs (2.4 points 13 and 27).
 
 ## 3. Work packages
 
