@@ -4292,11 +4292,16 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    cancelled one: a piece only a cancelled order needs goes where a piece no order needs goes (recorded "not on this
    order"). Held comes from the club read by the one rule; cancelled from the checklist's own snapshot, which is safe
    because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
-   60 seconds (`SCAN_REUSE_MS`, five minutes before), the screen's refresh re-reads one older than 30 seconds, and a
-   refresh skipped while a scan or Confirm was in flight, or overtaken by a scan, runs as soon as that scan ends
-   (`refreshGate`; tested with a controlled clock: under a scan every 2 seconds each 30-second tick lands 0.5 seconds late).
-   A due refresh waits until the screen's scan queue is empty, so under a queue that never drains the screen's news
-   waits; the routing stays bounded by `SCAN_REUSE_MS` on the server either way. **Pieces
+   60 seconds (`SCAN_REUSE_MS`, five minutes before), and the screen's refresh re-reads one older than 30 seconds. **The
+   refresh runs beside the scans and always lands** (review-k round 3: a refresh that gave way to scans almost never
+   landed once a club read took a second): it starts on every tick (`refreshGate`; a tick while one runs gets one more
+   after it), and when it lands it keeps the view of any member a scan or Confirm answered while it was reading
+   (`landClub`), so no count goes back and no scan waits. Tested with a controlled clock: a scan answered every 2 seconds,
+   a 1-second club read every 30 seconds, every refresh lands a second after its tick and the news of a departed order
+   shows. **Known, older than this package (D168):** if a club scan's answer is lost and the member it counted into
+   leaves the club before the retry, the retry's request-id lookup covers only the current club, so the piece can be
+   counted a second time in another member; it needs a lost answer and a leave in the same window. A fix would look the
+   request id up across every member the screen had. **Pieces
    can still be counted into a cancelled order** for up to 15 seconds after that order's last read: a scan reuses the
    order's read (D133), kept on the lead's word because the fulfilment scan, which reads fresh, is the gate that sends.
    What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only

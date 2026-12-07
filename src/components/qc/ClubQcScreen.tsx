@@ -55,14 +55,24 @@ export async function readClub(had: ClubView, get: ClubGet): Promise<ClubView> {
 }
 
 /**
- * When the club refresh runs (D201). A tick that finds a scan or Confirm in flight, or a refresh that a scan overtook
- * (`again`), is kept and runs as soon as the screen is idle, so under steady scanning the news is at most one tick and one
- * scan late. `tick` is the 30-second timer, focus, the Refresh button and the end of Confirm; `idle` is the end of a scan.
+ * When the club refresh runs (D201). Scans never hold it back: it starts on every tick (the 30-second timer, focus, the
+ * Refresh button, the end of Confirm) and always lands (`landClub`). A tick while one is running is kept, and one more
+ * runs when it ends, so a read always follows the tick that asked for it.
  */
-export function refreshGate(run: () => void, busy: () => boolean) {
-  let due = false
-  const tick = () => { if (busy()) due = true; else { due = false; run() } }
-  return { tick, again: () => { due = true }, idle: () => { if (due) tick() } }
+export function refreshGate(run: () => Promise<void>) {
+  let running = false, due = false
+  const tick = () => {
+    if (running) { due = true; return }
+    running = true; due = false
+    void run().finally(() => { running = false; if (due) tick() })
+  }
+  return { tick }
+}
+
+/** A refresh lands whole, except the members a scan or Confirm answered after it started (`newer`): their view is newer
+ * than the refresh's read, so it stays. Membership, the anchor and who left come from the refresh. */
+export function landClub(current: ClubView, next: ClubView, newer: ReadonlySet<string>): ClubView {
+  return { ...next, members: next.members.map(member => newer.has(member.order.id) ? current.members.find(item => item.order.id === member.order.id) ?? member : member) }
 }
 
 /** Pieces counted into this checklist, so into the club's box (a checklist that went stale keeps its counts). */
@@ -107,7 +117,6 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const [readFailed, setReadFailed] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const inFlight = useRef(false)
-  const sequence = useRef(0)
   const queue = useRef<string[]>([])
   const [queued, setQueued] = useState(0)
   const cameraOpen = useRef(false)
@@ -116,26 +125,31 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // Keyed by the order the screen opened from: the club's anchor can move to another order when that one leaves (readClub).
   const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${initialClub.anchorId}`
   const signal = (tone: QcTone) => { void playQcTone(tone); vibrateQc(tone) }
-  const merge = (view: QcView) => setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
+  // Every answer of a scan or Confirm is stamped, so a refresh that was reading meanwhile keeps that member's newer view.
+  const answers = useRef({ count: 0, at: new Map<string, number>() })
+  const merge = (view: QcView) => {
+    answers.current.at.set(view.order.id, ++answers.current.count)
+    setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
+  }
   const latest = useRef(club)
   useEffect(() => { latest.current = club }, [club])
 
-  // The hold and cancel state on screen, and the club read the server routes scans by, is never more than about a minute
-  // old however fast the gun fires (D201): every refresh goes through the gate.
+  // The hold and cancel state on screen is never more than about one refresh old however fast the gun fires (D201):
+  // a refresh runs beside the scans and always lands.
   const gate = useRef<ReturnType<typeof refreshGate> | null>(null)
   const refresh = useCallback(async () => {
-    if (inFlight.current) { gate.current?.again(); return }
-    const seq = ++sequence.current
+    const since = answers.current.count
     try {
       const next = await readClub(latest.current, browserGet)
-      if (seq !== sequence.current) { gate.current?.again(); return } // a scan overtook it: read again when that scan ends
-      setClub(next); setVerified(true); setReadFailed(false); setError(null)
+      const newer = new Set([...answers.current.at].filter(([, at]) => at > since).map(([id]) => id))
+      setClub(current => landClub(current, next, newer)); setVerified(true); setReadFailed(false)
+      if (!newer.size) setError(null) // a scan's own message (a refusal, an extra) stays when it answered meanwhile
     } catch (cause) {
-      if (seq !== sequence.current) return
+      if (answers.current.count > since) return // a scan was answered meanwhile: the server is reachable, the screen is current
       setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
     }
   }, [])
-  useEffect(() => { gate.current = refreshGate(() => void refresh(), () => inFlight.current) }, [refresh])
+  useEffect(() => { gate.current = refreshGate(refresh) }, [refresh])
 
   useEffect(() => {
     try {
@@ -143,7 +157,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- a browser-only saved request, read after SSR.
       if (saved) { setPending(JSON.parse(saved)); setNotice('A previous request has no confirmed response. Retry it before scanning another unit.') }
     } catch { sessionStorage.removeItem(pendingKey) }
-    void refresh()
+    gate.current?.tick()
     input.current?.focus({ preventScroll: true })
     const interval = setInterval(() => { if (document.visibilityState === 'visible') gate.current?.tick() }, 30000)
     const catchUp = () => { if (document.visibilityState === 'visible') gate.current?.tick() }
@@ -169,7 +183,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   /** One saved request at a time; a lost answer is retried with the same request id, so a unit is never counted twice. */
   async function send(url: string, command: QcCommand) {
     if (inFlight.current) return
-    inFlight.current = true; sequence.current++; setBusy(true); setPending({ url, command }); setError(null)
+    inFlight.current = true; setBusy(true); setPending({ url, command }); setError(null)
     try {
       sessionStorage.setItem(pendingKey, JSON.stringify({ url, command }))
       const view = await post(url, command)
@@ -190,7 +204,6 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       inFlight.current = false; setBusy(false); if (!cameraOpen.current) input.current?.focus({ preventScroll: true })
       const next = queue.current.shift(); setQueued(queue.current.length)
       if (next) queueMicrotask(() => submitCode(next))
-      else gate.current?.idle() // a refresh skipped during the scan runs now
     }
   }
 
@@ -241,7 +254,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   /** Passes every unfinished order, oldest first. Each pass tells the bot about that order's missing pieces. */
   async function confirm() {
     if (inFlight.current || !canConfirm) return
-    inFlight.current = true; sequence.current++; setBusy(true); setError(null)
+    inFlight.current = true; setBusy(true); setError(null)
     const said: string[] = []
     try {
       for (const member of open) {

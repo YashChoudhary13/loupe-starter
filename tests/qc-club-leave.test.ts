@@ -13,7 +13,7 @@ vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'
 import { readQcOrder } from '@/lib/shopify/qc-orders'
-import { ClubQcScreen, mergeClub, readClub, refreshGate, type ClubGet } from '@/components/qc/ClubQcScreen'
+import { ClubQcScreen, inBox, landClub, mergeClub, readClub, refreshGate, type ClubGet } from '@/components/qc/ClubQcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import type { ClubView, QcOrder, QcView } from '@/lib/qc/types'
 
@@ -172,25 +172,48 @@ describe('D201 review round 2: the refresh as the screen runs it, on a controlle
   })
 })
 
-describe('D201 review round 2: refreshGate, a refresh skipped during a scan runs when the scan ends (controlled clock)', () => {
+describe('D201 review round 3: a club refresh runs beside the scans and always lands (controlled clock)', () => {
   afterEach(() => { vi.useRealTimers() })
-  it('under steady scanning every 30-second tick still lands, at most one scan late', () => {
-    vi.useFakeTimers(); const start = Date.now()
-    let busy = false
-    const runs: number[] = []
-    const gate = refreshGate(() => runs.push(Date.now() - start), () => busy)
+  const counted = (n: number, pieces: number): QcView => { const v = view(clear(n)); return { ...v, session: { ...v.session, status: 'checking', counts: { [line.id]: pieces } } } }
+
+  it('a scan every 2 s and a 1-second club read every 30 s: every refresh lands, the news shows, no count goes back', async () => {
+    vi.useFakeTimers(); const start = Date.now(), now = () => Date.now() - start
+    // The screen's state and its two writers, as ClubQcScreen wires them: a scan answer stamps its member; a refresh lands with landClub.
+    let club: ClubView = { anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [counted(1, 0), counted(2, 0)] }
+    let server = 0, stamps = 0
+    const stamped = new Map<string, number>()
+    let leftAt: number | null = null // Probe2 is cancelled at 10 s and leaves the club
+    const landed: number[] = []
+    const gate = refreshGate(async () => {
+      const since = stamps, readAt = server // the read sees Probe1's count as it is when the refresh starts
+      await new Promise(resolve => setTimeout(resolve, 1_000))
+      const fresh: ClubView = { ...club, members: [counted(1, readAt)], left: leftAt !== null && now() > leftAt ? [gid(2)] : undefined }
+      const next = mergeClub(club, fresh, [{ ...counted(2, 0), order: { ...clear(2), hold: { state: 'cancelled', why: ['cancelled'] } } }])
+      club = landClub(club, next, new Set([...stamped].filter(([, at]) => at > since).map(([id]) => id)))
+      landed.push(now())
+    })
+    leftAt = 10_000
     setInterval(gate.tick, 30_000)
-    // A scan every 2 s from 1 s to 2 minutes, each in flight for 1.5 s: every tick at 30, 60, 90, 120 s finds one in flight.
-    for (let t = 1_000; t < 120_000; t += 2_000) { setTimeout(() => { busy = true }, t); setTimeout(() => { busy = false; gate.idle() }, t + 1_500) }
-    vi.advanceTimersByTime(121_000)
-    expect(runs).toEqual([30_500, 60_500, 90_500, 120_500])
+    for (let t = 1_000; t < 120_000; t += 2_000) setTimeout(() => { server++; stamped.set(gid(1), ++stamps); club = { ...club, members: club.members.map(m => m.order.id === gid(1) ? counted(1, server) : m) } }, t + 1_500)
+    await vi.advanceTimersByTimeAsync(122_000)
+    expect(landed).toEqual([31_000, 61_000, 91_000, 121_000]) // every refresh lands, a second after its tick
+    expect(club.left).toEqual([gid(2)]) // the news reached the screen
+    expect(inBox(club.members.find(m => m.order.id === gid(1))!)).toBe(60) // Probe1 kept every scanned piece: no count went back
   })
-  it('a refresh a scan overtook runs again when that scan ends; the end of Confirm always reads; an idle with nothing due reads nothing', () => {
-    let busy = false
-    const run = vi.fn()
-    const gate = refreshGate(run, () => busy)
-    gate.idle(); expect(run).not.toHaveBeenCalled()
-    busy = true; gate.again(); busy = false; gate.idle(); expect(run).toHaveBeenCalledTimes(1)
-    gate.tick(); expect(run).toHaveBeenCalledTimes(2) // Confirm's end: not busy, so it reads at once
+  it('a tick while a refresh is running gets one more refresh after it', async () => {
+    vi.useFakeTimers(); const start = Date.now()
+    const runs: number[] = []
+    const gate = refreshGate(async () => { runs.push(Date.now() - start); await new Promise(resolve => setTimeout(resolve, 1_000)) })
+    gate.tick(); setTimeout(gate.tick, 500); setTimeout(gate.tick, 600) // the end of Confirm, then the Refresh button
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(runs).toEqual([0, 1_000])
+  })
+  it('landClub keeps the view a scan answered during the refresh, and takes the rest (and who left) from the refresh', () => {
+    const current: ClubView = { anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [counted(1, 5), counted(2, 1), counted(3, 0)] }
+    const next: ClubView = { ...current, anchorId: gid(2), members: [counted(1, 4), counted(2, 1), counted(3, 0)], left: [gid(3)] }
+    const club = landClub(current, next, new Set([gid(1)]))
+    expect(inBox(club.members[0])).toBe(5)
+    expect(club.left).toEqual([gid(3)])
+    expect(club.anchorId).toBe(gid(2))
   })
 })
