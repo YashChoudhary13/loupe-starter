@@ -49,6 +49,13 @@ describe('Dispatch screen', () => {
       expect(render(props({ open: open(null, [{ ...item(1, 0, 'failed'), error: 'Refused.' }]) }))).toContain('No tracking number yet. <button type="button" class="underline">Remove this row</button>')
       expect(render(props({ open: open(null, [item(1, 0)]) }))).toContain('Remove this row')
     })
+    it('an order no longer In progress: "Remove this row" without a number, "Discard this staged number" with one, never both', () => {
+      const without = render(props({ orders: [], open: open(null, [item(1, 0)]) }))
+      expect(without).toContain('no longer In progress in Shopify. <button type="button" class="underline">Remove this row</button>'); expect(without).not.toContain('Discard this staged number')
+      expect(without.match(/Remove this row/g)).toHaveLength(1)
+      const withNumber = render(props({ orders: [], open: open('X1234567', [item(1, 0)]) }))
+      expect(withNumber).toContain('no longer In progress in Shopify. <button type="button" class="underline">Discard this staged number</button>'); expect(withNumber).not.toContain('Remove this row')
+    })
     it('a grouped card without a number shows it once', () => {
       expect(render(props({ open: open(null, [item(1, 0), item(2, 1)]) })).match(/Remove this row/g)).toHaveLength(1)
     })
