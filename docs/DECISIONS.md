@@ -4331,8 +4331,8 @@ books, cancels and prints what it answers.
    ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
    earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed
    before this build, null while none; `group` holds the orders on the same bookable courier as the order decided, plus
-   held orders and orders with no courier yet (never D-series, Tirupati, India Post or International, section 3; the
-   lead, 7 Dec); riders follow a carrying order only while they are the same person as it; `printingNow` is not read.
+   orders with no courier yet, and a held order only when its own courier is that same courier (never D-series,
+   Tirupati, India Post or International, section 3; the lead, 7 Dec, narrowed after review round 2); riders follow a carrying order only while they are the same person as it; `printingNow` is not read.
 6. **`travellers(self, group, answers, decision)`** (review C, round 1) lists who else travels in the parcel a decision
    settles, so B points their `ridesOn` at its carrying order and counts their pieces: after `ride`, the cancelled orders
    and every order riding on this one or on them; after `book`, the older orders without a live number, held ones too

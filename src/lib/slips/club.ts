@@ -37,7 +37,8 @@ const partners = (self: ClubMember, group: readonly ClubMember[], answers: Answe
   group.filter(m => m.number !== self.number && m.person === self.person && (answers[m.number] ?? (m.ridesOn === null ? undefined : answers[m.ridesOn])) !== 'left')
 
 /** For one DTDC X or Delhivery order that can go (never a held one, R3.1: it prints HOLD and is not asked about), from
- * the customer's open orders on the same bookable courier as this one, plus held orders and orders with no courier yet:
+ * the customer's open orders on the same bookable courier as this one, plus orders with no courier yet; a held order
+ * only when its own courier (worked out as for a slip) is that same courier (design 2.4 point 13):
  * an order going by D-series, Tirupati, India Post or International only names its courier and is never in `group`
  * (section 3). The caller decides and books one
  * person's pages one at a time in ascending order number, so a carrier booked earlier in the same request already shows
