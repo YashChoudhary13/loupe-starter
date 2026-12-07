@@ -1,13 +1,26 @@
 /** Scan feedback tones, synthesized in the browser. No audio assets, no autoplay before a user gesture. */
-export type QcTone = 'accept' | 'reject' | 'passed'
+/** `look` (two even mid notes) is the fulfilment scan's "needs a look" (D191); QC never plays it. */
+export type QcTone = 'accept' | 'reject' | 'passed' | 'look'
 
 const TONES: Record<QcTone, { freq: number; ms: number; gap: number }[]> = {
   accept: [{ freq: 1046, ms: 70, gap: 20 }, { freq: 1568, ms: 110, gap: 0 }],
   reject: [{ freq: 220, ms: 180, gap: 60 }, { freq: 196, ms: 260, gap: 0 }],
   passed: [{ freq: 784, ms: 90, gap: 30 }, { freq: 988, ms: 90, gap: 30 }, { freq: 1319, ms: 220, gap: 0 }],
+  look: [{ freq: 659, ms: 120, gap: 70 }, { freq: 659, ms: 120, gap: 0 }],
 }
 
 let context: AudioContext | undefined
+
+/** Creates and wakes the audio context inside a tap, so a later answer can sound on Safari, which plays nothing until a
+ * gesture has started audio. Silent. */
+export function primeQcAudio(): void {
+  try {
+    const Ctor = typeof window !== 'undefined' ? (window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) : undefined
+    if (!Ctor) return
+    context ??= new Ctor()
+    if (context.state === 'suspended') void context.resume()
+  } catch { /* no audio */ }
+}
 
 /** Resolves false when the browser has no audio (or blocked it), so callers can fall back to vibration only. */
 export async function playQcTone(tone: QcTone): Promise<boolean> {

@@ -18,7 +18,12 @@ function rememberDevice(id: string): void {
   try { localStorage.setItem(DEVICE, id) } catch { /* private mode */ }
 }
 
-export function CameraScan({ onCode, paused, onOpenChange, onErrorChange }: { onCode: (code: string) => void; paused: boolean; onOpenChange: (open: boolean) => void; onErrorChange?: (error: string) => void }) {
+/** `look="finder"` (the fulfilment scan, D191): a dark viewfinder with the camera's words on it, a start cover each visit
+ * (the tap Safari needs for sound and some phones for the camera prompt) and no remembered preference; `tools` sit in its
+ * corner. The default look is Order QC's, unchanged. */
+export interface CameraScanProps { onCode: (code: string) => void; paused: boolean; onOpenChange: (open: boolean) => void; onErrorChange?: (error: string) => void; look?: 'qc' | 'finder'; tools?: React.ReactNode; onStart?: () => void }
+export function CameraScan({ onCode, paused, onOpenChange, onErrorChange, look = 'qc', tools, onStart }: CameraScanProps) {
+  const finder = look === 'finder'
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const [state, setState] = useState<CameraScanState | 'starting'>('starting')
@@ -34,7 +39,7 @@ export function CameraScan({ onCode, paused, onOpenChange, onErrorChange }: { on
   useEffect(() => { callback.current = onCode }, [onCode])
   // Browser-only preference after hydration; server rendering always starts closed.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { if (preferredOpen()) setOpen(true); try { setDeviceId(localStorage.getItem(DEVICE) ?? '') } catch { /* private mode */ } }, [])
+  useEffect(() => { if (!finder && preferredOpen()) setOpen(true); try { setDeviceId(localStorage.getItem(DEVICE) ?? '') } catch { /* private mode */ } }, [finder])
   useEffect(() => {
     pausedRef.current = paused
     if (paused) gate.current.pause()
@@ -53,7 +58,7 @@ export function CameraScan({ onCode, paused, onOpenChange, onErrorChange }: { on
     const resetGate = () => gate.current.pause()
     const cameraFailed = () => {
       if (cancelled) return
-      setError('Camera stopped. Check camera access, then start it again. Your QC counts are saved.')
+      setError(finder ? 'The camera stopped. Start it again, or type the number.' : 'Camera stopped. Check camera access, then start it again. Your QC counts are saved.')
       setOpen(false)
     }
     document.addEventListener('visibilitychange', resetGate)
@@ -115,17 +120,19 @@ export function CameraScan({ onCode, paused, onOpenChange, onErrorChange }: { on
       const stream = element?.srcObject
       if (typeof MediaStream !== 'undefined' && stream instanceof MediaStream) stream.getTracks().forEach(track => track.stop())
     }
-  }, [open, deviceId])
+  }, [open, deviceId, finder])
   const status = paused ? 'Scanning paused — wait for QC or follow the message above.' : {
     starting: 'Opening camera…', ready: 'Ready for the next pouch', steady: 'Hold the label steady…',
     remove: 'Remove this pouch from view. Wait for Ready before the next one.', paused: 'Waiting for a clear camera view…',
   }[state]
-  const toggle = () => { setError(''); setState('starting'); remember(!open); setOpen(!open) }
+  const toggle = () => { setError(''); setState('starting'); if (!finder) remember(!open); if (!open) onStart?.(); setOpen(!open) }
   const nextLens = () => {
     const ids = devices.map(item => item.deviceId)
     const next = ids[(ids.indexOf(currentId) + 1) % ids.length]
     rememberDevice(next); setDeviceId(next); setState('starting'); setInfo('')
   }
+  if (finder) return <Finder open={open} paused={paused} state={state} error={error} info={info} video={video} tools={tools} toggle={toggle}
+    lens={devices.length > 1 ? { at: Math.max(0, devices.findIndex(item => item.deviceId === currentId)) + 1, of: devices.length, next: nextLens } : null} />
   return <div className="mt-2">
     {!open && <button type="button" disabled={paused} onClick={toggle} className="min-h-11 min-w-11 rounded-pill bg-chip px-3 py-1.5 text-[15px] focus-visible:outline-2 disabled:opacity-40 md:px-4 md:py-2">Use phone camera instead</button>}
     {open && <div className="space-y-2">
@@ -138,5 +145,51 @@ export function CameraScan({ onCode, paused, onOpenChange, onErrorChange }: { on
       <video ref={video} muted playsInline className="h-36 w-full rounded-panel bg-ink object-cover md:h-44" aria-label="Barcode camera preview" />
     </div>}
     {error && !onErrorChange && <p role="alert" className="mt-2 rounded-panel bg-amber p-3 text-[16px] text-black">{error}</p>}
+  </div>
+}
+
+const FINDER_WORDS: Record<CameraScanState | 'starting', string> = {
+  starting: 'Opening the camera…', ready: 'Ready. Point at the tracking barcode.', steady: 'Hold the barcode steady…',
+  remove: 'Take this parcel out of view, then scan the next.', paused: 'Waiting for a clear camera view…',
+}
+/** The four corners of the aiming frame, drawn as backgrounds so they cost nothing per frame. */
+const CORNERS: React.CSSProperties = {
+  backgroundImage: Array.from({ length: 8 }, () => 'linear-gradient(rgba(255,255,255,.92),rgba(255,255,255,.92))').join(','),
+  backgroundSize: '28px 3px,3px 28px,28px 3px,3px 28px,28px 3px,3px 28px,28px 3px,3px 28px',
+  backgroundPosition: 'top left,top left,top right,top right,bottom left,bottom left,bottom right,bottom right',
+  backgroundRepeat: 'no-repeat',
+}
+const tool = 'min-h-11 min-w-11 rounded-pill bg-white/15 px-3.5 text-[14px] font-semibold text-white backdrop-blur focus-visible:outline-2 focus-visible:outline-white'
+const coverButton = 'min-h-12 rounded-pill bg-white px-5 text-[16px] font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
+
+function Finder({ open, paused, state, error, info, video, tools, toggle, lens }: { open: boolean; paused: boolean; state: CameraScanState | 'starting'; error: string; info: string
+  video: React.RefObject<HTMLVideoElement | null>; tools?: React.ReactNode; toggle: () => void; lens: { at: number; of: number; next: () => void } | null }) {
+  const blocked = /denied|permission|not allowed|notallowed/i.test(error)
+  return <div aria-label="Camera" className="relative h-[clamp(150px,22dvh,210px)] shrink-0 overflow-hidden rounded-card bg-[radial-gradient(120%_90%_at_30%_20%,#2a5660_0%,#123a42_45%,#0a262c_100%)] text-white min-[860px]:h-[190px]">
+    <video ref={video} muted playsInline title={info} className={`absolute inset-0 h-full w-full object-cover ${open ? '' : 'hidden'}`} aria-label="Barcode camera preview" />
+    {open ? <>
+      <div aria-hidden="true" className="absolute inset-x-[12%] bottom-[28%] top-[30%]" style={CORNERS} />
+      <div className="absolute right-2.5 top-2.5 flex gap-1.5">
+        {tools}
+        {lens && <button type="button" onClick={lens.next} className={tool}>Lens {lens.at}/{lens.of}</button>}
+        <button type="button" onClick={toggle} aria-label="Stop camera" className={tool}>Stop</button>
+      </div>
+      <div className="absolute inset-x-3 bottom-2.5 flex items-center gap-2">
+        <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#7fe0d2]" />
+        <p role="status" aria-live="polite" className="text-[16px] font-semibold [text-shadow:0_1px_2px_rgba(0,0,0,.4)]">{paused ? 'Scanning paused.' : FINDER_WORDS[state]}</p>
+      </div>
+    </> : <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[rgba(9,36,42,.72)] p-[18px] text-center" role={error ? 'alert' : undefined}>
+      {error ? <>
+        <h3 className="text-[19px] font-semibold">{blocked ? 'The camera is blocked' : 'The camera is off'}</h3>
+        <p className="max-w-[32ch] text-[15px] text-[#d8ebe8]">{blocked ? 'Tap the lock next to the web address, choose Camera, then Allow. Or type the number.' : error}</p>
+        <button type="button" onClick={toggle} className={coverButton}>Try the camera again</button>
+      </> : <>
+        <h3 className="text-[19px] font-semibold min-[860px]:hidden">Scan parcels</h3>
+        <h3 className="hidden text-[19px] font-semibold min-[860px]:block">Camera off</h3>
+        <p className="max-w-[32ch] text-[15px] text-[#d8ebe8] min-[860px]:hidden">The camera stays on. Scan one tracking barcode after another.</p>
+        <p className="hidden max-w-[34ch] text-[15px] text-[#d8ebe8] min-[860px]:block">A USB scanner types into the box above. Press Enter after a number.</p>
+        <button type="button" onClick={toggle} className={coverButton}><span className="min-[860px]:hidden">Start scanning</span><span className="hidden min-[860px]:inline">Use phone camera instead</span></button>
+      </>}
+    </div>}
   </div>
 }
