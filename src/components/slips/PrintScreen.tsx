@@ -100,8 +100,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   useEffect(() => {
     // A batch never acknowledged prints again first, at any hour (point 37); then, before the cutoff, new orders or pages
     // due (a released hold, a changed address, a red page whose next try has come).
-    const work = autoWork({ auto, error, truncated, rows: rows.length, due, unacked })
-    if (work && stage === 'idle') void run.autoRun(work, from)
+    void run.read(autoWork({ auto, error, truncated, rows: rows.length, due, unacked }), from)
   }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps -- once per server read, see above
   const retry = (batchId: string) => {
     setBusy(batchId)

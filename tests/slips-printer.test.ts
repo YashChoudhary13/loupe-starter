@@ -131,6 +131,61 @@ describe('the acknowledgement is tried again, never the paper (the lead\'s rulin
   })
 })
 
+describe('the office PC never stops printing by itself (the lead\'s final rule)', () => {
+  const work = { batches: ['b0'], fresh: true }
+  it('an hour of failing reads, then one good read prints everything once, with no click', async () => {
+    const down: Answer[] = Array.from({ length: 20 }, () => 'down')
+    const p = page({ '/api/slips/b0': [...down, doc('b0')], '/api/slips': [...down, doc('b1')] })
+    for (let read = 0; read < 20; read++) await p.run.read(work, '') // twenty scheduled reads with the office network down
+    expect(p.posts).toEqual(Array.from({ length: 20 }, () => ['GET /api/slips/b0', 'POST /api/slips']).flat()) // one try per item per read
+    expect(p.notes.at(-1)).toBe('Loupe could not be reached. Try again.')
+    await p.run.read(work, '') // the network is back
+    expect(p.prints).toEqual(['<html>b0</html>', '<html>b1</html>']); expect(p.refreshes()).toBe(1)
+  })
+  it('a batch that fails every read never holds up the other batches or the new orders of the same read', async () => {
+    const p = page({ '/api/slips/b0': Array.from({ length: 3 }, () => ({ status: 400, body: 'Shopify could not return Qimati7.' })), '/api/slips/b9': [doc('b9')], '/api/slips': [doc('b1'), doc('b2')] })
+    const two = { batches: ['b0', 'b9'], fresh: true }
+    await p.run.read(two, '')
+    expect(p.posts).toEqual(['GET /api/slips/b0', 'GET /api/slips/b9', 'POST /api/slips/b9/ack', 'POST /api/slips', 'POST /api/slips/b1/ack']); expect(p.prints).toEqual(['<html>b9</html>', '<html>b1</html>'])
+    await p.run.read(work, '') // the read its own refresh brought: shown, nothing printed
+    await p.run.read(work, '') // the next scheduled read: the stuck batch is tried once more, and the new work prints
+    expect(p.posts.slice(5)).toEqual(['GET /api/slips/b0', 'POST /api/slips', 'POST /api/slips/b2/ack'])
+  })
+  it('a read landing while another read still works (here on a slow acknowledgement retry) does nothing, so no batch prints twice', async () => {
+    let open!: () => void
+    const gate = new Promise<void>(resolve => { open = resolve })
+    const posts: string[] = [], prints: string[] = []
+    const io: PrinterIO = {
+      fetch: async (path, init) => {
+        posts.push(`${init?.method ?? 'GET'} ${path}`)
+        if (path === '/api/slips/u/ack') { if (posts.filter(post => post.endsWith('/u/ack')).length === 4) await gate; return new Response('down', { status: 400 }) }
+        if (path.endsWith('/ack')) return new Response(null, { status: 204 })
+        return new Response(`<html>${path}</html>`, { status: 200, headers: { 'x-loupe-batch': path.split('/').pop()!, 'x-loupe-left': '0' } })
+      },
+      printDocument: async (html, handed) => { handed?.(); prints.push(html) },
+      stage: () => {}, note: () => {}, left: () => {}, refresh: () => {}, sleep: async () => {}, unrecorded: () => {},
+    }
+    const run = printer(io)
+    await run.printFrom('/api/slips/u') // printed here; its acknowledgement failed three times: kept
+    const first = run.read({ batches: ['u', 'b0'], fresh: false }, '') // u's acknowledgement retry hangs
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await run.read({ batches: ['u', 'b0'], fresh: false }, '') // the timer's read lands meanwhile, and finishes first
+    open()
+    await first
+    expect(prints.filter(html => html.includes('/api/slips/b0'))).toHaveLength(1)
+  })
+  it('the read the page\'s own refresh brings prints nothing, whatever it lists; the next scheduled read does', async () => {
+    const p = page({ '/api/slips': [doc('b1'), doc('b2')] })
+    await p.run.read({ batches: [], fresh: true }, '')
+    expect(p.refreshes()).toBe(1)
+    await p.run.read({ batches: [], fresh: true }, '') // brought by that refresh
+    expect(p.posts).toEqual(['POST /api/slips', 'POST /api/slips/b1/ack'])
+    await p.run.read(null, '') // a scheduled read with nothing to do
+    await p.run.read({ batches: [], fresh: true }, '') // the next with work
+    expect(p.prints).toEqual(['<html>b1</html>', '<html>b2</html>'])
+  })
+})
+
 describe('the office PC\'s read', () => {
   it('prints every batch not on paper first, at any hour, then what is new before the cutoff', async () => {
     expect(autoWork({ auto: null, truncated: false, rows: 3, due: 0, unacked: [{ id: 'b0' }] })).toBeNull() // a person's page never prints by itself
