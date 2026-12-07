@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { liveNumbers } from '@/lib/flow/numbers'
 import { addressHash, slipLines, type FlowOrder, type WatchRow } from '@/lib/flow/react'
 import type { AlertInput } from '@/lib/flow/types'
 import { KEYS, watch, type WatchDeps } from '@/lib/flow/watch'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import { MAX_ID_PAGES, readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
+import type { SlipStrip } from '@/lib/slips/types'
 
 vi.mock('server-only', () => ({}))
 
@@ -393,5 +394,136 @@ describe('the watcher\'s Shopify reads', () => {
     expect(one.fulfillments).toEqual([{ id: 'gid://shopify/Fulfillment/1', status: 'SUCCESS', createdAt: '2026-12-07T10:00:00Z', tracking: [{ company: 'DTDC', number: 'X1' }] }])
     expect(one.shippingAddress?.countryCode).toBe('IN')
     expect(orders.find(o => o.id === gid(3))).toMatchObject({ cancelledAt: '2026-12-07T09:00:00Z', closed: true })
+  })
+})
+
+/** Proofs on the local twin's Postgres and PostgREST (D195), skipped anywhere else: run inside the twin's sandbox with
+ * its app.env (fake keys, everything on this Mac). Invented orders 99801+ under the twin's shop; B's SQL is real. */
+describe.skipIf(process.env.LOUPE_ENV !== 'twin')('on the twin: the watcher\'s reads and writes in Supabase', () => {
+  const id = (n: number) => `gid://shopify/Order/99000${n}`
+  let db: ReturnType<typeof import('@/lib/supabase/server').supabaseServer>, shop: string, batch: string, deps: WatchDeps
+  const alerts: AlertInput[] = []
+  const strip = (changes: Record<string, unknown> = {}) => ({ detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number: '', addressKey: '' }, ...changes })
+  const insert = async (rows: Record<string, unknown>[]) => {
+    const { error } = await db.from('slip_prints').insert(rows.map(r => ({ batch_id: batch, shop_domain: shop, order_name: `Qimati${r.order_number}`, order_id: id(r.order_number as number), mark: 'PACK', strip: strip(), ...r })))
+    if (error) throw new Error(error.message)
+  }
+  const mine = (rows: readonly { order_number: number }[]) => rows.map(r => r.order_number).filter(n => n >= 99800).sort((a, b) => a - b)
+  const cleanup = async () => {
+    await db.from('slip_pages').delete().eq('shop_domain', shop).gte('order_number', 99800)
+    await db.from('number_cancels').delete().eq('shop_domain', shop).gte('order_number', 99800)
+    await db.from('slip_prints').delete().eq('shop_domain', shop).gte('order_number', 99800)
+    await db.from('order_flow_state').delete().eq('shop_domain', shop).like('key', 'watch:%')
+  }
+
+  beforeAll(async () => {
+    const { supabaseServer } = await import('@/lib/supabase/server')
+    const { ShopifyClient } = await import('@/lib/shopify/client')
+    const { supabaseWatchDeps } = await import('@/lib/flow/watch')
+    db = supabaseServer()
+    const client = new ShopifyClient()
+    shop = client.config.storeDomain
+    await cleanup()
+    const { data, error } = await db.from('slip_batches').insert({ shop_domain: shop, printed_by: 'flow-e twin proof', printed_at: new Date().toISOString() }).select('id').single()
+    if (error || !data) throw new Error(error?.message ?? 'no batch')
+    batch = data.id as string
+    deps = supabaseWatchDeps(client, async input => { alerts.push(input); return 'raised' })
+  })
+  afterAll(async () => { await cleanup(); await db.from('slip_batches').delete().eq('id', batch) })
+
+  it('stamps round-trip; the lease lets one tick in, keeps the next out, and frees or runs out', async () => {
+    expect(await deps.stamp(KEYS.cursor)).toBeNull()
+    await deps.setStamp(KEYS.cursor, '2026-12-07T08:00:00.000Z')
+    await deps.setStamp(KEYS.cursor, '2026-12-07T08:03:00.000Z')
+    expect(await deps.stamp(KEYS.cursor)).toBe('2026-12-07T08:03:00.000Z')
+    const now = new Date().toISOString(), until = new Date(Date.now() + 600_000).toISOString()
+    expect(await deps.claim('11111111-1111-4111-8111-111111111111', now, until)).toBe(true)
+    expect(await deps.claim('22222222-2222-4222-8222-222222222222', now, until)).toBe(false)
+    const both = await Promise.all([deps.claim('33333333-3333-4333-8333-333333333333', now, until), deps.claim('44444444-4444-4444-8444-444444444444', now, until)])
+    expect(both).toEqual([false, false])
+    await deps.free('22222222-2222-4222-8222-222222222222') // not the holder: changes nothing
+    expect(await deps.claim('55555555-5555-4555-8555-555555555555', now, until)).toBe(false)
+    await deps.free('11111111-1111-4111-8111-111111111111')
+    const race = await Promise.all([deps.claim('66666666-6666-4666-8666-666666666666', now, until), deps.claim('77777777-7777-4777-8777-777777777777', now, until)])
+    expect(race.filter(Boolean)).toHaveLength(1) // two at once: exactly one wins
+    // A lease that ran out (a dead tick) is taken by the next.
+    expect(await deps.claim('88888888-8888-4888-8888-888888888888', new Date(Date.now() + 700_000).toISOString(), new Date(Date.now() + 1_300_000).toISOString())).toBe(true)
+    await deps.free('88888888-8888-4888-8888-888888888888')
+  })
+
+  it('reads rows with their riders (settled ones too) and a rider\'s carrying slip\'s cancelled numbers; the sweep finds every kind', async () => {
+    const today = '2026-12-07', old = '2026-12-01'
+    await insert([
+      { order_number: 99801, strip: strip({ tracking: { number: 'X99801', addressKey: '', cancelled: ['X99000'] } }), window_day: old },
+      { order_number: 99802, strip: strip({ tracking: undefined, ridesOn: { order: 99801, number: 'X99801', courier: 'DTDC' } }), window_day: old },
+      { order_number: 99803, strip: strip({ tracking: undefined, ridesOn: { order: 99801, number: 'X99801', courier: 'DTDC' } }), settled_at: new Date().toISOString(), window_day: old },
+      { order_number: 99804, strip: strip({ tracking: undefined, dTracking: true }), window_day: today }, // D tracking, today's window
+      { order_number: 99805, strip: strip({ tracking: undefined }), window_day: old }, // older window, nothing to find it by
+      { order_number: 99806, strip: strip({ tracking: { number: '', addressKey: '', cancelled: ['X99806'] } }), window_day: old }, // carries a rider only
+      { order_number: 99807, strip: strip({ tracking: undefined, ridesOn: { order: 99806, number: 'X99806', courier: 'DTDC' } }), window_day: old },
+      { order_number: 99808, strip: strip({ tracking: undefined }), window_day: old }, // older window, a page printed today
+      { order_number: 99809, strip: strip({ tracking: { number: 'X99809', addressKey: '' } }), settled_at: new Date().toISOString() },
+      { order_number: 99810, mark: 'BASELINE', strip: strip({ tracking: { number: 'X99810', addressKey: '' } }) },
+    ])
+    const { error } = await db.from('slip_pages').insert({ shop_domain: shop, order_id: id(99808), order_number: 99808, kind: 'released', state: 'printed', printed_at: new Date().toISOString(), printed_by: 'twin', created_by: 'twin' })
+    if (error) throw new Error(error.message)
+
+    const rows = await deps.rowsOf([id(99801), id(99802), id(99803), id(99810)])
+    expect(mine(rows)).toEqual([99801, 99802]) // settled and baseline rows are not read
+    const carrying = rows.find(r => r.order_number === 99801)!, rider = rows.find(r => r.order_number === 99802)!
+    expect(mine(carrying.riders ?? [])).toEqual([99802, 99803])
+    expect(carrying.printed_at).toBeTruthy()
+    expect(rider.parcelCancelled).toEqual(['X99000'])
+    expect(carrying.parcelCancelled).toBeUndefined()
+
+    const swept = await deps.sweepRows({ days: [today, '2026-12-06'], printedSince: new Date(Date.now() - 172_800_000).toISOString() })
+    expect(mine(swept)).toEqual([99801, 99804, 99806, 99808])
+  })
+
+  it('pages past PostgREST\'s 1,000-row cap for old HOLD rows; reads the last print time; writes held_at and one event', async () => {
+    await insert(Array.from({ length: 1005 }, (_, i) => ({ order_number: 99900 + i, mark: i % 2 ? 'HOLD' : 'CLUB + HOLD', strip: strip({ tracking: undefined }), printed_at: new Date(Date.parse('2026-11-01T05:00:00Z') + i * 60_000).toISOString() })))
+    await insert([{ order_number: 99811, mark: 'HOLD', held_at: new Date().toISOString() }])
+    const held = await deps.oldHoldRows()
+    expect(mine(held)).toHaveLength(1005)
+    expect(mine(held)).not.toContain(99811)
+    const { data } = await db.from('slip_batches').select('printed_at').eq('id', batch).single()
+    expect(await deps.lastPrintAt()).toBe(data!.printed_at)
+    const row = held.find(r => r.order_number === 99900)!
+    await deps.saveRow(row.order_id, { held_at: row.printed_at })
+    await deps.record(row, [{ do: 'held', at: row.printed_at }])
+    const { data: saved } = await db.from('slip_prints').select('held_at').eq('order_id', row.order_id).single()
+    expect(Date.parse(saved!.held_at as string)).toBe(Date.parse(row.printed_at))
+    const { data: events } = await db.from('events').select('event,detail,actor').eq('entity_id', row.id)
+    expect(events).toEqual([{ event: 'order_flow.watched', detail: { order: 99900, changed: [{ do: 'held', at: row.printed_at }] }, actor: 'order-watch' }])
+    await db.from('slip_prints').delete().eq('shop_domain', shop).gte('order_number', 99900)
+  })
+
+  it('a whole tick on the real tables: a hold cancels the number through B\'s flow_request_cancel, a cancelled carrying order queues its rider\'s club page; again changes nothing', async () => {
+    await db.from('order_flow_state').upsert({ shop_domain: shop, key: KEYS.holds, value: { at: new Date().toISOString() } }, { onConflict: 'shop_domain,key' })
+    const fresh = new Map<string, FlowOrder>([
+      [id(99801), cancel({ ...order(99801), id: id(99801) })],
+      [id(99802), { ...order(99802), id: id(99802) }],
+      [id(99804), hold({ ...order(99804), id: id(99804) })],
+    ])
+    await insert([{ order_number: 99812, strip: strip({ tracking: { number: 'X99812', addressKey: '' } }), address_key: addressHash(order(99812)), lines: slipLines(order(99812)) }])
+    fresh.set(id(99812), hold({ ...order(99812), id: id(99812) }))
+    const tick = { ...deps, updatedSince: async () => [...fresh.keys()], readOrders: async (ids: readonly string[]) => ids.flatMap(i => (fresh.has(i) ? [fresh.get(i)!] : [])) }
+    const first = await watch(new Date(), tick)
+    expect(first.failed).toEqual([])
+    const { data: held } = await db.from('slip_prints').select('strip,held_at').eq('order_id', id(99812)).single()
+    expect((held!.strip as SlipStrip).tracking).toMatchObject({ number: '', cancelled: ['X99812'] })
+    expect(held!.held_at).toBeTruthy()
+    const { data: cancels } = await db.from('number_cancels').select('number,reason,state').eq('shop_domain', shop).gte('order_number', 99800).order('number')
+    expect(cancels).toEqual([{ number: 'X99801', reason: 'cancelled', state: 'due' }, { number: 'X99812', reason: 'hold', state: 'due' }])
+    const { data: pages } = await db.from('slip_pages').select('order_number,kind,state').eq('shop_domain', shop).eq('kind', 'club')
+    expect(pages).toEqual([{ order_number: 99802, kind: 'club', state: 'queued' }])
+    expect(await deps.stamp(KEYS.cursor)).toBe(first.at)
+    const { data: lease } = await db.from('order_flow_state').select('value').eq('shop_domain', shop).eq('key', 'watch:lease').single()
+    expect((lease!.value as { until: string }).until).toBe('1970-01-01T00:00:00.000Z') // freed
+    const again = await watch(new Date(), tick)
+    expect(again.failed).toEqual([])
+    expect(again.changed).toBe(0)
+    const { count } = await db.from('number_cancels').select('id', { count: 'exact', head: true }).eq('shop_domain', shop).gte('order_number', 99800)
+    expect(count).toBe(2)
   })
 })

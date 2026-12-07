@@ -29,6 +29,29 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D195: order watcher, proofs on the local twin (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** prove on the twin's Postgres and PostgREST what fakes cannot: the lease, the jsonb-path and
+`window_day` filters, the last print time, the sweep's reads, the one pass over old HOLD rows, state and events.
+
+**Built:** a `describe.skipIf(LOUPE_ENV !== 'twin')` block in `tests/flow-watch.test.ts` (4 tests), run inside the twin's
+sandbox with its `app.env` (`./up.sh loupe-flow-e --dev`, then vitest under `sandbox-exec`), on invented orders 99801+.
+
+**Verified:** 4 passed on the twin (dda82e3 plus these tests): the lease (one of two at once wins, a non-holder cannot
+free it, an expired lease is taken); riders by `strip->ridesOn->>order` (settled ones included) and a rider's
+`parcelCancelled`; the sweep returning exactly the live-number, today's-window, ridden and recently-printed rows (not an
+older window, settled or baseline row); `oldHoldRows` returning 1,005 rows past PostgREST's 1,000-row cap (red when
+paging is removed: "got 1000"); `lastPrintAt`; `held_at` written and one `order_flow.watched` event; a whole tick on the
+real tables cancelling through B's `flow_request_cancel` (number moved to `cancelled`, `number_cancels` due), queuing
+the rider's `club` page, stamping the cursor, freeing the lease, and a second tick changing nothing. `./down.sh` after.
+
+**Not finished / known broken:** the hold and release paper test ("Hold -> In progress" from the auto page) waits for a
+finished B pipeline; the Shopify reads against the fake store and their query cost are not proven here.
+
+**Surprises:** none; every filter worked as written on the first run.
+
+**Next session should start with:** the paper test once B's pipeline is merged.
+
 ## 2026-12-07 — D195: order watcher, review round 1 and the lead's decisions (branch `claude/flow-e`, not pushed)
 
 **Goal this session:** answer review-e's ten findings and the lead's decisions on them.
