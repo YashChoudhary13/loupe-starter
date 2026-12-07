@@ -7,7 +7,8 @@ import { raiseAlert } from './alerts'
 import { requestCancel, type CancelInput } from './cancels'
 import { windowDay } from './day'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
-import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type WatchContext, type WatchRow } from './react'
+import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
+import { handCourier } from './summary'
 import type { AlertInput } from './types'
 
 /**
@@ -111,13 +112,14 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
           return
         }
         const batch = todo.slice(start, start + BATCH)
-        const ids = [...new Set(batch.flatMap(row => [row.order_id, ...(row.riders ?? []).map(rider => rider.order_id)]))]
+        const ids = [...new Set(batch.flatMap(row => [row.order_id, ...[...(row.riders ?? []), ...(row.travellers ?? [])].map(other => other.order_id)]))]
         const fresh = new Map((await deps.readOrders(ids)).map(order => [order.id, order]))
         for (const row of batch) {
           const order = fresh.get(row.order_id)
           if (!order || done.has(row.order_id)) continue
           done.add(row.order_id)
-          await act({ ...row, riders: (row.riders ?? []).map(rider => ({ ...rider, order: fresh.get(rider.order_id) ?? null })) }, order)
+          const withOrders = <T extends Rider>(others: readonly T[] = []) => others.map(other => ({ ...other, order: fresh.get(other.order_id) ?? null }))
+          await act({ ...row, riders: withOrders(row.riders), travellers: withOrders(row.travellers) }, order)
         }
       }
     }
@@ -199,7 +201,12 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       for (const carrying of await read<{ order_number: number; cancelled: string[] | null }>(prints('order_number,cancelled:strip->tracking->cancelled').in('order_number', part)))
         cancelled.set(carrying.order_number, carrying.cancelled ?? [])
     }
-    return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}) }))
+    // H4 (lead): a slip numbered by hand gets the rows its `with` names, with their slips: F's rule reads its parcel there.
+    const hand = (row: WatchRow) => !!handCourier(row.strip) && !row.strip.ridesOn, named = new Map<number, Traveller>()
+    for (const part of chunks(unique(rows.filter(hand).flatMap(row => (row.strip.with ?? []).map(item => item.number)))))
+      for (const other of await read<Traveller>(prints('order_id,order_number,held_at,mark,strip').in('order_number', part))) named.set(other.order_number, other)
+    return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
+      ...(hand(row) ? { travellers: (row.strip.with ?? []).flatMap(item => named.get(item.number) ?? []) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {

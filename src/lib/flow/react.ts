@@ -6,6 +6,7 @@ import { holdReason, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { assignedNumber, liveNumbers } from './numbers'
+import { handCourier, paperTravellers } from './summary'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
 /**
@@ -24,11 +25,14 @@ export interface StoredLine extends PageLine { key: string }
 /** A slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. `order` is it as
  * Shopify has it now (the watcher reads riders with their carrying row); null when Shopify did not return it. */
 export interface Rider { order_id: string; order_number: number; held_at: string | null; order?: FlowOrder | null }
+/** H4 (lead): a row its slip names (`with`), with that row's own slip, when this row's slip is numbered by hand. */
+export interface Traveller extends Rider { mark: Mark | 'BASELINE'; strip: SlipStrip }
 /** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders, and for a
  * rider the numbers cancelled on the slip of the order it rides on. */
 export interface WatchRow {
   id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string; window_day?: string | null
   held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[]; parcelCancelled?: readonly string[]
+  travellers?: readonly Traveller[]
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
  * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). */
@@ -103,6 +107,17 @@ function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
   })
 }
 
+/** H4 (lead): a parcel numbered by hand has no number to wait for. Its carrier on paper may no longer travel (a hold, a
+ * balance due, a cancel), so the oldest of the orders its slip carries that may travel gets a `club` page; B prints it as
+ * the parcel's carrier by F's rule. */
+function handOver(row: WatchRow): Action[] {
+  if (!handCourier(row.strip) || row.strip.ridesOn) return []
+  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }
+  const may = (t: Traveller) => !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
+  const next = paperTravellers(self, [self, ...(row.travellers ?? [])], () => true).filter(may).sort((a, b) => a.order_number - b.order_number)[0]
+  return next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
+}
+
 /** The design's table (§2.5), first match wins. Order inside each answer matters: the watcher applies the actions in
  * turn and stops at the first that fails, so a number is cancelled before anything else, and the row's own mark
  * (`held_at`, `settled_at`) is written last, after the work it stands for. */
@@ -125,7 +140,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     .sort((a, b) => a.order_number - b.order_number)[0]
   const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
-  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
+  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...handOver(row), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     const out = cancel('hold')
     if (row.held_at) return out
@@ -135,7 +150,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
     }
-    return [...out, { do: 'held', at }]
+    return [...out, ...handOver(row), { do: 'held', at }] // H4: with the held mark, so once
   }
   // R4.5: held_at stays set until the released page prints (B clears it then, with address_key and lines), so the
   // released page, which books from the order as it is then, is the only page while it waits (lead, D195).

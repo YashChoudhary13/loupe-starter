@@ -152,7 +152,8 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const namedSlips = named.length ? (await deps.slipsByNumbers(named.map(item => item.number))).filter(row => row.order_id !== order.id) : []
   const freshOf = new Map((await Promise.all(namedSlips.map(row => deps.readOrder(row.order_id)))).map(fresh => [fresh.id, fresh]))
   const stillOpen = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && !fresh.cancelledAt && !fresh.closed && fresh.fulfillmentStatus !== 'FULFILLED' })
-  const travellers = paperTravellers(slip, [slip, ...stillOpen]).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
+  // H4 (lead): of the parcel's orders, only one that may travel now carries it (F's rule, as the hand list reads it).
+  const travellers = paperTravellers(slip, [slip, ...stillOpen], row => row === slip || !heldNow(freshOf.get(row.order_id)!)).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
   const going = travellers.filter(({ row, fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)

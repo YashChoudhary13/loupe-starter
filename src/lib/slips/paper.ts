@@ -131,11 +131,13 @@ function slipsOf(ctx: Read, order: SlipOrder, mark: Mark, strip: SlipStrip): Sli
   const rows = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === personKey(order)).flatMap(o => { const row = ctx.rows.get(o.id); return row ? [{ order_id: o.id, order_number: num(o.name), mark: row.mark, strip: ctx.strips.get(o.id) ?? row.strip }] : [] })
   return [{ order_id: order.id, order_number: num(order.name), mark, strip }, ...rows]
 }
+/** H4 (lead): F's rule reads which of the person's orders may travel now: open, fully paid and not held. */
+const travelsIn = (ctx: Read) => (s: { order_id: string }) => { const o = ctx.open.get(s.order_id); return !!o && !heldNow(o) }
 /** F's carrier of this order's parcel: the oldest slip that carries it (`paperTravellers`), this order's own when it carries.
  * ponytail: F's hand list also drops a carrier another carrier took; a chain of three D parcels may read differently there. */
-function handCarrier(slips: readonly Slip[], self: Slip): Slip | undefined {
-  return slips.filter(s => paperTravellers(s, slips).length).sort((a, b) => a.order_number - b.order_number)
-    .find(s => s === self || paperTravellers(s, slips).some(t => t.order_id === self.order_id))
+function handCarrier(ctx: Read, slips: readonly Slip[], self: Slip): Slip | undefined {
+  const of = (s: Slip) => paperTravellers(s, slips, travelsIn(ctx))
+  return slips.filter(s => of(s).length).sort((a, b) => a.order_number - b.order_number).find(s => s === self || of(s).some(t => t.order_id === self.order_id))
 }
 /** A first page that prints with no number Loupe booked: a HOLD slip names the parcel of the person it stays out of (a
  * booked one with a live number, else F's); any other slip carries or joins the parcel F's rule gives it. */
@@ -144,13 +146,16 @@ export function unbookedPaper(ctx: Read, order: SlipOrder, mark: Mark, strip: Sl
   if (isHeld(mark)) {
     const live = slips.filter(s => s !== self && s.strip.tracking?.number && !heldNow(ctx.open.get(s.order_id)!)).sort((a, b) => a.order_number - b.order_number)[0]
     if (live && !(self.order_number < live.order_number && live.strip.heldWith?.includes(self.order_number))) return parcelPaper('booked', self.order_number, live.order_number, [], [], hold).words
-    const hand = handCarrier(slips, self) // a held slip never carries (F's rule)
+    const hand = handCarrier(ctx, slips, self) // a held slip never carries (F's rule)
     return hand ? parcelPaper('hand', self.order_number, hand.order_number, [], [], hold).words : null
   }
-  const k = handCarrier(slips, self) ?? self, members = [k, ...paperTravellers(k, slips)]
+  const k = handCarrier(ctx, slips, self) ?? self, named = [k, ...paperTravellers(k, slips, travelsIn(ctx))]
   const going = (on: SlipStrip | undefined, n: number) => !!on?.with?.some(item => item.number === n && item.status !== 'HOLD')
   // H3: a slip of this parcel listed it as going, as it stands or as this request read it (a member that carried before)
-  const packed = (n: number) => members.some(m => going(m.strip, n) || going(ctx.rows.get(m.order_id)?.strip, n))
+  const packed = (n: number) => named.some(m => going(m.strip, n) || going(ctx.rows.get(m.order_id)?.strip, n))
+  // H4: one that may not travel is in the box a slip of this parcel put it in, though the carrier's slip may no longer name
+  // it (an order not fully paid is not in the plan's lines): it is named, to be taken out
+  const members = [...named, ...slips.filter(s => !named.includes(s) && !travelsIn(ctx)(s) && packed(s.order_number))]
   const parcel = members.flatMap(s => {
     const o = ctx.open.get(s.order_id), out = o && takenOut(ctx, o)
     const boxed = !!o && s !== k && heldNow(o) && (out ? out.order === k.order_number || going(k.strip, s.order_number) : packed(s.order_number))
@@ -215,7 +220,7 @@ function refresh(ctx: Read, order: SlipOrder, strip: SlipStrip): Patch[] {
  * request read them, or (`now`) as they stand. */
 function handIn(ctx: Read, o: SlipOrder, now: boolean): number | undefined {
   const slips = [...ctx.open.values()].filter(c => personKey(c) === personKey(o)).flatMap(c => { const row = ctx.rows.get(c.id); return row ? [{ order_id: c.id, order_number: num(c.name), mark: row.mark, strip: (now && ctx.strips.get(c.id)) || row.strip }] : [] })
-  const carrier = slips.find(c => c.order_id !== o.id && paperTravellers(c, slips).some(t => t.order_id === o.id))?.order_number, own = read(ctx, o)
+  const carrier = slips.find(c => c.order_id !== o.id && paperTravellers(c, slips, travelsIn(ctx)).some(t => t.order_id === o.id))?.order_number, own = read(ctx, o)
   if (carrier || now || !own || own.ridesOn || own.tracking?.number || !handCourier(own)) return carrier
   // Its carrier no longer open (left, or cancelled): Loupe reads no closed order's slip, so the oldest older order its own
   // slip names as going that is no longer open stands for it (item G's conditional sentence). One it recorded as HOLD never

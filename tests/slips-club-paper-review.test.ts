@@ -30,7 +30,7 @@ const edit = async (w: World, n: number) => {
 }
 /** B3: an order's take-out mark and whether its row has held_at (the watcher then queues its release). */
 const mark = (w: World, n: number) => [w.row(n).strip.takenOut ?? null, !!w.row(n).held_at]
-const travellersOf = (w: World, n: number) => { const all = rows(w); return paperTravellers(all.find(row => row.order_number === n)!, all).map(row => row.order_number) }
+const travellersOf = (w: World, n: number) => { const all = rows(w); return paperTravellers(all.find(row => row.order_number === n)!, all, () => true).map(row => row.order_number) }
 
 describe('B1: a held order released in the same request as a new order of the person: one carrier, on paper and in the hand list', () => {
   it('Tirupati: 7402 released carries 7403; both slips, F\'s rule and the hand list say the same', async () => {
