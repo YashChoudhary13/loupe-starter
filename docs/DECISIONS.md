@@ -4271,18 +4271,19 @@ fakes; the twin and the live proofs are still to come.
    IST since the last cutoff; an evening print by the button does not end it), keyed by order and window day, so a hold
    seen after midnight or an alert retried then goes once.
 6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end);
-   orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number or an unsettled
-   rider; each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of
+   orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number, an unsettled rider
+   or a window day of the last two (a hold on a parcel without a number, R4.8); the sweep runs even when the read of
+   changed orders failed. Each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of
    the tick went through, the sweep's stamp only when every swept row did; `watch:cursor` is what Dispatch shows as the
    watcher's last run. Fulfilments older than the first tick (`watch:since`) are not compared. Once (`watch:holds`), rows
    printed as HOLD before B went live that are still held get their print time as `held_at`, with no cancel and no alert,
    so their release prints; ones already released are left alone (lead).
 7. **Wiring.** `src/lib/shopify/flow-orders.ts` finds changed orders by id alone (`updated_at:>=`, all statuses, 250 a
-   page, at most 5,000, else the tick stops red) and reads only the ones with an unsettled slip row whole, with B's `ORDER`
+   page, at most 25,000, more than Shopify's 60 days of orders, else the tick is recorded as failed) and reads only the ones with an unsettled slip row whole, with B's `ORDER`
    plus `closed` and `fulfillments(first: 10)`. The writes are B's `queuePage`, `dropPages` and `requestCancel`; alerts go
    to B's `noAlert` until H's `raiseAlert` merges (an answer of 'already' is no change). `/api/cron/order-watch` runs it
    every 3 minutes (`loupe-order-watch`); each order's changes are one `order_flow.watched` event on its slip row, a tick
-   with a failed order writes `order_flow.watch_failed`.
+   with a failed order, or one that failed outright, writes `order_flow.watch_failed` with the error.
 
 Defaults where the rules are silent: an order edit that only removes pieces also queues the edited-items page (B prints
 "Order edited, removed items"); baseline rows are left alone. Not handled: a settled row is never read again, so a

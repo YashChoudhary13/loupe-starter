@@ -27,7 +27,7 @@ export interface Rider { order_id: string; order_number: number; held_at: string
 /** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders, and for a
  * rider the numbers cancelled on the slip of the order it rides on. */
 export interface WatchRow {
-  id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string
+  id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string; window_day?: string | null
   held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[]; parcelCancelled?: readonly string[]
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not

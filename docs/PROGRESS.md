@@ -38,9 +38,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
   from print and from a rider's fulfilment; riders judged by their fresh order; a carrying order settles only when no
   rider still going rides on it; an address change hands riders a `club` page; a rider's carrying slip's cancelled numbers are dead.
 - `watch.ts`: a lease (one tick at a time), batches of 25 read and acted on at once, the sweep stamped only when it all
-  went through, rows with riders swept, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
+  went through, rows with riders and of the last two window days swept, the sweep run even when the changed read
+  fails, a tick that throws recorded, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
 
-**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 32 passed (react 17, watch 12,
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 34 passed (react 17, watch 14,
 Shopify reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean.
 
 **Not finished / known broken:** the twin; the PostgREST filters of `supabaseWatchDeps` (lease, riders, ridden rows) are unproven until it.

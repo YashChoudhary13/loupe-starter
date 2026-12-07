@@ -10,8 +10,9 @@ import { allLines, ORDER, toOrder, type RawOrder } from './slip-orders'
  */
 const FLOW_ORDER = `${ORDER} closed fulfillments(first: 10) { id status createdAt trackingInfo { company number } }`
 interface RawFlowOrder extends RawOrder { closed: boolean; fulfillments: { id: string; status: string; createdAt: string; trackingInfo: { company: string | null; number: string | null }[] }[] }
-/** 20 pages of 250: 5,000 orders changed in one window. */
-export const MAX_ID_PAGES = 20
+/** 100 pages of 250: 25,000 orders changed in one window. Without `read_all_orders` Shopify returns only the last 60
+ * days' orders (about 6,000 at today's pace), so only something badly wrong reaches it. */
+export const MAX_ID_PAGES = 100
 
 /** Ids of every order updated at or after `since`, all statuses (a cancelled order is what R5.2 looks for). */
 export async function updatedOrderIds(client: ShopifyClient, since: string): Promise<string[]> {
@@ -28,7 +29,6 @@ export async function updatedOrderIds(client: ShopifyClient, since: string): Pro
     if (!data.orders.pageInfo.endCursor) throw new Error('Shopify returned an incomplete page of changed orders.')
     after = data.orders.pageInfo.endCursor
   }
-  // ponytail: a window this full (a bulk edit of thousands of orders) stops the watcher red until a person looks.
   throw new Error(`More than ${MAX_ID_PAGES * 250} orders changed since ${since}; the watcher read none of them.`)
 }
 

@@ -4,6 +4,7 @@ import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { requestCancel, type CancelInput } from './cancels'
+import { windowDay } from './day'
 import { noAlert } from './no-alert'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
 import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type WatchContext, type WatchRow } from './react'
@@ -40,8 +41,9 @@ export interface WatchDeps {
   /** The unsettled slip rows of these orders, each with its riders (every row whose `strip.ridesOn.order` is it, without
    * `order`) and, for a rider, `parcelCancelled` (the numbers cancelled on the slip of the order it rides on). */
   rowsOf(orderIds: readonly string[]): Promise<WatchRow[]>
-  /** The same for every unsettled row with a live number of its own or an unsettled rider. */
-  sweepRows(): Promise<WatchRow[]>
+  /** The same for every unsettled row with a live number of its own or an unsettled rider, and every unsettled row of
+   * these window days (a hold on a parcel without a number must be seen too: R4.8). */
+  sweepRows(days: readonly string[]): Promise<WatchRow[]>
   /** Unsettled rows printed as HOLD or CLUB + HOLD with no `held_at` (rows from before B went live). */
   oldHoldRows(): Promise<WatchRow[]>
   /** When a print request last printed, or null. */
@@ -122,12 +124,15 @@ export async function watch(now: Date, deps: WatchDeps, token: string = randomUU
       done.clear() // the rows were only marked; the reads below still react to them
       if (outcome.failed.length === before) await deps.setStamp(KEYS.holds, at)
     }
-    const ids = await deps.updatedSince(new Date(Date.parse(cursor ?? at) - OVERLAP_MS).toISOString())
-    outcome.read = ids.length
-    if (ids.length) await run(await deps.rowsOf(ids))
+    // A failed read of the changed orders is recorded and the sweep still runs: the backstop must not fall with it.
+    try {
+      const ids = await deps.updatedSince(new Date(Date.parse(cursor ?? at) - OVERLAP_MS).toISOString())
+      outcome.read = ids.length
+      if (ids.length) await run(await deps.rowsOf(ids))
+    } catch (cause) { outcome.failed.push({ order: 'changed orders', error: cause instanceof Error ? cause.message : String(cause) }) }
     if (!swept || now.getTime() - Date.parse(swept) >= SWEEP_EVERY_MS) {
       const before = outcome.failed.length
-      const rows = (await deps.sweepRows()).filter(row => !done.has(row.order_id))
+      const rows = (await deps.sweepRows([windowDay(now), windowDay(new Date(now.getTime() - 86_400_000))])).filter(row => !done.has(row.order_id))
       outcome.swept = rows.length
       await run(rows)
       if (outcome.failed.length === before) await deps.setStamp(KEYS.sweep, at) // a failed row is swept again next tick
@@ -141,11 +146,11 @@ export async function watch(now: Date, deps: WatchDeps, token: string = randomUU
   }
 }
 
-const ROW = 'id,order_id,order_name,order_number,mark,strip,printed_at,held_at,address_key,lines'
+const ROW = 'id,order_id,order_name,order_number,mark,strip,printed_at,window_day,held_at,address_key,lines'
 const READ_FAILED = 'The slip rows could not be read.'
 const LEASE = 'watch:lease'
 const NEVER = '1970-01-01T00:00:00.000Z'
-const chunks = <T>(items: readonly T[], size = 200): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
+const chunks = <T>(items: readonly T[], size = 100): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
 const unique = <T>(items: readonly T[]): T[] => [...new Set(items)]
 
 /** The watcher's rows and state in Supabase, Shopify through one client, B's queue and cancels, and the alert door.
@@ -189,11 +194,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     updatedSince: since => updatedOrderIds(client, since),
     readOrders: ids => readFlowOrders(client, ids),
     rowsOf: async ids => complete(await byIds(ids)),
-    sweepRows: async () => {
-      const live = await read<WatchRow>(unsettled().neq('strip->tracking->>number', '').limit(1000))
+    // ponytail: a row whose only live number is a box (package I) is swept by its window day only.
+    sweepRows: async days => {
+      const live = await read<WatchRow>(unsettled().neq('strip->tracking->>number', '').order('printed_at', { ascending: false }).limit(1000))
+      const recent = await read<WatchRow>(unsettled().in('window_day', [...days]).limit(1000))
       const ridden = unique((await read<{ on: string }>(prints('on:strip->ridesOn->>order').is('settled_at', null).not('strip->ridesOn', 'is', null).limit(1000))).map(rider => Number(rider.on)))
       const carrying = (await Promise.all(chunks(ridden).map(part => read<WatchRow>(unsettled().in('order_number', part))))).flat()
-      return complete([...new Map([...live, ...carrying].map(row => [row.order_id, row])).values()])
+      return complete([...new Map([...live, ...recent, ...carrying].map(row => [row.order_id, row])).values()])
     },
     oldHoldRows: async () => read<WatchRow>(unsettled().in('mark', ['HOLD', 'CLUB + HOLD']).is('held_at', null).limit(1000)),
     lastPrintAt: async () => {
@@ -224,10 +231,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
 
 /** The cron route's tick. Alerts go to B's `noAlert` until package H's `raiseAlert` is merged (the lead swaps this one import). */
 export async function runWatch(now = new Date()): Promise<WatchOutcome> {
-  const outcome = await watch(now, supabaseWatchDeps(new ShopifyClient(), noAlert))
-  if (outcome.failed.length) {
-    const { error } = await supabaseServer().from('events').insert({ entity_type: 'order_watch', entity_id: null, event: 'order_flow.watch_failed', detail: outcome, actor: ACTOR })
+  const failed = async (detail: Record<string, unknown>) => {
+    const { error } = await supabaseServer().from('events').insert({ entity_type: 'order_watch', entity_id: null, event: 'order_flow.watch_failed', detail, actor: ACTOR })
     if (error) console.error('order watch failure not recorded', error.message)
   }
+  let outcome: WatchOutcome
+  try { outcome = await watch(now, supabaseWatchDeps(new ShopifyClient(), noAlert)) }
+  catch (cause) { await failed({ at: now.toISOString(), error: cause instanceof Error ? cause.message : String(cause) }); throw cause }
+  if (outcome.failed.length) await failed({ ...outcome })
   return outcome
 }

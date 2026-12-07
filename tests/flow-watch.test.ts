@@ -50,10 +50,10 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
     updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => s.order.id) },
     readOrders: async ids => ids.flatMap(id => (shop.has(id) ? [copy(shop.get(id)!.order)] : [])),
     rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [complete(r)] : [] }),
-    sweepRows: async () => {
+    sweepRows: async days => {
       reads.sweeps++
       const ridden = new Set(unsettled().flatMap(r => (r.strip.ridesOn ? [r.strip.ridesOn.order] : [])))
-      return unsettled().filter(r => liveNumbers(r.strip).length || ridden.has(r.order_number)).map(complete)
+      return unsettled().filter(r => liveNumbers(r.strip).length || ridden.has(r.order_number) || days.includes(r.window_day ?? '')).map(complete)
     },
     oldHoldRows: async () => unsettled().filter(r => (r.mark === 'HOLD' || r.mark === 'CLUB + HOLD') && !r.held_at).map(copy),
     lastPrintAt: async () => print.at,
@@ -116,9 +116,9 @@ describe('watch: the loop around react', () => {
     const w = world([order(9801), order(9802)], [row(9801), row(9802)])
     await watch(t(0), w.deps)
     w.change(9801, t(1), hold)
-    // The tick at t(3) never ran; the tick at t(6) fails at Shopify.
+    // The tick at t(3) never ran; the tick at t(6) fails at Shopify. It says so, and keeps the cursor.
     w.fail.read = 1
-    await expect(watch(t(6), w.deps)).rejects.toThrow('Shopify did not answer.')
+    expect((await watch(t(6), w.deps)).failed).toEqual([{ order: 'changed orders', error: 'Shopify did not answer.' }])
     expect(w.state.get(KEYS.cursor)).toBe(t(0).toISOString())
     expect(w.lease.until).toBe('') // a failed tick frees its turn too
     // An hour later the watcher runs again and reads from t(0) minus the overlap.
@@ -181,6 +181,29 @@ describe('watch: the loop around react', () => {
     // Held now with no live number: the next sweep does not even read it.
     await watch(t(60), w.deps)
     expect(w.reads.sweeps).toBe(3)
+  })
+
+  it('the sweep still runs when the read of changed orders fails: the backstop does not fall with it (review-e S1)', async () => {
+    const w = world([order(9801)], [row(9801)])
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), hold, false)
+    w.fail.read = 1
+    const tick = await watch(t(30), w.deps)
+    expect(tick.failed).toEqual([{ order: 'changed orders', error: 'Shopify did not answer.' }])
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
+    expect(w.state.get(KEYS.cursor)).toBe(t(0).toISOString())
+  })
+
+  it('R4.8: the sweep reads the rows of the last two window days, so a hold on a parcel with no number is seen (review-e S4)', async () => {
+    const dSlip = (n: number, day: string) => row(n, '', { window_day: day, strip: { ...row(n).strip, tracking: undefined } })
+    const w = world([order(9801), order(9802)], [dSlip(9801, '2026-12-07'), dSlip(9802, '2026-12-05')])
+    w.print.at = null // the office is closed
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), hold, false); w.change(9802, t(1), hold, false)
+    await watch(t(30), w.deps)
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(30).toISOString())
+    expect([...w.alerts.keys()]).toEqual(['hold_after_cutoff:9801:2026-12-07'])
+    expect(w.slips.get(gid(9802))!.held_at).toBeNull() // an older window: its parcel has gone or is on the hold list
   })
 
   it('a swept row that failed is swept again on the next tick, not 30 minutes later (review-e P5)', async () => {
