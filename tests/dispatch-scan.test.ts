@@ -342,6 +342,41 @@ describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
   })
 })
 
+describe('a newer order the carrying slip recorded as held, now riding on its number (review M1)', () => {
+  // 7319 printed before the print queue, its slip (old style) listing the customer's newer order 7328 as HOLD. 7328's hold
+  // was lifted while 7319 was still in the office, so 7328 now rides on 7319's number: its pieces are in this box.
+  const office = (later: ReturnType<typeof shopOrder>, row = rider(7328, 7319, X)) => world([shopOrder(7319), later], [slip(7319, { number: X }, [[7328, 'HOLD']]), row])
+  it('it goes with the parcel after the tap, as a rider', async () => {
+    const w = office(shopOrder(7328))
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.confirm?.lines).toEqual([{ orderId: gid(7319), kind: 'fulfil' }, { orderId: gid(7328), kind: 'fulfil' }])
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+    expect(w.calls).toEqual(['fulfil fo7319', 'fulfil fo7328'])
+  })
+  it('held again: red in the rider\'s true words, and only the carrying order goes', async () => {
+    const w = office(shopOrder(7328, 'ON_HOLD'))
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7328', tone: 'red', say: 'Qimati7328 is on hold (on hold in Shopify) and does not go with this parcel. If its pieces are in the box, take them out.' })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319'])
+  })
+  it('recorded HOLD with no ridesOn (today\'s live case): amber, unsent, as before', async () => {
+    const w = office(shopOrder(7328), slip(7328, null))
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/newer than this parcel; it has its own slip/) })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319'])
+  })
+  it('riding on another number: amber, unsent, as before', async () => {
+    const w = office(shopOrder(7328), rider(7328, 7319, X2))
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/rides on order 7319's parcel \(X1000000002\)/) })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319'])
+  })
+  it('an OLDER order recorded as held keeps the held-at-print path (R7.8), even riding on this number', async () => {
+    const w = world([shopOrder(7319), shopOrder(7300, 'ON_HOLD')], [slip(7319, { number: X }, [[7300, 'HOLD']]), rider(7300, 7319, X)])
+    expect((await scanParcel(X, by, w.deps)).confirm?.lines[1]).toEqual({ orderId: gid(7300), kind: 'release' })
+  })
+})
+
 describe('a club parcel', () => {
   it('asks once, then fulfils the carrying order and its In-progress partner with the same number', async () => {
     const w = world([shopOrder(2), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])

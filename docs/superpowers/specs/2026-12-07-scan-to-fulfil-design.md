@@ -87,6 +87,7 @@ Partner, first match wins:
 | cancelled | red: take its items out |
 | fulfilled with this number, or fully with another | already, skipped |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
+| held at print and newer, its own row now riding on exactly this number (its hold lifted while the carrier was still in the office, R4.5) | a rider: fulfilled when In progress, red when held now, every rider check (review M1) |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
 | held at print, older, a Shopify hold whose reason is not OTHER (or not read) | red: "on hold in Shopify for <reason>. Take its items out of the parcel; ask the owner." Never released (R7.8) |
 | no longer fully paid | red: take its items out (R7.7, R7.9) |
