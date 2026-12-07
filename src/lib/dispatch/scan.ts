@@ -207,7 +207,9 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   if (sent.some(result => result.status === 'failed')) return { ...card('red', 'Not finished', `${fulfilled} of ${todo} order${todo === 1 ? '' : 's'} fulfilled with ${p.number}. Read each order below.`, p.number, carrying.orderName, lines), fulfilled }
   if (sent.some(result => result.status === 'busy')) return { ...card('amber', 'Busy', 'An earlier scan, on this phone or another, is fulfilling this parcel. Wait a moment, then scan again.', p.number, carrying.orderName, lines), fulfilled }
   const notes = lines.some(line => line.tone === 'red' || line.tone === 'amber')
-  return { ...card(notes ? 'amber' : 'green', 'Fulfilled', `${fulfilled} order${fulfilled === 1 ? '' : 's'} fulfilled with DTDC ${p.number}. Shopify tells the customer.`, p.number, carrying.orderName, lines), fulfilled }
+  // What to do with the parcel now (lead, 7 Dec): the order, courier and number are already on the plate above it.
+  const done = p.lines.length > 1 ? `Done, ${fulfilled} order${fulfilled === 1 ? '' : 's'} sent. Put it with the ${p.carrier} parcels.` : `Done. Put it with the ${p.carrier} parcels.`
+  return { ...card(notes ? 'amber' : 'green', 'Fulfilled', done, p.number, carrying.orderName, lines), fulfilled }
 }
 
 /** One order: its row in the parcel, a fresh read, then the shared push of one row. `statuses` null = the carrying
