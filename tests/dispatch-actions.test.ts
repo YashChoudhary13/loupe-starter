@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ operator: vi.fn(), stage: vi.fn(), push: vi.fn(), clientOptions: [] as unknown[] }))
+const mocks = vi.hoisted(() => ({ operator: vi.fn(), stage: vi.fn(), push: vi.fn(), takenOut: vi.fn(), clientOptions: [] as unknown[] }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: mocks.operator, actorFor: (operator: { email: string }) => operator.email }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared-tokens'; constructor(options: unknown) { mocks.clientOptions.push(options) } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
 vi.mock('@/lib/dispatch/store', () => ({ stageTracking: mocks.stage, groupOrder: vi.fn(), ungroupOrder: vi.fn(), discardParcel: vi.fn(), supabasePushStore: () => ({}) }))
 vi.mock('@/lib/dispatch/push', () => ({ pushParcel: mocks.push }))
+vi.mock('@/lib/dispatch/scan-slips', () => ({ takenOutMarks: mocks.takenOut }))
 import { pushParcelAction, stageTrackingAction } from '@/app/(shell)/dispatch/actions'
 
 const PARCEL = '3f0c5a0e-6d0b-4a53-9d2e-0a4a3b1f7c11'
@@ -35,6 +36,7 @@ describe('dispatch actions', () => {
     expect(typeof (mocks.clientOptions[1] as { fetchImpl?: unknown }).fetchImpl).toBe('function')
     expect(mocks.push.mock.calls[0].slice(0, 2)).toEqual([PARCEL, 'owner@example.test'])
     expect(mocks.push.mock.calls[0][3]).toEqual(expected())
+    expect(mocks.push.mock.calls[0][2].takenOutOf).toBe(mocks.takenOut) // B3: the push reads each order's slip mark
   })
   it('rejects a parcel id that is not a uuid', async () => { expect((await pushParcelAction('1; drop table', expected())).ok).toBe(false); expect(mocks.push).not.toHaveBeenCalled() })
   it('rejects confirmed values that are not a carrier, a number and 1-50 Shopify order ids', async () => {

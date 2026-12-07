@@ -213,6 +213,26 @@ describe('the hand list (R6.4)', () => {
     expect(paperTravellers({ ...carrying, mark: 'CLUB + HOLD' }, others)).toEqual([])
     expect(paperTravellers({ ...carrying, strip: { ...carrying.strip, with: [{ number: 599, status: 'In progress' }, ...carrying.strip.with] } }, others)).toEqual([])
   })
+  it('an order a slip took out of a parcel travels with none until the mark clears: held, it shows under the carrier; clean, it is its own row (B3)', () => {
+    const carrying = slip(800, { carrier: 'Tirupati', with: [{ number: 801, status: 'Unfulfilled' }] }, 'CLUB')
+    const takenOut = slip(801, { carrier: 'Tirupati', takenOut: { order: 800, number: null } })
+    const hand = (later: Order, row = takenOut) => handRows([order(800), later], [carrying, row], [printed(800), printed(801)], NOW).map(r => [r.orderName, r.travelsWith, r.held])
+    expect(paperTravellers(carrying, [takenOut]).map(row => row.order_number)).toEqual([801]) // the paper still names it
+    expect(hand(order(801))).toEqual([['Qimati800', [], []], ['Qimati801', [], []]]) // clean: its own row, nothing vanishes
+    expect(hand(order(801, undefined, { financialStatus: 'PARTIALLY_PAID' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // unpaid: under the carrier's held
+    expect(hand(order(801, undefined, { note: 'hold till Friday' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // held: the same
+    expect(hand(order(801), { ...takenOut, strip: { ...takenOut.strip, takenOut: { order: 790, number: 'X1000790' } } })).toEqual([['Qimati800', [], []], ['Qimati801', [], []]]) // any mark
+    expect(hand(order(801), { ...takenOut, strip: { ...takenOut.strip, takenOut: null } })).toEqual([['Qimati800', ['Qimati801'], []]]) // cleared: travels again
+  })
+  it('the day summary still counts a marked order where its slip puts it (B3)', () => {
+    // 7322 rode on 7321; a courier-change slip moved 7321 to India Post and took 7322 out; 7322's new slip has not printed.
+    const carrier = slip(7321, { carrier: 'Speed Post', with: [] })
+    const marked = slip(7322, { carrier: 'Speed Post', takenOut: { order: 7321, number: null } })
+    const open = [order(7321), order(7322)], pages = [printed(7321), printed(7322)]
+    expect(handRows(open, [carrier, marked], pages, NOW).map(row => row.orderName)).toEqual(['Qimati7321', 'Qimati7322'])
+    const day = daySummaryOf({ day: '2026-12-07', orders: open, slips: [carrier, marked], pages, handed: new Set(), resent: 0, watchAt: null, complete: true, now: NOW })
+    expect(day.orders).toBe(2); expect(day.indiaPost).toBe(2)
+  })
 })
 
 describe('the red lists', () => {

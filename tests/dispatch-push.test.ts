@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { pushParcel, type PushDeps, type PushExpectation, type PushStore } from '@/lib/dispatch/push'
-import type { DispatchOrderSnapshot, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
+import { pushParcel, type HandPushDeps, type PushExpectation, type PushStore } from '@/lib/dispatch/push'
+import type { DispatchOrderDetail, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
 
 const row = (n: number, changes: Partial<ParcelOrderRow> = {}): ParcelOrderRow => ({ id: `r${n}`, parcel_id: 'p1', order_id: `gid://shopify/Order/${n}`, order_name: `Qimati${n}`, position: n - 1, status: 'staged', fulfillment_id: null, error: null, push_started_at: null, finished_at: null, ...changes })
 const parcelOf = (orders: ParcelOrderRow[], changes: Partial<ParcelRow> = {}): ParcelRow => ({ id: 'p1', tracking_number: 'X1234567', carrier: 'DTDC', carrier_source: 'auto', staged_by: 'op@example.test', staged_at: '2026-09-21T05:00:00Z', pushed_by: null, pushed_at: null, orders, ...changes })
-const snapshot = (n: number, changes: Partial<DispatchOrderSnapshot> = {}): DispatchOrderSnapshot => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', canFulfil: true, remaining: 2, locationId: 'loc1', complete: true }], ...changes })
+/** A fresh read as `readDispatchOrder` gives it: paid, no note, no tags, unless a test says otherwise. */
+const snapshot = (n: number, changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', canFulfil: true, remaining: 2, locationId: 'loc1', complete: true }], financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', note: null, tags: [], phone: null, shippingAddress: null, ...changes })
 
-function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderSnapshot>, fulfilBehaviour: 'lands' | 'throws-but-lands' | 'throws' | 'silent' = 'lands') {
+function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderDetail>, fulfilBehaviour: 'lands' | 'throws-but-lands' | 'throws' | 'silent' = 'lands') {
   const events: string[] = []
   const find = (id: string) => parcel.orders.find(item => item.id === id)!
   const store: PushStore = {
@@ -22,15 +23,18 @@ function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderSnapsho
     order.fulfillments.push({ id: `f-${order.name}`, status: 'SUCCESS', tracking: [{ company: input.company, number: input.number }] })
     for (const fo of order.fulfillmentOrders) if (input.fulfillmentOrderIds.includes(fo.id)) Object.assign(fo, { status: 'CLOSED', remaining: 0 })
   }
-  const fulfil = vi.fn(async (input: Parameters<PushDeps['fulfil']>[0]) => {
+  const fulfil = vi.fn(async (input: Parameters<HandPushDeps['fulfil']>[0]) => {
     if (fulfilBehaviour === 'lands' || fulfilBehaviour === 'throws-but-lands') land(input)
     if (fulfilBehaviour === 'throws' || fulfilBehaviour === 'throws-but-lands') throw new Error('Shopify timed out.')
     return { id: 'f-new' }
   })
   let n = 0
   const readOrder = vi.fn(async (id: string) => structuredClone(shopify[id]))
-  const deps: PushDeps = { store, fulfil, readOrder, now: () => new Date('2026-09-21T06:00:00Z'), newId: () => `req-${++n}` }
-  return { deps, fulfil, readOrder, events, parcel }
+  /** Each order's `takenOut` mark from its own slip row (B3): none unless a test sets one. */
+  const marks = new Map<string, { order: number; number: string | null }>()
+  const takenOutOf = vi.fn(async (ids: readonly string[]) => new Map([...marks].filter(([id]) => ids.includes(id))))
+  const deps: HandPushDeps = { store, fulfil, readOrder, takenOutOf, now: () => new Date('2026-09-21T06:00:00Z'), newId: () => `req-${++n}` }
+  return { deps, fulfil, readOrder, events, parcel, marks, takenOutOf }
 }
 const two = () => ({ 'gid://shopify/Order/1': snapshot(1), 'gid://shopify/Order/2': snapshot(2) })
 /** What the confirm sheet showed for this parcel: every non-fulfilled order, with the number and carrier on screen. */
@@ -82,6 +86,60 @@ describe('pushParcel', () => {
   it('stands aside for an order another push holds', async () => {
     const h = harness(parcelOf([row(1, { status: 'pushing' })]), { 'gid://shopify/Order/1': snapshot(1) })
     expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('busy'); expect(h.fulfil).not.toHaveBeenCalled()
+  })
+  it('refuses an In-progress order no longer fully paid, sends nothing, and pushes none of the parcel (R1.3, R7.12)', async () => {
+    const h = harness(parcelOf([row(1), row(2)]), { ...two(), 'gid://shopify/Order/2': snapshot(2, { financialStatus: 'PENDING' }) })
+    const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
+    expect(h.fulfil).not.toHaveBeenCalled()
+    expect(results.map(r => [r.orderName, r.status])).toEqual([['Qimati1', 'failed'], ['Qimati2', 'failed']])
+    expect(results[1].message).toBe('Qimati2 is not fully paid (pending). Do not send it. If its parcel has already left, tell the owner.')
+    expect(results[0].message).toMatch(/Not pushed: Qimati2/)
+    expect(h.parcel.pushed_at).toBeNull(); expect(h.events).toEqual(['dispatch.failed'])
+  })
+  it('refuses an order held by a hold word in its note, or by a hold tag, the same way', async () => {
+    const cases: [Partial<DispatchOrderDetail>, string][] = [[{ note: 'hold for next order' }, 'note says "hold for next order"'], [{ tags: ['HOLD'] }, 'tag HOLD']]
+    for (const [changes, reason] of cases) {
+      const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': snapshot(1, changes) })
+      const [result] = await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))
+      expect(result).toMatchObject({ status: 'failed', message: `Qimati1 is on hold (${reason}). Do not send it. If its parcel has already left, tell the owner.` })
+      expect(h.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('refuses an order with part of it on hold in Shopify, instead of sending the rest', async () => {
+    const part = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 1, locationId: 'loc1', complete: true }, { id: 'fo1b', status: 'ON_HOLD', canFulfil: false, remaining: 1, locationId: 'loc1', complete: true }] })
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': part })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati1 is on hold (on hold in Shopify). Do not send it. If its parcel has already left, tell the owner.' })
+    expect(h.fulfil).not.toHaveBeenCalled()
+  })
+  it('an order already fulfilled with this number stays done even if it is now unpaid or held', async () => {
+    const already = snapshot(1, { financialStatus: 'REFUNDED', note: 'hold', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': already })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('fulfilled'); expect(h.fulfil).not.toHaveBeenCalled()
+  })
+  it('refuses an order a slip took out of a parcel, added here by hand, until its own new slip prints; nothing is sent (B3)', async () => {
+    const h = harness(parcelOf([row(1), row(2)]), two())
+    h.marks.set('gid://shopify/Order/2', { order: 1, number: 'X1234567' })
+    const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
+    expect(h.fulfil).not.toHaveBeenCalled()
+    expect(results[1]).toMatchObject({ orderName: 'Qimati2', status: 'failed', message: "Qimati2 was taken out of Qimati1's parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then push again. If no slip prints for it, tell the owner." })
+    expect(results[0].message).toMatch(/Not pushed: Qimati2/)
+    expect(h.takenOutOf).toHaveBeenCalledWith(['gid://shopify/Order/1', 'gid://shopify/Order/2'])
+  })
+  it('the mark cleared, or no slip row at all (an order that never printed through Loupe): pushed as today', async () => {
+    const h = harness(parcelOf([row(1), row(2)]), two())
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))).map(r => r.status)).toEqual(['fulfilled', 'fulfilled'])
+  })
+  it('the slips cannot be read: nothing is pushed, nothing written, and the operator is told', async () => {
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': snapshot(1) })
+    h.takenOutOf.mockRejectedValueOnce(new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.'))
+    await expect(pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))).rejects.toThrow('Printed slips could not be read')
+    expect(h.fulfil).not.toHaveBeenCalled(); expect(h.parcel.orders[0].status).toBe('staged'); expect(h.events).toEqual([])
+  })
+  it('an order already fulfilled with this number stays done although marked', async () => {
+    const already = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })
+    const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': already })
+    h.marks.set('gid://shopify/Order/1', { order: 9, number: null })
+    expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('fulfilled'); expect(h.fulfil).not.toHaveBeenCalled()
   })
   it('records an order someone already fulfilled with the same number, without fulfilling again', async () => {
     const already = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })

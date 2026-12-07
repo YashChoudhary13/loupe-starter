@@ -16,7 +16,7 @@ shipping message, so a wrong one cannot be taken back.
 
 | Question | Answer |
 |---|---|
-| Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below is unchanged and keeps refusing anything not In progress (R7.12) |
+| Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below keeps refusing anything not In progress (R7.12), and since 7 Dec anything held by the one definition (a Shopify hold on any part, a hold word in the note, a hold tag, or not fully paid) in its precheck (`handPlan` in `push.ts`) |
 | Which numbers | Only a live X-series DTDC number on a slip (`strip.tracking.number`); the carrier comes from the number, never `strip.carrier`. D, Tirupati and India Post parcels stay on the hand list |
 | What travels | The carrying order plus the orders its slip recorded (`strip.with`). Nothing is guessed in |
 | Holds | Loupe lifts one hold only: an older partner recorded as held when the slip printed goes out with the parcel, its Shopify hold released at the confirm tap once the carrying order is fulfilled (owner, 7 Dec evening; R7.8, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read |
@@ -86,7 +86,10 @@ Partner, first match wins:
 | a number typed in the list below | STOP the parcel (step 9) |
 | cancelled | red: take its items out |
 | fulfilled with this number, or fully with another | already, skipped |
+| its own row carries `takenOut` (a slip took it out of a parcel; its own next page has not printed) | never sent as a partner (B3): red take-out line while held or not fully paid, else amber "was taken out of this parcel by a slip"; the hand list's paper travellers leave it out too |
+| listed, not riding on this parcel, its own slip naming a courier of another family (DTDC X, D tracking and a roll sticker are one) | amber, never sent (lead, 8 Dec); only stops a line that would send |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
+| held at print and newer, its own row now riding on exactly this number (its hold lifted while the carrier was still in the office, R4.5) | a rider: fulfilled when In progress, red when held now, every rider check (review M1) |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
 | held at print, older, a Shopify hold whose reason is not OTHER (or not read) | red: "on hold in Shopify for <reason>. Take its items out of the parcel; ask the owner." Never released (R7.8) |
 | no longer fully paid | red: take its items out (R7.7, R7.9) |

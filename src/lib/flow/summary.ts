@@ -198,7 +198,7 @@ export function handCourier(strip: SlipStrip): HandCourier | null {
   return strip.carrier ? HAND[strip.carrier] : null
 }
 /** DTDC D, a DTDC roll sticker and a DTDC slip without a number are one courier; a held order joins only its own (2.4 p13). */
-const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
+export const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
 
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip
@@ -215,6 +215,7 @@ export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_numb
   if (slips.some(slip => slip.order_id !== carrying.order_id && carries(slip) && family(handCourier(slip.strip)) === courier
     && (slip.strip.with ?? []).some(item => item.number === carrying.order_number && item.status === 'HOLD'))) return []
   const numbers = new Set((carrying.strip.with ?? []).map(item => item.number))
+  // The paper decides who is named; what a marked order (B3, `takenOut`) does is the hand list's and By hand's call.
   return slips.filter(slip => slip.order_id !== carrying.order_id && numbers.has(slip.order_number) && !assignedNumber(slip.strip) && !numberCancelled(slip.strip)
     && (!handCourier(slip.strip) || family(handCourier(slip.strip)) === courier))
 }
@@ -224,6 +225,10 @@ export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_numb
  * it travels in another row (design 2.10, amended for F), so no order can vanish from the list. */
 export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[], pages: readonly DayPage[], now: Date): HandRow[] {
   const orderOf = new Map(open.map(order => [order.id, order])), pagesOf = byOrder(pages)
+  // B3: an order a slip took out of a parcel travels with none until its own next page clears the mark: while held or not
+  // fully paid it shows under its carrier's `held`; otherwise it is a row of its own (nothing vanishes; By hand and the
+  // typed number refuse it there).
+  const marked = new Set(slips.filter(slip => slip.strip.takenOut).map(slip => slip.order_id))
   const firstOf = (id: string) => (pagesOf.get(id) ?? []).filter(page => FIRST.has(page.kind))
   const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state))
   const rows = slips.flatMap(slip => {
@@ -231,7 +236,7 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
     if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
     const going = paperTravellers(slip, slips).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
-      return fresh && personKey(fresh) === personKey(order) ? [fresh] : []
+      return fresh && personKey(fresh) === personKey(order) && (!marked.has(fresh.id) || held(fresh)) ? [fresh] : []
     })
     return [{ order, courier, going }]
   })

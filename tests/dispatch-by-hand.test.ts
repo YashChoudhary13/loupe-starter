@@ -97,6 +97,8 @@ describe('fulfilling an order by hand (R6.5)', () => {
       ['its own X number: it must be scanned', [9801], slip(9801, { number: 'X1239801' }), /^Qimati9801 has its own DTDC number X1239801\. Scan its parcel; a booked number is never fulfilled by hand\.$/],
       ['it rides on another order\'s number', [9801], { ...slip(9801, null), strip: { ...slip(9801, null).strip, ridesOn: { order: 9800, number: 'X1239800', courier: 'DTDC' } } }, /^Qimati9801 travels in Qimati9800's parcel \(X1239800\)\. Scan that parcel/],
       ['no slip from Loupe', [9801], null, /^Qimati9801 has no slip from Loupe/],
+      ['a slip took it out of a parcel and its new slip has not printed (B3)', [9801], { ...d(9801), strip: { ...d(9801).strip, takenOut: { order: 9800, number: null } } }, /^Qimati9801 was taken out of Qimati9800's parcel by a slip, and its new slip has not printed yet\. Open Print slips and press Print, then try again\. If no slip prints for it, tell the owner\.$/],
+      ['taken out, still riding on that parcel\'s number: the mark comes first', [9801], { ...slip(9801, null), strip: { ...slip(9801, null).strip, ridesOn: { order: 9800, number: 'X1239800', courier: 'DTDC' }, takenOut: { order: 9800, number: 'X1239800' } } }, /^Qimati9801 was taken out of Qimati9800's parcel by a slip/],
     ]
     it.each(cases)('%s', async (_, order, row, say) => {
       const w = setup([shopOrder(...order)], row ? [row] : [])
@@ -128,6 +130,10 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('A new page for Qimati9801 has not printed yet. Do not send the parcel until it is out.')
       expect(w.fulfil).not.toHaveBeenCalled()
     })
+    it('the mark cleared by its new slip: fulfilled by hand as today (B3)', async () => {
+      const w = setup([shopOrder(9801)], [{ ...d(9801), strip: { ...d(9801).strip, takenOut: null } }])
+      expect(await fulfilByHand(gid(9801), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })
+    })
     it('a legacy D number of its own is not a reason: it is a hand-list order', () => {
       expect(refuseByHand(shopOrder(9801), slip(9801, { number: 'D1239801' }))).toBeNull()
     })
@@ -142,6 +148,23 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect(outcome.lines[2].say).toBe('Qimati302 is on hold (on hold in Shopify). Take its items out; it stays until staff lift its hold in Shopify.')
       expect(w.shop.get(gid(302))!.fulfillmentOrders[0].status).toBe('ON_HOLD')
       expect(w.calls).toEqual(['fulfil fo300', 'fulfil fo301'])
+    })
+    it('a travelling order a slip took out of the parcel stays, with words saying why; the parcel goes without it (B3)', async () => {
+      const [carrier, partner, held] = club()
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], [carrier, { ...partner, strip: { ...partner.strip, takenOut: { order: 300, number: null } } }, held])
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, [])
+      expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati300', 'fulfilled'], ['Qimati301', 'left'], ['Qimati302', 'left']])
+      expect(outcome.lines[1].say).toBe('Qimati301 was taken out of this parcel by a slip, and its new slip has not printed yet. Loupe leaves it unfulfilled.')
+      expect(w.calls).toEqual(['fulfil fo300'])
+      expect((await fulfilByHand(gid(300), 'desk', setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], [carrier, { ...partner, strip: { ...partner.strip, takenOut: { order: 300, number: null } } }, held]).deps, ['Qimati301'])).say).toMatch(/changed since the list was read/)
+    })
+    it('a travelling order a slip took out and still on hold stays with its hold words; only the carrier goes (B3)', async () => {
+      const [carrier, partner, held] = club()
+      const w = setup([shopOrder(300), shopOrder(301, 'ON_HOLD'), shopOrder(302, 'ON_HOLD')], [carrier, { ...partner, strip: { ...partner.strip, takenOut: { order: 300, number: null } } }, held])
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, [])
+      expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati300', 'fulfilled'], ['Qimati301', 'left'], ['Qimati302', 'left']])
+      expect(outcome.lines[1].say).toMatch(/^Qimati301 is on hold/)
+      expect(w.calls).toEqual(['fulfil fo300'])
     })
     it('a held-at-print order whose hold staff lifted waits for its In progress page; the parcel goes without it (R7.12, strictly)', async () => {
       const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'OPEN')], club())

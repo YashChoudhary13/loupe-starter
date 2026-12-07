@@ -1,6 +1,7 @@
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
+import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
 import { canStillLeave, carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
@@ -167,7 +168,14 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     // silently, because its items are in the box. One that does not fit this parcel exactly is shown amber below.
     const riders = riderRows.filter((row, i, all) => row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
     const partners: { number: number; rows: SlipPrintRow[]; heldAtPrint: boolean; rider: boolean }[] = [
-      ...listed.map(item => ({ number: item.number, rows: listedSlips.filter(row => row.order_number === item.number), heldAtPrint: heldAtPrint.has(item.number), rider: false })),
+      ...listed.map(item => {
+        const rows = listedSlips.filter(row => row.order_number === item.number), own = rows.length === 1 ? ridesOnOf(rows[0]) : null
+        // A newer order the slip recorded (held, at print) whose own row now rides on exactly this number joined the parcel
+        // after its hold was lifted (R4.5): its pieces are in this box, so it is a rider, not "held at print" (review M1).
+        // An older one recorded as held keeps the held-at-print path (R7.8), ridesOn or not.
+        const joined = !!own && own.order === slip.order_number && own.number === number && item.number > slip.order_number
+        return { number: item.number, rows, heldAtPrint: !joined && heldAtPrint.has(item.number), rider: joined }
+      }),
       ...riders.map(row => ({ number: row.order_number, rows: [row], heldAtPrint: false, rider: true })),
     ]
     const ids = partners.flatMap(item => (item.rows.length === 1 ? [item.rows[0].order_id] : []))
@@ -222,7 +230,12 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
     }
     const own = partner.strip.tracking?.number
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, ...(own && own !== number ? { ownNumber: own } : {}) }))
+    // A listed partner not riding on this parcel whose own slip names another courier family (DTDC X, D tracking and a roll
+    // sticker are one): its courier diverged after it was listed (lead, 8 Dec). A slip that names none is untouched.
+    const ridesHere = !!rides && rides.order === slip.order_number && rides.number === number
+    const itsCourier = ridesHere ? null : handCourier(partner.strip)
+    const ownCourier = itsCourier && family(itsCourier) !== (carrier === 'Delhivery' ? 'Delhivery' : 'DTDC') ? itsCourier : undefined
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)

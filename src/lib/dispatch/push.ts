@@ -1,5 +1,6 @@
+import { holdReason, PAID } from '@/lib/slips/plan'
 import { confirmsPush, planPush } from './plan'
-import type { Carrier, DispatchOrderSnapshot, ParcelOrderRow, ParcelRow, PushPlan } from './types'
+import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
 export interface PushStore {
   loadParcel(parcelId: string): Promise<ParcelRow | null>
@@ -15,13 +16,20 @@ export interface PushStore {
 }
 export interface PushDeps {
   store: PushStore
-  readOrder(orderId: string): Promise<DispatchOrderSnapshot>
+  /** A fresh read with payment, note, tags and status (`readDispatchOrder`): the hand list refuses a held order on them. */
+  readOrder(orderId: string): Promise<DispatchOrderDetail>
   /** Must be a single-attempt call: a blind retry is never sent. */
   fulfil(input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string }): Promise<{ id: string }>
   now(): Date
   newId(): string
 }
 export interface PushResult { orderId: string; orderName: string; status: 'fulfilled' | 'failed' | 'busy'; message: string }
+/** The hand list's push (`pushParcel`) also reads each order's slip: B3's `takenOut` mark, from its own row. */
+export interface HandPushDeps extends PushDeps {
+  /** Orders whose own slip row carries `takenOut`, with its mark; absent when there is no row or no mark. Throws when the
+   * slips cannot be read, and the push then sends nothing. */
+  takenOutOf(orderIds: readonly string[]): Promise<Map<string, { order: number; number: string | null }>>
+}
 /** Exactly what the owner saw on the confirm sheet. Another device can change a parcel after the owner's last
  * refresh, so this travels with the push and is checked against the row before anything is read from Shopify. */
 export interface PushExpectation { carrier: string; tracking: string; orderIds: string[] }
@@ -31,7 +39,23 @@ export interface NextStep { again: string; check: string; unsaved: string }
 export const LIST_STEP: NextStep = { again: 'Push again.', check: 'Check the order in Shopify, then push again.', unsaved: 'Reload Dispatch; the Shopify order is the truth.' }
 const CHANGED = 'This parcel changed on another screen. Reload Dispatch and check it before pushing.'
 
-export async function pushParcel(parcelId: string, by: string, deps: PushDeps, expected: PushExpectation): Promise<PushResult[]> {
+/** The hand list's plan for one order (R7.12, RULES.md's one definition of held): `planPush`, and an order it would
+ * fulfil is refused while it is held by the packing list's rule (a Shopify hold on any part, a hold word in the note, a
+ * hold tag, scheduled) or not fully paid, as the scan and By hand refuse it. `done` stays `done`. Here and not in
+ * `planPush`, which the scan uses for partners under its own rules. */
+export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: string, takenOut: { order: number } | null = null): PushPlan {
+  const plan = planPush(order, carrier, number)
+  if (plan.kind !== 'fulfil') return plan
+  const hold = holdReason(order)
+  // The hand list is mostly used the next day, for parcels that already left: never say the parcel is in the office.
+  if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). Do not send it. If its parcel has already left, tell the owner.` }
+  if (!PAID.has(order.financialStatus)) return { kind: 'refuse', reason: `${order.name} is not fully paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()}). Do not send it. If its parcel has already left, tell the owner.` }
+  // B3, the same at every door: an order a slip took out of a parcel goes nowhere until its own next slip has printed.
+  if (takenOut) return { kind: 'refuse', reason: `${order.name} was taken out of Qimati${takenOut.order}'s parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then push again. If no slip prints for it, tell the owner.` }
+  return plan
+}
+
+export async function pushParcel(parcelId: string, by: string, deps: HandPushDeps, expected: PushExpectation): Promise<PushResult[]> {
   const parcel = await deps.store.loadParcel(parcelId)
   if (!parcel) throw new Error('This parcel no longer exists. Reload Dispatch.')
   const pending = parcel.orders.filter(item => item.status !== 'fulfilled').sort((a, b) => a.position - b.position)
@@ -43,7 +67,9 @@ export async function pushParcel(parcelId: string, by: string, deps: PushDeps, e
 
   // 1. The whole parcel is checked against fresh Shopify reads before anything is written.
   const plans = new Map<string, PushPlan>()
-  for (const item of pending) plans.set(item.id, planPush(await deps.readOrder(item.order_id), carrier, number))
+  // A failed slip read throws here, before anything is written or sent.
+  const marks = await deps.takenOutOf(pending.map(item => item.order_id))
+  for (const item of pending) plans.set(item.id, handPlan(await deps.readOrder(item.order_id), carrier, number, marks.get(item.order_id) ?? null))
   const refused = pending.filter(item => plans.get(item.id)!.kind === 'refuse')
   if (refused.length) {
     const results: PushResult[] = []
