@@ -29,6 +29,29 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D195: order watcher, first half (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher's rules as a pure function and its loop, with every outside call injected, proven with fakes.
+
+**Built:**
+- `src/lib/flow/react.ts` → `react`, `heldReason`, `addressHash`, `slipLines`, `lineChanges` (D195).
+- `src/lib/flow/watch.ts` → one tick: cursor with 10 minutes' overlap, the 30-minute sweep, actions applied in order, events per order.
+- `tests/flow-react.test.ts` (13), `tests/flow-watch.test.ts` (6).
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 19 passed; `npx tsc --noEmit` and
+eslint on the four files clean. Each row of the design's table has a test; a missed tick, a failed tick, a failed action
+and two ticks at once each end in the same state as one clean tick.
+
+**Not finished / known broken:**
+- B's `liveNumbers`, `assignedNumber`, `queuePage`, `dropPages`, `requestCancel` and H's `raiseAlert` are stand-ins in the tests.
+- Second half not started: `src/lib/shopify/flow-orders.ts`, `src/app/api/cron/order-watch/route.ts`, its pg_cron job, the twin.
+
+**Surprises:** none in the code; old rows (before B's migration) have no `held_at`, `address_key` or `lines`, handled in `react`.
+
+**Next session should start with:** B's commit: swap the stand-ins for B's functions and write the Shopify reads.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
