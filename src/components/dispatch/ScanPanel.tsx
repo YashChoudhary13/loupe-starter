@@ -10,7 +10,7 @@ import { playQcTone } from '@/lib/qc/sound'
 
 /** Scan to fulfil (D191), the packing table's end of it: one scan of the slip's tracking barcode per parcel. */
 const CARD: Record<ScanTone, string> = { green: 'bg-green text-white', red: 'bg-[#b3261e] text-white', amber: 'bg-amber text-black' }
-const EDGE: Record<ScanOutcomeLine['tone'], string> = { green: 'border-green', red: 'border-[#b3261e]', amber: 'border-amber', plain: 'border-ink' }
+const MARK: Record<ScanOutcomeLine['tone'], string> = { green: 'bg-green', red: 'bg-[#b3261e]', amber: 'bg-amber', plain: 'bg-ink' }
 const DOT: Record<ScanTone, string> = { green: 'bg-green', red: 'bg-[#b3261e]', amber: 'bg-amber' }
 const BUZZ: Record<ScanTone, number[]> = { green: [120], red: [400, 150, 400], amber: [150, 100, 150] }
 /** The same code again within this long is the same parcel scanned twice; it is ignored. */
@@ -26,8 +26,8 @@ function feedback(tone: ScanTone): void {
 }
 
 function Lines({ lines }: { lines: ScanOutcomeLine[] }) {
-  return <ul className="mt-3 grid gap-2">{lines.map((line, i) => <li key={`${line.orderName}-${i}`} className={`rounded-panel border-l-4 bg-white p-3 text-[15px] leading-snug text-ink ${EDGE[line.tone]}`}>
-    <span className="font-semibold">{line.orderName}</span> · {line.say}
+  return <ul className="mt-3 grid gap-2">{lines.map((line, i) => <li key={`${line.orderName}-${i}`} className="flex gap-2.5 rounded-panel bg-white p-3 text-[15px] leading-snug text-ink">
+    <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${MARK[line.tone]}`} /><span><span className="font-semibold">{line.orderName}</span> · {line.say}</span>
   </li>)}</ul>
 }
 
@@ -58,8 +58,10 @@ export function ScanPanel() {
     const box = dialog.current
     if (!box) return
     if (sheet && !box.open) box.showModal()
-    if (!sheet && box.open) box.close()
-  }, [sheet])
+    // Chrome hands focus back to the field when a modal closes, but typed keys then insert nothing until the field is
+    // focused afresh (seen on the twin: keydown reached the field, no input event followed). Blur, then focus again.
+    if (!sheet && box.open) { box.close(); field.current?.blur(); refocus() }
+  }, [sheet, refocus])
 
   const show = useCallback((outcome: ScanOutcome) => {
     setResult(outcome)
@@ -109,7 +111,7 @@ export function ScanPanel() {
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (scan(value)) setValue('') }}>
       <input ref={field} aria-label="Tracking number" value={value} onChange={event => setValue(event.target.value)} maxLength={64}
         onBlur={event => { if (!event.relatedTarget) setTimeout(refocus, 0) }}
-        placeholder="Scan or type the tracking number" autoComplete="off" autoCapitalize="characters" spellCheck={false} enterKeyHint="go"
+        placeholder="Tracking number" autoComplete="off" autoCapitalize="characters" spellCheck={false} enterKeyHint="go"
         className="min-h-12 min-w-0 flex-1 rounded-pill bg-chip px-5 font-mono text-[18px] focus:outline-2 focus:outline-ink" />
       <button type="submit" className={`${pill} bg-ink text-white`} disabled={!!busy}>Check</button>
     </form>
