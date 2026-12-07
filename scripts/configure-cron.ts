@@ -59,6 +59,14 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/match-register',
     timeoutMilliseconds: 120_000,
   },
+  {
+    // D192, every 3 minutes: tracking numbers due to be cancelled at the courier
+    // (holds, address changes, cancelled orders, clubs); a refusal is retried for 2 h.
+    name: 'loupe-number-cancels',
+    schedule: '*/3 * * * *',
+    path: '/api/cron/number-cancels',
+    timeoutMilliseconds: 110_000,
+  },
 ]
 
 function required(key: string): string {

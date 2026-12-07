@@ -239,10 +239,14 @@ describe('every club decision is carried out (R3, decided by C)', () => {
 })
 
 describe('what prints without a booking (R1.2, R1.4, R1.7, R1.8)', () => {
-  it('a held order prints HOLD, is never booked and never marked In progress; held_at is kept', async () => {
-    const w = printWorld({ open: [held(1)] })
+  it('a held order prints HOLD naming its courier, is never booked and never marked In progress; held_at is kept', async () => {
+    const w = printWorld({ open: [held(1), held(2, {}), held(3)], carriers: { '400001': 'DTDC' } })
+    w.state.open[1] = { ...w.state.open[1]!, shippingAddress: { ...w.state.open[1]!.shippingAddress!, provinceCode: 'GJ', zip: '395003' } }
+    w.state.open[2] = { ...w.state.open[2]!, shippingAddress: { ...w.state.open[2]!.shippingAddress!, zip: '400009' } }
+    w.deps.carrierFor = async pin => ({ carrier: pin === '400009' ? null : 'DTDC', dtdc: 'served', delhivery: 'not asked' })
     const outcome = await print(w)
-    expect(outcome).toMatchObject({ printed: 1, marks: { HOLD: 1 } }); expect(w.dtdc!.calls.book).toEqual([]); expect(w.state.reported).toEqual([])
+    expect(outcome).toMatchObject({ printed: 3, marks: { HOLD: 3 } }); expect(w.dtdc!.calls.book).toEqual([]); expect(w.state.reported).toEqual([])
+    expect([1, 2, 3].map(n => w.row(n).strip.carrier)).toEqual(['DTDC', 'Tirupati', undefined]) // no answer: the HOLD slip still prints
     expect(w.row(1).held_at).toBe(T0.toISOString()); expect(w.row(1).progress).toBe('not_needed')
   })
   it('an order with no address prints Need Address with no courier, whatever its tags or phone (R1.4)', async () => {

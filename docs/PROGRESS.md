@@ -29,6 +29,37 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D192: The print queue and booking, order-flow package B (branch `claude/flow-b`, not pushed)
+
+**Goal this session:** "no label, no print" (R1.6): slips print only once their courier booked them, failures wait red
+and are tried again, account failures never move a parcel to another courier (R2.1), and every club decision of package C
+is carried out; with the contracts the other order-flow packages wire against.
+
+**Built:**
+- `supabase/migrations/20261207110000_order_flow_queue.sql` (not applied) → `slip_pages`, `number_cancels`, `order_flow_state`, five new `slip_prints` columns, seven SQL functions.
+- `src/lib/slips/print.ts` → the print request: new rows and first pages, the due-page claim, courier choice, `decideParcel`, booking with R2.1 to R2.3, crash and lost-answer recovery, In progress, one `slips.printed` event.
+- `src/lib/couriers/{dtdc,fake,index}.ts` → DTDC as a `Courier` with the R2.1 classification and track; the fake courier; `couriers(env)`.
+- `src/lib/flow/{pages,cancels,numbers,no-alert}.ts` → `queuePage`, `dropPages`, Retry, roll sticker, the question answer; `requestCancel`, `runDueCancels`; `assignedNumber`, `liveNumbers`, references; the alert stand-in until package H.
+- `src/lib/slips/{render,store,types,carrier}.ts`, `src/lib/shopify/slip-orders.ts` (exports `ORDER`, `toOrder`), the three slips routes, `src/app/api/cron/number-cancels/route.ts`, Print slips page, actions and screen (waiting pages, Need Address, same customer at other addresses).
+- D186 carried over and its DECISIONS entry added; the india-post tag rule rebuilt; D192.
+
+**Verified:**
+- `npx vitest run tests/slips-*.test.ts tests/dispatch-*.test.ts tests/flow-*.test.ts`: 25 files, 335 tests pass (A's dispatch tests included). The pipeline file (43 tests) covers R1.6, R1.9, R2.1 to R2.4, unknown answers, two requests at once, two kinds of crash, every `ParcelDecision`, D186, tag, International, Gujarat, HOLD, Need Address, released, address, added, box, drops, baseline. Ten mutations of `print.ts` each fail tests: no 10 s retry, account failure moving courier, no probe gate, no crash recovery, a held slip booked, a near parcel booked, no old-number cancel, an account failure printing without a number, a no-answer page printing, no address not checked first.
+- `npx tsc --noEmit` clean; `npx eslint` on every file changed clean.
+- The migration applied on a scratch Postgres 17 built from all 137 migrations (my own cluster and ports, not the twin); SQL checks of every function; then the whole print request ran end to end through PostgREST and supabase-js on it (fake Shopify and couriers): rows and pages, D186, HOLD, Need Address, a rider, a red page with its alert, the batch embeds, A's `liveSlips`/`cancelledSlips` on the grown strip, a cancel through the cron logic, a second request where the Retry booked and a released carrier booked `Qimati101-2` and moved its rider.
+
+**Not finished / known broken:**
+- Twin proofs not done yet (waiting for the twin): the auto page printing a queued page; dtdc.com answering 503 → red → printed when back; `fakeworld/dtdc-api.mjs`.
+- A's scan takes partners only from the carrying slip's `with`, so a rider (R3.3) is not fulfilled by its carrier's scan until A reads `strip.ridesOn.number` (told the lead).
+- DTDC's track answer shape has never been saved; `trackedState` reads it loosely (shown and alerted on only).
+- Alerts go to `noAlert` (server log) until package H is merged.
+
+**Surprises:** none in the code; DTDC's account answer comes as `success: false` with reason `WRONG_INPUT`, which is why D184 read it as a refusal.
+
+**Next session should start with:** the review findings on `claude/flow-b`, then the twin proofs once the lead hands the twin over.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the

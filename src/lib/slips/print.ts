@@ -258,13 +258,17 @@ async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   let strip = ctx.strips.get(order.id) ?? row.strip
   if (planned) strip = await patch(ctx, order, { detail: planned.strip.detail, flags: planned.strip.flags, how: planned.strip.how, heldWith: planned.strip.heldWith, with: planned.strip.with })
   const ready = (booked: string | null = null): Ready => ({ page, order, mark, strip: ctx.strips.get(order.id) ?? strip, booked })
-  // R1.2: a held order's first slip prints HOLD and is never booked. Added items keep the number (R5.3).
-  if (page.kind === 'slip' && isHeld(mark)) return ready()
-  if (page.kind === 'added') return ready()
+  if (page.kind === 'added') return ready() // added items keep the number (R5.3)
 
   const forced = page.kind === 'box' ? (strip.tracking?.courier ?? (strip.carrier === 'Delhivery' ? 'Delhivery' : 'DTDC')) : page.detail.courier
   const choice = await choose(order, planned?.strip.flags ?? strip.flags, forced, ctx)
   if (choice.carrier === undefined) return page.kind === 'slip' ? ready() : drop(ctx, page, 'the order still has no address')
+  // R1.2: a held order's first slip prints HOLD and is never booked. It names its courier when one is known (D162; the
+  // hold list lists it beside the order, R4.7); a courier check with no answer does not hold up a HOLD slip.
+  if (page.kind === 'slip' && isHeld(mark)) {
+    if (choice.carrier) await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
+    return ready()
+  }
   if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
   strip = await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
   // A roll-sticker page (R2.4) and a parcel Loupe does not book print without a number; a number it replaces goes first.
