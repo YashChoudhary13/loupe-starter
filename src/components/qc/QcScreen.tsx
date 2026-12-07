@@ -27,7 +27,7 @@ export function feedbackFor(payload: QcView): Feedback | null {
   return {
     tone,
     headline: outcome === 'accepted' ? '✓ Checked' : outcome === 'passed' ? '✓ QC passed' : outcome === 'short' ? 'Marked short' : outcome === 'removed' ? '✓ Extra removed' : outcome === 'extra' ? 'Extra unit' : outcome === 'wrong' ? 'Not on this order' : outcome === 'rejected' ? 'Not accepted' : 'Check the message',
-    message: payload.event?.message ?? '',
+    message: cancelledRefusal(payload, false) ?? payload.event?.message ?? '',
     image: fresh?.image ?? line?.image ?? null, title: line?.title ?? null, variantTitle: line?.variantTitle ?? null,
     progress: line && count !== null ? `${count} / ${line.required}` : null,
     code: payload.event?.code ?? null,
@@ -61,7 +61,13 @@ export function HoldPanel({ hold, readFailed, order, note }: { hold: QcHold | un
   </div>
 }
 
-export const CANCELLED_SCAN = 'Cancelled, do not send. Take its pieces out.'
+const CANCELLED_SCAN = 'Cancelled, do not send. Take its pieces out.'
+/** What a refused scan says when its order turned out cancelled (D201, lead's words), never "order changed, recount". In a
+ * club the piece in hand may belong to another order, so it is scanned again; on its own screen there is no other order. */
+export function cancelledRefusal(view: QcView, inClub: boolean): string | null {
+  if (view.order.hold?.state !== 'cancelled' || toneForOutcome(view.event?.outcome) !== 'reject') return null
+  return inClub ? `${CANCELLED_SCAN} Scan this piece again for the other orders.` : CANCELLED_SCAN
+}
 
 /** A small inline "tap, then confirm" control for a count-changing correction. No reason is asked (owner, 30 Nov 2026). */
 export function ConfirmAction({ label, confirm, disabled, onConfirm }: { label: string; confirm: string; disabled: boolean; onConfirm: () => void }) {
@@ -173,8 +179,8 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
       sessionStorage.removeItem(pendingKey); setPending(null); setResetOpen(false); setRecoveryRequired(false)
       const outcome = payload.event?.outcome
       // A scan refused because the order was cancelled is not an "order changed, recount" (D201): nobody recounts it.
-      const cancelledNow = payload.order.hold?.state === 'cancelled' && outcome !== 'accepted'
-      setNotice({ text: cancelledNow ? CANCELLED_SCAN : `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: cancelledNow || !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
+      const refusal = cancelledRefusal(payload, false)
+      setNotice({ text: refusal ?? `${payload.replayed ? 'Saved request confirmed. ' : ''}${payload.event?.message ?? 'QC saved.'}`, attention: !!refusal || !['accepted', 'passed', 'undone', 'reset', 'removed', 'short'].includes(outcome ?? '') })
       const next = command.action === 'reset' ? null : feedbackFor(payload)
       if (next) { signal(next.tone); setFeedback(next) }
     } catch (cause) {

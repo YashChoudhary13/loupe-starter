@@ -8,7 +8,7 @@ import { summarizeQc } from '@/lib/qc/summary'
 import { playQcTone, vibrateQc, type QcTone } from '@/lib/qc/sound'
 import { CameraScan } from './CameraScan'
 import { orderScan, orderScanHref } from '@/lib/qc/order-scan'
-import { button, feedbackFor, ConfirmAction, CANCELLED_SCAN, HoldPanel, HoldPill, holdState, type Feedback } from './QcScreen'
+import { button, cancelledRefusal, feedbackFor, ConfirmAction, HoldPanel, HoldPill, holdState, type Feedback } from './QcScreen'
 
 /**
  * Club QC (D168): the same customer's open orders on one screen with one scan field. Each order keeps its own
@@ -178,7 +178,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       const said = `${view.replayed ? 'Saved request confirmed. ' : ''}${view.event?.message ?? 'QC saved.'}`
       // A refused scan, an extra or a conflict must read as a warning, not as the usual grey line; a scan refused because its
       // order was cancelled reads in red, never as "order changed, recount" (D201).
-      if (view.order.hold?.state === 'cancelled' && view.event?.outcome !== 'accepted') { setNotice(null); setError(`${view.order.name}: ${CANCELLED_SCAN}`) }
+      const refusal = cancelledRefusal(view, true)
+      if (refusal) { setNotice(null); setError(`${view.order.name}: ${refusal}`) }
       else if (['accepted', 'passed', 'undone', 'removed', 'short'].includes(view.event?.outcome ?? '')) setNotice(said); else { setNotice(null); setError(said) }
       const next = feedbackFor(view)
       if (next) { signal(next.tone); setFeedback({ ...next, order: view.order.name }) }
@@ -294,6 +295,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     </details>
     if (!member.open) return <section key={view.order.id} className={`rounded-card border-2 bg-surface p-3 md:p-4 ${hold === 'cancelled' ? 'border-[#b3261e]' : 'border-amber'}`} data-club-member="attention">{head}
       {hold ? <HoldPanel hold={view.order.hold} readFailed={false} note={hold === 'cancelled' ? takeOut(view) : undefined} /> : null}
+      {/* The scan that found it cancelled lands here (its answer is this order's view) until the club is read again. */}
+      {cancelledRefusal(view, true) && <p role="alert" className="mt-2 rounded-panel bg-[#b3261e] p-3 text-[16px] font-semibold text-white" data-club-refusal>{cancelledRefusal(view, true)}</p>}
       {hold !== 'cancelled' && <p className="mt-2 text-[15px]">{view.order.blockedReason ?? 'This order changed in Shopify after it was checked. Open it alone, start a fresh checklist and recount it.'}</p>}
       {hold !== 'cancelled' && <Link href={solo} className={`${button} mt-3 inline-flex items-center bg-ink text-white`}>Open {view.order.name} alone →</Link>}
     </section>
@@ -337,7 +340,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       {allPassed && !unchecked && !toTakeOut.length && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
       <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => gate.current?.tick()} className={`${button} px-2 underline`}>Refresh</button></div>
-      <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.some(message => String(message).endsWith(CANCELLED_SCAN)) ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">
+      <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.some(message => String(message).includes('Cancelled, do not send.')) ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">
         {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice || 'Scan a pouch. It is counted in the oldest order that still needs it.'}</p>}
         {/* A club scan is retried through the club's current anchor: the request id finds its checklist whichever order opened it. */}
         {pending && !busy && <button onClick={() => void send(pending.url.startsWith('/api/qc/club/') ? `/api/qc/club/${anchor}` : pending.url, pending.command)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}

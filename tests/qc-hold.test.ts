@@ -120,6 +120,26 @@ describe('R5.2: a cancelled or refunded order shows "Cancelled, do not send"', (
   })
 })
 
+describe('a scan refused because its order was cancelled (lead\'s wording)', () => {
+  const recount = 'The Shopify order changed. Start a fresh checklist and recount all units.'
+  const refused = async () => ({ ...view(await read({ cancelledAt: '2026-12-07T09:00:00Z' })), event: { id: 'e', action: 'scan', outcome: 'stale', message: recount, code: 'RS1', line_id: null, variant_id: null, actor_id: 'op', actor_name: 'Desk', created_at: '2026-12-07T09:00:05Z', generation: 1, undo_of: null } })
+  it('single-order screen: red "Cancelled, do not send. Take its pieces out.", no scan-again line, never "recount"', async () => {
+    const html = render(createElement(QcScreen, { initialView: await refused() }))
+    const box = html.slice(html.lastIndexOf('<div', html.indexOf('data-qc-message')), html.indexOf('</div>', html.indexOf('data-qc-message')))
+    expect(box).toContain('bg-[#b3261e]')
+    expect(box).toContain('Cancelled, do not send. Take its pieces out.')
+    expect(html).not.toContain('Scan this piece again')
+    expect(html).not.toContain('recount')
+  })
+  it('club screen: the same, plus "Scan this piece again for the other orders."', async () => {
+    const clear = await read()
+    const cancelled = { ...(await refused()), order: { ...(await read({ cancelledAt: '2026-12-07T09:00:00Z' })), id: 'gid://shopify/Order/2', name: 'Qimati9002' } }
+    const html = render(createElement(ClubQcScreen, { initialClub: { anchorId: clear.id, customer: 'Test buyer', members: [view(clear), cancelled], operatorId: 'op' } }))
+    expect(html).toMatch(/data-club-refusal="true">Cancelled, do not send\. Take its pieces out\. Scan this piece again for the other orders\.</)
+    expect(html).not.toContain('recount')
+  })
+})
+
 describe('Club QC: each order carries its own state', () => {
   it('a club with one held order marks that checklist and leaves the other normal', async () => {
     const clear = await read()

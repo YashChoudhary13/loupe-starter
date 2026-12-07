@@ -4278,7 +4278,9 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    its 2 checked pieces out of the parcel."), and it is counted nowhere. While such an order, or a cancelled member, has
    pieces in the box, the green "QC passed · Pack them in one parcel" does not show: a red "Take these pieces out first"
    names each order and its count, then "Then pack the others in one parcel." A scan refused because its order was
-   cancelled reads in red "Cancelled, do not send. Take its pieces out.", never "order changed, recount". When the order
+   cancelled reads in red "Cancelled, do not send. Take its pieces out. Scan this piece again for the other orders." on
+   the club screen (also on that order's own section), and without the last sentence on the single-order screen, where
+   there is no other order (lead's wording); never "order changed, recount". When the order
    the screen was opened from is the one that left, the club read answers 409; the screen asks again through the oldest
    remaining order (`readClub`) and takes the club as ended only when that answers 409 too, so two good orders are never
    told "Not in this club now"; scans then follow the club that is left. The club is read once more at the end of Confirm
