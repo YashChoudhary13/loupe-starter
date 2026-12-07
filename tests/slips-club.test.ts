@@ -80,8 +80,8 @@ describe('R3.4: the older order is held, or printed without a number: the new or
   it('an older order printed without a number (its booking failed): the new order is booked', () => {
     expect(decide(M(102), [M(101, { printedAt: ago(1) })])).toEqual(BOOK)
   })
-  it('an older order printed with a roll sticker: the new order is booked', () => {
-    expect(decide(M(102), [M(101, { printedAt: ago(1), roll: true })])).toEqual(BOOK)
+  it('an older order printed with a roll sticker, said to be still here (R3.10): the new order is booked', () => {
+    expect(decide(M(102), [M(101, { printedAt: ago(1), roll: true })], { 101: 'here' })).toEqual(BOOK)
   })
   it('held and number-less older orders together: the new order is booked', () => {
     expect(decide(M(103), [M(100, { held: true, printedAt: ago(2) }), M(101, { printedAt: ago(1) }), M(102, { held: true, printedAt: ago(1) })])).toEqual(BOOK)
@@ -138,6 +138,24 @@ describe('R3.6: an older order printed more than 3 days ago, neither held nor fu
     expect(decide(M(102), parcel, { 100: 'here' })).toEqual(ride(100))
     expect(decide(M(102), parcel, { 100: 'left' })).toEqual(BOOK)
     expect(travellers(M(102), parcel, { 100: 'left' }, BOOK)).toEqual([])
+  })
+})
+
+describe('R3.10 (lead): a roll-sticker order is never carried silently: its parcel has most likely left, so the desk is asked', () => {
+  const roll = M(101, { printedAt: ago(0, 60), roll: true }) // printed an hour ago with a sticker from the roll
+  it('asks about it whatever its age', () => {
+    expect(decide(M(102), [roll])).toEqual({ kind: 'ask', older: 101 })
+  })
+  it('"Still here": printed without a number (R3.4), so the new order is booked and the roll order travels in it', () => {
+    expect(decide(M(102), [roll], { 101: 'here' })).toEqual(BOOK)
+    expect(travellers(M(102), [roll], { 101: 'here' }, BOOK)).toEqual([101])
+  })
+  it('"It has left": the new order is booked and the roll order is left out', () => {
+    expect(decide(M(102), [roll], { 101: 'left' })).toEqual(BOOK)
+    expect(travellers(M(102), [roll], { 101: 'left' }, BOOK)).toEqual([])
+  })
+  it('a held roll order is not asked about: it is set aside, and the new order is booked (R3.4)', () => {
+    expect(decide(M(102), [{ ...roll, held: true }])).toEqual(BOOK)
   })
 })
 

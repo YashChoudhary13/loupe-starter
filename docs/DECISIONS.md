@@ -4249,7 +4249,9 @@ books, cancels and prints what it answers.
    throws). A held member is left out of every choice: it travels in whichever parcel is booked (R3.4), and its own
    number is the watcher's to cancel (R4.1, R3.8). A member the desk said has left counts as gone (R3.2).
 3. **Order of checks:** ask (R3.6: any member not held and not riding, printed strictly more than 3 days ago,
-   unanswered; the oldest first; a rider shares its carrying order's answer) → ride (any not-held member with a live
+   unanswered; the oldest first; a rider shares its carrying order's answer; R3.10 (lead, 7 Dec): a roll-sticker order
+   is asked about whatever its age, since its parcel has most likely left; "here" counts it as printed without a number)
+   → ride (any not-held member with a live
    number, older or newer, since R4.5 rides on a newer carrier booked under R3.4; the oldest number is kept and the others
    go in `cancel`, R3.7) → otherwise the oldest not-held order with no slip that could leave carries: this order →
    `book`; another → `wait` on it (R3.5, and one parcel, one fate when that order is red). None (a released order whose
@@ -4262,8 +4264,9 @@ books, cancels and prints what it answers.
 5. **What the caller must give** (told to B and the lead): one person's pages decided and booked one at a time in
    ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
    earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed
-   before this build, null while none; `group` holds only orders whose courier Loupe books or is not settled yet (never
-   D-series, Tirupati, India Post or International, section 3); `printingNow` and `roll` are not read.
+   before this build, null while none; `group` holds the orders on the same bookable courier as the order decided, plus
+   held orders and orders with no courier yet (never D-series, Tirupati, India Post or International, section 3; the
+   lead, 7 Dec); riders follow a carrying order only while they are the same person as it; `printingNow` is not read.
 6. **`travellers(self, group, answers, decision)`** (review C, round 1) lists who else travels in the parcel a decision
    settles, so B points their `ridesOn` at its carrying order and counts their pieces: after `ride`, the cancelled orders
    and every order riding on this one or on them; after `book`, the older orders without a live number, held ones too

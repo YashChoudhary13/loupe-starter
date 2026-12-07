@@ -36,13 +36,14 @@ can go, under RULES.md section 3 (R3.1 to R3.9) and the ride check of R4.5.
 
 **Built:**
 - `src/lib/slips/club.ts` → `decideParcel` (pure) in place of P0's stub; `personKey` and the contract types unchanged in shape.
-- `tests/slips-club.test.ts` → 57 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate, riders follow) and their mixes.
+- `tests/slips-club.test.ts` → 61 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate, riders follow) and their mixes.
 - Review C round 1: `travellers` (who moves to the carrying number, so no rider is left on a cancelled one); a HOLD slip
   is not paper that could leave (`printedAt`); a rider shares its carrier's R3.6 answer; the group holds only couriers
   Loupe books. Checked with the reviewer's pipeline model, adapted, over 2000 fuzzed office days: no invariant broken,
   every order settled.
+- R3.10 (lead): a roll-sticker order of the same person, not held, is always asked about before clubbing.
 
-**Verified:** `npx vitest run tests/slips-club.test.ts`: 57 passed after review round 1 (45 before). `npx tsc --noEmit` clean; `npx eslint` on both files
+**Verified:** `npx vitest run tests/slips-club.test.ts`: 61 passed after review round 1 and R3.10 (45 before). `npx tsc --noEmit` clean; `npx eslint` on both files
 clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no person filter (1), wait turned into book
 (4), rebook without the "newer than the carrier" condition (2).
 

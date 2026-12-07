@@ -34,8 +34,9 @@ const partners = (self: ClubMember, group: readonly ClubMember[], answers: Answe
   group.filter(m => m.number !== self.number && m.person === self.person && (answers[m.number] ?? (m.ridesOn === null ? undefined : answers[m.ridesOn])) !== 'left')
 
 /** For one DTDC X or Delhivery order that can go (never a held one, R3.1: it prints HOLD and is not asked about), from
- * the customer's open orders whose courier Loupe books or is not settled yet: an order going by D-series, Tirupati, India
- * Post or International only names its courier and is never in `group` (section 3). The caller decides and books one
+ * the customer's open orders on the same bookable courier as this one, plus held orders and orders with no courier yet:
+ * an order going by D-series, Tirupati, India Post or International only names its courier and is never in `group`
+ * (section 3). The caller decides and books one
  * person's pages one at a time in ascending order number, so a carrier booked earlier in the same request already shows
  * its number. Same person only (R0): another address is never ridden. Held orders are never carried on and never
  * cancelled here: they go in whichever parcel is booked (R3.4, see `travellers`) and the watcher cancels a held order's
@@ -44,8 +45,11 @@ export const decideParcel: DecideParcel = (self, group, now, answers) => {
   if (self.held) throw new Error(`Qimati${self.number} is held: it prints HOLD and is never booked (R3.1).`)
   const others = partners(self, group, answers).filter(m => !m.held)
   // R3.6: ask before clubbing with a slip printed more than 3 days ago that is neither held nor fulfilled, older or newer
-  // (R4.5 may ride on a newer carrier). A rider is not asked about: its carrying order is.
-  const stale = oldest(others.filter(m => m.ridesOn === null && m.printedAt !== null && now.getTime() - Date.parse(m.printedAt) > ASK_AFTER_MS && !answers[m.number]))
+  // (R4.5 may ride on a newer carrier). R3.10 (lead): a roll-sticker slip is asked about whatever its age, since its
+  // parcel has most likely left on the roll's number. A rider is not asked about: its carrying order is. "here" counts
+  // it as printed without a number (R3.4), "left" takes it out (R3.2).
+  const old = (m: ClubMember) => m.roll || (m.printedAt !== null && now.getTime() - Date.parse(m.printedAt) > ASK_AFTER_MS)
+  const stale = oldest(others.filter(m => m.ridesOn === null && old(m) && !answers[m.number]))
   if (stale) return { kind: 'ask', older: stale.number }
   // R3.3: a live number stays where a printed slip carries it; R4.5: a released order rides on a booked partner, older or newer.
   // R3.7: several live numbers: the oldest is kept, the others are cancelled and ride too.
