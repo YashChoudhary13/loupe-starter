@@ -81,6 +81,16 @@ const read = (ctx: Read, o: SlipOrder) => ctx.rows.get(o.id)?.strip ?? ctx.strip
 const ownBox = (ctx: Read, o: SlipOrder, k: number) => !tracking(ctx, o)?.number && !!tracking(ctx, o)?.cancelled?.length && [undefined, k].includes(ctx.strips.get(o.id)?.ridesOn?.order) && read(ctx, o)?.ridesOn?.order !== k
 /** B3 (lead): an earlier paper told the desk to take its pieces out of a parcel, and its own page has not placed it since. */
 const takenOut = (ctx: Read, o: SlipOrder) => ctx.strips.get(o.id)?.takenOut
+/** Item E (lead): whether `o` goes in `carrier`'s parcel. An order with paper in this box (as this request read it: it rode
+ * here after a slip of its own printed, or the carrier's slip listed it as going) goes only with no hold at all, fully paid
+ * and readable (`why`): held after its slip printed, it never goes while held (R7.9). An older order the carrier's slip
+ * recorded as held goes when the scan releases its hold (R7.8, `mayTravel`), and so does an order joining the parcel now. */
+export function goesIn(ctx: Read, o: SlipOrder, carrier: SlipOrder): boolean {
+  const k = num(carrier.name), n = num(o.name), was = read(ctx, carrier)
+  const recorded = n < k && [was, ctx.strips.get(carrier.id)].some(s => !!s?.heldWith?.includes(n) || !!s?.with?.some(item => item.number === n && item.status === 'HOLD'))
+  const boxed = (read(ctx, o)?.ridesOn?.order === k && !!ctx.rows.get(o.id)?.firstPrinted) || !!was?.with?.some(item => item.number === n && item.status !== 'HOLD')
+  return boxed && !recorded ? !why(o) : mayTravel(o)
+}
 /** S4: the order whose box holds `o`'s pieces, when that order is not in the parcel being written: the ride its row had
  * when this request read it (S3b: a booking earlier in the request may have pointed it elsewhere already). None once an
  * earlier paper took its pieces out (B3). */
@@ -135,7 +145,11 @@ export function unbookedPaper(ctx: Read, order: SlipOrder, mark: Mark, strip: Sl
     return hand ? parcelPaper('hand', self.order_number, hand.order_number, [], [], hold).words : null
   }
   const k = handCarrier(slips, self) ?? self
-  const parcel = [k, ...paperTravellers(k, slips)].flatMap(s => { const o = ctx.open.get(s.order_id); return o ? [member(o, 'hand')] : [] })
+  const parcel = [k, ...paperTravellers(k, slips)].flatMap(s => {
+    const o = ctx.open.get(s.order_id), boxed = !!o && s !== k && heldNow(o) && !!k.strip.with?.some(item => item.number === s.order_number && item.status !== 'HOLD')
+    if (boxed) ctx.marks.set(o.id, k.order_number) // item E: it went in this box; held since, it is taken out (B3)
+    return o ? [{ ...member(o, 'hand'), inBox: boxed }] : []
+  })
   return parcelPaper('hand', self.order_number, k.order_number, parcel, staysOf(ctx, order, 'hand')).words
 }
 
@@ -175,14 +189,14 @@ function refresh(ctx: Read, order: SlipOrder, strip: SlipStrip): Patch[] {
   const carrying = strip.ridesOn ? listed.find(o => num(o.name) === strip.ridesOn!.order) : undefined
   const members = listed.filter(o => o !== carrying)
   const riders = carrying ? [] : [...ctx.open.values()].filter(o => o.id !== order.id && mine(o) && !members.includes(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name))
-  const dropped = [...members, ...riders].filter(o => !mayTravel(o))
+  const box = carrying ?? order, dropped = [...members, ...riders].filter(o => !goesIn(ctx, o, box)) // item E
   // `heldWith` is what goes from hold (G's hold list leaves those out): a rider's page drops from its carrier's what may no
   // longer travel, as the carrier's own page does below, so the 4:30 list shows it (review-c's fuzz, with the lead's (c)).
   const kept = carrying ? ctx.strips.get(carrying.id)?.heldWith ?? [] : [], stale = kept.filter(n => [...ctx.open.values()].some(o => num(o.name) === n && mine(o) && !mayTravel(o)))
   const fix: Patch[] = stale.length ? [[carrying!, { heldWith: kept.filter(n => !stale.includes(n)) }]] : []
   if (!dropped.length) return fix
   // On paper: it stays in `with` (its pieces are in the box) but leaves `heldWith` (it no longer goes), so G's hold list lists it.
-  const going = members.filter(o => mayTravel(o) && !takenOut(ctx, o))
+  const going = members.filter(o => goesIn(ctx, o, box) && !takenOut(ctx, o))
   if (ctx.rows.get(order.id)?.firstPrinted) return [...fix, [order, { words: (carrying ? riderPaper(ctx, order, carrying, [], dropped) : carrierPaper(ctx, order, going, dropped)).words,
     heldWith: (strip.heldWith ?? []).filter(n => !dropped.some(o => num(o.name) === n)) }]]
   if (carrying) return [...fix, [order, { ...riderPaper(ctx, order, carrying, []) }]]
@@ -247,6 +261,6 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
     return [[order, { words: `Waits in ${k}'s parcel: ${k} is ${holdReason(carrying) ? 'on hold' : 'not fully paid'}${gone ? ' and its number is cancelled' : ''}. Do not send it; a new slip will say where it goes.` }]]
   }
   if (strip.ridesOn) return carrying && ctx.strips.get(carrying.id)?.tracking?.number === strip.ridesOn.number ? [[order, { words: riderPaper(ctx, order, carrying, []).words }], ...marks(ctx, order)] : []
-  const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => mayTravel(o) && !takenOut(ctx, o))
+  const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => goesIn(ctx, o, order) && !takenOut(ctx, o))
   return [[order, { words: carrierPaper(ctx, order, going, riders.filter(o => why(o) && !going.includes(o))).words }], ...marks(ctx, order)]
 }

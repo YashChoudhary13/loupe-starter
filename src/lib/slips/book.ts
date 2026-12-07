@@ -7,8 +7,8 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
-import { afterPage, carrierPaper, forget, riderPaper, taken } from './paper'
-import { contactPhones, heldNow, holdReason, isHeld, mayTravel, notePhones, num, paid, units } from './plan'
+import { afterPage, carrierPaper, forget, goesIn, riderPaper, taken } from './paper'
+import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
 
@@ -177,10 +177,10 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)
-  // Only an order A's scan would send travels (`mayTravel`). One that may not, but whose pieces printed paper already put in
-  // this order's box (it rides on it), is never hidden (B2): it keeps riding, adds no pieces, and is named to take out.
+  // Only an order that goes travels (`goesIn`: one in this box held since its slip printed never does, item E). One that does
+  // not, but whose pieces printed paper already put in this order's box, is never hidden (B2): it keeps riding, adds no pieces.
   const all = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
-  return { orders, answers, decision, byNumber, named: () => all().filter(o => mayTravel(o) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !mayTravel(o) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
+  return { orders, answers, decision, byNumber, named: () => all().filter(o => goesIn(ctx, o, order) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !goesIn(ctx, o, order) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
@@ -190,7 +190,7 @@ async function carried(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Cour
   await carry(ctx, order, plan.orders, named, boxed)
   return [...named, ...boxed]
 }
-const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order) && mayTravel(o))
+const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order) && goesIn(ctx, o, order))
 /** Point 3: the parcel this order carries: its travellers but a held one newer than it (R7.9), and the newer not-held orders
  * printing now, which ride on it once it is booked (R3.5). Writes its paper; returns the pieces to book. */
 async function carry(ctx: Ctx, order: SlipOrder, orders: readonly SlipOrder[], named: readonly SlipOrder[], boxed: readonly SlipOrder[] = []): Promise<number> {
