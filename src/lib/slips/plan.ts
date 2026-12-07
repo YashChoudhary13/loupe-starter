@@ -95,6 +95,8 @@ export function holdReason(o: HoldFacts): string {
   return why.join('; ')
 }
 
+/** Held, one definition (RULES §0): the hold rule, or not fully paid (R1.3). */
+export const heldNow = (order: SlipOrder): boolean => !!holdReason(order) || !paid(order)
 /** The kind of parcel: one Loupe booked, whose number the scan fulfils, or one numbered by hand (D, roll sticker, Tirupati,
  * India Post, International, a courier not booked). */
 export type ParcelKind = 'booked' | 'hand'

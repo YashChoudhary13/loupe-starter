@@ -43,10 +43,14 @@ export function parcelPaper(kind: ParcelKind, self: number, carrier: number | nu
   const action = (m: Member) => (carries ? (m.why === 'held' ? ' (bring it from hold)' : m.own ? ` (${MOVE})` : '') : m.moved ? ` (${MOVE})` : '')
   const plain = going.filter(m => !carries || !m.from)
   const also = plain.length ? ` Also in ${carries ? 'this parcel' : 'it'}: ${plain.map(m => `${m.number}${action(m)}`).join(', ')}.` : ''
-  const entry = (m: Member) => (kind === 'booked' ? `${m.number} (${LABEL[m.why!]}${m.inBox ? ': take it out of this parcel' : ''})` : `${m.number}${m.inBox ? ' (take it out of this parcel)' : ''}`)
+  // A booked parcel names what stays out by its reason; an order whose pieces are in the box (S3, B2) and every order of a
+  // parcel numbered by hand read with the S3 phrases, which say what it waits for and to take it out (lead, 7 Dec).
+  const plainly = (m: Member) => kind === 'booked' && (!m.inBox || m.why === 'large')
+  const entry = (m: Member) => `${m.number}${plainly(m) ? ` (${LABEL[m.why!]}${m.inBox ? ': take it out of this parcel' : ''})` : m.inBox ? ' (take it out of this parcel)' : ''}`
   const sentence = (ms: readonly Member[], one: string, many: string) => (ms.length ? ` ${ms.length > 1 ? many : one}: ${ms.map(entry).join(', ')}.` : '')
-  const stay = kind === 'booked' ? sentence(out, 'Stays out', 'Stay out')
-    : sentence(out.filter(m => m.why !== 'unpaid'), 'Stays out until staff lift its hold', 'Stay out until staff lift their holds') + sentence(out.filter(m => m.why === 'unpaid'), 'Stays out until it is fully paid', 'Stay out until they are fully paid')
+  const rest = out.filter(m => !plainly(m))
+  const stay = sentence(out.filter(plainly), 'Stays out', 'Stay out') + sentence(rest.filter(m => m.why !== 'unpaid'), 'Stays out until staff lift its hold', 'Stay out until staff lift their holds')
+    + sentence(rest.filter(m => m.why === 'unpaid'), 'Stays out until it is fully paid', 'Stay out until they are fully paid')
   const head = !carries ? `Goes in ${k}'s parcel${kind === 'booked' ? `, under ${k}'s number` : ''}.` : boxes || also || stay ? `Carries the ${kind === 'booked' ? 'number' : 'parcel'}.` : ''
   const carrying = carries ? [] : parcel.filter(m => m.number === k)
   return { with: [...carrying, ...going].map(m => ({ number: m.number, status: m.status })), heldWith: carries ? going.filter(m => m.why === 'held').map(m => m.number) : [], words: head + mine + boxes + also + stay || null }

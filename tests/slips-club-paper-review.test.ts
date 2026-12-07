@@ -141,7 +141,7 @@ describe('S5: the may-travel rule applies whenever paper is written (lead)', () 
     await print(w) // 7315 travels in 7319's parcel, packed from hold
     swap(w, 7315, o => ({ ...o, fulfillmentOrders: [{ id: 'fo7315', status: 'ON_HOLD', holdReasons: ['incorrect address'], holdCodes: ['INCORRECT_ADDRESS'] }] }))
     await edit(w, 7319)
-    expect([w.row(7319).strip.with, w.row(7319).strip.heldWith, words(w, 7319), w.row(7315).strip.ridesOn?.order]).toEqual([[{ number: 7315, status: 'HOLD' }], [], 'Carries the number. Stays out: 7315 (on hold: take it out of this parcel).', 7319])
+    expect([w.row(7319).strip.with, w.row(7319).strip.heldWith, words(w, 7319), w.row(7315).strip.ridesOn?.order]).toEqual([[{ number: 7315, status: 'HOLD' }], [], 'Carries the number. Stays out until staff lift its hold: 7315 (take it out of this parcel).', 7319])
     const { shown, sent } = await scan(w, X1, rows(w), true)
     expect([shown, sent]).toEqual([['7319 fulfil', '7315 out'], [7319]]) // red: take its items out; never sent
     expect(holds(w).map(row => [row.orderName, row.parcel])).toEqual([['Qimati7315', 7319]]) // on the 4:30 list, in 7319's parcel: take it out
@@ -151,12 +151,29 @@ describe('S5: the may-travel rule applies whenever paper is written (lead)', () 
     await print(w) // 7321 books X1, 7322 rides, packed
     swap(w, 7322, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' }))
     await edit(w, 7321)
-    expect([w.row(7321).strip.with, words(w, 7321), w.row(7322).strip.ridesOn?.order]).toEqual([[{ number: 7322, status: 'Unfulfilled' }], 'Carries the number. Stays out: 7322 (not fully paid: take it out of this parcel).', 7321])
+    expect([w.row(7321).strip.with, words(w, 7321), w.row(7322).strip.ridesOn?.order]).toEqual([[{ number: 7322, status: 'Unfulfilled' }], 'Carries the number. Stays out until it is fully paid: 7322 (take it out of this parcel).', 7321])
     const { shown, sent } = await scan(w, X1, rows(w), true)
     expect([shown, sent]).toEqual([['7321 fulfil', '7322 out'], [7321]])
   })
 })
 
+
+describe('B2 (lead): an order printed paper already put in the box is never dropped silently, at any paper', () => {
+  it('a fresh decision for a parcel already packed (its carrier released after a hold, R3.8): the unpaid rider keeps riding, adds no pieces, is named to take out', async () => {
+    const w = printWorld({ open: [onHold(as(7315)), as(7319), as(7320)], decide: decideParcel })
+    await print(w) // 7319 books X1, 7315 from hold, 7320 joins: all packed in 7319's box
+    swap(w, 7319, onHold); cancelled(w, 7319); Object.assign(w.row(7319), { held_at: w.state.now.toISOString() }) // held after print; the watcher cancels X1
+    swap(w, 7320, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })) // an edit left a balance due
+    swap(w, 7319, o => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: 'fo7319', status: 'IN_PROGRESS', holdReasons: [] }] })) // staff lifted the hold
+    await w.store.queuePage({ orderId: gid(7319), orderNumber: 7319, kind: 'released', by: 'watcher' })
+    w.advance(3_600_000)
+    await print(w)
+    expect(words(w, 7319)).toBe('Carries the number. Also in this parcel: 7315 (bring it from hold). Stays out until it is fully paid: 7320 (take it out of this parcel).')
+    expect([w.row(7320).strip.ridesOn?.number, w.dtdc!.calls.book.at(-1)!.pieces]).toEqual([X2, 4]) // still riding, on the new number; not counted
+    const { shown, sent } = await scan(w, X2, rows(w), true)
+    expect([shown, sent]).toEqual([['7319 fulfil', '7315 release', '7320 out'], [7315, 7319]])
+  })
+})
 
 describe('S6: a page that waited on a booking made later in the same request is decided once more (lead; point 8)', () => {
   /** 7301 printed earlier with its own number, was held (the number cancelled) and released; a new 7302 of the person. */
