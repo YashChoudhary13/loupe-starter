@@ -3,7 +3,7 @@ import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, isHeld, item, PAID, type HoldFacts } from '@/lib/slips/plan'
-import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
+import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { istDay } from './day'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
@@ -116,9 +116,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: ReactCont
   // R4.5: queued before held_at is cleared, so a failed queue is tried again on the next tick. The released page books
   // from the order as it is then, so an address changed while held needs no page of its own.
   if (row.held_at) return [{ do: 'queue', kind: 'released' }, { do: 'held', at: null }]
+  // A null `address_key` or `lines` (a row printed before B went live) is not comparable: no page from it (lead, D195).
   const out: Action[] = []
-  const gotAddress = row.address_key === null && row.strip.flags.includes(NEED_ADDRESS) && !!fresh.shippingAddress?.address1 // a row printed before D195
-  if (gotAddress || (row.address_key !== null && row.address_key !== addressHash(fresh))) out.push(...cancel('address'), { do: 'queue', kind: 'address' }) // R5.1
+  if (row.address_key !== null && row.address_key !== addressHash(fresh)) out.push(...cancel('address'), { do: 'queue', kind: 'address' }) // R5.1
   if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3
     const changes = lineChanges(row.lines, slipLines(fresh))
     // ponytail: a removal alone also prints the page, so a refunded piece is not packed; the rules name added items only.

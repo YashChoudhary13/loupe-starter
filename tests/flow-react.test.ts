@@ -134,10 +134,13 @@ describe('react: one test per row of the design table (§2.5)', () => {
     expect(react(row(9801), onHold(9801, { shippingAddress: moved.shippingAddress }), BEFORE_CUTOFF, ctx).map(a => a.do)).toEqual(['cancel', 'held'])
   })
 
-  it('R1.4, R5.1: a Need Address slip printed before D195 gets its page when the address arrives; a row with no key is never guessed at', () => {
-    const waiting = row(9801, { address_key: null, strip: strip({ tracking: undefined, flags: ['Need Address'], carrier: undefined }) })
+  it('R1.4, R5.1: a Need Address slip gets its page when the address arrives; a null address_key is not comparable and queues nothing', () => {
+    // B hashes a Need Address row from the order with no address, so the address arriving is a change like any other.
+    const waiting = row(9801, { address_key: addressHash(order(9801, { shippingAddress: null })), strip: strip({ tracking: undefined, flags: ['Need Address'], carrier: undefined }) })
     expect(react(waiting, order(9801), BEFORE_CUTOFF, ctx)).toEqual([{ do: 'queue', kind: 'address' }])
     expect(react(waiting, order(9801, { shippingAddress: null }), BEFORE_CUTOFF, ctx)).toEqual([])
+    // Rows printed before B went live keep null (lead, D195): never a page from a null.
+    expect(react({ ...waiting, address_key: null }, order(9801), BEFORE_CUTOFF, ctx)).toEqual([])
     expect(react(row(9801, { address_key: null }), order(9801, { shippingAddress: { ...order(9801).shippingAddress!, zip: '110001' } }), BEFORE_CUTOFF, ctx)).toEqual([])
   })
 

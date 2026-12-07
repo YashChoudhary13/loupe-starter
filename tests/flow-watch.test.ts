@@ -131,6 +131,20 @@ describe('watch: the loop around react', () => {
     expect(w.reads.sweeps).toBe(3)
   })
 
+  it('a first tick over rows printed before B went live (no address_key, no lines, no held_at) queues nothing', async () => {
+    const old = (n: number, changes: Partial<WatchRow> = {}): WatchRow => ({ ...row(n), address_key: null, lines: null, ...changes })
+    const moved = order(9801, { shippingAddress: { ...order(9801).shippingAddress!, zip: '110001' } })
+    const edited = order(9802, { lines: [...order(9802).lines, { title: 'Anklet', variantTitle: null, sku: 'AK087', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] })
+    const needAddress = old(9803, { strip: { ...row(9803).strip, tracking: undefined, flags: ['Need Address'], carrier: undefined } })
+    const w = world([moved, edited, order(9803), order(9804)], [old(9801), old(9802), needAddress, old(9804)], t(-5))
+    const first = await watch(t(0), w.deps)
+    expect(first.read).toBe(4)
+    expect(first.changed).toBe(0)
+    expect(w.pages.size).toBe(0)
+    expect(w.cancels).toEqual([])
+    expect(w.events).toEqual([])
+  })
+
   it('R5.2: a cancelled order is cancelled, its pages dropped, the row settled and not read again', async () => {
     const w = world([order(9801)], [row(9801)])
     w.pages.add('9801:address')

@@ -4256,8 +4256,10 @@ fakes; the Shopify reads, the cron route and the twin wait for package B.
    Otherwise an address hash different from the printed one cancels and queues `address` (R5.1); lines changed while In
    progress queue `added` (R5.3).
 3. **Held is one definition**: `heldReason` = `holdReason` (`slips/plan.ts`) or not fully paid (RULES §0, R1.3).
-4. **One function each for what B stores at print**: `addressHash` (sha256 of D184's `addressKey`) and `slipLines`; B
-   rewrites them at every print, else the watcher queues the page again.
+4. **One function each for what B stores at print**: `addressHash` (sha256 of D184's `addressKey`), `slipLines` and
+   `lineChanges`, owned by B in `flow/numbers.ts` (lead's decision; E keeps copies until the wiring step). B rewrites
+   them at every print, else the watcher queues the page again. A null `address_key` or `lines` (a row printed before B
+   went live) is not comparable: no `address` or `added` page ever comes from a null (lead).
 5. **The loop** (`src/lib/flow/watch.ts`): orders updated since the cursor minus 10 minutes, and every 30 minutes the
    rows with a live number read by id (lines included, so one read shape serves every rule). The cursor moves only when
    every order of the tick went through; `watch:cursor` is what Dispatch shows as the watcher's last run. Fulfilments
