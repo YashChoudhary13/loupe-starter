@@ -279,6 +279,22 @@ describe('watch: the loop around react', () => {
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(6).toISOString())
   })
 
+  it('an old HOLD row whose one-time mark fails is left out of that tick, never taken for a new hold (review-e)', async () => {
+    const w = world([hold(order(9801))], [row(9801, '', { mark: 'HOLD', strip: { ...row(9801).strip, tracking: undefined } })], t(-5))
+    w.print.at = null // the office is closed: a wrong alert would go out
+    const saveRow = w.deps.saveRow
+    let once = true
+    w.deps.saveRow = async (id, patch) => { if (once) { once = false; throw new Error('database down') } return saveRow(id, patch) }
+    const first = await watch(t(0), w.deps)
+    expect(first.failed).toEqual([{ order: 'Qimati9801', error: 'database down' }])
+    expect(w.alerts.size).toBe(0)
+    expect(w.slips.get(gid(9801))!.held_at).toBeNull()
+    expect(w.state.get(KEYS.holds)).toBeUndefined()
+    await watch(t(3), w.deps)
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(-120).toISOString())
+    expect(w.alerts.size).toBe(0)
+  })
+
   it('R5.2: a cancelled order is cancelled, its pages dropped, the row settled and not read again', async () => {
     const w = world([order(9801)], [row(9801)])
     w.pages.add('9801:address')

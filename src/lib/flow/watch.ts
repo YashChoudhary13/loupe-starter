@@ -126,14 +126,17 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     // Once: rows printed as HOLD before B went live have no held_at. Those still held get their slip's print time, so
     // their release prints "Hold -> In progress"; no cancel (a HOLD slip was never booked) and no alert (lead, D195).
     if (!holds) {
-      const before = outcome.failed.length
+      const missed: string[] = []
       await each(await deps.oldHoldRows(), async (row, order) => {
         if (!heldReason(order)) return
         try { await deps.saveRow(row.order_id, { held_at: row.printed_at }); outcome.changed++; await deps.record(row, [{ do: 'held', at: row.printed_at }]).catch(() => undefined) }
-        catch (cause) { fail(row, cause) }
+        catch (cause) { fail(row, cause); missed.push(row.order_id) }
       })
-      done.clear() // the rows were only marked; the reads below still react to them
-      if (outcome.failed.length === before) await deps.setStamp(KEYS.holds, at)
+      // The marked rows go on to the reads below. One whose mark failed stays out of this tick: `react` would take its
+      // empty held_at for a new hold (a wrong alert, today's time); the next tick's pass tries it again (review-e).
+      done.clear()
+      missed.forEach(id => done.add(id))
+      if (!missed.length) await deps.setStamp(KEYS.holds, at)
     }
     // A failed read of the changed orders is recorded and the sweep still runs: the backstop must not fall with it.
     try {
