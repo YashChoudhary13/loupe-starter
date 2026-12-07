@@ -116,6 +116,8 @@ describe('hold list on paper', () => {
     expect(html).toContain("Today's orders on hold · 2"); expect(html).toContain('Older orders put on hold today · 1'); expect(html).not.toContain('Not fully paid')
     expect(html).toContain('&lt;b&gt;X&lt;/b&gt;'); expect(html).toContain('7 December 2026')
     expect(html).toContain('<td class=co>TIRUPATI<small>in 9801&#39;s parcel: lift the hold or take it out</small></td>'); expect(html.match(/lift the hold/g)).toHaveLength(1)
+    const stored = renderHoldList({ ...list, rows: [{ ...list.rows[0], parcel: '<i>9801</i>' as never }] }) // rows come back from jsonb: no type is guaranteed
+    expect(stored).toContain('in &lt;i&gt;9801&lt;/i&gt;&#39;s parcel'); expect(stored).not.toContain('<i>9801')
   })
   it('prints no customer name, phone, address or reason', () => {
     const html = renderHoldList(list)

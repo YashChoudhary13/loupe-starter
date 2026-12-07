@@ -14,7 +14,7 @@ export function renderHoldList(list: HoldList, backHref = '/dispatch'): string {
   const sections = SECTION_ORDER.map(section => {
     const rows = list.rows.filter(row => row.section === section)
     if (!rows.length) return ''
-    const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${row.parcel ? `<small>in ${row.parcel}&#39;s parcel: lift the hold or take it out</small>` : ''}</td></tr>`).join('')
+    const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : ''}</td></tr>`).join('')
     return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')
   const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''
