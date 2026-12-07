@@ -327,6 +327,35 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     track and label keep working for numbers already booked; only booking is behind the switch: B books with a courier
     only when `canBook(courier, env)` says so (Delhivery: `DELHIVERY_BOOKING=on`), and otherwise prints as in point 19.
     This replaces the wording of point 19 that left Delhivery out of `couriers(env)`.
+32. *An order refusal is a known message; anything else waits* (after review-b, 7 Dec; this narrows the table in 2.2).
+    A courier's refusal moves the parcel to the next courier only when its message is on a short list kept in that
+    courier's adapter, of messages that speak of the destination or of the service to it. DTDC: `SERVICE TYPE … NOT
+    APPLICABLE…`, `TAT data not found…`, `Special destination not enabled…`, and a refusal that names the pincode.
+    "Special destination not enabled" stays on the list: on 2 Dec 2026 the owner set "a refused booking falls to
+    Delhivery, then India Post" after exactly this answer (some special-destination pins book and some are refused, so
+    it is about the destination). Delhivery: `serviceable: false` and a refused pin or address. Any other refusal is an
+    unknown refusal: red (kind `check`, the courier's own message shown), same courier, one `courier_down` alert per
+    courier, message and IST day, never an automatic move; it counts towards R2.3 like an account failure. This is what
+    stops the next unknown account-side message from repeating 7 December.
+33. *Gateway errors.* HTTP 502 and 504 from a courier's booking call are `unknown`: the booking may have been saved, so
+    the page is answer-lost (Delhivery: `findByReference`; DTDC: a person checks) and is never sent again with the same
+    reference by itself. 500, 503, 401, 403 and a network error before sending stay account failures.
+34. *Our own data.* An order Loupe cannot send to a courier because its own data is missing (no ten-digit phone, no
+    name, no pincode) is red `check`, with words that say what to correct in Shopify, and is retried on the red
+    schedule. It never moves courier, because no courier refused it.
+35. *Unknowns count.* Three unknown answers in a row from one courier (timeout, 502, 504) mark it down for the rest of
+    the request like three account failures (R2.3); each of the three is answer-lost, the rest wait without a call. One
+    booking call waits at most 20 s.
+36. *A print request is bounded in time.* A request works for at most 60 s (Cloudflare cuts a request at 100 s). Pages
+    not started by then stay `queued`, untouched, and the Print slips page posts again by itself while pages are queued,
+    printing each answer as it arrives and saying how many are left. Bookings of different persons may run in parallel,
+    at most three at a time; one person's pages stay in one unit, in order (point 7).
+37. *Paper follows every batch.* A slip is marked printed in the request, before its document leaves the server, so the
+    document's arrival is acknowledged: the page posts an acknowledgement once it has handed the document to the
+    browser's print (`slip_batches.acked_at`). A batch not acknowledged two minutes after it was made is "not on paper":
+    the office PC's auto page prints it by itself at its next read, and Print slips shows it in red with one button. An
+    acknowledged batch is never printed again by itself. A reprint (of a batch or of one order) never books and never
+    prints an order whose page is red, waiting or without its number: it says so instead.
 
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
