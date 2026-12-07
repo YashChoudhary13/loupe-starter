@@ -29,6 +29,32 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D201: Order QC shows holds and cancels (order flow package K, branch `claude/flow-k`, not pushed)
+
+**Goal this session:** R4.2 and R5.2 in Order QC: a held order (any hold of the one rule, or not fully paid) shows as on
+hold before any piece is scanned and does not go to packing; a cancelled or refunded order shows "Cancelled, do not send".
+
+**Built:**
+- `src/lib/shopify/qc-orders.ts` → `qcHold` (one hold rule plus not fully paid; cancelled or full refund), fixed reason words; `readQcOrder` and `listQcOrders` read note, tags, financial status (and fulfilment orders for one order); a cancel locks through `blockedReason`.
+- `src/components/qc/QcScreen.tsx` → `holdState`, `HoldPill`, `HoldPanel`: amber ON HOLD "On hold. Do not pack." with the reason words, red CANCELLED "Cancelled, do not send.", amber "Could not check the hold state" after a failed refresh; a cancelled screen no longer invites a scan.
+- `src/components/qc/ClubQcScreen.tsx` → each order's own state on its checklist, the held or cancelled one named above the scan field; "not checked" once per club.
+- `src/app/(shell)/qc/page.tsx` → the list's Hold badge from the one rule, a red Cancelled badge, a checked cancelled order reads "Do not send".
+- `tests/qc-hold.test.ts` (new, 14 cases named by rule), `tests/qc-list-render.test.ts` (list badge case), fixtures given the field.
+
+**Verified:**
+- `npx vitest run` on the QC files: 61 passed. Whole suite: 1053 passed, 2 failed, 65 skipped; the 2 (webhook HMAC) and the DB-file failures fail the same on `claude/order-flow` (no `.env` in a worktree).
+- `npx tsc --noEmit` clean; `npx eslint` on every changed file clean.
+- Twin (`./up.sh loupe-flow-k --dev`, pretend store: a hold word put in #7317's note, #7320 cancelled through a new twin-only `orderCancel`), screenshots at 1180x820 and 820x1180 in `/private/tmp/claude-501/s/618882375075/scratchpad/flow-k/`: list with Hold badges (01), note-word hold (02, 08), club 7315 + 7319 with #7315 held (03, 09), cancelled #7320 (04, 10), unpaid #7318 searched (05, 11), Shopify set to 503 then Refresh → "Could not check the hold state" and back to clear when it answered (06), a hold tag added while the screen was open shows on Refresh (07). The note's invented phone number appears nowhere on screen.
+
+**Not finished / known broken:**
+- `QcOrder.hold` is declared by module augmentation in `qc-orders.ts`; it belongs in `src/lib/qc/types.ts` (not K's file).
+- The list read has no fulfilment orders, so a hold on part of an order shows only when the order opens.
+- Club scans still count a piece in the oldest order that needs it, a held one included (`pickScanTarget`, `qc/club.ts`, not K's file).
+
+**Surprises:** the twin's pretend store had no way to cancel an order; `fakeworld/shopify.mjs` gained a demo-only `orderCancel` (backup `shopify.mjs.before-qc-holds-2026-12-07`).
+
+**Next session should start with:** the reviewer's findings on `claude/flow-k`.
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the

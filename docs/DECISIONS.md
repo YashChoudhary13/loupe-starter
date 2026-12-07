@@ -4237,3 +4237,33 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D201 — Order QC shows holds and cancels before a piece is packed (2026-12-07)
+
+The owner's R4.2 and R5.2 (order-flow RULES.md, 7 Dec 2026): a held order shows as on hold in Order QC and does not go
+to the packing station; a cancelled or refunded order shows "Cancelled, do not send". Until now QC showed only
+Shopify's own hold, so an order held by a note word, a tag or an unpaid balance was checked and packed like any other.
+
+1. **One hold rule.** `qcHold` (`src/lib/shopify/qc-orders.ts`) reads `holdReason` from `slips/plan.ts` and adds "not
+   fully paid" (RULES section 0: Shopify hold, a hold word in the note, a hold tag, scheduled, or not fully paid). The
+   order read (`readQcOrder`) asks Shopify for the note, tags, financial status and fulfilment orders; the QC list's read
+   asks for the note and tags only (no fulfilment orders on 250 rows), so a hold on only part of an order shows when the
+   order opens, not in the list.
+2. **Fixed words, never the note.** The reasons are "on hold in Shopify", "scheduled in Shopify", "hold word in note",
+   "hold tag" (the same words as the hold list's paper, G) and "not fully paid". `holdReason`'s own text quotes the note,
+   which can carry a phone number, and the order read is stored as the checklist's snapshot.
+3. **Cancelled = cancelled or fully refunded**; a part refund is not. Cancelled locks the checklist through
+   `blockedReason` ("Cancelled, do not send."), which `qc_command` already refuses on. **A hold does not lock it** (lead's
+   default, flagged for the owner): staff check a held order's pieces and put them in the HOLD box, as D138 decided; what
+   must be impossible is missing that it is held. The hold rides in its own field, `QcOrder.hold`, outside the
+   fingerprint, so a hold placed or lifted never turns a passed checklist stale.
+4. **Never clear without an answer.** The state is read when the screen opens and on the screen's existing refresh (30 s,
+   focus, the Refresh button); no new polling. When a refresh fails, an order last read clear shows "Could not check the
+   hold state. Do not pack it yet."; a known hold or cancel stays on screen.
+5. **Club QC:** each order carries its own state on its own checklist, and the held or cancelled one is also named in
+   the left column, above the scan field. The others stay normal.
+6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
+   is never alone.
+
+`QcOrder.hold` is declared from `qc-orders.ts` by module augmentation because package K does not own `qc/types.ts`; the
+lead moves the line there at merge. Loupe writes nothing to Shopify here and never lifts a hold (R4.4).
