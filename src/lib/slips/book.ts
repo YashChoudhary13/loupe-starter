@@ -1,0 +1,470 @@
+import { createHash } from 'node:crypto'
+import { CourierError, type Courier, type CourierId, type CourierLabel } from '@/lib/couriers/types'
+import { istDay } from '@/lib/flow/day'
+import { boxReference, lineChanges, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
+import type { RedKind, SlipPage } from '@/lib/flow/pages'
+import type { CancelReason, PageKind } from '@/lib/flow/types'
+import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
+import { personKey, travellers, type ClubMember } from './club'
+import { addressKey, near } from './dtdc'
+import { contactPhones, holdReason, isHeld, notePhones, num, paid, units } from './plan'
+import type { PageOutcome, PrintDeps, StoredRow } from './print'
+import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
+
+/**
+ * One page of the print queue (D192), worked by `printSlips` from the fresh read: dropped when its order is gone, its mark
+ * planned again, its courier chosen (§2.2), C's club decision carried out (design 2.4), and the courier booked as R2
+ * wants it. Returns the page ready for paper, or settles it red, as a question, or dropped. Everything here runs under the
+ * page's claim, and a person's pages under that person's claim (point 7).
+ */
+export interface CourierHealth { down: boolean; code: string | null; failures: number; since: string | null }
+export const HEALTHY: CourierHealth = { down: false, code: null, failures: 0, since: null }
+
+export const RETRY_AFTER_MS = 10_000 // R2.2
+export const RED_RETRY_MS = 5 * 60_000 // R2.3: red pages are tried again by the print requests of office time
+const DOWN_AFTER = 3 // R2.3
+/** First pages of a parcel, in the order one is kept when several wait (point 16); each goes through the club rules (point 8). */
+export const FIRST: readonly PageKind[] = ['slip', 'released', 'address', 'club']
+/** A page that replaces the parcel's number: a live one is cancelled first (point 29). */
+const REPLACES: Partial<Record<PageKind, CancelReason>> = { released: 'hold', address: 'address', courier: 'courier', club: 'rebook' }
+export const why = (cause: unknown): string => (cause instanceof Error ? cause.message : 'No answer.').slice(0, 300)
+const onDelhiveryList = (order: SlipOrder, phones: ReadonlySet<string> | undefined): boolean => !!phones?.size && [...contactPhones(order), ...notePhones(order)].some(phone => phones.has(phone))
+/** Held, one definition (RULES §0): the hold rule, or not fully paid (R1.3). */
+export const heldNow = (order: SlipOrder): boolean => !!holdReason(order) || !paid(order)
+/** Point 34: what Loupe's own order lacks for any courier (name and street, a ten-digit phone, a six-digit pincode). */
+function ownDataProblem(order: SlipOrder): string | null {
+  const a = order.shippingAddress
+  if (!a?.name?.trim() || !a.address1?.trim()) return 'The shipping address has no name or street.'
+  if ((a.phone ?? order.phone ?? '').replace(/\D/g, '').slice(-10).length !== 10) return 'The order has no ten-digit phone number.'
+  if (!pinOf(order)) return 'The address has no six-digit pincode.'
+  return null
+}
+const ANSWERED = new Set(['REFUSED', 'OUR_DATA'])
+const shortHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 8)
+
+/** The courier a parcel goes by (§2.2), first match wins. An order with no address prints Need Address and no courier
+ * whatever else it is (R1.4, owner). null = nobody could say: the page waits red and is tried again (R1.9). */
+type Choice = { carrier: SlipCarrier; dTracking: boolean } | { carrier: undefined } | { carrier: null; reason: string }
+const bookable = (choice: Choice): choice is { carrier: CourierId; dTracking: false } => (choice.carrier === 'DTDC' && !(choice as { dTracking: boolean }).dTracking) || choice.carrier === 'Delhivery'
+
+export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: SlipStrip; booked: string | null }
+export interface Ctx {
+  deps: PrintDeps; by: string; token: string; now: Date
+  open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
+  rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>
+  /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
+  answers: Map<string, Readonly<Record<number, 'here' | 'left'>>>
+  /** R2.3: a courier down at the start is asked by one page, the probe; the others wait for its answer. */
+  health: Map<CourierId, CourierHealth>; changed: Set<CourierId>; probe: Map<CourierId, Promise<boolean>>; alerted: Set<string>
+  pins: Map<string, Promise<CarrierCheck>>; choices: Map<string, Promise<Choice>>
+  out: { booked: Record<string, string>; red: { name: string; reason: string }[]; questions: string[]; dropped: { name: string; reason: string }[]; pages: Record<string, unknown>[] }
+}
+type Kind = 'parcel' | 'box' | 'resend'
+const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kind === 'resend' ? 'resend' : 'parcel')
+
+/** One page, from the fresh read. Returns the page ready for paper, or null once it is settled red, as a question, or dropped. */
+export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
+  const order = page.kind === 'resend' ? ctx.byId.get(page.order_id) : ctx.open.get(page.order_id)
+  const row = ctx.rows.get(page.order_id)
+  if (!order || !row || (page.kind === 'resend' && order.cancelledAt)) return drop(ctx, page, gone(ctx, page))
+  // R1.3: not fully paid counts as held: never booked, no slip. The watcher (E) marks it held and queues "Hold -> In
+  // progress" once it is paid. Any page but a first slip drops when its order is held again (point 15); a club page
+  // passes to the next rider, its order marked held (point 18).
+  if (page.kind !== 'resend' && !paid(order)) return drop(ctx, page, `payment ${order.financialStatus.replace(/_/g, ' ').toLowerCase()}`)
+  if (page.kind !== 'slip' && page.kind !== 'resend' && heldNow(order)) {
+    if (page.kind === 'club' && !row.held_at) await ctx.deps.store.setHeld(order.id, ctx.now.toISOString())
+    return drop(ctx, page, `held: ${holdReason(order)}`)
+  }
+  if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  const planned = ctx.planned.get(order.id)
+  const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
+  let strip = ctx.strips.get(order.id) ?? row.strip
+  if (planned) strip = await patch(ctx, order, { detail: planned.strip.detail, flags: planned.strip.flags, how: planned.strip.how, heldWith: planned.strip.heldWith, with: planned.strip.with })
+  const ready = (booked: string | null = null): Ready => ({ page, order, mark, strip: ctx.strips.get(order.id) ?? strip, booked })
+  if (page.kind === 'added') {
+    // Point 17: what was added and removed since the last print, read now; nothing either way, nothing prints. The
+    // number stays (R5.3). A row from before this build has no stored lines: the page's own detail stands.
+    const before = row.lines as StoredLine[] | null
+    if (before) {
+      const changes = lineChanges(before, slipLines(order))
+      if (!changes.added.length && !changes.removed.length) return drop(ctx, page, 'nothing added or removed since the slip printed')
+      page.detail = { ...page.detail, added: changes.added, removed: changes.removed }
+    }
+    return ready()
+  }
+
+  const forced = page.kind === 'box' ? (strip.tracking?.courier ?? (strip.carrier === 'Delhivery' ? 'Delhivery' : 'DTDC')) : page.detail.courier
+  const choice = await choose(order, planned?.strip.flags ?? strip.flags, forced, ctx)
+  if (choice.carrier === undefined) return page.kind === 'slip' ? ready() : drop(ctx, page, 'the order still has no address')
+  // R1.2: a held order's first slip prints HOLD and is never booked. It names its courier when one is known (D162; the
+  // hold list lists it beside the order, R4.7); a courier check with no answer does not hold up a HOLD slip.
+  if (page.kind === 'slip' && isHeld(mark)) {
+    if (choice.carrier) await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
+    // review-b B4b: a HOLD slip never carries a number. One booked before a stop is cancelled; a reference sent without an
+    // answer is kept on the row, so no later booking of the order reuses it.
+    if (ctx.strips.get(order.id)?.tracking?.number) await cancelOwn(ctx, order, 'hold')
+    if (page.booking_ref) await rememberRef(ctx, order, page.booking_ref)
+    return ready()
+  }
+  if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
+  strip = await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
+  const replace = REPLACES[page.kind], courier = bookable(choice) ? ctx.deps.couriers[choice.carrier] : undefined
+  // R2.4: the owner sent it with a roll sticker (the strip keeps it, the hand list numbers it). A courier Loupe does not
+  // book, has no adapter for, or may not book yet (points 19 and 31) prints naming the courier, with no number. A number
+  // the page replaces is cancelled first all the same.
+  if (page.detail.roll) strip = await patch(ctx, order, { roll: true })
+  if (page.detail.roll || !courier) {
+    if (page.booking_ref) await rememberRef(ctx, order, page.booking_ref) // a booking that may exist under it is never reused
+    if (replace && strip.tracking?.number) await cancelOwn(ctx, order, replace)
+    return ready()
+  }
+  // A reference sent before (the request died, or the answer was lost) is settled first, the booking switch off or on
+  // (review-b N6): never booked blindly twice, never forgotten.
+  let again = false
+  if (page.booking_ref) {
+    const settled = await recover(ctx, page, order, courier)
+    if (settled === 'retry') again = true
+    else if (settled !== 'redo') return settled
+  }
+  if (!ctx.deps.canBook(courier.id)) {
+    // Point 31: a courier that may not book yet prints named and unbooked; an unanswered booking under its reference waits.
+    if (again) return red(ctx, page, 'answer_lost', `${courier.id} booking is switched off, and ${page.booking_ref} may hold a booking ${courier.id} has not shown yet; Loupe asks again in 5 minutes.`, 'BOOKING_OFF')
+    if (replace && strip.tracking?.number) await cancelOwn(ctx, order, replace)
+    return ready()
+  }
+  if (page.kind === 'box') return strip.tracking?.number ? book(ctx, page, order, courier, 'box', units(order), [], again) : drop(ctx, page, 'the parcel has no live number to add a box to')
+  if (page.kind === 'resend') return book(ctx, page, order, courier, 'resend', units(order), [], again)
+  if (page.kind === 'slip' && strip.tracking?.number) return ready(strip.tracking.number)
+  // Point 29: the order being decided has no live number of its own; it is cancelled before its page is decided.
+  if (replace && ctx.strips.get(order.id)?.tracking?.number) await cancelOwn(ctx, order, replace)
+  if (page.kind === 'courier') {
+    // The owner's courier change books without the club rules; the same customer's riders follow the new number in the
+    // booking's own statement (point 6, review-b N7).
+    const riders = ridersOn(ctx, order)
+    return book(ctx, page, order, courier, 'parcel', units(order) + riders.reduce((sum, o) => sum + units(o), 0), riders, again)
+  }
+  const decided = await decide(ctx, page, order, courier.id)
+  if (decided.kind === 'settled') return decided.ready
+  return book(ctx, page, order, courier, 'parcel', decided.pieces, decided.travellers, again)
+}
+
+/** C's `decideParcel`, carried out (design 2.4): ask, wait, ride (no booking; the cancelled numbers go to the cancel queue
+ * and every traveller rides too), or book with the pieces of everyone in the parcel (point 3). */
+async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId) {
+  const key = personKey(order), self = member(ctx, order)
+  // Point 13: the same person's open orders with a slip row or printing now, on this courier or with none yet; a held
+  // one only when its own courier, worked out as for a slip, is this one.
+  const same = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key && (ctx.rows.has(o.id) || ctx.printing.has(o.id)))
+  const orders: SlipOrder[] = []
+  for (const o of same) if (await sameCourier(ctx, o, courier)) orders.push(o)
+  const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
+  const decision = ctx.deps.decide(self, group, ctx.now, answers)
+  const byNumber = (n: number) => orders.find(o => num(o.name) === n)
+  const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
+  return { self, orders, answers, decision, byNumber, named }
+}
+/** The orders a booking found under a page's reference carries (review-b N4): its riders for a courier page, else the
+ * travellers the club rules name for a parcel that books now; none when they would not book it. */
+async function carried(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<SlipOrder[]> {
+  if (page.kind === 'courier') return ridersOn(ctx, order)
+  const plan = await club(ctx, page, order, courier)
+  return plan.decision.kind === 'book' ? plan.named() : []
+}
+const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order))
+
+async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; travellers: SlipOrder[] }> {
+  const { self, orders, answers, decision, byNumber, named: travellersNamed } = await club(ctx, page, order, courier)
+  if (decision.kind === 'ask') {
+    await settleAs(ctx, page, { state: 'question', detail: { ...page.detail, older: decision.older, answers } }, `asks whether Qimati${decision.older} is still in the office`)
+    ctx.out.questions.push(`Is Qimati${decision.older} still in the office? (for ${order.name})`)
+    return { kind: 'settled', ready: null }
+  }
+  if (decision.kind === 'wait') return { kind: 'settled', ready: await red(ctx, page, 'wait', `Travels with Qimati${decision.on}, whose booking has not gone through; it is decided again when Qimati${decision.on} books.`, `WAIT:${decision.on}`) }
+  const named = travellersNamed()
+  if (decision.kind === 'ride') {
+    const carrying = byNumber(decision.on), live = carrying ? ctx.strips.get(carrying.id)?.tracking : undefined
+    if (!carrying || !live?.number) return { kind: 'settled', ready: await red(ctx, page, 'wait', `Should travel with Qimati${decision.on}, which has no live number now.`, `WAIT:${decision.on}`) }
+    const on = { order: decision.on, number: live.number, courier: live.courier ?? 'DTDC' }
+    // Point 29: a cancelled order's number goes to the cancel queue in the step that points it at the kept number.
+    for (const other of named) {
+      if (decision.cancel.includes(num(other.name)) && ctx.strips.get(other.id)?.tracking?.number) await cancelOwn(ctx, other, 'club')
+      await patch(ctx, other, { ridesOn: on })
+    }
+    await patch(ctx, order, { ridesOn: on, roll: null })
+    // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
+    if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
+    return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null } }
+  }
+  // Point 3: the travellers but a held one newer than this order (R7.9), and the newer not-held orders printing now (R3.5).
+  const going = named.filter(o => !(heldNow(o) && num(o.name) > self.number))
+  const joining = orders.filter(o => num(o.name) > self.number && ctx.printing.has(o.id) && !heldNow(o) && !named.includes(o) && !ctx.strips.get(o.id)?.tracking?.number)
+  return { kind: 'book', pieces: [order, ...going, ...joining].reduce((sum, o) => sum + units(o), 0), travellers: named }
+}
+
+function member(ctx: Ctx, order: SlipOrder): ClubMember {
+  const strip = ctx.strips.get(order.id), number = strip?.tracking?.number
+  return {
+    number: num(order.name), person: personKey(order), held: heldNow(order), printedAt: ctx.rows.get(order.id)?.firstPrinted ?? null,
+    printingNow: ctx.printing.has(order.id), live: number ? { courier: strip?.tracking?.courier ?? 'DTDC', number } : null, ridesOn: strip?.ridesOn?.order ?? null, roll: !!strip?.roll,
+  }
+}
+async function sameCourier(ctx: Ctx, order: SlipOrder, courier: CourierId): Promise<boolean> {
+  if (heldNow(order)) {
+    if (!ctx.choices.has(order.id)) ctx.choices.set(order.id, choose(order, ctx.planned.get(order.id)?.strip.flags ?? ctx.strips.get(order.id)?.flags ?? [], undefined, ctx))
+    const own = await ctx.choices.get(order.id)!
+    return bookable(own) && own.carrier === courier
+  }
+  const strip = ctx.strips.get(order.id)
+  if (!strip?.carrier) return true // no courier yet: printing now, red, or Need Address
+  return strip.carrier === courier && !(strip.carrier === 'DTDC' && strip.dTracking)
+}
+
+async function choose(order: SlipOrder, flags: readonly string[], forced: SlipCarrier | undefined, ctx: Ctx): Promise<Choice> {
+  if (flags.includes(NEED_ADDRESS) || !order.shippingAddress?.address1) return { carrier: undefined }
+  if (forced) return { carrier: forced, dTracking: forced === 'DTDC' && near(order) }
+  if (indiaPostTag(order)) return { carrier: 'Speed Post', dTracking: false }
+  if (international(order)) return { carrier: 'International', dTracking: false }
+  if (onDelhiveryList(order, ctx.deps.delhiveryPhones)) return { carrier: 'Delhivery', dTracking: false }
+  if (gujarat(order)) return { carrier: 'Tirupati', dTracking: false }
+  const pin = pinOf(order)
+  if (!pin) return { carrier: null, reason: 'The address has no six-digit pincode. Correct it in Shopify; Loupe tries again in 5 minutes.' }
+  if (!ctx.pins.has(pin)) ctx.pins.set(pin, ctx.deps.carrierFor(pin))
+  const check = await ctx.pins.get(pin)!
+  if (!check.carrier) return { carrier: null, reason: `No courier answered for pincode ${pin} (DTDC: ${check.dtdc}; Delhivery: ${check.delhivery}). Loupe tries again in 5 minutes.` }
+  return { carrier: check.carrier, dTracking: check.carrier === 'DTDC' && near(order) }
+}
+
+/** The courier after an order refusal (R2.1): DTDC → Delhivery where it serves the pincode → India Post; Delhivery → India
+ * Post. null: Delhivery could not be asked, so the page waits red. */
+async function nextCourier(ctx: Ctx, order: SlipOrder, from: CourierId): Promise<SlipCarrier | null> {
+  if (from === 'Delhivery') return 'Speed Post'
+  const pin = pinOf(order)
+  const serves = pin && ctx.deps.delhiveryServes ? await ctx.deps.delhiveryServes(pin).catch(() => null) : null
+  return serves === null ? null : serves ? 'Delhivery' : 'Speed Post'
+}
+
+const referenceFor = (kind: Kind, order: SlipOrder, strip: SlipStrip, courier: CourierId): string =>
+  kind === 'box' ? boxReference(order.name, strip, courier) : kind === 'resend' ? resendReference(order.name, strip, courier) : nextReference(order.name, strip, null, courier)
+
+/** Books the parcel at one courier, then the next on an order refusal (R2.1). An account failure is tried once more after
+ * 10 seconds (R2.2) and then waits red; three in a row with the same code mark the courier down and its other pages wait
+ * red without a call, the next request's first page asking first (R2.3). `again`: this page's last reference got no
+ * answer and nothing was found under it, so Delhivery is asked once more with that same reference (point 22). */
+async function book(ctx: Ctx, page: SlipPage, order: SlipOrder, first: Courier, kind: Kind, pieces: number, riders: readonly SlipOrder[], again: boolean): Promise<Ready | null> {
+  let courier: Courier | undefined = first, tries = 0
+  while (courier && tries++ < 4) {
+    const id: CourierId = courier.id, health = await healthOf(ctx, id)
+    let probing: ((up: boolean) => void) | null = null
+    if (health.down) {
+      const probe = ctx.probe.get(id)
+      if (!probe) ctx.probe.set(id, new Promise<boolean>(resolve => { probing = resolve })) // this page asks (R2.3)
+      else if (!(await probe)) return red(ctx, page, 'account', `${id} is not booking (${health.code}); Loupe asks again in 5 minutes.`, health.code)
+    }
+    let outcome: Ready | null | 'next'
+    try { outcome = await bookAt(ctx, page, order, courier, kind, pieces, riders, again) }
+    finally { (probing as ((up: boolean) => void) | null)?.(!(ctx.health.get(id)?.down ?? false)) }
+    again = false
+    if (outcome !== 'next') return outcome
+    const next = await nextCourier(ctx, order, id)
+    if (next === null) return red(ctx, page, 'check', `${id} refused this parcel, and Delhivery could not be asked whether it serves this pincode; Loupe tries again in 5 minutes.`, 'NO_COURIER')
+    await patch(ctx, order, { carrier: next, dTracking: null })
+    const nextCourierAdapter = next === 'Delhivery' ? ctx.deps.couriers.Delhivery : undefined
+    courier = nextCourierAdapter && ctx.deps.canBook('Delhivery') ? nextCourierAdapter : undefined
+    if (!courier) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip: ctx.strips.get(order.id)!, booked: null }
+  }
+  return red(ctx, page, 'check', 'No courier would take this parcel.', 'NO_COURIER')
+}
+
+/** One courier, one booking (and its one retry after 10 s, R2.2). 'next' = an order refusal: the parcel moves on. */
+async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, kind: Kind, pieces: number, riders: readonly SlipOrder[], again: boolean): Promise<Ready | null | 'next'> {
+  const { store } = ctx.deps, id = courier.id, strip = ctx.strips.get(order.id)!
+  // Point 34: Loupe's own data must be whole before a courier is asked; no courier refused it, so it never moves courier.
+  const problem = ownDataProblem(order)
+  if (problem) return red(ctx, page, 'check', `${problem} Correct it in Shopify; Loupe tries again in 5 minutes.`, 'OUR_DATA')
+  const ref = again && page.booking_ref ? page.booking_ref : referenceFor(kind, order, strip, id)
+  if (!(await store.markPage(page.id, ctx.token, { booking_ref: ref }))) return null // dropped by another hand meanwhile
+  page.booking_ref = ref
+  const parcel = { reference: ref, orders: [order], pieces }
+  let answer = await attempt(courier, parcel)
+  // R2.2 is for an outage: a refusal (REFUSED) or Loupe's own data (OUR_DATA) is an answer and is not asked again in 10 s.
+  if (answer instanceof CourierError && answer.kind === 'account' && !ANSWERED.has(answer.code ?? '') && !(await healthOf(ctx, id)).down) { await ctx.deps.sleep(RETRY_AFTER_MS); answer = await attempt(courier, parcel) }
+  if (!(answer instanceof CourierError)) { noteHealth(ctx, id, null); return booked(ctx, page, order, courier, kind, answer, ref, riders) }
+  if (answer.code === 'REFERENCE_TAKEN') {
+    // Point 38: a taken reference is looked up first, whatever came before (a 500 can follow a saved booking). The page's
+    // own booking is adopted; nothing found, the page waits red and asks again with the same reference on the red
+    // schedule, then a person decides. The next reference is never booked by itself while this one is taken.
+    const found = await adoptable(ctx, courier, ref, order)
+    if (found) return booked(ctx, page, order, courier, kind, found, ref, riders)
+    return red(ctx, page, 'answer_lost', `${id} holds a booking under ${ref} that it does not show yet; Loupe asks again with the same reference in 5 minutes.`, answer.code)
+  }
+  if (answer.kind === 'unknown') {
+    // Point 35: three answers lost in a row mark the courier down like three account failures; each is answer-lost.
+    if (noteHealth(ctx, id, 'NO_ANSWER')) alertDown(ctx, id, new CourierError('unknown', `${id} answered none of three bookings in a row (${answer.message}).`, 'NO_ANSWER'), order)
+    return lost(ctx, page, order, courier, ref, answer, kind, riders)
+  }
+  await store.markPage(page.id, ctx.token, { booking_ref: null })
+  page.booking_ref = null
+  // Point 34: the adapter found Loupe's own data incomplete: red with what to correct, no alert, no courier blamed.
+  if (answer.code === 'OUR_DATA') return red(ctx, page, 'check', answer.message, answer.code)
+  if (answer.kind === 'account') {
+    // Point 32: an unknown refusal (REFUSED) waits at the same courier like an account failure, shown as a check.
+    noteHealth(ctx, id, answer.code ?? 'ACCOUNT')
+    alertDown(ctx, id, answer, order)
+    return red(ctx, page, answer.code === 'REFUSED' ? 'check' : 'account', answer.message, answer.code)
+  }
+  noteHealth(ctx, id, null) // it answered: the account works
+  if (kind === 'box') return red(ctx, page, 'check', `${id} refused the second box: ${answer.message}`, answer.code)
+  ctx.out.pages.push({ page: page.id, order: order.name, refused: id, code: answer.code, reason: answer.message })
+  return 'next'
+}
+
+async function attempt(courier: Courier, parcel: { reference: string; orders: SlipOrder[]; pieces: number }): Promise<string | CourierError> {
+  try { return await courier.book(parcel) }
+  catch (cause) { return cause instanceof CourierError ? cause : new CourierError('unknown', why(cause), 'ERROR') }
+}
+
+/** A number came back: its label (a label that cannot be read never costs the number), then the row, in one statement
+ * with the order's own ridesOn and roll cleared (point 12), then its travellers pointed at it (point 4). */
+async function booked(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, kind: Kind, number: string, ref: string, riders: readonly SlipOrder[]): Promise<Ready | null> {
+  const { store } = ctx.deps
+  let label: CourierLabel | null = null
+  try { label = await courier.label(number) } catch (cause) { console.error('label not read', courier.id, number, why(cause)) }
+  const strip = ctx.strips.get(order.id)!
+  const tracking = kind === 'box' ? { boxes: [...(strip.tracking?.boxes ?? []), { number, ...(label ? { label } : {}) }] }
+    : kind === 'resend' ? { resent: [...(strip.tracking?.resent ?? []), { number, at: ctx.now.toISOString(), ...(label ? { label } : {}) }] }
+      : { number, ref, courier: courier.id, addressKey: addressKey(order), label, error: null }
+  const rides = kind === 'parcel' ? { order: num(order.name), number, courier: courier.id } : null
+  const after = await store.book({ pageId: page.id, token: ctx.token, orderId: order.id, orderNumber: num(order.name), courier: courier.id, number, by: ctx.by,
+    tracking: strip.tracking ? tracking : { number: '', addressKey: addressKey(order), ...tracking }, patch: rides ? { ridesOn: null, roll: null } : {}, riders: rides ? riders.map(o => o.id) : [], rides })
+  if (!after) {
+    // Hard rule 6: this request's claim was taken over (or the row holds another number): the number never reaches the
+    // slip; flow_book listed it as cancelled and queued its cancel. The page belongs to the request that has it now.
+    ctx.out.pages.push({ page: page.id, order: order.name, stale: number, courier: courier.id })
+    return null
+  }
+  ctx.strips.set(order.id, after)
+  if (rides) for (const rider of riders) { const was = ctx.strips.get(rider.id); if (was && !was.tracking?.number) ctx.strips.set(rider.id, { ...was, ridesOn: rides }) }
+  ctx.out.booked[order.name] = number
+  ctx.out.pages.push({ page: page.id, order: order.name, kind: page.kind, booked: number, courier: courier.id, ref, travellers: riders.map(o => o.name) })
+  return { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip: ctx.strips.get(order.id)!, booked: number }
+}
+
+/** A waybill found under a reference Loupe sent without an answer, unless the row itself cancelled it (point 22). */
+async function adoptable(ctx: Ctx, courier: Courier, ref: string, order: SlipOrder): Promise<string | null> {
+  const found = await courier.findByReference(ref).catch(() => null)
+  return found && !(ctx.strips.get(order.id)?.tracking?.cancelled ?? []).includes(found) ? found : null
+}
+/** The booking was sent and no answer came back (§5, risk 3). Delhivery is asked by reference, and asked again with the
+ * same reference later (point 22); DTDC has no proven look-up, so the page waits for a person and the reference is kept
+ * so no later booking reuses it. */
+async function lost(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, ref: string, error: CourierError, kind: Kind, riders: readonly SlipOrder[]): Promise<Ready | null> {
+  const found = await adoptable(ctx, courier, ref, order)
+  if (found) return booked(ctx, page, order, courier, kind, found, ref, riders)
+  if (kind === 'parcel') await rememberRef(ctx, order, ref)
+  if (courier.id !== 'DTDC') return red(ctx, page, 'answer_lost', `${courier.id} got the booking ${ref} without an answer (${error.message}); Loupe asks again with the same reference in 5 minutes.`, error.code)
+  return red(ctx, page, 'answer_lost', `DTDC may hold a booking with reference ${ref}; its answer was lost (${error.message}) Look ${ref} up on DTDC's site and cancel it if it is there, then press Retry.`, error.code, false)
+}
+const rememberRef = async (ctx: Ctx, order: SlipOrder, ref: string) => {
+  const strip = ctx.strips.get(order.id)
+  const after = await ctx.deps.store.setTracking(order.id, strip?.tracking ? { ref } : { number: '', addressKey: addressKey(order), ref })
+  if (after) ctx.strips.set(order.id, after)
+}
+
+/** A page claimed with a booking reference already sent: the request that sent it died, or the answer was lost. 'retry':
+ * Delhivery has nothing under it yet, ask again with the same reference (points 22, 38). 'redo': the number the page
+ * booked was cancelled since (review-b B4a), so it is decided again from the start, never printed with a dead number. */
+async function recover(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier): Promise<Ready | null | 'retry' | 'redo'> {
+  const ref = page.booking_ref!, strip = ctx.strips.get(order.id)!, kind = kindOf(page), t = strip.tracking
+  const ready = (number: string): Ready => ({ page, order, mark: ctx.planned.get(order.id)?.mark ?? 'PACK', strip, booked: number })
+  const live = (number: string) => (kind === 'box' ? !!t?.boxes?.some(box => box.number === number) : kind === 'resend' ? !!t?.resent?.some(sent => sent.number === number) : t?.number === number)
+  if (kind === 'parcel' && t?.ref === ref && t.number) return ready(t.number)
+  if (page.booked_number) {
+    if (live(page.booked_number)) return ready(page.booked_number)
+    await ctx.deps.store.markPage(page.id, ctx.token, { booking_ref: null, booked_number: null })
+    page.booking_ref = null; page.booked_number = null
+    return 'redo'
+  }
+  const found = await adoptable(ctx, courier, ref, order)
+  if (found) return booked(ctx, page, order, courier, kind, found, ref, kind === 'parcel' ? await carried(ctx, page, order, courier.id) : [])
+  if (courier.id !== 'DTDC') return 'retry'
+  if (kind === 'parcel') await rememberRef(ctx, order, ref)
+  return red(ctx, page, 'answer_lost', `DTDC may hold a booking with reference ${ref}: this page stopped while it was being booked. Look ${ref} up on DTDC's site and cancel it if it is there, then press Retry.`, 'ANSWER_LOST', false)
+}
+
+async function healthOf(ctx: Ctx, id: CourierId): Promise<CourierHealth> {
+  if (!ctx.health.has(id)) ctx.health.set(id, await ctx.deps.store.health(id).catch(() => HEALTHY))
+  return ctx.health.get(id)!
+}
+/** null = the courier answered (booked or refused the parcel): the run of account failures ends. True when this marked
+ * the courier down. */
+function noteHealth(ctx: Ctx, id: CourierId, code: string | null): boolean {
+  const was = ctx.health.get(id) ?? HEALTHY
+  const next: CourierHealth = code === null ? HEALTHY : (() => {
+    const failures = was.code === code ? was.failures + 1 : 1, down = was.down || failures >= DOWN_AFTER
+    return { down, code, failures, since: down ? was.since ?? ctx.now.toISOString() : null }
+  })()
+  if (code === null && was.down) ctx.out.pages.push({ courier: id, up: true, was: was.code })
+  if (next.down && !ctx.probe.has(id)) ctx.probe.set(id, Promise.resolve(false)) // down in this request: the rest wait without a call
+  if (JSON.stringify(next) !== JSON.stringify(was)) { ctx.health.set(id, next); ctx.changed.add(id) }
+  return next.down && !was.down
+}
+/** R2.1: an account failure tells the owner, once per courier, code and day (H keeps the key). Never awaited inside a
+ * print request (point 20). */
+function alertDown(ctx: Ctx, id: CourierId, error: CourierError, order: SlipOrder): void {
+  // Point 32: one alert per courier, message and day for an unknown refusal; per code for the rest.
+  const key = `courier_down:${id}:${error.code ?? 'ACCOUNT'}:${error.code === 'REFUSED' ? `${shortHash(error.message)}:` : ''}${istDay(ctx.now)}`
+  if (ctx.alerted.has(key)) return
+  ctx.alerted.add(key)
+  void ctx.deps.alert({ kind: 'courier_down', key, headline: `${id} is not booking: ${error.code ?? 'account problem'}.`, lines: [error.message, 'Those orders wait red in Print slips and are tried again every 5 minutes. Loupe does not move them to another courier.'], orders: [num(order.name)] })
+    .catch(cause => console.error('courier alert not raised', key, why(cause)))
+}
+
+export async function patch(ctx: Ctx, order: SlipOrder | { id: string }, fields: Record<string, unknown>): Promise<SlipStrip> {
+  const after = await ctx.deps.store.patchStrip(order.id, fields)
+  if (after) ctx.strips.set(order.id, after)
+  return ctx.strips.get(order.id) ?? after!
+}
+/** The order's own live number must not travel any more: it moves to cancelled in the same call that queues its cancel. */
+async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Promise<void> {
+  const tracking = ctx.strips.get(order.id)?.tracking
+  if (!tracking?.number) return
+  const number = tracking.number, courier = tracking.courier ?? 'DTDC'
+  await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by })
+  ctx.strips.set(order.id, { ...ctx.strips.get(order.id)!, tracking: { ...tracking, number: '', cancelled: [...new Set([...(tracking.cancelled ?? []), number])] } })
+  ctx.out.pages.push({ order: order.name, cancelled: number, courier, reason })
+}
+
+function gone(ctx: Ctx, page: SlipPage): string {
+  const order = ctx.byId.get(page.order_id)
+  if (!order) return 'Shopify no longer returns the order'
+  if (order.cancelledAt) return 'the order was cancelled'
+  if (order.fulfillmentStatus === 'FULFILLED') return 'the order is fulfilled'
+  return 'the order is no longer open'
+}
+async function settleAs(ctx: Ctx, page: SlipPage, outcome: PageOutcome, said: string): Promise<boolean> {
+  const done = await ctx.deps.store.settle(page, ctx.token, outcome)
+  ctx.out.pages.push({ page: page.id, order: page.order_number, kind: page.kind, outcome: outcome.state, said, settled: done })
+  return done
+}
+/** A dropped `club` page passes to the next oldest rider of the same cancelled number that is not held (point 18). */
+export async function drop(ctx: Ctx, page: SlipPage, reason: string): Promise<null> {
+  if (await settleAs(ctx, page, { state: 'dropped', reason }, reason)) ctx.out.dropped.push({ name: `Qimati${page.order_number}`, reason })
+  if (page.kind === 'club') await passClub(ctx, page)
+  return null
+}
+async function passClub(ctx: Ctx, page: SlipPage): Promise<void> {
+  const was = (ctx.strips.get(page.order_id) ?? ctx.rows.get(page.order_id)?.strip)?.ridesOn
+  if (!was) return
+  const riders = (await ctx.deps.store.ridersOf(was.number, was.order)).filter(row => row.order_id !== page.order_id && row.strip.ridesOn?.number === was.number)
+  const next = riders.map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o)).sort((a, b) => num(a.name) - num(b.name))[0]
+  if (!next) return // every rider waits for its release (R4.5)
+  const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
+  ctx.out.pages.push({ page: page.id, order: page.order_number, club: 'passed on', to: next.name, queued })
+}
+/** A booking reference still on the page stays (`page.booking_ref`): the next claim settles it before anything is booked.
+ * `retry` false: the page waits for a person (DTDC's lost answer); otherwise it is tried again in 5 minutes. */
+export async function red(ctx: Ctx, page: SlipPage, kind: RedKind, reason: string, code: string | null, retry = true): Promise<null> {
+  const outcome: PageOutcome = { state: 'red', kind, reason: reason.slice(0, 500), code, nextTryAt: retry ? new Date(ctx.now.getTime() + RED_RETRY_MS).toISOString() : null, redSince: page.red_since ?? ctx.now.toISOString(), bookingRef: page.booking_ref }
+  if (await settleAs(ctx, page, outcome, reason)) ctx.out.red.push({ name: `Qimati${page.order_number}`, reason })
+  return null
+}

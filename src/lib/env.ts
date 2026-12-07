@@ -2,6 +2,7 @@ import 'server-only'
 
 import { validatedSessionSecret } from '@/lib/auth/session'
 import { validatedCronSecret } from '@/lib/cron/secret'
+import type { DelhiveryOneConfig } from '@/lib/couriers/delhivery'
 
 /**
  * Server-side environment access.
@@ -68,6 +69,20 @@ export const serverEnv = {
   get dtdc(): { apiKey: string; customerCode: string; serviceType: string; senderPhone: string } {
     const read = (name: string) => (process.env[name] ?? '').trim()
     return { apiKey: read('DTDC_API_KEY'), customerCode: read('DTDC_CUSTOMER_CODE'), serviceType: read('DTDC_SERVICE_TYPE'), senderPhone: read('DTDC_SENDER_PHONE').replace(/\D/g, '').slice(-10) }
+  },
+  /** Delhivery booking at print (D194, design 2.4 points 19 and 31): on only for exactly `on`, read through `canBook`. The
+   * key above is on the server for the pin check already, so without this switch a deploy alone would start paid
+   * bookings. Off: new Delhivery slips print naming the courier with no number, as before; numbers already booked are
+   * still cancelled and tracked, and the wallet check reads either way. */
+  get delhiveryBooking(): boolean {
+    return process.env.DELHIVERY_BOOKING === 'on'
+  },
+  /** Delhivery One's MCP gateway, read only for the prepaid wallet (D194, R2.5): the six D1_* values of the owner's
+   * DELHIVERY_MCP.json, D1_USER_EMAIL optional. Any of the six empty, or a URL not on https = null, the wallet is not read. */
+  get delhiveryOne(): DelhiveryOneConfig | null {
+    const read = (name: string) => (process.env[name] ?? '').trim()
+    const one = { clientId: read('D1_CLIENT_ID'), clientSecret: read('D1_CLIENT_SECRET'), authUrl: read('D1_AUTH_URL'), realm: read('D1_REALM'), clientCms: read('D1_CLIENT_CMS'), mcpUrl: read('D1_MCP_URL'), userEmail: read('D1_USER_EMAIL') }
+    return one.clientId && one.clientSecret && one.realm && one.clientCms && one.authUrl.startsWith('https://') && one.mcpUrl.startsWith('https://') ? one : null
   },
   /** Phone numbers, comma-separated, of customers whose every parcel goes by Delhivery (owner, 2026-11-25). Raw text; the slips route normalises it. */
   get delhiveryPhones(): string {

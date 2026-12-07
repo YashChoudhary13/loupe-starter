@@ -7,7 +7,8 @@ export interface PageLine { title: string; sku: string | null; quantity: number 
 /** `older` is the order being asked about now (R3.6); `answers` keeps every answer given, by order number, so two old orders of one customer are each asked once. */
 /** `roll`: the owner sent this page to print with a roll sticker, without a booked number (R2.4). */
 export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>>; roll?: true }
-export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook'
+/** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
+export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
   | 'hold_list_none' | 'hold_list_unchecked' | 'still_in_office' | 'mismatch' | 'left_without_scan' | 'fulfilled_still_here' | 'no_pickup'
 export type AlertChannel = 'owner' | 'team' | 'wallet'

@@ -1,37 +1,60 @@
+import type { CourierId } from '@/lib/couriers/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, PAID } from '@/lib/slips/plan'
 import { planPush } from './plan'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import { DELHIVERY_WAYBILL } from './carrier'
 import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 
 /**
  * Scan to fulfil (D191): what each order of a scanned parcel is, decided from a fresh Shopify read and the owner's rules
  * (order-flow RULES.md section 7, 7 Dec 2026). Pure: no I/O, no clock. The carrying order is the one whose slip carries
- * the scanned number; partners are the orders that slip recorded. Loupe never lifts a hold (R4.4).
+ * the scanned number; partners are the orders that slip recorded. The one hold Loupe lifts is an older partner's that was
+ * recorded as held when the slip printed: it goes out with its customer's new parcel (R7.8, R4.4, owner 7 Dec evening).
  *
- * fulfil · lifted (an older partner held at print whose hold staff lifted: fulfilled although not In progress, R7.8) ·
- * already · stop (the carrying order is refused) · block (a partner that stops the whole parcel) · out (red: take its
- * items out) · skip (amber: left unfulfilled, shown for the owner)
+ * fulfil · release (an older partner held at print and still held: its hold is released at the tap and it is fulfilled
+ * although not In progress, R7.8) · lifted (the same partner whose hold staff already lifted, or a scan released before) ·
+ * already · stop (the carrying order is refused) · block (a partner that stops the whole parcel: a number typed for it in
+ * the list) · out (red: take its items out) · skip (amber: left unfulfilled, shown for the owner)
  */
-export type ScanKind = 'fulfil' | 'lifted' | 'already' | 'stop' | 'block' | 'out' | 'skip'
+export type ScanKind = 'fulfil' | 'release' | 'lifted' | 'already' | 'stop' | 'block' | 'out' | 'skip'
 export interface ScanLine { orderId: string; orderName: string; carrying: boolean; kind: ScanKind; say: string }
-export const SENDS: readonly ScanKind[] = ['fulfil', 'lifted']
+export const SENDS: readonly ScanKind[] = ['fulfil', 'release', 'lifted']
 /** What the confirm sheet showed. The confirm call sends it back; the server classifies again and refuses any difference. */
 export interface ScanExpectation { number: string; lines: { orderId: string; kind: ScanKind }[] }
 
-/** The carrier comes from the number, never from `strip.carrier`, which can move to another courier while a DTDC number
- * stays on the row. Only X-series DTDC numbers are fulfilled by a scan (owner, 3 Dec 2026); D-series are numbered by hand
- * at the desk. A live Delhivery number joins here once Delhivery is booked at print. */
-export function scanCarrier(number: string): Carrier | null { return /^X[0-9A-Z]+$/.test(number) ? 'DTDC' : null }
+/** The carrier is the courier recorded with the number on the slip (`tracking.courier`, D192; a row printed before it has
+ * none and is DTDC), never `strip.carrier`, which can move to another courier while the number stays, nor the number's
+ * shape alone (design 2.4 point 26). Only X-series DTDC numbers are fulfilled by a scan (owner, 3 Dec 2026); D-series are
+ * numbered by hand at the desk (null). A Delhivery number of any shape but DTDC's is Delhivery's (R7.1, D194).
+ * 'mismatch': the recorded courier and a shape Loupe knows disagree (an X or D number recorded as Delhivery, a
+ * 14-digit waybill recorded as DTDC), so the parcel stops for the owner. */
+export function scanCarrier(number: string, recorded: CourierId = 'DTDC'): Carrier | null | 'mismatch' {
+  const dtdcShape = /^[XD][0-9A-Z]+$/.test(number)
+  if (recorded === 'Delhivery') return dtdcShape ? 'mismatch' : 'Delhivery'
+  if (DELHIVERY_WAYBILL.test(number)) return 'mismatch'
+  return number.startsWith('X') && dtdcShape ? 'DTDC' : null
+}
 
 /** The statuses that mean the carrying order is being packed. The owner's rule for manually created orders that
  * Shopify will not mark In progress is pending (7 Dec 2026); it changes this function only. */
 export function packedStatuses(order: DispatchOrderDetail): readonly string[] { void order; return ['IN_PROGRESS'] }
-/** A partner whose hold staff lifted reads open (or In progress): the one exception to "fulfil only In progress" (R7.8). */
+/** An older partner held at print, once its hold is released (or lifted), reads open (or In progress): the one exception to
+ * "fulfil only In progress" (R7.8). */
 export const LIFTED: readonly string[] = ['OPEN', 'IN_PROGRESS']
-/** An older partner held at print and still held stops the whole parcel (lead's default, 7 Dec 2026). Set false and it is
- * only left unfulfilled, shown amber. */
-export const HELD_PARTNER_STOPS_PARCEL = true
+/** What an order would be once its Shopify holds are released: each held fulfilment returns to open (Shopify's release
+ * answers OPEN). Planned before the tap, so an order that would be refused anyway is never released. */
+export const released = (order: DispatchOrderDetail): DispatchOrderDetail => ({ ...order, fulfillmentOrders: order.fulfillmentOrders.map(item => (item.status === 'ON_HOLD' ? { ...item, status: 'OPEN', canFulfil: true } : item)) })
+/** The confirm sheet's words for it: the normal case of a customer who asked to wait for the next order, not a warning. */
+export const GOES_WITH = 'Was on hold. Goes with this parcel.'
+/** Loupe releases only a Shopify hold whose reason is OTHER, the one staff use (R7.8, lead 7 Dec evening). The other
+ * reasons of the order's held fulfilments, in plain words; '' when every hold is OTHER. A held fulfilment whose reasons
+ * were not read is never released. */
+export function unreleasable(order: DispatchOrderDetail): string {
+  const reasons = order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').flatMap(item => (item.holds?.length ? item.holds : ['']))
+  return [...new Set(reasons.filter(reason => reason !== 'OTHER'))].map(reason => (reason ? reason.replace(/_/g, ' ').toLowerCase() : 'a reason Loupe could not read')).join(', ')
+}
+export const heldFor = (name: string, reasons: string) => `${name} is on hold in Shopify for ${reasons}. Take its items out of the parcel; ask the owner.`
 
 const active = (order: DispatchOrderDetail) => order.fulfillments.filter(item => item.status !== 'CANCELLED')
 /** The fulfilment that already carries this number: one order is never fulfilled twice with one number. */
@@ -97,17 +120,24 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
   if (other && !unsent(order)) return line('already', `${n} is already fulfilled with ${other}.`)
   const hold = held(order), paid = PAID.has(order.financialStatus)
   if (facts.heldAtPrint && !facts.older) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
-  if (facts.heldAtPrint && (hold || !paid)) {
-    const say = `${n} in this parcel is still on hold${hold ? ` (${hold})` : ' (not fully paid)'}. Lift its hold in Shopify, then scan again.`
-    return HELD_PARTNER_STOPS_PARCEL ? line('block', say) : skip(say)
-  }
-  if (hold) return line('out', `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
+  if (hold && !facts.heldAtPrint) return line('out', `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
+  const reasons = hold ? unreleasable(order) : ''
+  if (reasons) return line('out', heldFor(n, reasons))
   if (order.closed) return skip(`${n} is archived in Shopify. ${LEFT}; ask the owner.`)
   if (other) return skip(`${n} is partly fulfilled with ${other}. ${LEFT}; ask the owner.`)
-  if (!paid) return skip(`${n} is no longer paid (${pretty(order.financialStatus)}). ${LEFT}; ask the owner.`)
+  // Not fully paid counts as held (R1.3), and it became so after the slip printed: its items must not leave (R7.7, R7.9).
+  if (!paid) return line('out', `${n} is no longer fully paid (${pretty(order.financialStatus)}). Take its items out of the parcel.`)
   if (addressKey(order) !== facts.parcelAddress) return skip(`${n}'s address differs from the parcel. ${LEFT}; ask the owner.`)
   if (facts.ownNumber) return skip(`${n} still has its own number ${facts.ownNumber} on its slip. ${LEFT}; ask the owner which parcel it is in.`)
-  // Held at print, older, paid, same address, no hold now: staff lifted it, so it leaves with this parcel (R7.8).
+  // Held at print, older, paid, same address: it leaves with this parcel (R7.8). Still held: its Shopify hold is released at
+  // the tap (a hold that is only a note word or a tag needs none); planned as released, so a refusal shows before the tap.
+  if (facts.heldAtPrint && hold) {
+    const free = released(order)
+    if (!hasOpen(free, LIFTED)) return skip(`Shopify does not offer to fulfil ${n} yet. ${LEFT}; ask the owner.`)
+    const plan = planPush(free, carrier, number, LIFTED)
+    if (plan.kind === 'refuse') return skip(`${plan.reason} ${LEFT}.`)
+    return line('release', GOES_WITH)
+  }
   const statuses = facts.heldAtPrint ? LIFTED : ['IN_PROGRESS']
   if (!hasOpen(order, statuses)) return skip(facts.heldAtPrint ? `Shopify does not offer to fulfil ${n} yet. ${LEFT}; ask the owner.` : `${n} is not In progress in Shopify. ${LEFT}.`)
   const plan = planPush(order, carrier, number, statuses)

@@ -1,17 +1,30 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
-import { retryProgressAction } from '@/app/(shell)/dispatch/print/actions'
+import { useHoldListPrint } from '@/components/hold-list/useHoldListPrint'
+import { answerStillHereAction, printWithRollStickerAction, retryPageAction, retryProgressAction } from '@/app/(shell)/dispatch/print/actions'
+import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import type { Mark } from '@/lib/slips/types'
+import { autoWork, printer, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
 export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[] }
 /** Auto print (?auto): whether the server's clock is before the dispatch cutoff, and when it read the orders. */
 export interface AutoPrint { due: boolean; readAt: string }
-export interface PrintScreenProps { rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null }
+/** A page that did not print (D192): red (its booking or courier check failed, tried again by itself), a question (R3.6),
+ * or stuck in a print that stopped. `stopped`: red for 2 days, so it waits for Retry. */
+export interface WaitingPage { id: string; name: string; kind: PageKind; state: 'red' | 'question' | 'working'; red: 'account' | 'check' | 'answer_lost' | 'wait' | null; reason: string; since: string | null; older: number | null; stopped: boolean }
+/** Point 37: a batch made more than two minutes ago that the page never acknowledged handing to the browser's print. */
+export interface UnackedBatch { id: string; count: number; printedAt: string; first: number | null; last: number | null }
+export interface PrintScreenProps {
+  rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
+  waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
+  /** The office PC's copy of the day's hold list is due on this read (D197): `useHoldListPrint` prints it once. */
+  holdDue?: boolean
+}
 
 const pill = 'rounded-pill px-4 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40'
 const MARK_CLASS: Record<Mark, string> = { PACK: 'text-ink', HOLD: 'text-amber', CLUB: 'text-ink', 'CLUB + HOLD': 'text-amber' }
@@ -20,8 +33,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** Opens the browser's print dialog on a slip document from a hidden frame, so it appears over this page and nothing leaves
  * it (D152, the D139 pattern). The frame's load waits for every product photo; after 15 s the dialog opens anyway, since a
- * stalled photo once held a print (2026-10-07). */
-function printDocument(html: string): Promise<void> {
+ * stalled photo once held a print (2026-10-07). `handed` runs just before the print is called (point 37); a frame another
+ * print replaced meanwhile has no window, so it is neither printed nor acknowledged, and its batch shows as not on paper. */
+export function printDocument(html: string, handed?: () => void): Promise<void> {
   return new Promise(resolve => {
     document.getElementById('slip-print-frame')?.remove()
     const frame = document.createElement('iframe')
@@ -30,7 +44,13 @@ function printDocument(html: string): Promise<void> {
     frame.setAttribute('aria-hidden', 'true')
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
     let done = false
-    const go = () => { if (done) return; done = true; frame.contentWindow?.focus(); frame.contentWindow?.print(); resolve() }
+    const go = () => {
+      if (done) return
+      done = true
+      const win = frame.isConnected ? frame.contentWindow : null
+      if (win) { win.focus(); handed?.(); win.print() }
+      resolve()
+    }
     frame.onload = go
     setTimeout(go, 15_000)
     frame.srcdoc = html
@@ -38,35 +58,36 @@ function printDocument(html: string): Promise<void> {
   })
 }
 
-export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null }: PrintScreenProps) {
+const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
+const RED_WORD: Record<NonNullable<WaitingPage['red']>, string> = { account: 'Courier not booking', check: 'No courier yet', answer_lost: 'Answer lost', wait: 'Waits for its parcel' }
+
+export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false }: PrintScreenProps) {
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
   const [messages, setMessages] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
-  const [stage, setStage] = useState<'idle' | 'preparing' | 'printing'>('idle')
+  const [stage, setStage] = useState<Stage>('idle')
   const [note, setNote] = useState<string | null>(null)
+  const [left, setLeft] = useState(0)
   const fromNumber = Number(from.replace(/\D/g, '')) || null
   const printing = fromNumber ? rows.filter(row => row.number >= fromNumber) : rows
   const baseline = fromNumber ? rows.length - printing.length : 0
   const toPack = printing.filter(row => row.mark === 'PACK' || row.mark === 'CLUB').reduce((sum, row) => sum + row.units, 0)
-  /** Fetches a slip document and prints it in place. The answer to a click that printed nothing is a note, shown here. */
-  const printFrom = async (path: string, init?: RequestInit) => {
-    setStage('preparing'); setNote(null)
-    try {
-      const response = await fetch(path, { credentials: 'same-origin', ...init })
-      const body = await response.text()
-      if (!response.ok) { setNote(body || 'Loupe could not print. Reload and try again.'); return }
-      setStage('printing')
-      await printDocument(body)
-    } catch { setNote('Loupe could not be reached. Try again.') }
-    finally { setStage('idle') }
-  }
-  const printAll = async () => {
-    await printFrom('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
-    router.refresh() // the printed orders leave the list and the batch appears below, whatever the dialog did
-  }
+  // The page's printing (printer.ts): one print at a time across every caller (the buttons, the office PC's read, the hold
+  // list), each document acknowledged as it is handed to the print (point 37), posted again while pages are left (point 36).
+  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
+  const printFrom = run.printFrom, printBatch = run.printBatch
+  useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', printFrom)
+  const printAll = () => run.printAll(from)
   const print = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); return printAll() }
+  /** One button on a waiting page: the server action, its answer shown on the row, the list read again. */
+  const act = (id: string, run: () => Promise<{ ok: boolean; message: string }>) => {
+    setBusy(id)
+    run().then(state => { setMessages(current => ({ ...current, [id]: state.message })); if (state.ok) router.refresh() })
+      .catch(() => setMessages(current => ({ ...current, [id]: 'Loupe could not be reached. Try again.' })))
+      .finally(() => setBusy(null))
+  }
   /** Auto print: re-read the open orders on a timer, and print whatever the latest read lists while it is before the
    * dispatch cutoff. Each server refresh hands over a new rows array, so the second effect runs once per read, never
    * when a print merely finishes; a failed print is tried again on the next read. */
@@ -76,7 +97,10 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     return () => clearInterval(timer)
   }, [auto, router])
   useEffect(() => {
-    if (auto?.due && rows.length > 0 && stage === 'idle' && !error && !truncated) void printAll() // eslint-disable-line react-hooks/set-state-in-effect -- the print is the effect of a new read
+    // A batch never acknowledged prints again first, at any hour (point 37); then, before the cutoff, new orders or pages
+    // due (a released hold, a changed address, a red page whose next try has come).
+    const work = autoWork({ auto, error, truncated, rows: rows.length, due, unacked })
+    if (work && stage === 'idle') void run.autoRun(work, from)
   }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps -- once per server read, see above
   const retry = (batchId: string) => {
     setBusy(batchId)
@@ -91,8 +115,43 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     <p className="mt-2 max-w-2xl text-[13px] text-ink-soft">Every open paid order without a slip yet, marked PACK, HOLD, CLUB or CLUB + HOLD by the packing-list rules. Print opens the browser&apos;s print dialog here with one slip per order, records them, and marks the PACK and CLUB orders In progress in Shopify. Click again later and only new orders print.</p>
     {auto && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">Auto print on: this page re-reads the orders every {AUTO_EVERY_MS / 60_000} minutes and prints new slips here until 4:30 PM IST. Last read {auto.readAt} IST{auto.due ? '' : ', paused until tomorrow morning'}.</p>}
     {note && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{note}</p>}
+    {left > 0 && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{plural(left, 'page')} left; printing them now.</p>}
+    {unacked.length > 0 && <section aria-labelledby="unacked-title" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">
+      <h2 id="unacked-title" className="font-medium">Not on paper</h2>
+      <ul className="mt-2 grid gap-2">{unacked.map(batch => <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2">
+        <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, never handed to the printer</span>
+        <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle'} onClick={() => printBatch(batch.id)}>Print now</button>
+      </li>)}</ul>
+    </section>}
     {error && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">{error}</p>}
     {truncated && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">Shopify has more open orders than Loupe reads in one go, so this list is incomplete and Print is off. Archive old fulfilled orders in Shopify.</p>}
+
+    {waiting.length > 0 && <section aria-labelledby="waiting-title" className="mt-6 rounded-card bg-surface p-4 md:p-6">
+      <h2 id="waiting-title" className="text-[15px] font-medium">Waiting · {plural(waiting.length, 'page')}</h2>
+      <p className="mt-1 text-[13px] text-ink-soft">These did not print. A slip prints only once its courier has booked it; red pages are tried again every 5 minutes while the office prints.</p>
+      <ul className="mt-3 grid gap-2">{waiting.map(page => <li key={page.id} className="rounded-panel border border-chip bg-white p-3 text-[13px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><span className="font-medium">{page.name}</span><span className="text-ink-soft"> · {KIND_NAME(page.kind)}</span>{page.state === 'red' && page.red && <span className="ml-2 rounded-pill bg-chip px-2 py-0.5 text-[11px] text-amber">{RED_WORD[page.red]}</span>}{page.since && <span className="text-ink-soft"> · since {fmtWhen(page.since)} IST</span>}</div>
+          <div className="flex flex-wrap gap-2">
+            {page.state === 'question' ? <>
+              <button type="button" className={`${pill} bg-ink text-white`} disabled={busy === page.id} onClick={() => act(page.id, () => answerStillHereAction(page.id, 'here'))}>Still here</button>
+              <button type="button" className={`${pill} bg-chip`} disabled={busy === page.id} onClick={() => act(page.id, () => answerStillHereAction(page.id, 'left'))}>It has left</button>
+            </> : <>
+              <button type="button" className={`${pill} bg-chip`} disabled={busy === page.id} onClick={() => act(page.id, () => retryPageAction(page.id))}>{busy === page.id ? 'Working…' : 'Retry'}</button>
+              {admin && <button type="button" className={`${pill} bg-chip`} disabled={busy === page.id} onClick={() => act(page.id, () => printWithRollStickerAction(page.id))}>Print with roll sticker</button>}
+            </>}
+          </div>
+        </div>
+        <p className="mt-1">{page.state === 'question' ? `Is Qimati${page.older} still in the office? ${page.name} clubs with it, and Qimati${page.older}'s slip printed more than 3 days ago.` : page.reason}</p>
+        {page.stopped && <p className="mt-1 text-amber">Red for 2 days, so Loupe stopped trying. Press Retry once the cause is fixed.</p>}
+        {messages[page.id] && <p role="status" className="mt-1">{messages[page.id]}</p>}
+      </li>)}</ul>
+    </section>}
+
+    {(needAddress.length > 0 || pairs.length > 0) && <section className="mt-6 rounded-card bg-surface p-4 md:p-6 text-[13px]">
+      {needAddress.length > 0 && <p><span className="font-medium">Need Address:</span> {needAddress.join(', ')}. Their slips printed without an address; a new slip prints once the address is in Shopify.</p>}
+      {pairs.length > 0 && <p className={needAddress.length ? 'mt-2' : ''}><span className="font-medium">Same customer, different address:</span> {pairs.map(pair => pair.join(' + ')).join('; ')}. Loupe does not club these into one parcel; check them yourself.</p>}
+    </section>}
 
     <form method="post" action="/api/slips" onSubmit={print} className="mt-6 rounded-card bg-surface p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -100,7 +159,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-[13px] text-ink-soft">Print from Qimati
             <input name="from" inputMode="numeric" value={from} onChange={event => setFrom(event.target.value)} placeholder={oldest ? String(oldest) : ''} aria-label="First order number to print" className="w-24 rounded-pill bg-chip px-3 py-2 text-[13px] text-ink focus:outline-2 focus:outline-ink" /></label>
-          <button type="submit" className={`${pill} bg-ink text-white`} disabled={truncated || !!error || printing.length === 0 || stage !== 'idle'}>{stage === 'preparing' ? 'Preparing…' : stage === 'printing' ? 'Printing…' : `Print ${plural(printing.length, 'slip')}`}</button>
+          <button type="submit" className={`${pill} bg-ink text-white`} disabled={truncated || !!error || (printing.length === 0 && due === 0) || stage !== 'idle'}>{stage === 'preparing' ? 'Preparing…' : stage === 'printing' ? 'Printing…' : `Print ${plural(printing.length, 'slip')}${due ? ` and ${plural(due, 'waiting page')}` : ''}`}</button>
         </div>
       </div>
       <p className="mt-2 text-[13px] text-ink-soft">
