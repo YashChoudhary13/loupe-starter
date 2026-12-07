@@ -155,8 +155,8 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const travellers = paperTravellers(slip, [slip, ...stillOpen]).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
-  const going = travellers.filter(({ fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)
-    && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS') && !pageWaits.has(fresh.id))
+  const going = travellers.filter(({ row, fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)
+    && !row.strip.takenOut && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS') && !pageWaits.has(fresh.id))
   if ([...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
 
   const parcelId = await deps.openParcel({ id: order.id, name: order.name }, by)
@@ -172,6 +172,8 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
     else if (other) lines.push({ orderName: n, outcome: 'already', say: `${n} is already fulfilled with ${[other.company, other.number].filter(Boolean).join(' ')}.` })
     else if (fresh.closed) left(`${n} is archived in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
     else if (hold) left(`${n} is on hold (${hold}). Take its items out; it stays until staff lift its hold in Shopify.`)
+    // B3: a slip took it out of this parcel; it travels again only once its own next page has printed.
+    else if (row.strip.takenOut) left(`${n} was taken out of this parcel by a slip, and its new slip has not printed yet. Loupe leaves it unfulfilled.`)
     else if (!handOverAllowed(row.strip)) left(`${n} is not a D parcel. ${BY_HAND_ONLY_D}`)
     else if (!carried) left(`Not sent: ${order.name} was not fulfilled first.`)
     else {
