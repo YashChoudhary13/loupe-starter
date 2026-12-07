@@ -29,6 +29,34 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D192 follow-up after review-b's last round, and the twin proofs on 9bed252 (branch `claude/flow-b`, not pushed)
+
+**Goal this session:** the two fixes the lead required after review-b passed B (a stale answer never cancels an adopted
+waybill; a batch is not on paper only once its request finished), the should-fix items, and the twin proofs on 9bed252.
+
+**Built:** the stale-branch guard in `flow_book`; `slip_batches.finished_at` closed at the end of each request and the
+not-on-paper rule read from it (10 minutes after a restart); the words after Loupe's own cancel; a HOLD slip's unanswered
+reference on the Waiting list; DTDC numbers readable in stored texts. Tests for the real store's `flow_book` wiring and
+the courier change's same-customer filter (both survived review-b's mutants).
+
+**Verified:**
+- 37 files, 578 tests pass in the slips, dispatch and flow suites; `tsc`, `eslint src tests`, `npm run build` clean.
+- Eight mutations of the follow-up each fail a test. SQL checks on my scratch Postgres (the adopted waybill is not
+  cancelled, another late number is), and an end-to-end run through PostgREST (an unfinished batch is listed only at 10 minutes).
+- Twin, on 9bed252 in --dev (cutoff moved to midnight in a scratch copy for the evening, removed after): booking at print
+  in one batch, a recovered page printing its live number, a recovered page whose number was cancelled booking anew, a
+  HOLD slip cancelling its live number, a removed print frame never acknowledged and printed once at the next read, and
+  a hard stop (`kill -9`) right after the settles leaving a counted, unacknowledged batch printed once after the
+  restart. Screenshots in the session's scratch folder (twin/shots).
+
+**Not finished / known broken:**
+- A stop between a page's settle and its In-progress mark leaves the row's progress unwritten; the reprint never marks
+  (offered to the lead as a small change in the batch reprint route).
+
+**Next session should start with:** review-b's look at this follow-up, if the lead asks for one.
+
+---
+
 ## 2026-12-07 — D192 review fixes: hard rule 6, paper only with a live number, one print at a time (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** close review-b's open blockers (rounds 1 to 3) and the lead's rulings after them (points 38, 39,

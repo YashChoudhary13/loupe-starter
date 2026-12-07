@@ -4474,3 +4474,12 @@ ten or more digits in courier text are hidden before anything is stored. The pag
 `components/slips/printer.ts`: one print at a time across every caller (a ref, not the rendered stage), the
 acknowledgement awaited with three tries, never sent for a frame replaced before it printed, and Cloudflare's 524 page
 said in one sentence.
+
+**After review-b's last round (merged at 9bed252; follow-up on 7 Dec).** A stale request whose late Delhivery answer is the
+waybill the claim holder already adopted and printed cancels nothing: that waybill is the row's live number. A batch is
+"not on paper" only once its request has finished (`slip_batches.finished_at`, two minutes on) or, when a restart stopped
+the request, once it is 10 minutes old, so the office PC never acknowledges part of a batch while its pages still settle.
+After Loupe cancelled the waybill under a reference, the page says it asks again with the same reference until a person
+presses Retry (which books the next one). A HOLD slip whose booking was sent without an answer waits on the Waiting list
+for a person to look the reference up; Retry prints it. A DTDC number (X or D and digits) stays readable in stored
+courier texts; phone numbers are still hidden.
