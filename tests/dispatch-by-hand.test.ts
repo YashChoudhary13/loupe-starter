@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('server-only', () => ({}))
+import { fulfilByHand, refuseByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
+import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
+import { gid, shopOrder, slip, world } from './helpers/scan-world'
+
+/** By hand (D196, R6.5) on the scan's in-memory Dispatch + slips + Shopify: one open row per order, a claim only one
+ * request wins. Invented order and tracking numbers only. */
+const d = (n: number, withOrders: [number, string][] = [], mark?: SlipPrintRow['mark']): SlipPrintRow => {
+  const row = slip(n, null, withOrders)
+  return { ...row, mark: mark ?? row.mark, strip: { ...row.strip, dTracking: true } as SlipStrip }
+}
+function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
+  const w = world(orders, slips)
+  const handed: string[] = []
+  const deps: ByHandDeps = {
+    ...w.deps,
+    fulfil: input => w.deps.fulfil(input as never),
+    store: { ...w.deps.store, markHanded: async (parcelId, by) => { handed.push(`${parcelId} ${by}`); const parcel = w.parcels.find(p => p.id === parcelId)!; if (!parcel.pushed_at) Object.assign(parcel, { pushed_by: by, pushed_at: '2026-12-07T08:00:00Z' }) } },
+    // The scan's parcel finder keyed on "no number" is exactly a By hand parcel.
+    openParcel: (order, by) => w.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order, by }),
+  }
+  return { ...w, deps, handed }
+}
+const byHand = () => ({ status: 'SUCCESS', tracking: [{ company: 'By hand', number: null }] })
+
+describe('fulfilling an order by hand (R6.5)', () => {
+  it('fulfils an In progress D order with company By hand and no number, records who and when, and an events row', async () => {
+    const w = setup([shopOrder(9801)], [d(9801)])
+    const outcome = await fulfilByHand(gid(9801), 'desk@example.test', w.deps)
+    expect(outcome).toMatchObject({ ok: true, fulfilled: 1, say: 'Qimati9801 is fulfilled by hand. Shopify tells the customer.' })
+    expect(w.fulfil).toHaveBeenCalledWith({ fulfillmentOrderIds: ['fo9801'], company: 'By hand', number: null })
+    expect(w.parcels).toEqual([expect.objectContaining({ tracking_number: null, carrier: 'By hand', pushed_by: 'desk@example.test' })])
+    expect(w.rows).toEqual([expect.objectContaining({ order_id: gid(9801), status: 'fulfilled' })])
+    expect(w.events.at(-1)).toMatchObject({ event: 'dispatch.by_hand', detail: { order: 'Qimati9801', outcome: 'fulfilled' } })
+  })
+  it('a second click changes nothing and says so', async () => {
+    const w = setup([shopOrder(9801)], [d(9801)])
+    await fulfilByHand(gid(9801), 'desk', w.deps)
+    const again = await fulfilByHand(gid(9801), 'desk', w.deps)
+    expect(again).toMatchObject({ ok: true, fulfilled: 0, say: 'Qimati9801 was already fulfilled by hand. Nothing changed.' })
+    expect(w.fulfil).toHaveBeenCalledTimes(1)
+  })
+  it('two clicks at once fulfil once', async () => {
+    const w = setup([shopOrder(9801)], [d(9801)])
+    w.gate(2)
+    const both = await Promise.all([fulfilByHand(gid(9801), 'a', w.deps), fulfilByHand(gid(9801), 'b', w.deps)])
+    expect(w.fulfil).toHaveBeenCalledTimes(1)
+    expect(both.map(item => item.fulfilled).sort()).toEqual([0, 1])
+  })
+  it('a lost answer: the re-read decides, and a click after it settles Loupe\'s row without calling Shopify', async () => {
+    const w = setup([shopOrder(9801)], [d(9801)])
+    w.behaviour.fulfil = 'lostResponse'
+    expect(await fulfilByHand(gid(9801), 'desk', w.deps)).toMatchObject({ ok: true, fulfilled: 1 })
+    const failed = setup([shopOrder(9802)], [d(9802)])
+    failed.behaviour.fulfil = 'fails'
+    expect(await fulfilByHand(gid(9802), 'desk', failed.deps)).toMatchObject({ ok: false, fulfilled: 0, say: 'Shopify timed out. Check Qimati9802 in Shopify, then try again.' })
+    expect(failed.rows[0].status).toBe('failed')
+    // Shopify had it after all (fulfilled in Admin by hand): the next click settles the failed row, no second fulfilment.
+    failed.shop.get(gid(9802))!.fulfillments.push({ id: 'f-admin', ...byHand() })
+    expect(await fulfilByHand(gid(9802), 'desk', failed.deps)).toMatchObject({ ok: true, say: 'Qimati9802 was already fulfilled by hand. Nothing changed.' })
+    expect(failed.rows[0]).toMatchObject({ status: 'fulfilled', fulfillment_id: 'f-admin' })
+    expect(failed.fulfil).toHaveBeenCalledTimes(1)
+  })
+
+  describe('refuses, with words staff act on, and sends nothing', () => {
+    const cases: [string, Parameters<typeof shopOrder>, SlipPrintRow | null, RegExp][] = [
+      ['not In progress (R7.12)', [9801, 'OPEN'], d(9801), /^Qimati9801 is not In progress in Shopify, so Loupe will not fulfil it\./],
+      ['held in Shopify', [9801, 'ON_HOLD'], d(9801), /^Qimati9801 is on hold \(on hold in Shopify\)\. It stays in the office until staff lift the hold in Shopify\.$/],
+      ['a hold word in the note', [9801, 'IN_PROGRESS', { note: 'hold for payment' }], d(9801), /^Qimati9801 is on hold \(note says/],
+      ['not fully paid', [9801, 'IN_PROGRESS', { financialStatus: 'PARTIALLY_PAID' }], d(9801), /^Qimati9801 is not fully paid \(partially paid\)\. It stays in the office until it is paid\.$/],
+      ['cancelled', [9801, 'IN_PROGRESS', { cancelledAt: '2026-12-07T07:00:00Z' }], d(9801), /^Qimati9801 is cancelled\. Do not send it\.$/],
+      ['archived', [9801, 'IN_PROGRESS', { closed: true }], d(9801), /^Qimati9801 is archived in Shopify\./],
+      ['already fulfilled with a number', [9801, 'CLOSED', { fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'D1239801' }] }] }], d(9801), /^Qimati9801 is already fulfilled with DTDC D1239801\. Nothing was changed\.$/],
+      ['its own X number: it must be scanned', [9801], slip(9801, { number: 'X1239801' }), /^Qimati9801 has its own DTDC number X1239801\. Scan its parcel; a booked number is never fulfilled by hand\.$/],
+      ['it rides on another order\'s number', [9801], { ...slip(9801, null), strip: { ...slip(9801, null).strip, ridesOn: { order: 9800, number: 'X1239800', courier: 'DTDC' } } }, /^Qimati9801 travels in Qimati9800's parcel \(X1239800\)\. Scan that parcel/],
+      ['no slip from Loupe', [9801], null, /^Qimati9801 has no slip from Loupe/],
+    ]
+    it.each(cases)('%s', async (_, order, row, say) => {
+      const w = setup([shopOrder(...order)], row ? [row] : [])
+      const outcome = await fulfilByHand(gid(9801), 'desk', w.deps)
+      expect(outcome).toMatchObject({ ok: false, fulfilled: 0, lines: [] })
+      expect(outcome.say).toMatch(say)
+      expect(w.fulfil).not.toHaveBeenCalled()
+      expect(w.parcels).toEqual([])
+      expect(w.events.at(-1)).toMatchObject({ event: 'dispatch.by_hand', detail: { outcome: 'refused' } })
+    })
+    it('a number typed against it in the list', async () => {
+      const w = setup([shopOrder(9801)], [d(9801)])
+      w.stage('D1239801', [9801])
+      expect((await fulfilByHand(gid(9801), 'desk', w.deps)).say).toBe('Qimati9801 has D1239801 typed in the list below. Push or clear it there instead.')
+      expect(w.fulfil).not.toHaveBeenCalled()
+    })
+    it('a legacy D number of its own is not a reason: it is a hand-list order', () => {
+      expect(refuseByHand(shopOrder(9801), slip(9801, { number: 'D1239801' }))).toBeNull()
+    })
+  })
+
+  describe('a club: the orders its slip put in its parcel (same person)', () => {
+    const club = () => [d(300, [[301, 'Unfulfilled'], [302, 'HOLD']], 'CLUB'), d(301, [[300, 'Unfulfilled'], [302, 'HOLD']], 'CLUB'), d(302, [], 'CLUB + HOLD')]
+    it('fulfils the travelling orders with it; a held one stays until staff lift its hold (Loupe never lifts it)', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
+      expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati300', 'fulfilled'], ['Qimati301', 'fulfilled'], ['Qimati302', 'left']])
+      expect(outcome.lines[2].say).toBe('Qimati302 is on hold (on hold in Shopify). Take its items out; it stays until staff lift its hold in Shopify.')
+      expect(w.shop.get(gid(302))!.fulfillmentOrders[0].status).toBe('ON_HOLD')
+      expect(w.calls).toEqual(['fulfil fo300', 'fulfil fo301'])
+    })
+    it('a held-at-print order whose hold staff lifted goes too, although it is not In progress (R7.8)', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'OPEN')], club())
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301', 'Qimati302'])
+      expect(outcome).toMatchObject({ ok: true, fulfilled: 3 })
+    })
+    it('a traveller that is only open, never held, is not fulfilled: it must be In progress', async () => {
+      const w = setup([shopOrder(300), shopOrder(301, 'OPEN'), shopOrder(302, 'ON_HOLD')], club())
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps)
+      expect(outcome.lines[1]).toEqual({ orderName: 'Qimati301', outcome: 'left', say: 'Qimati301 is not In progress in Shopify. Loupe leaves it unfulfilled; ask the owner.' })
+    })
+    it('another address never goes; nothing goes when the carrying order is not fulfilled first', async () => {
+      const away = setup([shopOrder(300), shopOrder(301, 'IN_PROGRESS', { shippingAddress: { ...shopOrder(301).shippingAddress!, address1: '9 Other Road' } }), shopOrder(302, 'ON_HOLD')], club())
+      expect((await fulfilByHand(gid(300), 'desk', away.deps)).lines[1]).toMatchObject({ orderName: 'Qimati301', outcome: 'left' })
+      const failing = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())
+      failing.behaviour.fulfil = 'fails'
+      const outcome = await fulfilByHand(gid(300), 'desk', failing.deps)
+      expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati300', 'failed'], ['Qimati301', 'left'], ['Qimati302', 'left']])
+      expect(failing.fulfil).toHaveBeenCalledTimes(1)
+    })
+    it('nothing is sent when the parcel changed since the list showed it', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'OPEN')], club())
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
+      expect(outcome).toMatchObject({ ok: false, say: 'This parcel changed since the list was read. Reload Dispatch and check it again.' })
+      expect(w.fulfil).not.toHaveBeenCalled()
+    })
+    it('an order that is not the oldest of its slip takes no one with it', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())
+      expect((await fulfilByHand(gid(301), 'desk', w.deps)).lines.map(line => line.orderName)).toEqual(['Qimati301'])
+    })
+  })
+})
+
+describe('the Shopify fulfilment By hand', () => {
+  it('sends company By hand with no number at all, and tells the customer (the shipped message carries the GST bill)', async () => {
+    const { createFulfillment } = await import('@/lib/shopify/dispatch-orders')
+    const graphql = vi.fn().mockResolvedValue({ fulfillmentCreate: { fulfillment: { id: 'gid://shopify/Fulfillment/7' }, userErrors: [] } })
+    await createFulfillment({ graphql } as never, { fulfillmentOrderIds: ['gid://shopify/FulfillmentOrder/1'], company: 'By hand', number: null })
+    expect(graphql.mock.calls[0][1]).toEqual({ fulfillment: { notifyCustomer: true, trackingInfo: { company: 'By hand' }, lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: 'gid://shopify/FulfillmentOrder/1' }] } })
+  })
+})
