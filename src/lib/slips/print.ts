@@ -51,6 +51,8 @@ export interface PrintStore {
   printedOrderIds(ids: readonly string[]): Promise<Set<string>>
   /** A batch counts its printed pages itself as each settles (a trigger), so a restart never leaves it reading empty. */
   createBatch(input: { by: string; fromNumber: number | null }): Promise<string>
+  /** The request that made the batch has finished: from now its paper is awaited (point 37, review-b round 4). */
+  closeBatch(batchId: string): Promise<void>
   /** `slip_claim`: rows and their queued first pages in one call; the order ids inserted (another request took the rest). */
   claimNew(batchId: string, rows: readonly NewPrintRow[], by: string): Promise<Set<string>>
   /** `slip_claim_due`: every page due now, claimed with this token. */
@@ -271,6 +273,8 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     })),
     orders: printed.map(done => done.order),
   }
+  // review-b round 4: only now is the batch whole; "not on paper" counts from here (or from 10 minutes, after a restart).
+  if (batchId) await store.closeBatch(batchId)
   const couriers: Record<string, number> = {}
   for (const done of printed) { const key = done.strip.ridesOn ? 'rides' : done.strip.roll ? 'roll sticker' : done.strip.dTracking ? 'D tracking' : done.strip.carrier ?? 'no courier'; couriers[key] = (couriers[key] ?? 0) + 1 }
   await store.record(batchId, 'slips.printed', {

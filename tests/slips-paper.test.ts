@@ -9,7 +9,7 @@ const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[
 const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: string, args: unknown) => { db.calls.push({ table: 'rpc', method: fn, args: [args] }); return Promise.resolve(db.queue.shift() ?? { data: null, error: null }) }, from: (table: string) => {
   const next = () => Promise.resolve(db.queue.shift() ?? { data: null, error: null })
   const builder: Record<string, unknown> = {}
   for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'in', 'is', 'or', 'gt', 'gte', 'lt', 'lte', 'order', 'limit']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
@@ -55,11 +55,11 @@ describe('the store: acknowledged once, unacknowledged after two minutes, a new 
     await createBatch({ by: 'op', fromNumber: null })
     expect(did('slip_batches', 'insert')[0]!.args[0]).toMatchObject({ acked_at: null })
   })
-  it('lists as not on paper only batches with slips, never acknowledged, made more than two minutes ago', async () => {
+  it('lists as not on paper only batches with slips, never acknowledged, two minutes after their request finished or 10 minutes after they were made (a restart)', async () => {
     db.queue.push({ data: [] })
     await unackedBatches(new Date('2026-12-07T05:00:00Z'))
     expect(did('slip_batches', 'is')[0]!.args).toEqual(['acked_at', null]); expect(did('slip_batches', 'gt')[0]!.args).toEqual(['order_count', 0])
-    expect(did('slip_batches', 'lt')[0]!.args).toEqual(['printed_at', '2026-12-07T04:58:00.000Z'])
+    expect(did('slip_batches', 'or')[0]!.args).toEqual(['finished_at.lt.2026-12-07T04:58:00.000Z,printed_at.lt.2026-12-07T04:50:00.000Z']); expect(did('slip_batches', 'lt')).toEqual([])
   })
   it('a new slip waiting is a first slip, a release, an address, club or courier page not yet printed; an add-on page is not', async () => {
     db.queue.push({ data: [{ order_id: gid(2) }] })
@@ -81,6 +81,14 @@ describe('every completion compares the claim (hard rule 6, review-b round 2 mut
     db.calls.length = 0; db.queue.push({ data: [] })
     await expect(supabaseCancelDeps({}, async () => undefined).settle('c1', 'lease', { state: 'done' })).resolves.toBe(false)
     expect(did('number_cancels', 'eq').map(call => call.args)).toContainEqual(['lease_token', 'lease'])
+  })
+  it('a booking goes through the guarded SQL, flow_book, with the page, its claim and the travellers (review-b round 4)', async () => {
+    db.queue.push({ data: { tracking: { number: 'X9000000001' } } })
+    const strip = await supabasePrintStore().book({ pageId: 'p1', token: 'tok', orderId: 'gid://shopify/Order/1', orderNumber: 1, courier: 'DTDC', number: 'X9000000001', tracking: { number: 'X9000000001' }, patch: { ridesOn: null, roll: null }, riders: ['gid://shopify/Order/2'], rides: { order: 1, number: 'X9000000001', courier: 'DTDC' }, by: 'op' })
+    expect(strip).toEqual({ tracking: { number: 'X9000000001' } })
+    expect(did('rpc', 'flow_book').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_page: 'p1', p_token: 'tok', p_order_id: 'gid://shopify/Order/1', p_order_number: 1, p_courier: 'DTDC', p_number: 'X9000000001',
+      p_tracking: { number: 'X9000000001' }, p_patch: { ridesOn: null, roll: null }, p_riders: ['gid://shopify/Order/2'], p_rides: { order: 1, number: 'X9000000001', courier: 'DTDC' }, p_by: 'op' }])
+    expect(db.calls.filter(call => call.method === 'flow_set_tracking')).toEqual([])
   })
   it('the printed list reads only batches with slips or a "from" number, so a day of red requests never hides it', async () => {
     db.queue.push({ data: [] })

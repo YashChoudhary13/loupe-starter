@@ -45,7 +45,7 @@ const mergeTracking = (old: Record<string, unknown> | undefined, add: Record<str
 export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; carriers?: Record<string, SlipCarrier | null>; delhiveryServes?: boolean | null; dtdc?: FakeScript | null; delhivery?: FakeScript | null; decide?: DecideParcel; delhiveryPhones?: string[]; delhiveryBooking?: boolean }) {
   const state = {
     now: new Date(T0), open: [...options.open], other: [...(options.other ?? [])],
-    rows: new Map<string, Row>(), pages: new Map<string, SlipPage>(), batches: [] as { id: string; by: string; count: number }[],
+    rows: new Map<string, Row>(), pages: new Map<string, SlipPage>(), batches: [] as { id: string; by: string; count: number; finished: boolean }[],
     cancels: [] as (CancelInput & { id: string })[], health: new Map<CourierId, CourierHealth>(), events: [] as { batchId: string | null; event: string; detail: Record<string, unknown> }[],
     alerts: [] as AlertInput[], slept: [] as number[], reported: [] as string[], refuseProgress: new Set<string>(), pins: [] as string[], crashOnPrint: false,
     locks: new Map<string, string>(), lockSeen: [] as string[],
@@ -60,7 +60,8 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
 
   const store: PrintStore = {
     printedOrderIds: async ids => { await tick(); return new Set(ids.filter(id => state.rows.has(id))) },
-    createBatch: async input => { await tick(); const id = next('batch'); state.batches.push({ id, by: input.by, count: 0 }); return id },
+    createBatch: async input => { await tick(); const id = next('batch'); state.batches.push({ id, by: input.by, count: 0, finished: false }); return id },
+    closeBatch: async id => { const batch = state.batches.find(b => b.id === id); if (batch) batch.finished = true; state.events.push({ batchId: id, event: 'closed', detail: {} }) },
     claimNew: async (batchId, rows: readonly NewPrintRow[], by) => {
       await tick()
       const inserted = new Set<string>()
@@ -124,6 +125,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       if (!r) return null
       const live = r.strip.tracking?.number ?? ''
       if (!p || p.claim_token !== input.token || p.state !== 'working' || ('number' in input.tracking && live !== '' && live !== input.number)) {
+        if (live === input.number) return null // the claim holder adopted and recorded this very number: never cancelled here
         if (!state.cancels.some(c => c.courier === input.courier && c.number === input.number)) state.cancels.push({ orderId: input.orderId, orderNumber: input.orderNumber, courier: input.courier, number: input.number, reason: 'stale', by: input.by, id: next('cancel') })
         r.strip = { ...r.strip, tracking: { ...(r.strip.tracking ?? { number: '', addressKey: '' }), cancelled: [...new Set([...(r.strip.tracking?.cancelled ?? []), input.number])].sort() } }
         return null

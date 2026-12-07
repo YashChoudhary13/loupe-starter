@@ -25,6 +25,10 @@ export async function printedOrderIds(ids: readonly string[]): Promise<Set<strin
   }
   return found
 }
+export async function closeBatch(batchId: string): Promise<void> {
+  const { error } = await db().from('slip_batches').update({ finished_at: new Date().toISOString() }).eq('shop_domain', shop()).eq('id', batchId)
+  if (error) console.error('slip batch not closed', error.message) // it is offered after 10 minutes instead
+}
 export async function createBatch(input: { by: string; fromNumber: number | null }): Promise<string> {
   // acked_at null: not on paper until the page acknowledges it (point 37; the column's default is for older Loupe builds).
   const { data, error } = await db().from('slip_batches').insert({ shop_domain: shop(), printed_by: input.by, from_number: input.fromNumber, acked_at: null }).select('id').single()
@@ -59,10 +63,13 @@ export async function ackBatch(batchId: string, by: string): Promise<boolean> {
   if ((data ?? []).length) await record(batchId, 'slips.acked', {}, by)
   return (data ?? []).length === 1
 }
-/** Point 37: batches with slips that were never acknowledged two minutes after they were made: not on paper. */
+/** Point 37: batches with slips never acknowledged: two minutes after their request finished, or 10 minutes after they
+ * were made when a restart stopped the request (review-b round 4: never a batch whose pages are still settling, so the
+ * office PC can never acknowledge part of a batch and lose the rest). */
 export async function unackedBatches(now = new Date()): Promise<SlipBatchRow[]> {
+  const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
   const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).is('acked_at', null).gt('order_count', 0)
-    .lt('printed_at', new Date(now.getTime() - 2 * 60_000).toISOString()).order('printed_at').limit(10)
+    .or(`finished_at.lt.${ago(2)},printed_at.lt.${ago(10)}`).order('printed_at').limit(10)
   if (error) throw new Error(READ_FAILED)
   return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted)
 }
@@ -136,7 +143,7 @@ const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<Slip
 /** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
 export function supabasePrintStore(): PrintStore {
   return {
-    printedOrderIds, createBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
+    printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
     claimNew: async (batchId, rows, by) => {
       if (!rows.length) return new Set()
       const { data, error } = await db().rpc('slip_claim', { p_shop: shop(), p_batch: batchId, p_by: by, p_rows: rows.map(row => ({ order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip, window_day: row.windowDay })) })

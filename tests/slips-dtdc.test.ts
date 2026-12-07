@@ -1,6 +1,6 @@
 import { deflateSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
-import { dtdcCourier, readBookingAnswer, sendFailure, trackedState } from '@/lib/couriers/dtdc'
+import { dtdcCourier, masked, readBookingAnswer, sendFailure, trackedState } from '@/lib/couriers/dtdc'
 import { couriers } from '@/lib/couriers'
 import { CourierError } from '@/lib/couriers/types'
 import type { ParcelDecision } from '@/lib/slips/club'
@@ -98,6 +98,9 @@ describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from t
     // Point 32's added line: the destination and a phone or a name as well waits red (the next courier gets the same).
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Invalid consignee phone 9876543210 for destination pincode 400001' }), '400001')).toBe('account:REFUSED')
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Consignee name missing for pincode 400001' }), '400001')).toBe('account:REFUSED')
+  })
+  it('keeps a DTDC number readable while it hides a phone (review-b round 4)', () => {
+    expect(masked('Consignment X4000000001 refused for phone 9876543210; see D1017550053')).toBe('Consignment X4000000001 refused for phone [number hidden]; see D1017550053')
   })
   it('never stores a phone a refusal names (review-b N3)', () => {
     try { readBookingAnswer(200, answer({ success: false, message: 'Invalid consignee phone +91 98765 43210 for destination pincode 400001' }), '400001') } catch (cause) {
