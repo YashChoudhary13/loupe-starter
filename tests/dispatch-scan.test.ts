@@ -107,6 +107,12 @@ describe('refusals before anything is sent', () => {
     expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed in the list below. Clear it there first, then scan again.' })
     expect(w.fulfil).not.toHaveBeenCalled()
   })
+  it('the scanned number typed by hand against a third order stops the scan, so that row can never push it later', async () => {
+    const w = world([shopOrder(1), shopOrder(9)], [slip(1, { number: X })])
+    w.stage(X, [9])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'This number is also typed for Qimati9 in the list below. Clear it there first, then scan again.' })
+    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.parcels).toHaveLength(1)
+  })
   it('an order on another slip that carries its own live number', async () => {
     const w = world([shopOrder(1), shopOrder(2)], [slip(1, { number: X }), slip(2, { number: X2 }, [[1, 'In progress']])])
     expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: expect.stringMatching(/also on Qimati2's slip/) })
@@ -157,7 +163,9 @@ describe("Loupe's record against Shopify", () => {
     const w = world([outside, shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])
     const sheet = await scanParcel(X, by, w.deps)
     expect(sheet.confirm?.lines.map(line => line.kind)).toEqual(['already', 'fulfil'])
-    expect((await scanParcel(X, by, w.deps, sheet.confirm)).tone).toBe('green')
+    const done = await scanParcel(X, by, w.deps, sheet.confirm)
+    expect(done).toMatchObject({ tone: 'green', fulfilled: 1, say: expect.stringMatching(/^1 order fulfilled/) })
+    expect(tones(done.lines)).toEqual(['Qimati2 green', 'Qimati1 green']); expect(done.lines[0].say).toMatch(/already fulfilled with this number/)
     expect(w.rows.map(row => [row.order_id, row.status, row.fulfillment_id])).toEqual([[gid(2), 'fulfilled', 'f-outside'], [gid(1), 'fulfilled', 'f-Qimati1-0']])
     expect(w.calls).toEqual(['fulfil fo1'])
   })

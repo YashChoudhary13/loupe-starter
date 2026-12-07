@@ -4214,7 +4214,8 @@ rules he finalised the same day. Spec: `docs/superpowers/specs/2026-12-07-scan-t
    A partner at another address (same person = same name, address, pincode and phone) or no longer paid is amber.
    "Already fulfilled with this number" is checked before "archived", so a rescan of a sent parcel never reads as a stop.
 4. **A number typed by hand is never pushed over.** If the carrying order or a partner has a number typed in the list
-   below (an open row in another parcel), the scan stops: "Clear it there first, then scan again." The hand list itself
+   below (an open row in another parcel), or the scanned number is typed against any other order, the scan stops:
+   "Clear it there first, then scan again." The hand list itself
    is unchanged and keeps refusing anything not In progress (R7.12); `planPush` defaults to In progress.
 5. **The Dispatch machinery, not a parallel path.** `pushRow` (the loop body of `pushParcel`, extracted) claims the row,
    sends `fulfillmentCreate` once through the single-attempt client and lets a re-read decide. The carrying order goes

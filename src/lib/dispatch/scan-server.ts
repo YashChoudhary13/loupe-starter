@@ -7,7 +7,7 @@ import { createFulfillment, dispatchShopifyError, readDispatchOrder } from '@/li
 import { cancelledSlips, liveSlips, loadRowsByNumbers, slipsListing } from '@/lib/slips/store'
 import { scanParcel, type ScanOutcome } from './scan'
 import type { ScanExpectation, ScanKind } from './scan-plan'
-import { addScanRow, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
+import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
 
 /** Reads retry as usual; the fulfilment is sent once, with a 60 s limit, because undici's default of 300 s outlives the
  * 120 s stale-claim takeover. An abort is an ordinary failure: the re-read decides. The same pair as pushParcelAction. */
@@ -38,7 +38,7 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
     const { reader, writer } = shopifyClients()
     const outcome = await scanParcel(raw, by, {
       store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID,
-      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openParcel: openScanParcel, addRow: addScanRow,
+      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
     }, expected)
     if (outcome.fulfilled) revalidatePath('/dispatch')
     return outcome
