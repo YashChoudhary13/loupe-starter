@@ -17,6 +17,8 @@ export interface DelhiveryOneConfig { clientId: string; clientSecret: string; au
 export interface DelhiveryConfig { apiKey: string; one: DelhiveryOneConfig | null }
 const BASE = 'https://track.delhivery.com'
 const TIMEOUT_MS = 30_000
+/** One booking call waits at most 20 s (design 2.4 point 35); a later answer is a lost one (`unknown`). */
+const BOOK_TIMEOUT_MS = 20_000
 /** The registered Delhivery One facility (302004), as `delhivery_book.py` books. */
 export const PICKUP_LOCATION = 'Qimati'
 /** Every Loupe booking goes Express, as the Mac books by default. */
@@ -26,8 +28,9 @@ export const WALLET_FLOOR = 1000
 const WAYBILL = /^\d{10,16}$/
 /** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
-/** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have arrived. */
-const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+/** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have
+ * arrived. The same list as B's DTDC adapter. */
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
 /** Shopify's Indian province codes (the 2023 ISO codes and the older ones) to the state names the Mac books with. */
 const STATE: Readonly<Record<string, string>> = {
   AN: 'Andaman and Nicobar Islands', AP: 'Andhra Pradesh', AR: 'Arunachal Pradesh', AS: 'Assam', BR: 'Bihar', CH: 'Chandigarh', CG: 'Chhattisgarh', CT: 'Chhattisgarh',
@@ -40,14 +43,14 @@ const STATE: Readonly<Record<string, string>> = {
 const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
 /** One shipment in the shape `delhivery_book.py` books. Our own data missing (no name or address, no ten-digit phone, no
- * six-digit pincode) throws `OWN_DATA` before any call: no courier refused it, so it never moves courier (design 2.4
+ * six-digit pincode) throws `OUR_DATA` (B's code, as DTDC's adapter) before any call: no courier refused it, so it never moves courier (design 2.4
  * point 34); the print pipeline checks the same first and shows what to correct in Shopify. */
 export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   const first = parcel.orders[0], a = first?.shippingAddress
   const phone = (a?.phone ?? first?.phone ?? '').replace(/\D/g, '').slice(-10), pin = (a?.zip ?? '').replace(/\D/g, '')
-  if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'No name or address on the order.', 'OWN_DATA')
-  if (phone.length !== 10) throw new CourierError('account', 'No ten-digit phone on the order.', 'OWN_DATA')
-  if (pin.length !== 6) throw new CourierError('account', 'No six-digit pincode on the order.', 'OWN_DATA')
+  if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'The order has no name or address. Correct it in Shopify.', 'OUR_DATA')
+  if (phone.length !== 10) throw new CourierError('account', 'The order has no ten-digit phone. Correct it in Shopify.', 'OUR_DATA')
+  if (pin.length !== 6) throw new CourierError('account', 'The order has no six-digit pincode. Correct it in Shopify.', 'OUR_DATA')
   const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
   return {
     name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
@@ -168,9 +171,9 @@ export function readWallet(text: string): number {
 
 export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): Courier {
   /** One request; a network failure or a refused HTTP status becomes a classified CourierError. */
-  const request = async (url: string, init: RequestInit): Promise<Response> => {
+  const request = async (url: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> => {
     let response: Response
-    try { response = await send(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) }) } catch (cause) {
+    try { response = await send(url, { ...init, signal: AbortSignal.timeout(timeout) }) } catch (cause) {
       const code = (cause as { cause?: { code?: string } } | null)?.cause?.code ?? ''
       throw NOT_SENT.has(code) ? new CourierError('account', `Delhivery could not be reached (${code}).`, code) : new CourierError('unknown', 'Delhivery did not answer.', 'NO_ANSWER')
     }
@@ -178,8 +181,8 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
     if (!response.ok) throw new CourierError(response.status === 502 || response.status === 504 ? 'unknown' : 'account', `Delhivery answered ${response.status}.`, `HTTP_${response.status}`)
     return response
   }
-  const express = async (path: string, init: RequestInit = {}): Promise<unknown> => {
-    const response = await request(BASE + path, { ...init, headers: { Authorization: `Token ${config.apiKey}`, Accept: 'application/json', ...init.headers } })
+  const express = async (path: string, init: RequestInit = {}, timeout = TIMEOUT_MS): Promise<unknown> => {
+    const response = await request(BASE + path, { ...init, headers: { Authorization: `Token ${config.apiKey}`, Accept: 'application/json', ...init.headers } }, timeout)
     return response.json().catch(() => { throw new CourierError('unknown', `Delhivery answered ${response.status} without JSON.`, 'NO_JSON') })
   }
   const track = (query: string) => express(`/api/v1/packages/json/?${query}`)
@@ -188,7 +191,7 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
     id: 'Delhivery',
     book: async parcel => {
       const data = JSON.stringify({ shipments: [shipment(parcel)], pickup_location: { name: PICKUP_LOCATION } })
-      return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }))
+      return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
     },
     findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
     label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`), number),

@@ -4256,7 +4256,7 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    `account`; only `serviceable: false` or a refusal naming the pin or the address is `order` (design 2.4 point 32),
    unless it names our side (pickup, return, seller, client, warehouse, origin) or the person (phone, mobile, name,
    email), which stays `account` (review rounds 1 and 2);
-   our own data missing (no name or address, no ten-digit phone, no pincode) is `account` `OWN_DATA` before any call
+   our own data missing (no name or address, no ten-digit phone, no pincode) is `account` `OUR_DATA` (B's code) before any call
    and never moves courier (point 34); a timeout, a reset connection, HTTP 502 or 504 (point 33), an answer without JSON
    or a success without a waybill is `unknown`, and so is "Duplicate order
    id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (confirmed by the lead, design 2.4 point 10):** any
