@@ -8,7 +8,7 @@ import { summarizeQc } from '@/lib/qc/summary'
 import { playQcTone, vibrateQc, type QcTone } from '@/lib/qc/sound'
 import { CameraScan } from './CameraScan'
 import { orderScan, orderScanHref } from '@/lib/qc/order-scan'
-import { button, feedbackFor, ConfirmAction, type Feedback } from './QcScreen'
+import { button, feedbackFor, ConfirmAction, HoldPanel, HoldPill, holdState, type Feedback } from './QcScreen'
 
 /**
  * Club QC (D168): the same customer's open orders on one screen with one scan field. Each order keeps its own
@@ -42,6 +42,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<(Feedback & { order: string }) | null>(null)
   const [verified, setVerified] = useState(false)
+  // The last club read failed: an order that read clear is shown as not checked until a read succeeds (D201).
+  const [readFailed, setReadFailed] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const inFlight = useRef(false)
   const sequence = useRef(0)
@@ -62,10 +64,10 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       const payload = await response.json()
       if (!response.ok) throw new Error(payload.error || 'Could not refresh the club.')
       if (seq !== sequence.current) return
-      setClub(payload); setVerified(true); setError(null)
+      setClub(payload); setVerified(true); setReadFailed(false); setError(null)
     } catch (cause) {
       if (seq !== sequence.current) return
-      setVerified(false); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
+      setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
     }
   }, [anchor])
 
@@ -131,6 +133,9 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const openShort = open.reduce((sum, member) => sum + member.short, 0)
   const blocked = busy || !!pending || !verified
   const canConfirm = !blocked && open.length > 0 && open.every(member => member.wrap.canPass)
+  // Each order carries its own hold state; the others in the club stay normal.
+  const flagged = members.filter(member => ['held', 'cancelled'].includes(holdState(member.view.order.hold, false) ?? ''))
+  const unchecked = members.some(member => holdState(member.view.order.hold, readFailed) === 'unchecked')
 
   function submitCode(scanned: string): boolean {
     const trimmed = scanned.trim()
@@ -198,20 +203,23 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     const solo = `/qc/${path(view.order.id)}?solo=1`
     const pill = member.passed ? ['bg-green text-white', `✓ QC done · ${day(view.session.completed_at ?? view.session.checked_at)}`]
       : member.stale ? ['bg-amber text-black', 'Recount needed'] : view.order.blockedReason ? ['bg-amber text-black', 'Blocked'] : ['bg-ink text-white', `${member.checked} / ${member.required}`]
-    const head = <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex flex-wrap items-center gap-2 text-[20px] font-medium">{view.order.name}{view.order.fulfillmentStatus === 'ON_HOLD' && <span className="rounded-pill bg-amber px-2.5 py-1 text-[15px] font-semibold text-black">Hold</span>}<span className={`rounded-pill px-3 py-1 text-[15px] ${pill[0]}`}>{pill[1]}</span>{member.short > 0 && <span className="rounded-pill bg-chip px-3 py-1 text-[15px]">{member.short} missing</span>}</h3><Link href={solo} className="inline-flex min-h-11 items-center text-[15px] underline">Open alone</Link></div>
+    const hold = flagged.includes(member) ? holdState(view.order.hold, false) : null // "not checked" is said once, for the club
+    const head = <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex flex-wrap items-center gap-2 text-[20px] font-medium">{view.order.name}<HoldPill state={hold} />{hold !== 'cancelled' && <span className={`rounded-pill px-3 py-1 text-[15px] ${pill[0]}`}>{pill[1]}</span>}{member.short > 0 && <span className="rounded-pill bg-chip px-3 py-1 text-[15px]">{member.short} missing</span>}</h3><Link href={solo} className="inline-flex min-h-11 items-center text-[15px] underline">Open alone</Link></div>
     if (member.passed) return <details key={view.order.id} className="rounded-card border border-green/30 bg-surface p-3 md:p-4" data-club-member="passed">
-      <summary className="cursor-pointer list-none">{head}<p className="mt-1 text-[15px] text-ink-soft">Already checked; nothing to scan. Tap to see its {member.lines.length} item{member.lines.length === 1 ? '' : 's'}.</p></summary>
+      <summary className="cursor-pointer list-none">{head}{hold && <HoldPanel hold={view.order.hold} readFailed={false} />}<p className="mt-1 text-[15px] text-ink-soft">Already checked; nothing to scan. Tap to see its {member.lines.length} item{member.lines.length === 1 ? '' : 's'}.</p></summary>
       <div className="mt-3 space-y-2">{member.lines.map(line => renderLine(member, line, true))}</div>
     </details>
-    if (!member.open) return <section key={view.order.id} className="rounded-card border-2 border-amber bg-surface p-3 md:p-4" data-club-member="attention">{head}
-      <p className="mt-2 text-[15px]">{view.order.blockedReason ?? 'This order changed in Shopify after it was checked. Open it alone, start a fresh checklist and recount it.'}</p>
-      <Link href={solo} className={`${button} mt-3 inline-flex items-center bg-ink text-white`}>Open {view.order.name} alone →</Link>
+    if (!member.open) return <section key={view.order.id} className={`rounded-card border-2 bg-surface p-3 md:p-4 ${hold === 'cancelled' ? 'border-[#b3261e]' : 'border-amber'}`} data-club-member="attention">{head}
+      {hold ? <HoldPanel hold={view.order.hold} readFailed={false} /> : null}
+      {hold !== 'cancelled' && <p className="mt-2 text-[15px]">{view.order.blockedReason ?? 'This order changed in Shopify after it was checked. Open it alone, start a fresh checklist and recount it.'}</p>}
+      {hold !== 'cancelled' && <Link href={solo} className={`${button} mt-3 inline-flex items-center bg-ink text-white`}>Open {view.order.name} alone →</Link>}
     </section>
     const url = `/api/qc/${path(view.order.id)}`
     const undone = new Set(view.events.filter(event => event.undo_of).map(event => event.undo_of))
     const lastOwn = view.events.find(event => event.outcome === 'accepted' && event.actor_id === club.operatorId && event.generation === view.session.generation && !undone.has(event.id))
     const toScan = member.lines.filter(line => (view.session.counts[line.id] ?? 0) + (member.wrap.shortByLine[line.id] ?? 0) < line.required)
-    return <section key={view.order.id} className="rounded-card bg-surface p-3 md:p-4" data-club-member="open">{head}
+    return <section key={view.order.id} className={`rounded-card bg-surface p-3 md:p-4 ${hold ? 'border-2 border-amber' : ''}`} data-club-member="open">{head}
+      {hold && <HoldPanel hold={view.order.hold} readFailed={false} />}
       {member.wrap.extras.length > 0 && <div className="mt-3 space-y-2">{member.wrap.extras.map(item => <article key={item.eventId} className={`flex flex-wrap items-center justify-between gap-2 rounded-panel p-3 ${item.removed ? 'bg-chip' : 'bg-amber text-black'}`}>
         <div className="min-w-0"><h4 className={`break-all text-[16px] font-medium ${item.removed ? 'line-through' : ''}`}>{item.title}</h4><p className="text-[15px]">{item.kind === 'wrong' ? 'Not on any unfinished order of this club' : 'Extra unit'}</p></div>
         {item.removed ? <p className="text-[15px] font-medium">✓ Removed</p> : <button disabled={blocked} onClick={() => void send(`/api/qc/${path(view.order.id)}`, { action: 'clear_extra', requestId: crypto.randomUUID(), extraEventId: item.eventId, expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Tick — removed</button>}
@@ -236,7 +244,9 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         <div className="mt-3 flex items-end justify-between gap-2"><p className="text-[36px] leading-none font-medium tabular-nums">{checked} <span className="text-[22px] text-ink-soft">/ {required}</span></p><p className="text-right text-[15px] text-ink-soft">checked{shortTotal > 0 && <span className="block">{shortTotal} missing</span>}</p></div>
         <progress aria-label="Units checked" value={checked} max={Math.max(1, required)} className="mt-2 block h-2 w-full overflow-hidden rounded-pill accent-green [&::-webkit-progress-bar]:bg-chip [&::-webkit-progress-value]:bg-green" />
       </div>
-      {allPassed && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {club.members.length} orders</h2><p className="mt-3 text-[15px]">Pack them in one parcel.{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
+      {flagged.map(member => <HoldPanel key={member.view.order.id} hold={member.view.order.hold} readFailed={false} order={member.view.order.name} />)}
+      {unchecked && <HoldPanel hold={undefined} readFailed />}
+      {allPassed && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {club.members.length} orders</h2><p className="mt-3 text-[15px]">{flagged.length ? `Pack the others in one parcel. ${flagged.map(member => member.view.order.name).join(', ')}: on hold, put in the HOLD box.` : 'Pack them in one parcel.'}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
       <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => void refresh()} className={`${button} px-2 underline`}>Refresh</button></div>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">

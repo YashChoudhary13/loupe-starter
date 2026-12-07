@@ -6,7 +6,7 @@ import type { ShopifyClient } from '@/lib/shopify/client'
 import type { QcOrder } from '@/lib/qc/types'
 
 const client = (graphql: ReturnType<typeof vi.fn>) => ({ graphql }) as unknown as ShopifyClient
-const header = { id: 'gid://shopify/Order/1', name: 'Qimati1', updatedAt: '2026-09-15T08:00:00Z', cancelledAt: null, displayFulfillmentStatus: 'UNFULFILLED' }
+const header = { id: 'gid://shopify/Order/1', name: 'Qimati1', updatedAt: '2026-09-15T08:00:00Z', cancelledAt: null, displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID', note: null, tags: [], fulfillmentOrders: { nodes: [{ status: 'OPEN' }] } }
 const line = (id = '1', changes = {}) => ({ id: `gid://shopify/LineItem/${id}`, title: 'Ring', variantTitle: 'Gold / 7', sku: 'RS004', requiresShipping: true, unfulfilledQuantity: 2, image: { url: 'https://cdn.shopify.com/s/files/ring.jpg' }, variant: { id: 'gid://shopify/ProductVariant/11', sku: 'RS004-C-GOLD-S-7', barcode: 'RS004-C-GOLD-S-7', title: 'Gold / 7' }, ...changes })
 const page = (lines = [line()], next: string | null = null, changes = {}) => ({ order: { ...header, ...changes, lineItems: { nodes: lines, pageInfo: { hasNextPage: !!next, endCursor: next } } } })
 
@@ -46,7 +46,7 @@ describe('whole-order Shopify QC snapshots', () => {
   })
   it('blocks cancelled orders, scheduled orders, custom/deleted variants and empty checklists', async () => {
     for (const [rows, changes, reason] of [
-      [[line()], { cancelledAt: '2026-09-15T08:02:00Z' }, 'cancelled'],
+      [[line()], { cancelledAt: '2026-09-15T08:02:00Z' }, 'Cancelled, do not send'],
       [[line()], { displayFulfillmentStatus: 'SCHEDULED' }, 'scheduled'],
       [[line('1', { variant: null })], {}, 'custom or deleted'],
       [[line('1', { unfulfilledQuantity: 0 })], {}, 'no remaining'],

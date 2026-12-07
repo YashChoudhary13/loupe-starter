@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import type { QcCommand, QcView } from '@/lib/qc/types'
+import type { QcHold } from '@/lib/shopify/qc-orders'
 import { parseQcCommand } from '@/lib/qc/validation'
 import { summarizeQc } from '@/lib/qc/summary'
 import { playQcTone, toneForOutcome, vibrateQc, type QcTone } from '@/lib/qc/sound'
@@ -32,6 +33,32 @@ export function feedbackFor(payload: QcView): Feedback | null {
     progress: line && count !== null ? `${count} / ${line.required}` : null,
     code: payload.event?.code ?? null,
   }
+}
+
+/** The order's hold state from the last good read, or 'unchecked' when that read is missing or the latest one failed and
+ * the order last read clear: never clear without a fresh answer (D201). A known hold or cancel is kept on a failed read. */
+export function holdState(hold: QcHold | undefined, readFailed: boolean): 'held' | 'cancelled' | 'unchecked' | null {
+  if (hold?.state === 'cancelled' || hold?.state === 'held') return hold.state
+  return !hold || readFailed ? 'unchecked' : null
+}
+const HOLD_LOOK = { held: 'bg-amber text-black', cancelled: 'bg-[#b3261e] text-white', unchecked: 'bg-amber text-black' } as const
+const HOLD_WORD = { held: 'On hold', cancelled: 'Cancelled', unchecked: 'Hold not checked' } as const
+/** The order's pill beside its number: the same word as the panel, never colour alone. */
+export function HoldPill({ state }: { state: ReturnType<typeof holdState> }) {
+  if (!state || state === 'unchecked') return null
+  return <span className={`rounded-pill px-2.5 py-1 text-[15px] font-semibold ${HOLD_LOOK[state]}`}>{state === 'held' ? 'Hold' : 'Cancelled'}</span>
+}
+/** Said before any piece is scanned (R4.2, R5.2): a held order does not go to the packing station; a cancelled one is not sent. */
+export function HoldPanel({ hold, readFailed, order }: { hold: QcHold | undefined; readFailed: boolean; order?: string }) {
+  const state = holdState(hold, readFailed)
+  if (!state) return null
+  const why = state === 'held' ? hold!.why.join(', ') : hold?.why.includes('refunded') ? 'refunded' : ''
+  return <div role="alert" className={`mt-2 rounded-card p-4 ${HOLD_LOOK[state]}`} data-qc-hold={state}>
+    <p className="text-[15px] font-semibold uppercase tracking-wide">{HOLD_WORD[state]}{order && ` · ${order}`}</p>
+    <p className="mt-1 text-[26px] font-semibold leading-tight">{state === 'held' ? 'On hold. Do not pack.' : state === 'cancelled' ? 'Cancelled, do not send.' : 'Could not check the hold state.'}</p>
+    {why && <p className="mt-1 text-[16px]">Why: {why}.</p>}
+    <p className="mt-2 text-[16px] leading-snug">{state === 'held' ? 'Check its pieces, then put them in the HOLD box.' : state === 'cancelled' ? 'Nothing to check. Keep its pieces out of every parcel.' : 'Do not pack it yet. Press Refresh; it shows clear only after Shopify answers.'}</p>
+  </div>
 }
 
 /** A small inline "tap, then confirm" control for a count-changing correction. No reason is asked (owner, 30 Nov 2026). */
@@ -195,14 +222,15 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
 
   const toScan = lines.filter(line => (stale ? 0 : (view.session.counts[line.id] ?? 0) + (wrap.shortByLine[line.id] ?? 0)) < line.required)
   const settledLines = lines.filter(line => !toScan.includes(line))
+  const hold = holdState(view.order.hold, !!refreshError)
   const attention = [...new Set([
-    view.order.blockedReason,
-    stale ? 'Order changed. Start a fresh checklist and recount every unit; previous counts are saved in history.' : null,
+    hold === 'cancelled' ? null : view.order.blockedReason, // the red panel says it
+    stale && hold !== 'cancelled' ? 'Order changed. Start a fresh checklist and recount every unit; previous counts are saved in history.' : null,
     error, refreshError, cameraError,
     notice?.attention ? notice.text : !notice && feedback?.tone === 'reject' ? feedback.message : null,
   ].filter((message): message is string => !!message))]
   const hasAttention = !stale && (wrap.missing.length > 0 || wrap.extras.length > 0 || view.shortages.length > 0)
-  const destination = view.order.fulfillmentStatus === 'ON_HOLD' ? 'put this box in the HOLD box' : 'ready to ship'
+  const destination = hold === 'held' ? 'put this box in the HOLD box' : 'ready to ship'
 
   function renderLine(line: typeof lines[number]) {
     const count = stale ? 0 : view.session.counts[line.id] ?? 0
@@ -227,7 +255,8 @@ export function QcScreen({ initialView }: { initialView: QcView }) {
   return <section ref={screen} className="h-full min-h-0 min-w-0 overflow-auto [overflow-anchor:none] md:grid md:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.3fr)] md:gap-4 md:overflow-hidden" aria-label="Order QC checklist">
     <div className="flex min-h-0 min-w-0 flex-col gap-2 rounded-card bg-surface p-3 md:overflow-y-auto md:p-4 xl:gap-3" data-qc-controls>
       <div className="flex items-center justify-between gap-2"><Link href="/qc" className="inline-flex min-h-11 items-center rounded-pill text-[15px] underline">← Order QC</Link><Link href="/qc/shortages" className="inline-flex min-h-11 items-center rounded-pill px-3 text-[15px] underline">Shortages</Link></div>
-      <div><h1 className="flex flex-wrap items-center gap-2 text-[26px] font-medium tracking-[-0.025em]">{view.order.name}{view.order.fulfillmentStatus === 'ON_HOLD' && <span className="rounded-pill bg-amber px-3 py-1 text-[15px] font-semibold text-black">Hold</span>}</h1>
+      <div><h1 className="flex flex-wrap items-center gap-2 text-[26px] font-medium tracking-[-0.025em]">{view.order.name}<HoldPill state={hold} /></h1>
+        <HoldPanel hold={view.order.hold} readFailed={!!refreshError} />
         <div className="mt-3 flex items-end justify-between gap-2"><p className="text-[36px] leading-none font-medium tabular-nums">{checked} <span className="text-[22px] text-ink-soft">/ {required}</span></p><p className="text-right text-[15px] text-ink-soft">checked{shortTotal > 0 && <span className="block">{shortTotal} accepted short</span>}</p></div>
         <progress aria-label="Units checked" value={checked} max={Math.max(1, required)} className="mt-2 block h-2 w-full overflow-hidden rounded-pill accent-green [&::-webkit-progress-bar]:bg-chip [&::-webkit-progress-value]:bg-green" />
       </div>

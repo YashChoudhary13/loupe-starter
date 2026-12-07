@@ -13,7 +13,7 @@ import { loadClubs } from '@/lib/qc/club'
 
 describe('QC order columns', () => {
   it('splits saved passes, shows HOLD box / Ready to ship and shorts, and labels incomplete page counts', async () => {
-    const nodes = ['new', 'checking', 'stale', 'held-pass', 'pass'].map(id => ({ id, name: id, createdAt: '2026-10-02T10:00:00Z', updatedAt: '2026-10-02T10:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: id === 'held-pass' ? 'ON_HOLD' : 'UNFULFILLED' }))
+    const nodes = ['new', 'checking', 'stale', 'held-pass', 'pass'].map(id => ({ id, name: id, createdAt: '2026-10-02T10:00:00Z', updatedAt: '2026-10-02T10:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: id === 'held-pass' ? 'ON_HOLD' : 'UNFULFILLED', hold: { state: id === 'held-pass' ? 'held' as const : 'clear' as const, why: [] } }))
     vi.mocked(listQcOrders).mockResolvedValue({ nodes, pageInfo: { hasNextPage: true, endCursor: 'next' } })
     vi.mocked(qcOrderStatuses).mockResolvedValue(Object.fromEntries(nodes.slice(1).map(order => [order.id, { status: order.id.endsWith('pass') ? 'passed' : order.id, checked_at: order.updatedAt, snapshotUpdatedAt: order.updatedAt }])))
     vi.mocked(listRecentPasses).mockResolvedValue([{ orderId: 'held-pass', orderName: 'held-pass', passedAt: nodes[0].updatedAt, passedBy: 'Checker', units: 3, short: 1, sessionStatus: 'passed' }])
@@ -31,6 +31,23 @@ describe('QC order columns', () => {
     expect(html).toContain('More orders')
     expect(html).not.toMatch(/<details[^>]* open/)
   })
+  it('R4.2 and R5.2 on the list: Hold by the one hold rule, Cancelled in red, and a checked order goes to the HOLD box or is not sent (D201)', async () => {
+    const node = (id: string, state: 'clear' | 'held' | 'cancelled') => ({ id, name: id, createdAt: '2026-12-07T08:00:00Z', updatedAt: '2026-12-07T08:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED', hold: { state, why: [] } })
+    const nodes = [node('note-held', 'held'), node('refunded', 'cancelled'), node('passed-held', 'held'), node('passed-refunded', 'cancelled'), node('passed-clear', 'clear')]
+    vi.mocked(listQcOrders).mockReset().mockResolvedValue({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
+    vi.mocked(qcOrderStatuses).mockResolvedValue(Object.fromEntries(nodes.filter(order => order.id.startsWith('passed')).map(order => [order.id, { status: 'passed', checked_at: order.updatedAt, snapshotUpdatedAt: order.updatedAt }])))
+    vi.mocked(listRecentPasses).mockResolvedValue([])
+    const html = renderToString(await Page({ searchParams: Promise.resolve({}) })).replace(/<!-- -->/g, '')
+    const row = (id: string) => html.slice(html.indexOf(`>${id}<`), html.indexOf('</a>', html.indexOf(`>${id}<`)))
+    expect(row('note-held')).toContain('bg-amber px-2.5 py-1 text-[15px] font-semibold text-black">Hold<')
+    expect(row('refunded')).toContain('bg-[#b3261e] px-2.5 py-1 text-[15px] font-semibold text-white">Cancelled<')
+    expect(row('refunded')).not.toContain('>Hold<')
+    expect(row('passed-held')).toContain('HOLD box')
+    expect(row('passed-refunded')).toContain('Do not send')
+    expect(row('passed-refunded')).not.toContain('Ready to ship')
+    expect(row('passed-clear')).toContain('Ready to ship')
+    expect(row('passed-clear')).not.toMatch(/>Hold<|>Cancelled</)
+  })
   it('reads the order list, the clubs and the past checks together, not one after another (D171)', async () => {
     let release!: (value: Awaited<ReturnType<typeof listQcOrders>>) => void
     vi.mocked(listQcOrders).mockReturnValue(new Promise(resolve => { release = resolve }))
@@ -45,7 +62,7 @@ describe('QC order columns', () => {
     expect(renderToString(await page).replace(/<!-- -->/g, '')).toContain('To check · 0')
   })
   it('opens the order itself when the search is a slip scan with exactly that one order, and lists otherwise (D180)', async () => {
-    const node = (id: string, name: string) => ({ id: `gid://shopify/Order/${id}`, name, createdAt: '2026-10-02T10:00:00Z', updatedAt: '2026-10-02T10:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED' })
+    const node = (id: string, name: string) => ({ id: `gid://shopify/Order/${id}`, name, createdAt: '2026-10-02T10:00:00Z', updatedAt: '2026-10-02T10:00:00Z', displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED', hold: { state: 'clear' as const, why: [] } })
     const found = (...nodes: ReturnType<typeof node>[]) => vi.mocked(listQcOrders).mockReset().mockResolvedValue({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
     vi.mocked(qcOrderStatuses).mockResolvedValue({}); vi.mocked(listRecentPasses).mockResolvedValue([])
     found(node('42', 'Qimati8796'))

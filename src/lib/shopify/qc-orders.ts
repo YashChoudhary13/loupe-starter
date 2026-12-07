@@ -1,6 +1,28 @@
 import type { ShopifyClient } from './client'
 import type { QcLine, QcOrder } from '@/lib/qc/types'
 import { orderGid } from '@/lib/qc/validation'
+import { holdReason, PAID as FULLY_PAID, type HoldFacts } from '@/lib/slips/plan'
+
+/**
+ * What Order QC says before a piece is packed (D201): held (R4.2, the one hold rule `holdReason`, and an order not fully
+ * paid, RULES section 0) or cancelled (R5.2: cancelled or refunded; a part refund is not). Read fresh with the order.
+ * `why` holds fixed words only: the hold rule's own text quotes the note, which can carry a phone number.
+ */
+export interface QcHold { state: 'clear' | 'held' | 'cancelled'; why: string[] }
+// ponytail: declared here until the lead moves the field into qc/types.ts (a file package K does not own).
+declare module '@/lib/qc/types' { interface QcOrder { hold?: QcHold } }
+
+// The same words as the hold list's paper (G, `reasonWord`).
+const WHY: readonly [RegExp, string][] = [[/(^|; )on hold in Shopify/, 'on hold in Shopify'], [/(^|; )scheduled in Shopify/, 'scheduled in Shopify'], [/(^|; )note says/, 'hold word in note'], [/(^|; )tag /, 'hold tag']]
+export function qcHold(o: HoldFacts & { cancelledAt: string | null; financialStatus: string }): QcHold {
+  if (o.cancelledAt) return { state: 'cancelled', why: ['cancelled'] }
+  if (o.financialStatus === 'REFUNDED') return { state: 'cancelled', why: ['refunded'] }
+  const reason = holdReason(o)
+  const why = WHY.filter(([pattern]) => pattern.test(reason)).map(([, word]) => word)
+  if (reason && !why.length) why.push('on hold')
+  if (!FULLY_PAID.has(o.financialStatus)) why.push('not fully paid')
+  return { state: why.length ? 'held' : 'clear', why }
+}
 
 export interface QcOrderSummary {
   id: string
@@ -9,7 +31,9 @@ export interface QcOrderSummary {
   updatedAt: string
   displayFulfillmentStatus: string
   displayFinancialStatus: string
+  hold: QcHold
 }
+interface RawSummary extends Omit<QcOrderSummary, 'hold'> { cancelledAt: string | null; note: string | null; tags: string[] }
 interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawLine {
   id: string; title: string; variantTitle: string | null; sku: string | null
@@ -19,9 +43,10 @@ interface RawLine {
 }
 interface RawOrder {
   id: string; name: string; updatedAt: string; cancelledAt: string | null; displayFulfillmentStatus: string
+  displayFinancialStatus: string; note: string | null; tags: string[]; fulfillmentOrders: { nodes: { status: string }[] }
   lineItems: { nodes: RawLine[]; pageInfo: PageInfo }
 }
-const headerFields = 'id name updatedAt cancelledAt displayFulfillmentStatus'
+const headerFields = 'id name updatedAt cancelledAt displayFulfillmentStatus displayFinancialStatus note tags fulfillmentOrders(first: 10) { nodes { status } }'
 /** Qimati is prepaid only: an unpaid order is not ready to pack, so it stays off the QC list. */
 export const PAID = '(financial_status:paid OR financial_status:partially_paid OR financial_status:partially_refunded)'
 
@@ -38,15 +63,18 @@ export async function listQcOrders(client: ShopifyClient, search = '', after: st
   // A searched order number is shown whatever its payment state, so a specific order can always be opened.
   // Orders on hold are listed and checked like any other: the team checks an order and then holds it, so the hold is shown, not enforced (owner, 2026-09-28).
   const query = `status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold)${term ? ` name:${JSON.stringify(term.replace(/^#/, ''))}` : ` ${PAID}`}`
-  const data = await client.graphql<{ orders: { nodes: QcOrderSummary[]; pageInfo: PageInfo } }>(`
+  const data = await client.graphql<{ orders: { nodes: RawSummary[]; pageInfo: PageInfo } }>(`
     query LoupeQcOrders($query: String!, $after: String) {
       orders(first: 250, after: $after, query: $query, sortKey: CREATED_AT, reverse: true) {
-        nodes { id name createdAt updatedAt displayFulfillmentStatus displayFinancialStatus }
+        nodes { id name createdAt updatedAt cancelledAt note tags displayFulfillmentStatus displayFinancialStatus }
         pageInfo { hasNextPage endCursor }
       }
     }`, { query, after })
   if (data.orders.pageInfo.hasNextPage && !data.orders.pageInfo.endCursor) throw new Error('Shopify returned an incomplete order page. Refresh before continuing.')
-  return data.orders
+  // ponytail: no fulfilment orders on 250 rows (query cost), so a hold on only part of an order shows when it opens, not here.
+  const nodes = data.orders.nodes.map(({ cancelledAt, note, tags, ...order }): QcOrderSummary => ({ ...order,
+    hold: qcHold({ cancelledAt, note, tags: tags ?? [], fulfillmentStatus: order.displayFulfillmentStatus, financialStatus: order.displayFinancialStatus, fulfillmentOrders: [] }) }))
+  return { nodes, pageInfo: data.orders.pageInfo }
 }
 
 /** Paginate every order line, then verify the order did not change while paging. */
@@ -92,13 +120,16 @@ export async function readQcOrder(client: ShopifyClient, id: string): Promise<Qc
             query LoupeQcOrderVersion($id: ID!) { order(id: $id) { ${headerFields} } }`, { id: gid })
           if (!final.order || first.updatedAt !== final.order.updatedAt || first.cancelledAt !== final.order.cancelledAt) { changed = true; break }
         }
-        const blockedReason = first.cancelledAt ? 'This order is cancelled. Do not pack it.'
+        const hold = qcHold({ cancelledAt: first.cancelledAt, note: first.note, tags: first.tags ?? [], fulfillmentStatus: first.displayFulfillmentStatus,
+          financialStatus: first.displayFinancialStatus, fulfillmentOrders: first.fulfillmentOrders?.nodes ?? [] })
+        // Cancelled locks the checklist (the RPC refuses every action on a blocked snapshot); a hold does not (D138, D201).
+        const blockedReason = hold.state === 'cancelled' ? 'Cancelled, do not send.'
           : first.displayFulfillmentStatus === 'SCHEDULED' ? 'This order is scheduled. Resolve its fulfillment status in Shopify before QC.'
           : lines.length === 0 ? 'There are no remaining shipping units to check.'
           : lines.some(line => !line.variantId) ? 'This order includes a custom or deleted variant. Resolve that line in Shopify before barcode QC.'
           : null
         return { id: gid, name: first.name, updatedAt: first.updatedAt, cancelledAt: first.cancelledAt,
-          fulfillmentStatus: first.displayFulfillmentStatus, lines, blockedReason }
+          fulfillmentStatus: first.displayFulfillmentStatus, lines, blockedReason, hold }
       }
       const next = order.lineItems.pageInfo.endCursor
       if (!next || after === next) throw new Error('Shopify could not load every order line. No QC changes were saved.')
