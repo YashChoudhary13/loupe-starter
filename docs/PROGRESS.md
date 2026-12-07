@@ -29,6 +29,36 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D197: The hold list, second half: the office PC prints it (branch `claude/flow-g`, not pushed)
+
+**Goal this session:** the office PC's Print slips auto page prints the day's hold list by itself, once, with B's
+pipeline (05ae37d) merged; everything in G's files, two calls for B to add.
+
+**Built:**
+- `holdListDueNow` / `holdListDueToday` (never throws), `shouldPrintHoldList`, `holdListLate` and a day for an earlier
+  stored list in `printHoldList` (`src/lib/flow/hold-list.ts`, `hold-list-store.ts`); "PRINTED LATE" on the sheet.
+- `src/components/hold-list/useHoldListPrint.ts`: the hook B's `PrintScreen` calls.
+- `/api/slips/hold-list` takes `day=` from Dispatch.
+
+**Verified:** `npx vitest run tests/flow-hold-list*.test.ts` → 39 passed (PC on at 16:50 prints once; on at 18:00 the
+17:00 alert has fired and the sheet prints marked late; next morning not by itself, Dispatch prints it late; no list
+made for a past day; a failed read is not due; once per read, never while busy; the hook's wiring). B's two lines applied
+in a throwaway worktree: tsc and eslint clean on them, `tests/slips-screen-render.test.ts` still passes. The hook test
+fails when its once-per-read guard is removed.
+
+**Not finished / known broken:**
+- B adds the two calls (sent to `flow-b`).
+- Not proven on the twin: the 16:31 print from the auto page.
+- After merging 05ae37d, `tsc` reports three errors outside G's files (B's `slips/print.ts` reads `answer`, the contract
+  now says `answers`; A's `tests/helpers/scan-world.ts` casts `'dtdc'`): B's commit alone is clean, the integration
+  branch moved under it.
+
+**Surprises:** none.
+
+**Next session should start with:** with the twin handed over, open the auto page at 16:31 and see the sheet print once.
+
+---
+
 ## 2026-12-07 — D197: The 4:30 pm hold list, first half (branch `claude/flow-g`, not pushed)
 
 **Goal this session:** the pure hold list, its sheet, its table, the print and cron routes and the "Hold list checked"
