@@ -229,7 +229,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
     }
     const own = partner.strip.tracking?.number
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, ...(own && own !== number ? { ownNumber: own } : {}) }))
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)

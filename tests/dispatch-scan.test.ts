@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
+import type { SlipPrintRow } from '@/lib/slips/types'
 
 const X = 'X1000000001', X2 = 'X1000000002'
 const by = 'packing@example.test'
@@ -374,6 +375,50 @@ describe('a newer order the carrying slip recorded as held, now riding on its nu
   it('an OLDER order recorded as held keeps the held-at-print path (R7.8), even riding on this number', async () => {
     const w = world([shopOrder(7319), shopOrder(7300, 'ON_HOLD')], [slip(7319, { number: X }, [[7300, 'HOLD']]), rider(7300, 7319, X)])
     expect((await scanParcel(X, by, w.deps)).confirm?.lines[1]).toEqual({ orderId: gid(7300), kind: 'release' })
+  })
+})
+
+describe('an order a slip took out of the parcel (B3): never sent as a partner until its own next page', () => {
+  // A later page of the carrier told the desk "take it out of this parcel"; the order's own row carries `takenOut` until
+  // its own next page is written. Its pieces are in the office meanwhile, even once it is paid or its hold is lifted.
+  const out = (row: SlipPrintRow, on: number): SlipPrintRow => ({ ...row, strip: { ...row.strip, takenOut: { order: on, number: X } } })
+  const AMBER = (n: number) => `Qimati${n} was taken out of this parcel by a slip. Its new slip has not printed yet. Loupe leaves it unfulfilled.`
+  it('a rider paid again before its page printed: amber, left; the carrier goes with the tap (repro R1)', async () => {
+    const w = world([shopOrder(7321), shopOrder(7322)], [slip(7321, { number: X }), out(rider(7322, 7321, X), 7321)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7322', tone: 'amber', say: AMBER(7322) })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 }); expect(w.calls).toEqual(['fulfil fo7321'])
+  })
+  it('still not fully paid: today\'s red take-out line', async () => {
+    const w = world([shopOrder(7321), shopOrder(7322, 'IN_PROGRESS', { financialStatus: 'PARTIALLY_PAID' })], [slip(7321, { number: X }), out(rider(7322, 7321, X), 7321)])
+    expect((await scanParcel(X, by, w.deps)).lines[1]).toEqual({ orderName: 'Qimati7322', tone: 'red', say: 'Qimati7322 is no longer fully paid (partially paid). Take its items out of the parcel.' })
+  })
+  it('an older order held at print whose hold was lifted before its page printed: amber, left (repro H1)', async () => {
+    const w = world([shopOrder(7319), shopOrder(7315, 'OPEN')], [slip(7319, { number: X }, [[7315, 'HOLD']]), out(slip(7315, null), 7319)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7315', tone: 'amber', say: AMBER(7315) })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319'])
+  })
+  it('still held with a hold Loupe would release: red take-out line, nothing released', async () => {
+    const w = world([shopOrder(7319), shopOrder(7315, 'ON_HOLD')], [slip(7319, { number: X }, [[7315, 'HOLD']]), out(slip(7315, null), 7319)])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7315', tone: 'red', say: 'Qimati7315 does not go with this parcel: on hold in Shopify. If its pieces are in the box, take them out.' })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319']); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('held for another reason: today\'s red line', async () => {
+    const w = world([shopOrder(7319), shopOrder(7315, 'ON_HOLD')], [slip(7319, { number: X }, [[7315, 'HOLD']]), out(slip(7315, null), 7319)])
+    w.shop.get(gid(7315))!.fulfillmentOrders[0].holds = [{ id: 'h1', reason: 'INCORRECT_ADDRESS' }]
+    expect((await scanParcel(X, by, w.deps)).lines[1]).toMatchObject({ tone: 'red', say: expect.stringMatching(/on hold in Shopify for incorrect address/) })
+  })
+  it('a partner the carrying slip lists, taken out: the same', async () => {
+    const w = world([shopOrder(7330), shopOrder(7331)], [slip(7330, { number: X }, [[7331, 'In progress']]), out(slip(7331, null), 7330)])
+    expect((await scanParcel(X, by, w.deps)).lines[1]).toEqual({ orderName: 'Qimati7331', tone: 'amber', say: AMBER(7331) })
+  })
+  it('once its own next page cleared the mark, it goes as today', async () => {
+    const w = world([shopOrder(7321), shopOrder(7322)], [slip(7321, { number: X }), { ...rider(7322, 7321, X), strip: { ...rider(7322, 7321, X).strip, takenOut: null } }])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.confirm?.lines[1]).toEqual({ orderId: gid(7322), kind: 'fulfil' })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7321', 'fulfil fo7322'])
   })
 })
 

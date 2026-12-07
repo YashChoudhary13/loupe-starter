@@ -215,8 +215,9 @@ export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_numb
   if (slips.some(slip => slip.order_id !== carrying.order_id && carries(slip) && family(handCourier(slip.strip)) === courier
     && (slip.strip.with ?? []).some(item => item.number === carrying.order_number && item.status === 'HOLD'))) return []
   const numbers = new Set((carrying.strip.with ?? []).map(item => item.number))
+  // B3: an order a slip took out of this parcel does not travel with it, until its own next page clears the mark.
   return slips.filter(slip => slip.order_id !== carrying.order_id && numbers.has(slip.order_number) && !assignedNumber(slip.strip) && !numberCancelled(slip.strip)
-    && (!handCourier(slip.strip) || family(handCourier(slip.strip)) === courier))
+    && slip.strip.takenOut?.order !== carrying.order_number && (!handCourier(slip.strip) || family(handCourier(slip.strip)) === courier))
 }
 
 /** R6.4 from the open orders read fresh, their slip rows and pages: every printed parcel, not held, not fulfilled, whose

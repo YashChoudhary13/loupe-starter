@@ -116,9 +116,22 @@ export interface PartnerFacts {
   /** It reaches the parcel as a rider (`ridesOn`), and the carrying slip does not record it: what the slip did not record,
    * it cannot say about (review-c, 7 Dec). */
   rider?: boolean
+  /** A slip told the desk to take it out of a parcel (`strip.takenOut`, B3), and its own next page has not printed yet: its
+   * pieces are in the office, so no parcel sends it. */
+  takenOut?: boolean
 }
 const LEFT = 'Loupe leaves it unfulfilled'
 export function partnerLine(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
+  const line = partnerVerdict(order, number, carrier, facts)
+  if (!facts.takenOut || !SENDS.includes(line.kind)) return line
+  // Taken out by a slip (B3): never sent as a partner. Held now (a release would send it), it is the red take-out line;
+  // otherwise amber, left for its own next page.
+  const hold = held(order)
+  return hold
+    ? { ...line, kind: 'out', say: `${order.name} does not go with this parcel: ${hold}. If its pieces are in the box, take them out.` }
+    : { ...line, kind: 'skip', say: `${order.name} was taken out of this parcel by a slip. Its new slip has not printed yet. ${LEFT}.` }
+}
+function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
   const n = order.name, line = (kind: ScanKind, say: string): ScanLine => ({ orderId: order.id, orderName: n, carrying: false, kind, say })
   const skip = (say: string) => line('skip', say)
   if (order.cancelledAt) return line('out', `${n} is cancelled. Take its items out of the parcel.`)
