@@ -128,8 +128,13 @@ describe('what happens next (R7.10)', () => {
 
 describe('the carrier and the plan', () => {
   it('only an X-series number is DTDC; D-series and anything else is not fulfilled by a scan', () => {
-    expect(scanCarrier('X40000731901')).toBe('DTDC')
-    for (const other of ['D1007316001', '7300013001', 'ER100731001IN', 'x40000731901', '']) expect(scanCarrier(other)).toBeNull()
+    expect(scanCarrier('X40000731901')).toBe('DTDC'); expect(scanCarrier('X40000731901', 'DTDC')).toBe('DTDC')
+    for (const other of ['D1007316001', '7300013001', '241600000001', '9000000000001', 'ER100731001IN', 'x40000731901', '']) expect(scanCarrier(other)).toBeNull()
+  })
+  it('takes the courier recorded on the slip, and stops when it and a known shape disagree (D194, design 2.4 point 26)', () => {
+    for (const number of ['90000000000017', '900000000017', '9000000000001']) expect(scanCarrier(number, 'Delhivery')).toBe('Delhivery')
+    for (const number of ['X40000731901', 'D1007316001']) expect(scanCarrier(number, 'Delhivery')).toBe('mismatch')
+    expect(scanCarrier('90000000000017')).toBe('mismatch'); expect(scanCarrier('90000000000017', 'DTDC')).toBe('mismatch')
   })
   it('never plans a second fulfilment with a number the order already carries, even with items left', () => {
     expect(sendPlan(order({ fulfillments: [fulfilled(N)] }), 'DTDC', N, ['IN_PROGRESS'])).toEqual({ kind: 'done', fulfillmentId: 'f1' })

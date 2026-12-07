@@ -16,6 +16,28 @@ describe('a plain parcel', () => {
     expect(w.rows).toMatchObject([{ order_id: gid(1), status: 'fulfilled' }])
     expect(w.events.map(e => e.event)).toEqual(['dispatch.pushed']); expect(w.events[0].detail).toMatchObject({ origin: 'scan', tracking: X })
   })
+  it('a live Delhivery waybill is fulfilled the same way, with Delhivery as the company (D194, R7.1)', async () => {
+    const W = '90000000000017'
+    const w = world([shopOrder(1)], [slip(1, { number: W, courier: 'Delhivery' }, [], 'Delhivery')])
+    expect(await scanParcel(W, by, w.deps)).toMatchObject({ tone: 'green', title: 'Fulfilled', say: 'Done. Put it with the Delhivery parcels.' })
+    expect(w.fulfil.mock.calls.map(([input]) => input)).toEqual([{ fulfillmentOrderIds: ['fo1'], company: 'Delhivery', number: W }])
+    expect(w.parcels).toMatchObject([{ tracking_number: W, carrier: 'Delhivery' }])
+  })
+  it('takes Delhivery from the slip, not from the shape: a 12-digit Delhivery waybill is fulfilled as Delhivery (design 2.4 point 26)', async () => {
+    const W = '900000000017'
+    const w = world([shopOrder(1)], [slip(1, { number: W, courier: 'Delhivery' }, [], 'Delhivery')])
+    expect(await scanParcel(W, by, w.deps)).toMatchObject({ tone: 'green', title: 'Fulfilled' })
+    expect(w.fulfil.mock.calls[0][0]).toMatchObject({ company: 'Delhivery', number: W })
+  })
+  it('stops when the courier on the slip and the number disagree, and sends nothing', async () => {
+    const W = '90000000000017'
+    // A row without `courier` was printed before D192 and is DTDC's: a Delhivery-shaped number on it stops.
+    for (const [row, number] of [[slip(1, { number: W }), W], [slip(1, { number: W, courier: 'DTDC' }), W], [slip(1, { number: X, courier: 'Delhivery' }, [], 'Delhivery'), X]] as const) {
+      const w = world([shopOrder(1)], [row])
+      expect(await scanParcel(number, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: "This number does not match the courier on Qimati1's slip. Do not send this parcel; ask the owner." })
+      expect(w.fulfil).not.toHaveBeenCalled(); expect(w.events).toMatchObject([{ event: 'dispatch.scanned', detail: { outcome: 'courier_mismatch' } }])
+    }
+  })
   it('takes DTDC from the X number even when the slip\'s courier moved', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X }, [], 'Tirupati')])
     expect((await scanParcel(X, by, w.deps)).title).toBe('Fulfilled')

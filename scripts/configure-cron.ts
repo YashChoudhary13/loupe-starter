@@ -75,6 +75,13 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/number-cancels',
     timeoutMilliseconds: 110_000,
   },
+  {
+    // D194, R2.5: the Delhivery wallet every half hour, 08:30 to 17:00 Asia/Kolkata; below Rs 1,000 one alert a day.
+    name: 'loupe-delhivery-wallet',
+    schedule: '*/30 3-11 * * *',
+    path: '/api/cron/delhivery-wallet',
+    timeoutMilliseconds: 60_000,
+  },
 ]
 
 function required(key: string): string {

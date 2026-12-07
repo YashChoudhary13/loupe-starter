@@ -136,7 +136,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   }
   if (live.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${live.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
   const slip = live[0], tracking = slip.strip.tracking!, name = slip.order_name
-  const carrier = scanCarrier(number)
+  const carrier = scanCarrier(number, tracking.courier)
+  if (carrier === 'mismatch') return { code: 'courier_mismatch', detail: { recorded: tracking.courier ?? 'DTDC' }, outcome: stop(`This number does not match the courier on ${name}'s slip. Do not send this parcel; ask the owner.`, number, name) }
   // R7.1: a D-series parcel is meant to leave and is numbered by hand later. Not fulfilled here, and not a stop.
   if (!carrier) return { code: 'not_x', outcome: card('amber', 'Send as usual', 'Not fulfilled here. Send it as usual; its number goes in the hand list tomorrow.', number, name) }
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }

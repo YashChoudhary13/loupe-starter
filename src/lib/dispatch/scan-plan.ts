@@ -1,7 +1,9 @@
+import type { CourierId } from '@/lib/couriers/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, PAID } from '@/lib/slips/plan'
 import { planPush } from './plan'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import { DELHIVERY_WAYBILL } from './carrier'
 import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 
 /**
@@ -21,10 +23,18 @@ export const SENDS: readonly ScanKind[] = ['fulfil', 'release', 'lifted']
 /** What the confirm sheet showed. The confirm call sends it back; the server classifies again and refuses any difference. */
 export interface ScanExpectation { number: string; lines: { orderId: string; kind: ScanKind }[] }
 
-/** The carrier comes from the number, never from `strip.carrier`, which can move to another courier while a DTDC number
- * stays on the row. Only X-series DTDC numbers are fulfilled by a scan (owner, 3 Dec 2026); D-series are numbered by hand
- * at the desk. A live Delhivery number joins here once Delhivery is booked at print. */
-export function scanCarrier(number: string): Carrier | null { return /^X[0-9A-Z]+$/.test(number) ? 'DTDC' : null }
+/** The carrier is the courier recorded with the number on the slip (`tracking.courier`, D192; a row printed before it has
+ * none and is DTDC), never `strip.carrier`, which can move to another courier while the number stays, nor the number's
+ * shape alone (design 2.4 point 26). Only X-series DTDC numbers are fulfilled by a scan (owner, 3 Dec 2026); D-series are
+ * numbered by hand at the desk (null). A Delhivery number of any shape but DTDC's is Delhivery's (R7.1, D194).
+ * 'mismatch': the recorded courier and a shape Loupe knows disagree (an X or D number recorded as Delhivery, a
+ * 14-digit waybill recorded as DTDC), so the parcel stops for the owner. */
+export function scanCarrier(number: string, recorded: CourierId = 'DTDC'): Carrier | null | 'mismatch' {
+  const dtdcShape = /^[XD][0-9A-Z]+$/.test(number)
+  if (recorded === 'Delhivery') return dtdcShape ? 'mismatch' : 'Delhivery'
+  if (DELHIVERY_WAYBILL.test(number)) return 'mismatch'
+  return number.startsWith('X') && dtdcShape ? 'DTDC' : null
+}
 
 /** The statuses that mean the carrying order is being packed. The owner's rule for manually created orders that
  * Shopify will not mark In progress is pending (7 Dec 2026); it changes this function only. */

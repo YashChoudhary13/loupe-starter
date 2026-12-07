@@ -136,6 +136,43 @@ is carried out; with the contracts the other order-flow packages wire against.
 **Surprises:** none in the code; DTDC's account answer comes as `success: false` with reason `WRONG_INPUT`, which is why D184 read it as a refusal.
 
 **Next session should start with:** the review findings on `claude/flow-b`, then the twin proofs once the lead hands the twin over.
+## 2026-12-07 — D194: Delhivery adapter, label and wallet check (branch `claude/flow-d`, not pushed)
+
+**Goal this session:** order-flow package D, first half: book, find, label, cancel, track and read the wallet of
+Delhivery behind the `Courier` contract, draw Delhivery's label on the slip, and alert below Rs 1,000 (R1.5, R1.10, R2.5).
+
+**Built:**
+- `src/lib/couriers/delhivery.ts` → `delhiveryCourier(config, fetch)`, the pure readers (`readBooking` with the R2.1 classification, `readLabel`, `readCancel`, `readTrack`, `liveByReference`, `readToolText`, `readWallet`), `checkWallet`, `pickupToday` (null).
+- `src/lib/slips/label-delhivery.ts` → `delhiveryLabelBlock` in D190's boxes (was P0's stub).
+- `src/app/api/cron/delhivery-wallet/route.ts` + job `loupe-delhivery-wallet` in `scripts/configure-cron.ts`; `serverEnv.delhiveryOne` and the `D1_*` lines in `.env.local.example`.
+- `supabase/migrations/20261207160000_dispatch_delhivery.sql` → `dispatch_parcels.carrier` accepts `Delhivery` (not applied).
+- `tests/couriers-delhivery.test.ts` → 27 tests on invented fixtures in the saved answers' shapes; D194 in DECISIONS.
+
+**Verified:**
+- `npx vitest run tests/couriers-delhivery.test.ts`: 27 passed. Seven mutations of the rules (cancel guard, whole-request refusal as order, the floor, a cancelled booking returned, the address word, the network split, the threshold key) each fail at least one test.
+- `npx vitest run tests/slips-*.test.ts tests/cron-handler.test.ts tests/flow-day.test.ts`: all pass. Full `npx vitest run`: 23 files fail, 121 pass, the same 23 database and Shopify-secret files as on the base without `.env`.
+- `npx tsc --noEmit` and eslint on every changed file: clean. A sample slip rendered with the document stylesheet beside a D190 DTDC slip: same boxes, sort code fits.
+
+**Not finished / known broken:**
+- Not wired: `couriers/index.ts` (after B), `CARRIERS`, `detectCarrier`, the scan's carrier mapping (after A), the real `raiseAlert` in the route (after H). No twin file.
+- Not proven live: a booking with `DELHIVERY_API_KEY`, the packing slip JSON for this account, the wallet answer's field, a cancel, a track.
+
+**Surprises:** the wallet crash answer says "Package might have been partially saved": after a top-up the same reference may come back "Duplicate order id" with nothing findable, so B must move to the next reference (`-2`) when `findByReference` is null.
+
+**Second half (same day, lead's word):** merged B at 3ff40f0 and `claude/order-flow` at 8237285; Delhivery in `couriers(env)`,
+Dispatch's `CARRIERS`, `detectCarrier` (14 digits) and the scan (`scanCarrier`, the fulfilled line names the courier);
+`DELHIVERY_API_KEY` in `.env.local.example`; the scan world's rider courier id `DTDC` (B's type). Evidence: 23 dispatch,
+slips, flow and courier test files, 325 tests pass, including a Delhivery waybill scanned and fulfilled with company
+Delhivery; removing the scan mapping fails 2 of them. `tsc` and eslint clean.
+
+**Round 1 and the lead's decisions (same day):** review fixes `9681f6e`, `1585ece`; merged `claude/order-flow` at 4ca1d87 (H);
+`cf49079` the wallet route raises through `raiseAlert` (route test with H's module faked); `cc08d6b` `DELHIVERY_BOOKING=on`
+switch (off by default, exact value only, wallet either way); `edbd1b5` the scan takes the courier recorded on the slip
+(12-digit Delhivery waybill fulfilled, a DTDC row with a 14-digit number stops, old rows as before); `9c71363` the track
+comment for reads after a cancel. Evidence: `tests/couriers-delhivery.test.ts` 32 and A's 13 dispatch files 209 pass;
+dropping the recorded courier from the scan fails 3 tests. `tsc` and eslint clean.
+
+**Next session should start with:** review-d's answer on round 1 and the second half.
 
 ---
 

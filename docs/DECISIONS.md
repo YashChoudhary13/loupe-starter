@@ -4250,6 +4250,76 @@ partner guessed by customer match at scan time; a schema change; a modal confirm
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
 
+### D194 — Delhivery booked at print: the adapter, its label on the slip and the wallet alert (2026-12-07)
+
+Order-flow package D (design `docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.2, §3 D). Owner's rules
+R1.5 (Delhivery parcels booked when the slip prints, the slip carrying Delhivery's label content and barcode, as DTDC's
+since D190), R1.10 (never a pickup) and R2.5 (wallet below Rs 1,000: the owner's bot and the two team numbers). First half
+only: the adapter, the label block, the wallet route and the migration; wiring into `couriers/index.ts`, Dispatch's
+`CARRIERS`, `detectCarrier` and the scan follows after packages B and A.
+
+1. **The calls are the Mac's** (`delhivery_book.py`, `delhivery_mcp.py`, the `d1-mcp-mint` proxy), read never run, with
+   answer shapes from the saved `delhivery-bookings` and Delhivery's public API pages: book `POST /api/cmu/create.json`
+   (form `format=json&data=`, Express, `pickup_location: Qimati`, reference as `order`), label `GET /api/p/packing_slip?wbns=`
+   as JSON, cancel `POST /api/p/edit {waybill, cancellation: "true"}`, track `GET /api/v1/packages/json/?waybill=` (50 a
+   call) and `?ref_ids=` for `findByReference`, all with `DELHIVERY_API_KEY` as `Token`. `/fm/request/new/` is never called.
+2. **Failures are classified for R2.1** (`CourierError.kind`): the wallet crash ("Prepaid client manifest charge … insufficient
+   balance"), 401/403/500/503, no connection and a whole-request refusal (client not active, waybills used up) are
+   `account`; only `serviceable: false` or a refusal naming the pin or the address is `order` (design 2.4 point 32),
+   unless it names our side (pickup, return, seller, client, warehouse, origin) or the person (phone, mobile, name,
+   email), which stays `account` (review rounds 1 and 2);
+   our own data missing (no name or address, no ten-digit phone, no pincode) is `account` `OUR_DATA` (B's code) before any call
+   and never moves courier (point 34); a timeout, a reset connection, HTTP 502 or 504 (point 33), an answer without JSON
+   or a success without a waybill is `unknown`, and so is "Duplicate order
+   id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (confirmed by the lead, design 2.4 point 10):** any
+   other package refusal is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
+3. **Delhivery refuses a second booking under one reference**, so an `unknown` can never become two parcels: the caller
+   asks `findByReference`, which returns a waybill only while Delhivery reports it booked and not picked up (Manifested
+   or Not Picked); a failed look-up throws rather than answering "not found". It makes no claim about cancellation:
+   a cancelled booking keeps its reference (vault 8405) and reads "Not Picked" like a live one (vault 7234). Loupe books
+   under its own references (`Qimati9801-L`, `-L2`, `-LB2`, `-LR1`), apart from the Mac's bare order names, and B
+   decides what to adopt (lead, design 2.4 point 22). Delhivery's order id takes letters, digits and hyphens (Qimati's
+   `-B`, `-C`, `-E` bookings; its documented samples run to 30 characters) and refuses only `& # % ; \`.
+   Track words: seen in Qimati's reads Manifested, Not Picked, In Transit, Delivered; from Delhivery's lifecycle page
+   Pending, Scheduled, Dispatched, Cancelled, RTO, DTO, Collected and the types RT, PU, CN (`trackedState`).
+4. **The label** keeps only `sort_code`, `pt`, `weight` and `cd` from the packing slip; nothing about the customer is
+   stored, the slip reads that from the order. `delhiveryLabelBlock` draws it in D190's boxes: receiver and big
+   pincode, the waybill as Code 128 and in type, SORT, Pre-paid / Don't collect money (only when the label says prepaid),
+   Express, pieces, weight, the return address, ship and invoice lines, and the D180 order barcode with the reference.
+   Without a sort code `label()` throws and the block is `''`: the slip prints its plain header and the number stays.
+5. **The wallet** is read through the Delhivery One MCP gateway: a client_credentials token, then `tools/call
+   get-wallet-details` with the proxy's headers, SSE or JSON. The answer's fields were never recorded, so the balance is
+   a number labelled balance and not threshold, minimum, limit, hold, alert or low, an available, current or wallet
+   balance first (`ponytail`: pin it to the field after the first server read). `D1_*` in the server env (six values plus an optional `D1_USER_EMAIL`, both URLs on
+   https) or `balance` is absent. `POST /api/cron/delhivery-wallet` (pg_cron `loupe-delhivery-wallet`, every 30 minutes
+   08:30 to 17:00 IST) raises `wallet_low` keyed `wallet_low:<IST day>`, so one alert a day. Until package H is on the
+   branch the route's alert is a server-log stand-in.
+6. Review round 1 also: the state goes by name (Shopify's old and new Indian codes), as the Mac books; a cancel resolves
+   only on "has been cancelled" for the same waybill or "already cancelled"; phone-like digit runs in Delhivery's words
+   are masked before they become a reason (R9); one track call that finds nothing keeps the others.
+   `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
+   dropped). `pickupToday()` answers null until a read of Delhivery's pickups is found (design risk 4).
+7. **Wired (second half, on B's contracts at 3ff40f0 and A at 72c7dd4):** `couriers(env)` holds Delhivery whenever
+   `DELHIVERY_API_KEY` is set, with the wallet read when the D1 settings are there, so numbers already booked are always
+   cancelled, tracked and labelled. Only booking is switched: `canBook(courier, env)` is true for DTDC, and for Delhivery
+   only when `DELHIVERY_BOOKING` is exactly `on` (lead, design 2.4 points 19 and 31: the key is on the server for the
+   pin check already, so without the switch the deploy alone would start paid bookings). B asks it before every booking;
+   off, new Delhivery slips print naming the courier with no number, as before. The wallet cron reads either way. Dispatch's `CARRIERS` gains `Delhivery` (sent to Shopify as company "Delhivery", as
+   `fulfil_one.py` does); `detectCarrier` preselects exactly 14 digits as Delhivery for a typed number (all 130 of
+   Qimati's waybills; Tirupati's are 12; design risk 16). The scan fulfils a number under the courier its slip recorded
+   (`tracking.courier`, a row without it is DTDC), a Delhivery waybill of any length, and stops when that courier and a
+   shape Loupe knows disagree (lead, design 2.4 point 26); its card names the courier. The wallet route raises
+   `wallet_low` through H's `raiseAlert` (D198).
+8. **Owner's steps for D:** the migration (`npm run db:push`) before the code deploys, because a hand-list or scan push
+   with carrier Delhivery fails the old check (Delhivery numbers booked on the Mac and typed by hand too); the six `D1_*`
+   values in `~/loupe/shared/.env` and `.env.railway`, then `sudo systemctl restart loupe`; `npm run cron:configure`;
+   then, for the first booking, `DELHIVERY_BOOKING=on` in the same files and a restart, watching that first Delhivery
+   slip against Delhivery's own label. To stop new Delhivery bookings, remove the line and restart; cancels of numbers
+   already booked keep working.
+
+Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), the wallet
+answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
+
 ### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
 
 Package H of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.8): the channels
