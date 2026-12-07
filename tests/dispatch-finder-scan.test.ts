@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGAIN_MS, aimInVideo, FinderGate, isTrackingCode, pick, sightingAt, type Sighting } from '@/lib/dispatch/finder-scan'
+import { AGAIN_MS, aimInVideo, FinderGate, GAP_MS, isTrackingCode, pick, sightingAt, type Sighting } from '@/lib/dispatch/finder-scan'
 
 const X1 = 'X40000731601', X2 = 'X40000731701', ORDER = 'Qimati9736'
 const at = (value: string, inAim = true, off = 0): Sighting => ({ value, inAim, off })
@@ -16,12 +16,24 @@ describe('the fulfilment finder takes a parcel as soon as it is steady (D191)', 
     const read = run(gate, 0, 2000, [at(X1)])
     expect(read).toEqual([{ code: X1, at: 165 }])
   })
-  it('takes a different number at once, without the view clearing first', () => {
+  it('takes a different number once the last has been out of view 400 ms, then steady as before (lead, 7 Dec)', () => {
     const gate = new FinderGate()
-    run(gate, 0, 500, [at(X1)])
-    const read = run(gate, 500, 1200, [at(X2)])
+    run(gate, 0, 500, [at(X1)]) // X1 last seen at 495
+    const read = run(gate, 500, 1600, [at(X2)])
     expect(read.map(r => r.code)).toEqual([X2])
-    expect(read[0].at - 500).toBeLessThan(200)
+    expect(read[0].at).toBeGreaterThanOrEqual(495 + GAP_MS + 150); expect(read[0].at).toBeLessThan(495 + GAP_MS + 250)
+  })
+  it('two slips both in view never flip: the second is not read while the first is seen anywhere', () => {
+    const gate = new FinderGate()
+    run(gate, 0, 400, [at(X1)])
+    expect(run(gate, 400, 6000, [at(X1, false, 1), at(X2, true, 0)])).toEqual([])
+    expect(run(gate, 6000, 9000, [at(X2, true, 0), at(X1, true, 0.5)])).toEqual([])
+  })
+  it('a stack: when the parcel just read moves off, the one under it is read once, after the gap', () => {
+    const gate = new FinderGate()
+    run(gate, 0, 400, [at(X1)])
+    const read = run(gate, 400, 5000, [at(X2)])
+    expect(read).toEqual([{ code: X2, at: expect.any(Number) }]); expect(read[0].at).toBeGreaterThanOrEqual(400 + GAP_MS)
   })
   it('ignores the same number while it stays in view, and for 3 s after it was last seen', () => {
     const gate = new FinderGate()

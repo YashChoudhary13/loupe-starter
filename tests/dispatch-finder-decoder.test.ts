@@ -8,36 +8,58 @@ const X1 = 'X40000731601', ORDER = 'Qimati9736'
 const aim = { x: 0, y: 0, width: 100, height: 50 }
 const video = { readyState: 4, videoWidth: 1080, videoHeight: 1920, clientWidth: 360, clientHeight: 190 } as unknown as HTMLVideoElement
 
-/** A white picture with Code 128 barcodes drawn at `rows` (top, bottom), 3 px a module, like a slip in the aiming frame. */
-function picture(codes: { text: string; top: number; bottom: number; left?: number }[], width = 600, height = 120) {
+/** A white picture with Code 128 barcodes drawn at rows `top`..`bottom` from `left`, 3 px a module (`flip`: upside down). */
+function picture(codes: { text: string; top: number; bottom: number; left?: number; flip?: boolean }[], width = 1400, height = 240) {
   const pixels = new Uint8ClampedArray(width * height).fill(255)
-  for (const { text, top, bottom, left = 100 } of codes) {
+  for (const { text, top, bottom, left = 500, flip = false } of codes) {
+    const widths = (bwipjs.raw({ bcid: 'code128', text })[0] as { sbs: number[] }).sbs
     let x = left, bar = true
-    for (const w of (bwipjs.raw({ bcid: 'code128', text })[0] as { sbs: number[] }).sbs) {
-      if (bar) for (let y = top; y < bottom; y++) pixels.fill(0, y * width + x, y * width + x + w * 3)
+    for (const w of flip ? [...widths].reverse() : widths) {
+      if (bar) for (let y = Math.max(0, top); y < Math.min(height, bottom); y++) pixels.fill(0, y * width + x, y * width + x + w * 3)
       x += w * 3; bar = !bar
     }
   }
   return new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(pixels, width, height)))
 }
-/** The band is the whole picture, as if drawn from video pixel (0, 1000); the aiming frame leaves 12% each side. */
-const band = { x: 0, y: 1000, width: 600, height: 120 }, aimed = { x: 72, y: 1000, width: 456, height: 120 }
+/** As the finder draws it: the band is the whole picture, from video pixel (0, 1000); the aiming frame is its middle half
+ * in height and leaves 12% each side. A barcode at 3 px a module is about 370 px wide. */
+const band = { x: 0, y: 1000, width: 1400, height: 240 }, aimed = { x: 168, y: 1060, width: 1064, height: 120 }
 const rows = (bitmap: BinaryBitmap) => scanRows(bitmap, new Code128Reader(), width => new BitArray(width), aimed, band)
+const X2 = 'X40000731701', X3 = 'X40000731801'
 
-describe('zxing on the aiming frame, row by row (iPhone)', () => {
+describe('zxing on the band, every barcode with its own centre (iPhone)', () => {
   it('passes over the order barcode nearer the centre and finds the tracking barcode beside it', () => {
-    const seen = rows(picture([{ text: ORDER, top: 45, bottom: 75 }, { text: X1, top: 85, bottom: 115 }]))
-    expect(seen.map(s => s.value)).toEqual([ORDER, X1])
+    const seen = rows(picture([{ text: ORDER, top: 100, bottom: 140 }, { text: X1, top: 150, bottom: 175 }]))
+    expect(seen.map(s => s.value).sort()).toEqual([X1, ORDER].sort())
     expect(pick(seen)).toBe(X1)
   })
-  it('stops at a tracking barcode in the middle without looking further', () => {
-    expect(rows(picture([{ text: X1, top: 45, bottom: 75 }, { text: ORDER, top: 85, bottom: 115 }])).map(s => s.value)).toEqual([X1])
-  })
   it('gives the order barcode alone as it is (the server answers it as today)', () => {
-    expect(rows(picture([{ text: ORDER, top: 45, bottom: 75 }])).map(s => s.value)).toEqual([ORDER])
+    expect(pick(rows(picture([{ text: ORDER, top: 100, bottom: 140 }])))).toBe(ORDER)
   })
-  it('a tracking barcode off to the side of the aiming frame is seen but not in it', () => {
-    const [seen] = rows(picture([{ text: X1, top: 45, bottom: 75, left: 900 }], 1400))
+  it('a neighbour poking into the left of the aim on the same rows: every barcode of the row is read, the middle one is taken (review F3)', () => {
+    const seen = rows(picture([{ text: X2, top: 90, bottom: 150, left: 10 }, { text: X1, top: 90, bottom: 150, left: 580 }, { text: X3, top: 90, bottom: 150, left: 1020 }]))
+    expect(seen.map(s => s.value).sort()).toEqual([X1, X2, X3])
+    expect(pick(seen)).toBe(X1)
+  })
+  it('a neighbour from above whose bars only reach into the band is never in the aim (review V1)', () => {
+    const seen = rows(picture([{ text: X2, top: -60, bottom: 14 }]))
+    expect(seen.map(s => s.value)).toEqual([X2]); expect(seen[0].inAim).toBe(false)
+    expect(pick(seen)).toBeNull()
+  })
+  it('a neighbour above the aim, wholly in the band, is seen with its true centre and not in the aim', () => {
+    const [seen] = rows(picture([{ text: X2, top: 10, bottom: 50 }]))
+    expect(seen).toMatchObject({ value: X2, inAim: false })
+  })
+  it('a barcode spanning the band\'s middle rows is taken', () => {
+    expect(pick(rows(picture([{ text: X1, top: 80, bottom: 160 }])))).toBe(X1)
+  })
+  it('an upside-down slip is read where it is: its centre is not mirrored', () => {
+    const [seen] = rows(picture([{ text: X1, top: 90, bottom: 150, left: 20, flip: true }]))
+    expect(seen.value).toBe(X1); expect(seen.inAim).toBe(true); expect(seen.off).toBeGreaterThan(0.25) // left of the centre, as drawn
+  })
+  it('a tracking barcode whose centre is off to the side of the aiming frame is seen but not in it', () => {
+    const narrow = { ...aimed, x: 400, width: 600 } // the corners nearer the middle; the barcode's centre is near x 1212
+    const [seen] = scanRows(picture([{ text: X1, top: 90, bottom: 150, left: 1028 }]), new Code128Reader(), width => new BitArray(width), narrow, band)
     expect(seen).toMatchObject({ value: X1, inAim: false })
   })
   it('finds nothing in an empty frame', () => {
@@ -60,14 +82,43 @@ describe('which reader the finder uses', () => {
     expect(await nativeDetector({ BarcodeDetector: Native(['qr_code', 'ean_13']) })).toBeNull()
     expect(await nativeDetector({ BarcodeDetector: Native(new Error('NotSupportedError')) })).toBeNull()
   })
-  it('loads zxing at once when there is no detector, and not at all while the detector works', async () => {
+  it('loads zxing at once when there is no detector; beside a working detector only for its once-a-second look', async () => {
     const load = vi.fn(async (): Promise<Decode> => () => [])
     finderDecoder(null, load)
     expect(load).toHaveBeenCalledTimes(1)
     const native: Detector = { detect: async () => [{ rawValue: X1, boundingBox: { x: 10, y: 10, width: 60, height: 20 } }] }
-    const other = vi.fn(async (): Promise<Decode> => () => [])
-    expect(await finderDecoder(native, other)(video, aim, aim)).toMatchObject([{ value: X1, inAim: true }])
-    expect(other).not.toHaveBeenCalled()
+    const look = vi.fn(() => [{ value: X1, inAim: true, off: 0 }])
+    let t = 0
+    const decode = finderDecoder(native, async () => look, () => t)
+    for (; t < 3500; t += 100) expect(await decode(video, aim, aim)).toMatchObject([{ value: X1, inAim: true }])
+    expect(look.mock.calls.length).toBeGreaterThanOrEqual(2); expect(look.mock.calls.length).toBeLessThanOrEqual(4) // about once a second
+  })
+  it('the native detector counts only what the finder shows: a parcel put down outside the picture is not seen', async () => {
+    const native: Detector = { detect: async () => [{ rawValue: X1, boundingBox: { x: 10, y: 10, width: 60, height: 20 } }, { rawValue: X2, boundingBox: { x: 10, y: 400, width: 60, height: 20 } }] }
+    const decode = finderDecoder(native, async () => () => [], () => 0)
+    expect((await decode(video, aim, aim, { x: 0, y: 0, width: 100, height: 100 })).map(item => item.value)).toEqual([X1])
+  })
+  it('a detector that lists Code 128 yet never reads hands over to zxing after two looks that read a tracking number (lead, 7 Dec)', async () => {
+    const detect = vi.fn(async () => [])
+    const zxing = vi.fn(() => [{ value: X1, inAim: true, off: 0 }])
+    let t = 0
+    const decode = finderDecoder({ detect }, async () => zxing, () => t)
+    const frames: string[][] = []
+    for (; t < 4000; t += 100) frames.push((await decode(video, aim, aim)).map(item => item.value))
+    expect(frames.slice(0, 5).flat()).toEqual([]) // the native detector, and nothing in it
+    expect(frames.at(-1)).toEqual([X1]) // zxing now
+    const calls = detect.mock.calls.length
+    await decode(video, aim, aim); expect(detect.mock.calls.length).toBe(calls) // for the session
+  })
+  it('a detector that reads what zxing reads is kept; a look that reads nothing in the aim proves nothing', async () => {
+    const native: Detector = { detect: vi.fn(async () => [{ rawValue: X1, boundingBox: { x: 10, y: 10, width: 60, height: 20 } }]) }
+    let t = 0, seen: { value: string; inAim: boolean; off: number }[] = [{ value: X1, inAim: true, off: 0 }]
+    const decode = finderDecoder(native, async () => () => seen, () => t)
+    for (; t < 3000; t += 100) await decode(video, aim, aim)
+    seen = [{ value: X2, inAim: false, off: 2 }]
+    for (; t < 6000; t += 100) await decode(video, aim, aim)
+    const before = (native.detect as ReturnType<typeof vi.fn>).mock.calls.length
+    await decode(video, aim, aim); expect((native.detect as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before + 1)
   })
   it('a detector that throws hands over to zxing for good, and the camera keeps running', async () => {
     const detect = vi.fn(async () => { throw new Error('NotSupportedError: no barcode service') })

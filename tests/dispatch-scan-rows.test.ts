@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { admits, confirming, dismissed, MAX_ROWS, SAME_SCAN_MS, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
+import { admits, confirming, dismissed, MAX_ROWS, repeated, SAME_SCAN_MS, settled, SIGNAL, started, type ScanRow } from '@/lib/dispatch/scan-rows'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
 
 const outcome = (changes: Partial<ScanOutcome> = {}): ScanOutcome => ({ tone: 'green', title: 'Fulfilled', say: '', number: 'X1', order: 'Qimati1', lines: [], fulfilled: 1, ...changes })
@@ -42,5 +42,23 @@ describe('the scan list (D191)', () => {
   it('tells every outcome by a sound and a vibration as well as colour and word', () => {
     for (const tone of ['green', 'amber', 'red'] as const) { expect(SIGNAL[tone].buzz.length).toBeGreaterThan(0); expect(SIGNAL[tone].sound).toBeTruthy() }
     expect(new Set(Object.values(SIGNAL).map(s => s.buzz.join()))).toHaveProperty('size', 3)
+  })
+  it('the number of a club waiting for its tap, read again, folds into that row: never a second waiting row (review D1)', () => {
+    let rows = settled(started([], 'a', 'X2'), 'a', outcome({ tone: 'amber', title: 'Confirm', number: 'X2', confirm: sheet, sends: 1, fulfilled: 0 }), 0)
+    expect(admits(rows, 'X2', 3000)).toBe(false); expect(admits(rows, 'X2', 60_000)).toBe(false)
+    rows = repeated(rows, 'X2')
+    expect(rows).toHaveLength(1); expect(rows[0]).toMatchObject({ reads: 2, outcome: { confirm: sheet } })
+    expect(admits(dismissed(rows, 'a', 5), 'X2', 60_000)).toBe(true) // once it is no longer waiting, a new read is a new row
+  })
+  it('once a parcel goes, no other row of its number is left waiting for a tap: it reads already sent', () => {
+    const waitingSheet = outcome({ tone: 'amber', title: 'Confirm', number: 'X2', confirm: sheet, sends: 1, fulfilled: 0 })
+    let rows = settled(started([], 'a', 'X2'), 'a', waitingSheet, 0)
+    rows = settled(started(rows, 'b', 'X2'), 'b', waitingSheet, 1) // a waiting row from before this rule, or a confirm racing
+    rows = settled(confirming(rows, 'b').rows, 'b', outcome({ number: 'X2', fulfilled: 2 }), 2)
+    expect(rows.map(row => [row.id, row.outcome?.title, !!row.outcome?.confirm])).toEqual([['b', 'Fulfilled', false], ['a', 'Already fulfilled', false]])
+    expect(rows[1].outcome?.say).toBe('Nothing left to fulfil for X2.')
+    expect(confirming(rows, 'a').ask).toBeNull()
+    const stopped = settled(settled(started(started([], 'c', 'X3'), 'd', 'X3'), 'c', { ...waitingSheet, number: 'X3' }, 0), 'd', outcome({ tone: 'red', title: 'Stop', number: 'X3' }), 1)
+    expect(stopped.find(row => row.id === 'c')?.outcome?.confirm).toBeTruthy() // only a sent parcel settles the others
   })
 })

@@ -5,7 +5,7 @@ import { normalizeTracking, trackingProblem } from './carrier'
  * The fulfilment camera (D191, the scan's finder): which barcode in a frame is the parcel's, and when a read counts.
  * Order QC's camera keeps its own gate (`src/lib/qc/camera-scan-gate.ts`): there a second read counts a piece twice, so
  * the view must clear between pouches. Here a second read of the same number is harmless (the server answers ALREADY
- * SENT), so a different number is taken as soon as it is steady and only the same number is held back.
+ * SENT), so the same number is held back while in view and a different one needs only a short gap (`GAP_MS`).
  */
 
 /** The aiming frame drawn on the finder, as fractions of the camera box (the corners' CSS uses the same numbers). */
@@ -24,9 +24,11 @@ export function aimInVideo(box: Size, video: Size, aim: { left: number; right: n
   return { x, y, width: Math.min(video.width, Math.ceil(right)) - x, height: Math.min(video.height, Math.ceil(bottom)) - y }
 }
 
-/** The aiming frame's band across the whole visible width: what zxing reads, so a barcode as wide as the frame keeps its
- * quiet zones (a barcode is still taken only when its centre is in the frame). */
-export const bandInVideo = (box: Size, video: Size): Rect => aimInVideo(box, video, { ...AIM, left: 0, right: 0 })
+/** What zxing reads: the whole visible width, so a barcode as wide as the frame keeps its quiet zones, and half the
+ * frame's height again above and below it, so a barcode whose centre is in the frame is seen whole and its centre
+ * measured. A barcode is still taken only when its own centre, on both axes, is inside the corners. */
+const HALF = (1 - AIM.top - AIM.bottom) / 2
+export const bandInVideo = (box: Size, video: Size): Rect => aimInVideo(box, video, { left: 0, right: 0, top: Math.max(0, AIM.top - HALF), bottom: Math.max(0, AIM.bottom - HALF) })
 
 /** One barcode the decoder saw: whether it lies in the aiming frame, and how far from its centre (0 = the centre). */
 export interface Sighting { value: string; inAim: boolean; off: number }
@@ -55,6 +57,9 @@ export type FinderState = 'ready' | 'steady' | 'read' | 'paused'
 export const STEADY_MS = 150
 /** The number just read is not read again until it has been out of view this long. */
 export const AGAIN_MS = 3000
+/** A different number counts only once the one just read has been out of view this long (lead, 7 Dec): the reader never
+ * hops to a second slip while the first is in view, and a parcel lying under the one just moved counts after the gap. */
+export const GAP_MS = 400
 /** A candidate not seen again within this long starts over; the number just read counts as in view this long after it
  * was last seen (a decoder misses some frames, and the words must not flicker). */
 const CANDIDATE_MS = 600
@@ -80,7 +85,8 @@ export class FinderGate {
     if (paused) { this.pause(); return { state: 'paused' } }
 
     const code = pick(sightings)
-    if (code === null || code === this.last) {
+    const tooSoon = code !== null && this.last !== null && code !== this.last && now - this.lastSeen < GAP_MS
+    if (code === null || code === this.last || tooSoon) {
       if (code !== null || now - this.candidateSeen > CANDIDATE_MS) this.candidate = null
       return { state: this.candidate ? 'steady' : lastInView ? 'read' : 'ready' }
     }
