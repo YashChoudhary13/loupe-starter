@@ -102,7 +102,7 @@ describe('S4: pieces in a box that no longer travels with them are moved out of 
     await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'club', by: 'watcher' }) // R3.12
     w.advance(3_600_000)
     await print(w)
-    expect(w.row(7322).strip).toMatchObject({ tracking: { number: X2 }, with: [{ number: 7323, status: 'In progress' }], words: 'Carries the number. 7322 and 7323 no longer travel with 7321: move them out of 7321\'s parcel into this one.' })
+    expect(w.row(7322).strip).toMatchObject({ tracking: { number: X2 }, with: [{ number: 7323, status: 'In progress' }], words: 'Carries the number. 7322 and 7323 no longer travel with 7321. If their pieces are still in 7321\'s parcel, move them into this one.' }) // 7321 is not open: left or cancelled
     expect(w.row(7323).strip.ridesOn?.number).toBe(X2)
     expect((await scan(w, X2, rows(w), true)).sent).toEqual([7322, 7323])
   })
@@ -115,6 +115,14 @@ describe('S4: pieces in a box that no longer travels with them are moved out of 
     expect(w.row(7323).strip).toMatchObject({ with: [{ number: 7322, status: 'In progress' }], heldWith: [], words: 'Carries the number. 7322 no longer travels with 7321: move it out of 7321\'s parcel into this one.' })
     expect((await scan(w, X2, rows(w), true)).sent).toEqual([7322, 7323])
   })
+  it('the carrier re-addressed (open, another person now): the rider\'s club page books, and its slip moves it out firmly', async () => {
+    const w = printWorld({ open: [as(7321), as(7322)], decide: decideParcel })
+    await print(w) // 7321 books X1, 7322 rides
+    swap(w, 7321, o => ({ ...o, shippingAddress: { ...o.shippingAddress!, address1: '9 Other Lane' } })); cancelled(w, 7321) // R5.1: its number is cancelled
+    await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'club', by: 'watcher' })
+    w.advance(3_600_000); await print(w)
+    expect([w.row(7322).strip.tracking?.number, words(w, 7322)]).toEqual([X2, 'Carries the number. 7322 no longer travels with 7321: move it out of 7321\'s parcel into this one.'])
+  })
   it('a rider of a dead number that now rides on another live parcel: its slip moves it out of the old box', async () => {
     const kept = { ...as(7300), fulfillmentStatus: 'IN_PROGRESS' }, rider = packing(as(7322)), at = new Date(T0.getTime() - 3_600_000).toISOString(), X0 = 'X1000000003'
     const w = printWorld({ open: [kept, rider], decide: decideParcel }) // 7321, which 7322 rode on, was cancelled
@@ -122,7 +130,7 @@ describe('S4: pieces in a box that no longer travels with them are moved out of 
     seedRow(w, rider, { carrier: 'DTDC', ridesOn: { order: 7321, number: 'X1000000001', courier: 'DTDC' } }, at, 'CLUB')
     await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'club', by: 'watcher' })
     await print(w)
-    expect(w.row(7322).strip).toMatchObject({ ridesOn: { order: 7300, number: X0 }, words: 'Goes in 7300\'s parcel, under 7300\'s number. It no longer travels with 7321: move it out of 7321\'s parcel.' })
+    expect(w.row(7322).strip).toMatchObject({ ridesOn: { order: 7300, number: X0 }, words: 'Goes in 7300\'s parcel, under 7300\'s number. It no longer travels with 7321. If its pieces are still in 7321\'s parcel, move them out.' })
     expect((await scan(w, X0, rows(w), true)).sent).toEqual([7300, 7322])
   })
 })
@@ -446,6 +454,13 @@ describe('B3 (lead, scan-reviewer): the take-out lives in the data; the order\'s
 })
 
 describe('NA (lead): a page that decides nothing names its order\'s parcel as the request leaves it', () => {
+  it('review-c\'s seed 705: a rider\'s edit page while its carrier is held after print, its number cancelled, waits in that parcel', async () => {
+    const w = printWorld({ open: [as(7301), as(7302)], decide: decideParcel })
+    await print(w) // 7301 books X1, 7302 rides
+    swap(w, 7301, onHold); cancelled(w, 7301); Object.assign(w.row(7301), { held_at: w.state.now.toISOString() })
+    await edit(w, 7302)
+    expect([words(w, 7302), w.row(7302).strip.ridesOn?.order]).toEqual(['Waits in 7301\'s parcel: 7301 is on hold and its number is cancelled. Its next slip says where it goes.', 7301])
+  })
   it('a later edit page of the carrier says the parcel as it is, and does not move a box that the last paper moved already', async () => {
     const released = as(7301), w = printWorld({ open: [released, as(7302)], decide: decideParcel }), at = new Date(T0.getTime() - 3_600_000).toISOString()
     seedRow(w, released, { carrier: 'DTDC', tracking: { number: '', addressKey: addressKey(released), courier: 'DTDC', ref: 'Qimati7301', cancelled: ['X1000000001'] } }, at, 'PACK', { held_at: at })
