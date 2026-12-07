@@ -253,7 +253,9 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
     none left every rider waits for its release (R4.5).
 19. *A courier with no adapter.* While a bookable courier has no adapter in `couriers(env)` (Delhivery before package D is
     live), its orders print as they do today: the slip names the courier, nothing is booked, and the number is typed in
-    the hand list. The first print after D's deploy books Delhivery, because its key is already on the server.
+    the hand list. Delhivery's key is already on the server for the pin check, so a deploy must not start paid bookings
+    by itself: `couriers(env)` holds Delhivery only when `DELHIVERY_BOOKING=on`, which the owner sets for the first
+    watched booking. The wallet check does not depend on it.
 20. *Alerts on a screen's path.* `raiseAlert` stores the alert first and then waits for its channels, up to 20 seconds.
     A caller inside a print or scan request calls it without awaiting; it never throws, and the alerts cron sends
     whatever is still waiting.
@@ -270,13 +272,20 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
     saved"), nothing is adopted and the next reference is booked. A booking after a deliberate cancel takes the next
     reference.
 23. *A cancel after pickup (R4.3).* Delhivery accepts a cancel for a parcel already in transit and answers "cancelled".
-    So after every successful cancel, B's cancel run reads the number's tracking once; picked up, in transit or
-    delivered raises the owner's alert that the parcel has left with a cancelled number.
+    So after every successful cancel, B's cancel run reads the number's tracking; any state other than booked or
+    cancelled (picked up, delivered, returned, or one the adapter does not know) raises the owner's alert that the
+    parcel has left with a cancelled number. A real case read "return started" from the moment of the cancel, while a
+    cancel before pickup keeps reading "Not Picked", which the adapter maps to booked. A read that fails is tried again
+    on the next runs, three times in all.
 24. *The hold sheet and parcels without a number.* A held older order that the slip of a newer, not-held D-series,
     Tirupati, India Post, International or roll-sticker order tells the desk to bring along is listed on the hold sheet
     in its own section, marked with the newer order ("in 102's parcel: lift the hold or take it out"): no scan stops that
     parcel, so the sheet is the only check. For DTDC X and Delhivery R4.7 stands: the scan stops the parcel until staff
     lift the hold.
+26. *The scan reads the courier from the slip.* The scan fulfils a number under the courier recorded with it on the
+    slip (`tracking.courier`; a row printed before this build has none and is DTDC), not under what the number's shape
+    suggests, and stops when the two disagree. The shape (14 digits = Delhivery) only preselects the courier for a number
+    typed by hand.
 25. *The carrier check.* Package D's migration rewrites `dispatch_parcels_carrier_check` with Delhivery; any later
     migration that rewrites it (By hand, International) keeps every earlier value.
 
