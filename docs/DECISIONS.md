@@ -4235,3 +4235,42 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
+
+Package H of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.8): the channels
+for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is handed `raiseAlert` as `deps.alert`.
+
+1. **One module, one table.** `src/lib/flow/alerts.ts`: `raiseAlert(input: AlertInput)` inserts into `flow_alerts`
+   under `(shop_domain, key)` with `ignoreDuplicates` (a repeat is a no-op, answered `'already'`) and sends at once;
+   `openAlerts(kinds)` and `resolveAlert` serve Dispatch's red lists. It never throws: `'failed'` means the row could not
+   be stored (bad input or the database), and nothing was sent. Every attempt and every resolve writes `events`
+   (`flow.alert_raised`, `flow.alert_attempt`, `flow.alert_resolved`, entity `flow_alert`).
+2. **Bounded resends (hard rule 4).** The first try at once, then after 1, 2 and 5 minutes (`/api/cron/alerts`, pg_cron
+   `loupe-alerts` every 5 minutes, so in practice at the next tick); after the fourth try what still waits is `failed`
+   and shown. 408, 429, 5xx and no answer are tried again; any other refusal fails at once. Only the channels still
+   waiting are tried again. `next_try_at` is also the lease of the attempt in flight; the cron's claim is a
+   compare-and-set on `tries`, so two cron calls try an alert once, a sender that died is taken over when its lease
+   passes, and a fourth try that died is failed without a fifth.
+3. **A channel not set up is off and says so** (`sent.<channel> = { state: 'off', note }`), the row is stored and shown,
+   and an off channel is not tried later for that alert (turning a channel on does not send old alerts).
+4. **Telegram (owner)**: `sendMessage` with `ALERT_TELEGRAM_BOT_TOKEN` to `ALERT_TELEGRAM_CHAT_ID`, `parse_mode: HTML`,
+   the house note of `ceo-bot/fmt.mjs` (bold headline, `•` bullets, a bold label before "Label: rest", a bold Orders
+   bullet), every piece of data escaped, cut on a line under Telegram's 4,096 characters. The token is only in the
+   request URL: stored notes and logs use fixed sentences and Telegram's own description.
+5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
+   `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
+   `{ list, text }`. `text` is the headline and lines joined with `; `, one line, at most 400 characters. Loupe never
+   calls WhatsApp; the bot keeps the numbers and sends the approved template.
+6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, anything shaped
+   like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces or dashes allowed) or an email
+   is replaced before the row is stored, so it reaches no channel, no row and no log. Delhivery's 14-digit waybills, X
+   numbers and order numbers are not touched (tested).
+7. **Resolving (R6.6)**: `resolveAlertAction(alertId, resolved, note?)` in `src/app/(shell)/dispatch/alert-actions.ts`,
+   actor from the session. A `still_in_office` alert is the owner's (admin) to mark, as R6.6 says; any operator marks
+   the others. Resolved or not resolved both close it and stop its resends.
+
+Rejected: a send left running after `raiseAlert` returns (an un-awaited promise loses its errors; the 8-second timeout
+per channel bounds the wait); sending an off channel later; a kind-by-kind WhatsApp sentence (the contract carries a
+headline and lines, not structured numbers). Not built: the twin's `fakeworld/alerts.mjs` (the twin was not handed over;
+fakes in the tests stand in).

@@ -29,6 +29,37 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D198: Order-flow alerts, package H (branch `claude/flow-h`, not pushed)
+
+**Goal this session:** one alert module every order-flow package calls: stored under a unique key, sent at once to the
+owner's Telegram and the WhatsApp bot's door, resent with bounded tries, shown and resolved on Dispatch.
+
+**Built:**
+- `supabase/migrations/20261207120000_flow_alerts.sql` → `flow_alerts` (unique shop and key, per-channel `sent`, tries, lease/resend time, resolution); RLS on, service role only. Not applied.
+- `src/lib/flow/alerts.ts` → `raiseAlert`, `resendDueAlerts`, `openAlerts`, `resolveAlert`; the bot-door client; text cleaning (one line, no phone, no email).
+- `src/lib/flow/telegram.ts` → the owner's note in Telegram HTML (house style of `ceo-bot/fmt.mjs`) and its send.
+- `src/app/api/cron/alerts/route.ts` → the resend run; `scripts/configure-cron.ts` → job `loupe-alerts` every 5 minutes.
+- `src/app/(shell)/dispatch/alert-actions.ts` → `resolveAlertAction` (R6.6).
+- `.env.local.example` → `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`, `BOT_ALERT_WEBHOOK_URL`.
+
+**Verified:** `npx vitest run tests/flow-alerts.test.ts tests/flow-alert-actions.test.ts` → 30 passed, with a fake
+Telegram, a fake bot door, a fake clock and an in-memory `flow_alerts` (unique key, compare-and-set claim): a key twice;
+a channel off; resends after 1, 2, 5 minutes then failed (four posts, events tries 1 to 4); a permanent refusal; only
+the waiting channel resent; two cron calls at once; a dead sender taken over and never a fifth try; the door's body
+`{ list, text }`, one line, phone and email removed, waybills kept; Telegram HTML escaped and cut on a line; the token in
+no note, event or log; resolve once, owner-only for still-in-office. `npx tsc --noEmit` and eslint on the files clean.
+
+**Not finished / known broken:**
+- Nothing sent anywhere for real; the migration is not applied; the twin's `fakeworld/alerts.mjs` not built (twin not handed over).
+- The Supabase store's queries are checked by their filters against a mock, not against Postgres (no database here).
+
+**Surprises:** none.
+
+**Next session should start with:** the owner's steps of design §4 (Telegram token and chat id, the L door, migration,
+`npm run cron:configure`), then one Telegram test message on the owner's word.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
