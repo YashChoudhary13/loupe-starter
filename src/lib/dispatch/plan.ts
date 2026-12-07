@@ -2,12 +2,13 @@ import type { Carrier, DispatchOrderSnapshot, PushPlan } from './types'
 
 const refuse = (reason: string): PushPlan => ({ kind: 'refuse', reason })
 
-/** What one order needs, decided from a fresh Shopify read. Pure: no I/O, no clock. */
-export function planPush(order: DispatchOrderSnapshot, carrier: Carrier, number: string): PushPlan {
+/** What one order needs, decided from a fresh Shopify read. Pure: no I/O, no clock. `statuses` are the fulfilment-order
+ * statuses it may fulfil: In progress only, except a partner whose hold a scan released (D191), which is open. */
+export function planPush(order: DispatchOrderSnapshot, carrier: Carrier, number: string, statuses: readonly string[] = ['IN_PROGRESS']): PushPlan {
   if (order.cancelledAt) return refuse(`${order.name} is cancelled. Do not ship it.`)
   if (order.closed) return refuse(`${order.name} is archived in Shopify.`)
   if (!order.fulfillmentOrdersComplete || order.fulfillmentOrders.some(item => !item.complete)) return refuse(`${order.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`)
-  const eligible = order.fulfillmentOrders.filter(item => item.status === 'IN_PROGRESS' && item.canFulfil && item.remaining > 0)
+  const eligible = order.fulfillmentOrders.filter(item => statuses.includes(item.status) && item.canFulfil && item.remaining > 0)
   if (eligible.length === 0) {
     const active = order.fulfillments.filter(item => item.status !== 'CANCELLED')
     const same = active.find(item => item.tracking.some(info => info.company === carrier && info.number === number))
@@ -17,7 +18,7 @@ export function planPush(order: DispatchOrderSnapshot, carrier: Carrier, number:
     if (order.fulfillmentOrders.some(item => item.status === 'ON_HOLD')) return refuse(`${order.name} is on hold in Shopify.`)
     return refuse(`${order.name} has nothing In progress to fulfil. Mark it In progress in Shopify.`)
   }
-  if (new Set(eligible.map(item => item.locationId)).size > 1) return refuse(`${order.name} has In-progress items at two locations. Fulfil it in Shopify.`)
+  if (new Set(eligible.map(item => item.locationId)).size > 1) return refuse(`${order.name} has items to send at two locations. Fulfil it in Shopify.`)
   return { kind: 'fulfil', fulfillmentOrderIds: eligible.map(item => item.id) }
 }
 
