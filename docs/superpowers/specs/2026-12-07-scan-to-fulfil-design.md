@@ -44,7 +44,9 @@ The code is normalised with `normalizeTracking`. Then, in order:
    a baseline row in the same print). "Held at print" is `with[].status === 'HOLD'` / `heldWith`.
 9. A number typed by hand in the list below against the carrying order or a partner (an open Dispatch row in another
    parcel, with another number or none) is a STOP: "Clear it there first, then scan again." The scan never pushes or
-   overwrites it. The scan's parcel is the carrying order's own parcel for this number, or none yet.
+   overwrites it. The same goes for the scanned number typed against any other order, in any open parcel: once this
+   parcel left, that row would push the number to another customer. The scan's parcel is the carrying order's own
+   parcel for this number, or none yet.
 
 ## Classifying (pure, `src/lib/dispatch/scan-plan.ts`)
 
