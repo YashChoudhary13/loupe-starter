@@ -70,6 +70,12 @@ export const serverEnv = {
     const read = (name: string) => (process.env[name] ?? '').trim()
     return { apiKey: read('DTDC_API_KEY'), customerCode: read('DTDC_CUSTOMER_CODE'), serviceType: read('DTDC_SERVICE_TYPE'), senderPhone: read('DTDC_SENDER_PHONE').replace(/\D/g, '').slice(-10) }
   },
+  /** Delhivery booking at print (D194, design 2.4 point 19): on only for exactly `on`. The key above is on the server for
+   * the pin check already, so without this switch a deploy alone would start paid bookings. Off: Delhivery slips print
+   * naming the courier, with no number, as before. The wallet check does not depend on it. */
+  get delhiveryBooking(): boolean {
+    return process.env.DELHIVERY_BOOKING === 'on'
+  },
   /** Delhivery One's MCP gateway, read only for the prepaid wallet (D194, R2.5): the six D1_* values of the owner's
    * DELHIVERY_MCP.json, D1_USER_EMAIL optional. Any of the six empty, or a URL not on https = null, the wallet is not read. */
   get delhiveryOne(): DelhiveryOneConfig | null {

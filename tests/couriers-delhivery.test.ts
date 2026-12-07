@@ -285,7 +285,7 @@ describe('Delhivery label on the slip (R1.5)', () => {
 })
 
 describe('the wallet cron route', () => {
-  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
+  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'DELHIVERY_BOOKING', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
   const raised: AlertInput[] = []
   const call = async (env: Record<string, string>, auth = `Bearer ${secret}`) => {
     vi.resetModules(); vi.doMock('server-only', () => ({}))
@@ -308,22 +308,35 @@ describe('the wallet cron route', () => {
     try {
       const d1 = { D1_CLIENT_ID: 'cid', D1_CLIENT_SECRET: 'cs', D1_AUTH_URL: 'https://auth.test', D1_REALM: 'r', D1_CLIENT_CMS: 'cms', D1_MCP_URL: 'https://gateway.test/mcp' }
       expect(await (await call(d1)).json()).toMatchObject({ ok: true, balance: 420.5, alerted: true })
-      expect(raised).toHaveLength(1)
-      expect(raised[0]).toMatchObject({ kind: 'wallet_low', key: expect.stringMatching(/^wallet_low:\d{4}-\d{2}-\d{2}$/), headline: expect.stringContaining('Rs 420.50') })
+      // The wallet is read whether or not Delhivery books (design 2.4 point 19).
+      expect(await (await call({ ...d1, DELHIVERY_BOOKING: 'on' })).json()).toMatchObject({ ok: true, balance: 420.5, alerted: true })
+      expect(raised).toHaveLength(2) // the fake raiseAlert keeps both; the real one stores the second under the same key as a no-op
+      for (const input of raised) expect(input).toMatchObject({ kind: 'wallet_low', key: expect.stringMatching(/^wallet_low:\d{4}-\d{2}-\d{2}$/), headline: expect.stringContaining('Rs 420.50') })
       // A URL not on https is not configured: the client secret never goes over plain http.
       expect(await (await call({ ...d1, D1_AUTH_URL: 'http://auth.test' })).json()).toMatchObject({ balance: null })
-      expect(fake).toHaveBeenCalledTimes(2)
+      expect(fake).toHaveBeenCalledTimes(4)
     } finally { fake.mockRestore() }
   })
 })
 
-describe('couriers(env) (D194)', () => {
+describe('couriers(env) and the booking switch (D194, design 2.4 point 19)', () => {
   const dtdc = { apiKey: '', customerCode: '', serviceType: '', senderPhone: '' }
-  it('books Delhivery with the key the pin check uses, and reads the wallet only with the D1 settings', async () => {
+  it('books Delhivery only with the switch on and the key set; the wallet read only with the D1 settings', async () => {
     const { couriers } = await import('@/lib/couriers/index')
-    expect(couriers({ dtdc, delhiveryApiKey: '', delhiveryOne: null }).Delhivery).toBeUndefined()
-    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery).toMatchObject({ id: 'Delhivery' })
-    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null }).Delhivery!.balance).toBeUndefined()
-    expect(typeof couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one }).Delhivery!.balance).toBe('function')
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one, delhiveryBooking: false }).Delhivery).toBeUndefined()
+    expect(couriers({ dtdc, delhiveryApiKey: '', delhiveryOne: null, delhiveryBooking: true }).Delhivery).toBeUndefined()
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null, delhiveryBooking: true }).Delhivery).toMatchObject({ id: 'Delhivery' })
+    expect(couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: null, delhiveryBooking: true }).Delhivery!.balance).toBeUndefined()
+    expect(typeof couriers({ dtdc, delhiveryApiKey: 'k', delhiveryOne: one, delhiveryBooking: true }).Delhivery!.balance).toBe('function')
+  })
+  it('is off by default and on only for exactly "on"', async () => {
+    vi.resetModules(); vi.doMock('server-only', () => ({}))
+    const { serverEnv } = await import('@/lib/env')
+    const saved = process.env.DELHIVERY_BOOKING
+    try {
+      const at = (value: string | undefined) => { if (value === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = value; return serverEnv.delhiveryBooking }
+      expect([undefined, '', 'ON', 'On', 'true', '1', 'yes', ' on', 'on '].map(at)).toEqual(Array(9).fill(false))
+      expect(at('on')).toBe(true)
+    } finally { if (saved === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = saved }
   })
 })
