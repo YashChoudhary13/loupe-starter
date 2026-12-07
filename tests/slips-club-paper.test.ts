@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CourierError } from '@/lib/couriers/types'
-import { scanParcel, type ScanOutcome } from '@/lib/dispatch/scan'
+import { scanParcel } from '@/lib/dispatch/scan'
 import { partnerLine } from '@/lib/dispatch/scan-plan'
 import type { DispatchOrderDetail } from '@/lib/dispatch/types'
 import { holdList } from '@/lib/flow/hold-list'
@@ -8,11 +8,10 @@ import { toOrder, type RawOrder } from '@/lib/shopify/slip-orders'
 import { handRows, paperTravellers } from '@/lib/flow/summary'
 import { decideParcel } from '@/lib/slips/club'
 import { addressKey } from '@/lib/slips/dtdc'
-import { holdReason, num, plan } from '@/lib/slips/plan'
-import { printSlips, samePerson } from '@/lib/slips/print'
-import { strip as paperStrip } from '@/lib/slips/render'
-import type { SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
-import { gid, order, printWorld, sameAs, seedRow, T0 } from './helpers/print-world'
+import { num } from '@/lib/slips/plan'
+import { printSlips } from '@/lib/slips/print'
+import { ON_HOLD, X1, X2, as, before, cancelled, kinds, onHold, packing, paper, print, rows, scan, swap, words, type Lists, type World } from './helpers/club-world'
+import { gid, order, printWorld, seedRow, T0 } from './helpers/print-world'
 import { shopOrder, world as scanWorld } from './helpers/scan-world'
 
 /**
@@ -23,52 +22,6 @@ import { shopOrder, world as scanWorld } from './helpers/scan-world'
  * packing-list grouping: every open order of the person when its slip printed, the held ones in `heldWith`; no words).
  * Then the parcels Loupe does not book, read with F's rule. Invented orders only.
  */
-type World = ReturnType<typeof printWorld>
-type Lists = Pick<SlipStrip, 'with' | 'heldWith'>
-const P = 7315 // the one customer of a case (R0)
-const as = (m: number, changes: Partial<SlipOrder> = {}) => sameAs(P, m, changes)
-const fo = (o: SlipOrder, status: string, holdReasons: string[] = [], holdCodes: string[] = []) => [{ id: `fo${num(o.name)}`, status, holdReasons, holdCodes }]
-const onHold = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: fo(o, 'ON_HOLD', ['other'], ['OTHER']) })
-const packing = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: fo(o, 'IN_PROGRESS') })
-const swap = (w: World, n: number, change: (o: SlipOrder) => SlipOrder) => { w.state.open = w.state.open.map(o => (num(o.name) === n ? change(o) : o)) }
-
-/** One print request (the button), remembering the lists the code before this change stored for every page it printed
- * (the packing-list lines of that moment), and marking the printed orders In progress, as Shopify would read them next. */
-async function print(w: World, old = new Map<number, Lists>()) {
-  const planned = new Map(samePerson(plan(w.state.open, () => true), w.state.open).map(row => [num(row.order.name), { with: row.strip.with, heldWith: row.strip.heldWith }]))
-  const outcome = await printSlips('staff', null, w.deps)
-  for (const row of outcome.rows) if (planned.has(row.order_number)) old.set(row.order_number, planned.get(row.order_number)!)
-  for (const row of outcome.rows) if (!holdReason(w.state.open.find(o => o.id === row.order_id)!)) swap(w, row.order_number, packing)
-  return outcome
-}
-const rows = (w: World): SlipPrintRow[] => [...w.state.rows.values()].map(row => structuredClone(row))
-/** (b): the same rows as a print before this change left them. */
-const before = (w: World, old: Map<number, Lists>): SlipPrintRow[] => rows(w).map(row => {
-  const strip: SlipStrip = { ...row.strip, ...(old.get(row.order_number) ?? {}) }
-  delete strip.words
-  return { ...row, strip }
-})
-/** The watcher's cancel of the carrying order's number (R4.1, R3.8, R5.3): off the row, into its cancelled list. */
-const cancelled = (w: World, n: number) => { const t = w.row(n).strip.tracking!; w.row(n).strip = { ...w.row(n).strip, tracking: { ...t, number: '', cancelled: [t.number] } } }
-/** The strip as the paper reads it (`render.ts`), tags out. */
-const paper = (row: SlipPrintRow) => paperStrip(row.mark, row.strip).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, '\'').replace(/\s+/g, ' ').trim()
-const words = (w: World, n: number) => w.row(n).strip.words
-
-/** A's scan of one number over Shopify as the store has it now; `tap` sends the confirm sheet back; `left`: orders that
- * left the office, fulfilled with a number. */
-async function scan(w: World, number: string, stored: SlipPrintRow[], tap = false, left: [SlipOrder, string][] = []) {
-  const detail = (o: SlipOrder) => ({ phone: o.phone, financialStatus: o.financialStatus, shippingAddress: { ...o.shippingAddress!, address2: o.shippingAddress!.address2 ?? null, provinceCode: o.shippingAddress!.provinceCode ?? null } })
-  const shop = scanWorld([...w.state.open.map(o => shopOrder(num(o.name), o.fulfillmentStatus === 'ON_HOLD' ? 'ON_HOLD' : o.fulfillmentStatus === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN', detail(o))),
-    ...left.map(([o, sent]) => shopOrder(num(o.name), 'CLOSED', { ...detail(o), fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: `f${o.name}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: sent }] }] }))], stored)
-  let out = await scanParcel(number, 'desk', shop.deps)
-  const shown = kinds(out)
-  if (tap && out.confirm) out = await scanParcel(number, 'desk', shop.deps, out.confirm)
-  const sent = [...shop.shop.values()].filter(o => o.fulfillments.some(f => f.tracking.some(t => t.number === number))).map(o => num(o.name)).sort()
-  return { out, shown, sent }
-}
-const kinds = (out: ScanOutcome) => (out.confirm ? out.confirm.lines.map(line => `${num(line.orderId)} ${line.kind}`) : out.lines.map(line => `${num(line.orderName)} ${line.tone}`))
-const X1 = 'X9000000001', X2 = 'X9000000002'
-const ON_HOLD = 'On hold in Shopify.'
 
 describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan reads it right, new and old', () => {
   it('1. R3.4 + R7.8: an older held order travels in the new order\'s parcel; the scan releases it at the tap', async () => {
