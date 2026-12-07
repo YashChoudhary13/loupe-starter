@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // D201 review, finding 1: a club member cancelled, refunded or left part paid while the club screen is open leaves the
 // server's club read. The screen must keep it on screen, say what it is, and keep it out of "Pack them in one parcel".
 // Real listClubOrders, clubsOf, loadClubView and readQcOrder over a fake Shopify; invented orders, no customer data.
@@ -13,7 +13,7 @@ vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'
 import { readQcOrder } from '@/lib/shopify/qc-orders'
-import { ClubQcScreen, mergeClub } from '@/components/qc/ClubQcScreen'
+import { ClubQcScreen, mergeClub, readClub, refreshGate, type ClubGet } from '@/components/qc/ClubQcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import type { ClubView, QcOrder, QcView } from '@/lib/qc/types'
 
@@ -118,5 +118,79 @@ describe('D201 review, finding 4: green never says to pack while a hold state is
     expect(html).toContain('Could not check the hold state.')
     expect(html).not.toContain('QC passed')
     expect(html).not.toContain('Pack them')
+  })
+})
+
+describe('D201 review round 2: the refresh as the screen runs it, on a controlled clock', () => {
+  const start = new Date('2026-12-07T10:00:00Z').getTime()
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000)
+  let shop: ReturnType<typeof page>
+  /** The screen's GETs answered by the real club read (loadClubView) and, for an order read alone, by readQcOrder's view. */
+  const get = (alone: Record<number, QcView>): ClubGet => async url => {
+    const club = /^\/api\/qc\/club\/(\d+)$/.exec(url), one = /^\/api\/qc\/(\d+)$/.exec(url)
+    if (club) { const view = await loadClubView(gid(Number(club[1])), operator); return view ? { ok: true, status: 200, body: view } : { ok: false, status: 409, body: { error: 'This order is no longer clubbed.' } } }
+    if (one && alone[Number(one[1])]) return { ok: true, status: 200, body: alone[Number(one[1])] }
+    return { ok: false, status: 400, body: { error: 'unexpected request' } }
+  }
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); at(0); mocks.graphql.mockImplementation(async () => shop) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('the order the screen opened from is cancelled: the other two still form a club, read through the oldest of them', async () => {
+    shop = page(node(1), node(2), node(3))
+    const opened = (await loadClubView(gid(1), operator))!
+    at(3); shop = page(node(1, { cancelledAt: '2026-12-07T10:00:03Z' }), node(2), node(3))
+    at(31) // the 30-second refresh, past the club read's reuse
+    const club = await readClub(opened, get({ 1: await alone(1, { cancelledAt: '2026-12-07T10:00:03Z' }) }))
+    expect(club.anchorId).toBe(gid(2)) // scans now go through the club that is left
+    expect(club.left).toEqual([gid(1)])
+    const html = render(club)
+    expect(html).toContain('Cancelled · Probe1')
+    expect(html).toContain('Take its 1 checked piece out of the parcel.')
+    expect(html).toContain('CLUB · 2 orders')
+    expect(html).not.toContain('Not in this club now')
+    expect(html).toContain('Take these pieces out first') // its piece was in the box: no green
+    expect(html).not.toContain('QC passed')
+  })
+  it('the order the screen opened from is cancelled in a club of two: the club has ended, and both orders say so', async () => {
+    shop = page(node(1), node(2))
+    const opened = (await loadClubView(gid(1), operator))!
+    at(31); shop = page(node(1, { cancelledAt: '2026-12-07T10:00:20Z' }), node(2))
+    const club = await readClub(opened, get({ 1: await alone(1, { cancelledAt: '2026-12-07T10:00:20Z' }), 2: await alone(2) }))
+    expect(club.left).toEqual([gid(1), gid(2)])
+    const html = render(club)
+    expect(html).toContain('Cancelled · Probe1')
+    expect(html).toContain('Not in this club now · Probe2')
+  })
+  it('a member cancelled after its own pass: the read at the end of Confirm takes the green away', async () => {
+    shop = page(node(1), node(2), node(3))
+    const opened = (await loadClubView(gid(1), operator))!
+    expect(render(opened)).toContain('QC passed · all 3 orders')
+    at(40); shop = page(node(1), node(2), node(3, { displayFinancialStatus: 'REFUNDED' }))
+    const html = render(await readClub(opened, get({ 3: await alone(3, { displayFinancialStatus: 'REFUNDED' }) })))
+    expect(html).not.toContain('QC passed')
+    expect(html).toContain('Probe3: 1 piece')
+  })
+})
+
+describe('D201 review round 2: refreshGate, a refresh skipped during a scan runs when the scan ends (controlled clock)', () => {
+  afterEach(() => { vi.useRealTimers() })
+  it('under steady scanning every 30-second tick still lands, at most one scan late', () => {
+    vi.useFakeTimers(); const start = Date.now()
+    let busy = false
+    const runs: number[] = []
+    const gate = refreshGate(() => runs.push(Date.now() - start), () => busy)
+    setInterval(gate.tick, 30_000)
+    // A scan every 2 s from 1 s to 2 minutes, each in flight for 1.5 s: every tick at 30, 60, 90, 120 s finds one in flight.
+    for (let t = 1_000; t < 120_000; t += 2_000) { setTimeout(() => { busy = true }, t); setTimeout(() => { busy = false; gate.idle() }, t + 1_500) }
+    vi.advanceTimersByTime(121_000)
+    expect(runs).toEqual([30_500, 60_500, 90_500, 120_500])
+  })
+  it('a refresh a scan overtook runs again when that scan ends; the end of Confirm always reads; an idle with nothing due reads nothing', () => {
+    let busy = false
+    const run = vi.fn()
+    const gate = refreshGate(run, () => busy)
+    gate.idle(); expect(run).not.toHaveBeenCalled()
+    busy = true; gate.again(); busy = false; gate.idle(); expect(run).toHaveBeenCalledTimes(1)
+    gate.tick(); expect(run).toHaveBeenCalledTimes(2) // Confirm's end: not busy, so it reads at once
   })
 })

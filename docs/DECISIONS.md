@@ -4276,7 +4276,11 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    its 2 checked pieces out of the parcel."), and it is counted nowhere. While such an order, or a cancelled member, has
    pieces in the box, the green "QC passed · Pack them in one parcel" does not show: a red "Take these pieces out first"
    names each order and its count, then "Then pack the others in one parcel." A scan refused because its order was
-   cancelled reads in red "Cancelled, do not send. Take its pieces out.", never "order changed, recount".
+   cancelled reads in red "Cancelled, do not send. Take its pieces out.", never "order changed, recount". When the order
+   the screen was opened from is the one that left, the club read answers 409; the screen asks again through the oldest
+   remaining order (`readClub`) and takes the club as ended only when that answers 409 too, so two good orders are never
+   told "Not in this club now"; scans then follow the club that is left. The club is read once more at the end of Confirm
+   QC, so a member cancelled after its own pass does not keep a green "Pack them".
 6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
    is never alone.
 7. **Club scans fill the order that ships today first** (lead, 7 Dec): `pickScanTarget` counts a piece in the oldest
@@ -4285,7 +4289,8 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    order"). Held comes from the club read by the one rule; cancelled from the checklist's own snapshot, which is safe
    because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
    60 seconds (`SCAN_REUSE_MS`, five minutes before), the screen's refresh re-reads one older than 30 seconds, and a
-   refresh skipped while a scan was in flight runs as soon as that scan ends (tested with a controlled clock). **Pieces
+   refresh skipped while a scan or Confirm was in flight, or overtaken by a scan, runs as soon as that scan ends
+   (`refreshGate`; tested with a controlled clock: under a scan every 2 seconds each 30-second tick lands 0.5 seconds late). **Pieces
    can still be counted into a cancelled order** for up to 15 seconds after that order's last read: a scan reuses the
    order's read (D133), kept on the lead's word because the fulfilment scan, which reads fresh, is the gate that sends.
    What protects the desk is point 5: the order's red panel with the count of its pieces to take out. A hold on only

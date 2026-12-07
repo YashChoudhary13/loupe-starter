@@ -33,6 +33,38 @@ export function mergeClub(had: ClubView, fresh: ClubView | null, alone: readonly
   return { ...(fresh ?? had), members, left: gone.map(member => member.order.id) }
 }
 
+/** One GET as the screen needs it; injected so the refresh can be proven without a browser. */
+export type ClubGet = (url: string) => Promise<{ ok: boolean; status: number; body: unknown }>
+const browserGet: ClubGet = async url => { const response = await fetch(url, { cache: 'no-store' }); return { ok: response.ok, status: response.status, body: await response.json() } }
+
+/**
+ * What a refresh shows (D201). 409 means the order the screen was opened from is no longer clubbed: it may be the one that
+ * left while the others still form a club, so the club is asked again through the oldest remaining order before it is
+ * taken as ended. Every order that is then missing is read alone and kept on screen (`mergeClub`).
+ */
+export async function readClub(had: ClubView, get: ClubGet): Promise<ClubView> {
+  let answer = await get(`/api/qc/club/${path(had.anchorId)}`)
+  const other = had.members.find(member => member.order.id !== had.anchorId && !had.left?.includes(member.order.id))
+  if (answer.status === 409 && other) answer = await get(`/api/qc/club/${path(other.order.id)}`)
+  if (!answer.ok && answer.status !== 409) throw new Error((answer.body as { error?: string } | null)?.error || 'Could not refresh the club.')
+  const fresh = answer.ok ? answer.body as ClubView : null
+  const gone = had.members.filter(member => !fresh?.members.some(item => item.order.id === member.order.id))
+  // A failed single read keeps the old view; the panel then says to open it alone, never that it is clear.
+  const alone = await Promise.all(gone.map(member => get(`/api/qc/${path(member.order.id)}`).then(read => read.ok ? read.body as QcView : member, () => member)))
+  return mergeClub(had, fresh, alone)
+}
+
+/**
+ * When the club refresh runs (D201). A tick that finds a scan or Confirm in flight, or a refresh that a scan overtook
+ * (`again`), is kept and runs as soon as the screen is idle, so under steady scanning the news is at most one tick and one
+ * scan late. `tick` is the 30-second timer, focus, the Refresh button and the end of Confirm; `idle` is the end of a scan.
+ */
+export function refreshGate(run: () => void, busy: () => boolean) {
+  let due = false
+  const tick = () => { if (busy()) due = true; else { due = false; run() } }
+  return { tick, again: () => { due = true }, idle: () => { if (due) tick() } }
+}
+
 /** Pieces counted into this checklist, so into the club's box (a checklist that went stale keeps its counts). */
 export const inBox = (view: QcView) => Object.values(view.session.counts).reduce((sum, count) => sum + count, 0)
 const takeOut = (view: QcView) => { const n = inBox(view); return n ? `Take its ${n} checked piece${n === 1 ? '' : 's'} out of the parcel.` : 'None of its pieces were checked in. Keep them out of the parcel.' }
@@ -81,36 +113,29 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   const cameraOpen = useRef(false)
   const cameraOpenChanged = useCallback((open: boolean) => { cameraOpen.current = open }, [])
   const anchor = path(club.anchorId)
-  const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${club.anchorId}`
+  // Keyed by the order the screen opened from: the club's anchor can move to another order when that one leaves (readClub).
+  const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${initialClub.anchorId}`
   const signal = (tone: QcTone) => { void playQcTone(tone); vibrateQc(tone) }
   const merge = (view: QcView) => setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
   const latest = useRef(club)
   useEffect(() => { latest.current = club }, [club])
 
-  // A refresh asked while a scan is in flight runs when it ends, so the hold and cancel state on screen, and the club read
-  // the server routes scans by, is never more than about a minute old however fast the gun fires (D201).
-  const refreshDue = useRef(false)
+  // The hold and cancel state on screen, and the club read the server routes scans by, is never more than about a minute
+  // old however fast the gun fires (D201): every refresh goes through the gate.
+  const gate = useRef<ReturnType<typeof refreshGate> | null>(null)
   const refresh = useCallback(async () => {
-    if (inFlight.current) { refreshDue.current = true; return }
-    refreshDue.current = false
+    if (inFlight.current) { gate.current?.again(); return }
     const seq = ++sequence.current
     try {
-      const response = await fetch(`/api/qc/club/${anchor}`, { cache: 'no-store' })
-      const payload = await response.json()
-      // 409: the club has ended (one of two orders left it); its orders are read alone below.
-      if (!response.ok && response.status !== 409) throw new Error(payload.error || 'Could not refresh the club.')
-      const fresh: ClubView | null = response.ok ? payload : null
-      const gone = latest.current.members.filter(member => !fresh?.members.some(item => item.order.id === member.order.id))
-      // A failed single read keeps the old view; the panel then says to open it alone, never that it is clear.
-      const alone = await Promise.all(gone.map(member => fetch(`/api/qc/${path(member.order.id)}`, { cache: 'no-store' })
-        .then(async answer => answer.ok ? await answer.json() as QcView : member, () => member)))
-      if (seq !== sequence.current) return
-      setClub(mergeClub(latest.current, fresh, alone)); setVerified(true); setReadFailed(false); setError(null)
+      const next = await readClub(latest.current, browserGet)
+      if (seq !== sequence.current) { gate.current?.again(); return } // a scan overtook it: read again when that scan ends
+      setClub(next); setVerified(true); setReadFailed(false); setError(null)
     } catch (cause) {
       if (seq !== sequence.current) return
       setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
     }
-  }, [anchor])
+  }, [])
+  useEffect(() => { gate.current = refreshGate(() => void refresh(), () => inFlight.current) }, [refresh])
 
   useEffect(() => {
     try {
@@ -120,8 +145,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     } catch { sessionStorage.removeItem(pendingKey) }
     void refresh()
     input.current?.focus({ preventScroll: true })
-    const interval = setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, 30000)
-    const catchUp = () => { if (document.visibilityState === 'visible') void refresh() }
+    const interval = setInterval(() => { if (document.visibilityState === 'visible') gate.current?.tick() }, 30000)
+    const catchUp = () => { if (document.visibilityState === 'visible') gate.current?.tick() }
     // A 2D scanner gun types into whatever is focused: pull stray keystrokes back into the code field.
     const capture = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -164,7 +189,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       inFlight.current = false; setBusy(false); if (!cameraOpen.current) input.current?.focus({ preventScroll: true })
       const next = queue.current.shift(); setQueued(queue.current.length)
       if (next) queueMicrotask(() => submitCode(next))
-      else if (refreshDue.current) void refresh() // the 30-second refresh skipped during the scan runs now
+      else gate.current?.idle() // a refresh skipped during the scan runs now
     }
   }
 
@@ -227,7 +252,10 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       signal('passed'); setFeedback(null); setNotice(['QC passed for the whole club.', ...said].join(' '))
     } catch (cause) {
       signal('reject'); setError(cause instanceof Error ? cause.message : 'QC could not be confirmed. Press Confirm QC again.')
-    } finally { inFlight.current = false; setBusy(false); if (refreshDue.current) void refresh() }
+    } finally {
+      // The club is read once more at the end of Confirm: a member cancelled after its own pass must not keep a green "Pack them".
+      inFlight.current = false; setBusy(false); gate.current?.tick()
+    }
   }
 
   function renderLine(member: ReturnType<typeof state>, line: QcLine, locked: boolean) {
@@ -308,10 +336,11 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         <p className="mt-3 text-[15px]">Then pack the others in one parcel.</p></div>}
       {allPassed && !unchecked && !toTakeOut.length && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
-      <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => void refresh()} className={`${button} px-2 underline`}>Refresh</button></div>
+      <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => gate.current?.tick()} className={`${button} px-2 underline`}>Refresh</button></div>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.some(message => String(message).endsWith(CANCELLED_SCAN)) ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">
         {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice || 'Scan a pouch. It is counted in the oldest order that still needs it.'}</p>}
-        {pending && !busy && <button onClick={() => void send(pending.url, pending.command)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
+        {/* A club scan is retried through the club's current anchor: the request id finds its checklist whichever order opened it. */}
+        {pending && !busy && <button onClick={() => void send(pending.url.startsWith('/api/qc/club/') ? `/api/qc/club/${anchor}` : pending.url, pending.command)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
       </div>
       {!allPassed && <div className="min-h-0 space-y-2 md:flex-1 md:overflow-auto">
         {feedback && <div className={`flex items-center gap-3 rounded-panel border-2 p-2 ${feedback.tone === 'reject' ? 'border-amber' : 'border-green'}`}>
