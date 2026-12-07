@@ -286,6 +286,12 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
     slip (`tracking.courier`; a row printed before this build has none and is DTDC), not under what the number's shape
     suggests, and stops when the two disagree. The shape (14 digits = Delhivery) only preselects the courier for a number
     typed by hand.
+27. *The paper follows R0.* Today `plan.ts` groups a customer's open orders by phone, email or account, names every one
+    of them on the slip ("CLUB", "bring from hold: 100") even when the address differs, and the flag "addresses differ"
+    never reaches the paper. Under R0 an order at another address is not clubbed: the slip's club lines, `with` and
+    `heldWith` name only same-person orders (`personKey`), on every courier; a same-customer order at another address is
+    left off the paper and the pair is shown to the owner on the page. The hold sheet's "brought" section keys on what
+    the paper says and needs no change.
 25. *The carrier check.* Package D's migration rewrites `dispatch_parcels_carrier_check` with Delhivery; any later
     migration that rewrites it (By hand, International) keeps every earlier value.
 
