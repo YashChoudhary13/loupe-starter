@@ -73,12 +73,11 @@ describe('S3: a courier change to one Loupe does not book keeps the parcel one p
     await print(w) // 7320 and 7321 ride on 7319
     swap(w, 7321, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })) // an edit left a balance due: it may not travel, its pieces are in the box
     await w.store.queuePage({ orderId: gid(7319), orderNumber: 7319, kind: 'courier', detail: { courier: 'Speed Post' }, by: 'owner' })
-    w.advance(3_600_000)
-    await printSlips('owner', null, w.deps)
+    w.advance(3_600_000); await printSlips('owner', null, w.deps)
     expect(w.row(7319).strip).toMatchObject({ carrier: 'Speed Post', tracking: { number: '', cancelled: [X1] }, with: [{ number: 7315, status: 'HOLD' }, { number: 7320, status: 'In progress' }, { number: 7321, status: 'HOLD' }],
       words: 'Carries the parcel. Also in this parcel: 7320. Stays out until staff lift its hold: 7315 (take it out of this parcel). Stays out until it is fully paid: 7321 (take it out of this parcel).' })
     // flow-c: a balance due is not lifted by staff; the unpaid order is named because its pieces are in the box.
-    expect(words(w, 7320)).toBe('Goes in 7319\'s parcel. Stays out until staff lift its hold: 7315 (take it out of this parcel). Stays out until it is fully paid: 7321 (take it out of this parcel).')
+    expect(words(w, 7320)).toBe('Goes in 7319\'s parcel. Stays out until staff lift its hold: 7315 (take it out of 7319\'s parcel). Stays out until it is fully paid: 7321 (take it out of 7319\'s parcel).')
     expect([words(w, 7315), words(w, 7321)]).toEqual(['On hold in Shopify. Stays out of 7319\'s parcel until staff lift its hold.', 'Not fully paid (partially paid). Stays out of 7319\'s parcel until it is fully paid.'])
     const all = rows(w)
     // 1. No slip says "Carries the number", or "under N's number", without that number live.
@@ -100,8 +99,7 @@ describe('S4: pieces in a box that no longer travels with them are moved out of 
     await print(w) // 7321 books X1; 7322 and 7323 ride
     w.state.open = w.state.open.filter(o => num(o.name) !== 7321); cancelled(w, 7321) // 7321 cancelled; its number with it
     await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'club', by: 'watcher' }) // R3.12
-    w.advance(3_600_000)
-    await print(w)
+    w.advance(3_600_000); await print(w)
     expect(w.row(7322).strip).toMatchObject({ tracking: { number: X2 }, with: [{ number: 7323, status: 'In progress' }], words: 'Carries the number. 7322 and 7323 no longer travel with 7321. If their pieces are still in 7321\'s parcel, move them into this one.' }) // 7321 is not open: left or cancelled
     expect(w.row(7323).strip.ridesOn?.number).toBe(X2)
     expect((await scan(w, X2, rows(w), true)).sent).toEqual([7322, 7323])
@@ -173,7 +171,6 @@ describe('S5: the may-travel rule applies whenever paper is written (lead)', () 
   })
 })
 
-
 describe('B2 (lead): an order printed paper already put in the box is never dropped silently, at any paper', () => {
   it('a fresh decision for a parcel already packed (its carrier released after a hold, R3.8): the unpaid rider keeps riding, adds no pieces, is named to take out', async () => {
     const w = printWorld({ open: [onHold(as(7315)), as(7319), as(7320)], decide: decideParcel })
@@ -182,8 +179,7 @@ describe('B2 (lead): an order printed paper already put in the box is never drop
     swap(w, 7320, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })) // an edit left a balance due
     swap(w, 7319, o => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: 'fo7319', status: 'IN_PROGRESS', holdReasons: [] }] })) // staff lifted the hold
     await w.store.queuePage({ orderId: gid(7319), orderNumber: 7319, kind: 'released', by: 'watcher' })
-    w.advance(3_600_000)
-    await print(w)
+    w.advance(3_600_000); await print(w)
     expect(words(w, 7319)).toBe('Carries the number. Also in this parcel: 7315 (bring it from hold). Stays out until it is fully paid: 7320 (take it out of this parcel).')
     expect([w.row(7320).strip.ridesOn?.number, w.dtdc!.calls.book.at(-1)!.pieces]).toEqual([X2, 4]) // still riding, on the new number; not counted
     const { shown, sent } = await scan(w, X2, rows(w), true)
@@ -206,7 +202,7 @@ describe('S6: a page that waited on a booking made later in the same request is 
     const outcome = await print(w)
     expect(outcome.rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7301, 'released'], [7302, 'slip']])
     expect(words(w, 7302)).toBe('Carries the number. Also in this parcel: 7301 (its own number is cancelled: move its parcel into this one).')
-    expect(w.row(7301).strip).toMatchObject({ ridesOn: { order: 7302, number: X1 }, words: 'Goes in 7302\'s parcel, under 7302\'s number. Its own number is cancelled: move its parcel into this one.' })
+    expect(w.row(7301).strip).toMatchObject({ ridesOn: { order: 7302, number: X1 }, words: 'Goes in 7302\'s parcel, under 7302\'s number. Its own number is cancelled: move its pieces into 7302\'s parcel.' })
     expect(w.state.reported).toEqual(expect.arrayContaining(['fo7301', 'fo7302'])) // both In progress in this request
     expect((await scan(w, X1, rows(w), true)).sent).toEqual([7301, 7302])
   })
@@ -245,7 +241,7 @@ describe('S7: an order with more fulfilment orders than the read takes never tra
     await print(w)
     swap(w, 7322, o => ({ ...o, fulfillmentOrders: [{ id: 'fo7322', status: 'SCHEDULED', holdReasons: [] }] }))
     w.advance(3_600_000); w.state.open.push(as(7323)); await print(w)
-    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out: 7322 (fulfil it in Shopify: take it out of this parcel).')
+    expect(words(w, 7323)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out: 7322 (fulfil it in Shopify: take it out of 7321\'s parcel).')
   })
 })
 
@@ -275,8 +271,7 @@ describe('S3a and S3b (review-c\'s seeds 550 and 736, the lead\'s rulings): a co
     w.advance(3_600_000); w.state.open.push(as(7302), as(7303), as(7304))
     await print(w) // 7302 books X1 and brings 7301 from hold; 7303 and 7304 ride
     await lift(w, 7301); await toPost(w, 7302)
-    w.advance(3_600_000)
-    await print(w) // one request: 7301's release, then 7302's change to India Post
+    w.advance(3_600_000); await print(w) // one request: 7301's release, then 7302's change to India Post
     expect([7301, 7302, 7303, 7304].map(n => words(w, n))).toEqual(['Carries the parcel. Also in this parcel: 7302, 7303, 7304.',
       'Goes in 7301\'s parcel. Also in it: 7303, 7304.', 'Goes in 7301\'s parcel. Also in it: 7302, 7304.', 'Goes in 7301\'s parcel. Also in it: 7302, 7303.'])
     oneParcel(w, [7301, 7302, 7303, 7304])
@@ -333,7 +328,7 @@ describe('the lead\'s three questions: the may-travel rule wherever paper is wri
     seedRow(w, as(7300), { carrier: 'DTDC', ridesOn: { order: 7301, number: 'X1000000001', courier: 'DTDC' } }, at, 'CLUB') // packed in 7301's box, a balance due since
     await w.store.queuePage({ orderId: gid(7301), orderNumber: 7301, kind: 'released', by: 'watcher' })
     expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7301, 'released'], [7302, 'slip']])
-    expect(words(w, 7301)).toBe('Goes in 7302\'s parcel, under 7302\'s number. Its own number is cancelled: move its parcel into this one. Stays out until it is fully paid: 7300 (take it out of this parcel).')
+    expect(words(w, 7301)).toBe('Goes in 7302\'s parcel, under 7302\'s number. Its own number is cancelled: move its pieces into 7302\'s parcel. Stays out until it is fully paid: 7300 (take it out of 7302\'s parcel).')
     const { shown, sent } = await scan(w, X1, rows(w), true)
     expect([shown, sent]).toEqual([['7302 fulfil', '7301 fulfil', '7300 out'], [7301, 7302]])
     expect(mark(w, 7300)).toEqual([{ order: 7302, number: X1 }, true]) // B3, written in the second pass
@@ -345,7 +340,7 @@ describe('the lead\'s three questions: the may-travel rule wherever paper is wri
     swap(w, 7323, o => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: 'fo7323', status: 'ON_HOLD', holdReasons: ['incorrect address'], holdCodes: ['INCORRECT_ADDRESS'] }] }))
     w.advance(3_600_000); w.state.open.push(as(7324))
     await print(w)
-    expect(words(w, 7324)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out until staff lift its hold: 7323 (take it out of this parcel). Stays out until it is fully paid: 7322 (take it out of this parcel).')
+    expect(words(w, 7324)).toBe('Goes in 7321\'s parcel, under 7321\'s number. Stays out until staff lift its hold: 7323 (take it out of 7321\'s parcel). Stays out until it is fully paid: 7322 (take it out of 7321\'s parcel).')
     const { shown, sent } = await scan(w, X1, rows(w), true)
     expect([shown, sent]).toEqual([['7321 fulfil', '7322 out', '7323 out', '7324 fulfil'], [7321, 7324]])
     expect(holds(w).map(row => [row.orderName, row.section, row.parcel])).toEqual([['Qimati7323', 'window', 7321], ['Qimati7322', 'unpaid', 7321]])
@@ -360,7 +355,7 @@ describe('the lead\'s three questions: the may-travel rule wherever paper is wri
     swap(w, 7301, o => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: 'fo7301', status: 'IN_PROGRESS', holdReasons: [] }] }))
     await w.store.queuePage({ orderId: gid(7301), orderNumber: 7301, kind: 'released', by: 'watcher' })
     w.advance(3_600_000); await print(w)
-    expect([words(w, 7301), mark(w, 7302)]).toEqual(['Goes in 7303\'s parcel, under 7303\'s number. Stays out until it is fully paid: 7302 (take it out of this parcel).', [{ order: 7303, number: X2 }, true]])
+    expect([words(w, 7301), mark(w, 7302)]).toEqual(['Goes in 7303\'s parcel, under 7303\'s number. Stays out until it is fully paid: 7302 (take it out of 7303\'s parcel).', [{ order: 7303, number: X2 }, true]])
   })
   it('(c) review-c\'s seed 170: a rider brought from hold that turned unpaid leaves its carrier\'s heldWith at the next rider\'s page, so the 4:30 list has it', async () => {
     const w = printWorld({ open: [{ ...as(7301), note: 'please hold' }], decide: decideParcel })
@@ -371,7 +366,7 @@ describe('the lead\'s three questions: the may-travel rule wherever paper is wri
     swap(w, 7301, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' }))
     w.advance(3_600_000); w.state.open.push(as(7303))
     await print(w)
-    expect([words(w, 7303), w.row(7302).strip.heldWith]).toEqual(['Goes in 7302\'s parcel, under 7302\'s number. Stays out until it is fully paid: 7301 (take it out of this parcel).', []])
+    expect([words(w, 7303), w.row(7302).strip.heldWith]).toEqual(['Goes in 7302\'s parcel, under 7302\'s number. Stays out until it is fully paid: 7301 (take it out of 7302\'s parcel).', []])
     expect(holds(w).map(row => [row.orderName, row.section, row.parcel])).toEqual([['Qimati7301', 'unpaid', 7302]])
   })
 })
@@ -400,7 +395,7 @@ describe('B3 (lead, scan-reviewer): the take-out lives in the data; the order\'s
     await print(w)
     swap(w, 7322, unpaid); w.advance(3_600_000); w.state.open.push(as(7323))
     await print(w)
-    expect([words(w, 7323), mark(w, 7322)]).toEqual(['Goes in 7321\'s parcel, under 7321\'s number. Stays out until it is fully paid: 7322 (take it out of this parcel).', [{ order: 7321, number: X1 }, true]])
+    expect([words(w, 7323), mark(w, 7322)]).toEqual(['Goes in 7321\'s parcel, under 7321\'s number. Stays out until it is fully paid: 7322 (take it out of 7321\'s parcel).', [{ order: 7321, number: X1 }, true]])
     swap(w, 7322, repaid) // paid at once: the watcher never saw it unpaid
     expect(watch(w, 7322)).toEqual([{ do: 'queue', kind: 'released' }]) // held_at came with the mark
     if (release) await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'released', by: 'watcher' })
@@ -411,6 +406,13 @@ describe('B3 (lead, scan-reviewer): the take-out lives in the data; the order\'s
     w.advance(3_600_000); await print(w)
     expect([words(w, 7322), mark(w, 7322)]).toEqual(['Goes in 7321\'s parcel, under 7321\'s number. Put its pieces back in that parcel. Also in it: 7323.', [null, false]])
     expect((await scan(w, X1, rows(w), true)).sent).toEqual([7321, 7322, 7323])
+  })
+  it('the carrier\'s stored words follow both pages, unprinted (a reprint is the newest paper): the take-out, then the return', async () => {
+    const w = await takenOutWorld()
+    expect(words(w, 7321)).toBe('Carries the number. Also in this parcel: 7323. Stays out until it is fully paid: 7322 (take it out of this parcel).')
+    w.advance(3_600_000)
+    expect((await print(w)).rows.map(row => row.order_number)).toEqual([7322]) // nothing prints for 7321
+    expect(words(w, 7321)).toBe('Carries the number. Also in this parcel: 7322, 7323.')
   })
   it('the parcel left without it: its release books its own number, with no sentence moving pieces out of a parcel that is gone', async () => {
     const w = await takenOutWorld()
@@ -443,8 +445,7 @@ describe('B3 (lead, scan-reviewer): the take-out lives in the data; the order\'s
     swap(w, 7319, onHold); cancelled(w, 7319); Object.assign(w.row(7319), { held_at: w.state.now.toISOString() })
     swap(w, 7320, unpaid); swap(w, 7319, o => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: 'fo7319', status: 'IN_PROGRESS', holdReasons: [] }] }))
     await w.store.queuePage({ orderId: gid(7319), orderNumber: 7319, kind: 'released', by: 'watcher' })
-    w.advance(3_600_000)
-    expect((await printSlips('staff', null, w.deps)).rows).toEqual([]) // red: no number
+    w.advance(3_600_000); expect((await printSlips('staff', null, w.deps)).rows).toEqual([]) // red: no number
     expect(mark(w, 7320)).toEqual([null, false])
   })
   it('forgetting is per person: three people are worked at once', () => {
@@ -460,6 +461,13 @@ describe('NA (lead): a page that decides nothing names its order\'s parcel as th
     swap(w, 7301, onHold); cancelled(w, 7301); Object.assign(w.row(7301), { held_at: w.state.now.toISOString() })
     await edit(w, 7302)
     expect([words(w, 7302), w.row(7302).strip.ridesOn?.order]).toEqual(['Waits in 7301\'s parcel: 7301 is on hold and its number is cancelled. Do not send it; a new slip will say where it goes.', 7301])
+  })
+  it('a carrier that owes a balance is never "on hold" on paper, and its number is called cancelled only once the watcher has cancelled it', async () => {
+    const w = printWorld({ open: [as(7301), as(7302)], decide: decideParcel })
+    await print(w)
+    swap(w, 7301, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' })) // no watcher pass yet: X1 is still live
+    await edit(w, 7302)
+    expect(words(w, 7302)).toBe('Waits in 7301\'s parcel: 7301 is not fully paid. Do not send it; a new slip will say where it goes.')
   })
   it('a later edit page of the carrier says the parcel as it is, and does not move a box that the last paper moved already', async () => {
     const released = as(7301), w = printWorld({ open: [released, as(7302)], decide: decideParcel }), at = new Date(T0.getTime() - 3_600_000).toISOString()
