@@ -30,7 +30,7 @@ export function order(n: number, changes: Partial<SlipOrder> = {}, address: Part
 }
 /** The same person as `order(n)` (R0): same name, address, pincode and phone. */
 export const sameAs = (n: number, m: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({ ...order(m, changes), phone: order(n).phone, shippingAddress: order(n).shippingAddress })
-export const held = (n: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({ ...order(n, changes), fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: `fo${n}`, status: 'ON_HOLD', holdReasons: ['other'] }] })
+export const held = (n: number, changes: Partial<SlipOrder> = {}): SlipOrder => ({ ...order(n, changes), fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: `fo${n}`, status: 'ON_HOLD', holdReasons: ['other'], holdCodes: ['OTHER'] }] })
 
 type Row = SlipPrintRow & { window_day: string | null; held_at: string | null; lines: StoredRow['lines']; address_key: string | null }
 const HELD_MARKS = ['HOLD', 'CLUB + HOLD']

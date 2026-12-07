@@ -37,12 +37,12 @@ export function orderBarcode(name: string): string {
 /** Strip on the slip, three cells: left PACK, HOLD, CLUB or CLUB + HOLD (CLUB kinds add → and the orders to club with,
  * status under each); middle the courier (D162): DELHIVERY, INDIA POST, TIRUPATI, INTERNATIONAL, D tracking - DTDC,
  * ROLL STICKER, nothing for DTDC X or a slip without a courier; right Need Address. Every other flag stays off the strip
- * (owner, 2026-10-05 and 2026-10-07). */
+ * (owner, 2026-10-05 and 2026-10-07). Under them, across the strip, the club words written at print (`paper.ts`). */
 export function strip(mark: string, strip: SlipStrip, roll = false): string {
   const orders = strip.with.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
   const flag = strip.flags.includes(NEED_ADDRESS) ? `<em>${NEED_ADDRESS}</em>` : ''
   const courier = roll || strip.roll ? ROLL_STICKER : !strip.carrier ? '' : strip.carrier === 'DTDC' && strip.dTracking ? D_TRACKING : CARRIER_LABEL[strip.carrier]
-  return `<div class=l><b>${esc(mark)}</b>${orders ? `<i>→</i>${orders}` : ''}</div><div class=c>${esc(courier)}</div><div class=r>${flag}</div>`
+  return `<div class=l><b>${esc(mark)}</b>${orders ? `<i>→</i>${orders}` : ''}</div><div class=c>${esc(courier)}</div><div class=r>${flag}</div>${strip.words ? `<div class=say>${esc(strip.words)}</div>` : ''}`
 }
 function address(a: SlipAddress | null, phone = true): string {
   const place = [a?.zip, a?.city, a?.provinceCode].filter(Boolean).join(' ')
@@ -158,7 +158,7 @@ td.more{font-size:10px;font-style:italic;padding-top:8px}tr.gone td{text-decorat
 .mark{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:4px 10px;border:2px solid #000;border-radius:3px;background:#fff;color:#000;margin-bottom:9mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .l{display:flex;align-items:center;gap:14px}.l>b{font-size:13px;letter-spacing:.05em;white-space:nowrap}.mark i{font-style:normal;font-size:14px}
 .c{font-size:13px;font-weight:700;letter-spacing:.1em;white-space:nowrap;text-align:center}.r{justify-self:end}
-.w{display:flex;flex-direction:column;line-height:1.15}.w b{font-size:12px}.w small{font-size:8px;text-transform:uppercase;letter-spacing:.03em}
+.w{display:flex;flex-direction:column;line-height:1.15}.w b{font-size:12px}.w small{font-size:8px;text-transform:uppercase;letter-spacing:.03em}.say{grid-column:1/-1;font-size:11px;font-weight:700;line-height:1.3;padding-top:3px;border-top:1px solid currentColor}
 .mark em{font-style:normal;font-weight:700;font-size:12px;white-space:nowrap;padding:1px 7px;border:1.5px solid currentColor;border-radius:3px}
 .PACK .mark{border-color:#b5b5b5;color:#555}.PACK .l>b{font-size:11px}.PACK .c,.PACK .mark em{color:#000}.HOLD .mark,.CLUBHOLD .mark{background:#000;color:#fff}
 header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:9mm}.shop{font-size:19px;letter-spacing:.02em}.right{text-align:right}.bar{display:block;height:10mm;margin:0 0 2mm auto}

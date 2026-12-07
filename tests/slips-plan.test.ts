@@ -34,9 +34,9 @@ describe('packing-list rules (packing_list.py selftest)', () => {
     expect(by[100].strip.with).toEqual([{ number: 90, status: 'HOLD' }])
   })
   it('matches an email regardless of case and spacing, naming the in-progress sibling', () => {
-    expect([by[101].mark, by[101].strip.detail]).toEqual(['CLUB', 'main; add 102 (in progress)'])
+    expect([by[101].mark, by[101].strip.detail]).toEqual(['CLUB', 'same customer: 102 (in progress)'])
     expect(by[101].strip.with).toEqual([{ number: 102, status: 'In progress' }])
-    expect(by[102].strip.detail).toBe('put in 101 parcel; with 101 (unfulfilled)'); expect(by[102].strip.how).toEqual(['email'])
+    expect(by[102].strip.detail).toBe('same customer: 101 (unfulfilled)'); expect(by[102].strip.how).toEqual(['email'])
   })
   it('leaves an unpaid order out entirely, even as a CLUB link; a missing address is a flag, not a hold', () => {
     expect(by[103]).toBeUndefined()
@@ -44,14 +44,17 @@ describe('packing-list rules (packing_list.py selftest)', () => {
     expect(by[101].strip.flags).not.toContain(NEED_ADDRESS)
   })
   it('holds on a note word and names it', () => { expect(by[104].mark).toBe('HOLD'); expect(by[104].strip.detail).toBe('note says "Customer to confirm colour"') })
-  it('finds a customer by the mobile number written in the note', () => { expect(by[105].strip.detail).toBe('put in 80 parcel; with 80 (older, unfulfilled)'); expect(by[105].strip.how).toEqual(['phone in note']) })
+  it('finds a customer by the mobile number written in the note', () => { expect(by[105].strip.detail).toBe('same customer: 80 (older, unfulfilled)'); expect(by[105].strip.how).toEqual(['phone in note']) })
   it('counts only lines that ship and still have units', () => { expect(by[106].mark).toBe('PACK'); expect(units(by[106].order)).toBe(2) })
   it('clubs the same phone at two addresses with a warning', () => { expect(by[107].mark).toBe('CLUB'); expect(by[107].strip.flags).toContain(ADDRESSES_DIFFER) })
   it('does not read a date in a note as a phone number', () => { expect([by[109].mark, by[110].mark]).toEqual(['PACK', 'PACK']) })
   it('ignores a note that repeats the order\'s own number', () => { expect(by[111].mark).toBe('PACK'); expect(by[111].strip.how).toEqual([]) })
-  it('ships a clear new order together with the customer\'s held parcel', () => {
+  it('names a clear new order\'s held sibling as a fact; who carries and who goes is decided at print (lead, 7 Dec 2026)', () => {
     expect([by[112].mark, by[112].strip.heldWith, by[112].strip.with]).toEqual(['CLUB', [85], [{ number: 85, status: 'HOLD' }]])
-    expect(by[112].strip.detail).toBe('put in 85 parcel; with 85 (older, HOLD) · bring from hold: 85'); expect(by[101].strip.heldWith).toEqual([])
+    expect(by[112].strip.detail).toBe('same customer: 85 (older, HOLD)'); expect(by[101].strip.heldWith).toEqual([])
+  })
+  it('never instructs: no "main", no "put in … parcel", no "bring from hold" before the click', () => {
+    for (const row of rows) expect(row.strip.detail).not.toMatch(/main|put in|bring from hold/)
   })
   it('matches a full name at one pincode even when the street is retyped', () => { expect(by[113].mark).toBe('CLUB'); expect(by[113].strip.how).toEqual(['name and pincode']); expect(by[113].strip.flags).toContain(ADDRESSES_DIFFER) })
   it('never links on a one-word name', () => { expect([by[115].mark, by[116].mark]).toEqual(['PACK', 'PACK']) })
@@ -63,6 +66,6 @@ describe('packing-list rules (packing_list.py selftest)', () => {
   })
   it('marks siblings outside the range as older or newer, relative to the lowest printed order', () => {
     const later = plan(orders, o => num(o.name) === 101 || num(o.name) === 85)
-    expect(later.map(row => row.strip.detail)).toEqual(['on hold in Shopify; same customer: 112 (newer, unfulfilled)', 'main; add 102 (newer, in progress)'])
+    expect(later.map(row => row.strip.detail)).toEqual(['on hold in Shopify; same customer: 112 (newer, unfulfilled)', 'same customer: 102 (newer, in progress)'])
   })
 })

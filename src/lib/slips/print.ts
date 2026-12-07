@@ -5,11 +5,12 @@ import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
-import { drop, FIRST, heldNow, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
+import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
-import { customers, holdReason, isHeld, num, paid, plan } from './plan'
+import { boxWas, handPaper, restate, taken } from './paper'
+import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
 export { HEALTHY, RED_RETRY_MS, RETRY_AFTER_MS, type CourierHealth } from './book'
@@ -147,10 +148,9 @@ export function samePerson(rows: readonly SlipRow[], orders: readonly SlipOrder[
     const key = personKey(row.order), mine = (n: number) => { const o = byNum.get(n); return !!o && personKey(o) === key }
     const withs = row.strip.with.filter(item => mine(item.number))
     if (withs.length === row.strip.with.length) return row
-    const heldWith = row.strip.heldWith.filter(mine), held = isHeld(row.mark), self = num(row.order.name)
-    const list = withs.map(item => `${item.number} (${item.status.toLowerCase()})`).join(', '), main = Math.min(self, ...withs.map(item => item.number))
-    const detail = held ? [holdReason(row.order), withs.length ? `same customer: ${list}` : ''].filter(Boolean).join('; ')
-      : withs.length ? `${main === self ? 'main; add ' : `put in ${main} parcel; with `}${list}${heldWith.length ? ` · bring from hold: ${heldWith.join(', ')}` : ''}` : ''
+    const heldWith = row.strip.heldWith.filter(mine), held = isHeld(row.mark)
+    const list = withs.map(item => `${item.number} (${item.status.toLowerCase()})`).join(', ')
+    const detail = [held ? holdReason(row.order) : '', withs.length ? `same customer: ${list}` : ''].filter(Boolean).join('; ') // facts only, as plan()
     const mark: Mark = held ? (withs.length ? 'CLUB + HOLD' : 'HOLD') : withs.length ? 'CLUB' : 'PACK'
     return { ...row, mark, strip: { ...row.strip, detail, with: withs, heldWith } }
   })
@@ -212,7 +212,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), answers: new Map(),
+    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -304,6 +304,8 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
+    for (const id of kept.keys()) ctx.ahead.add(id) // S3b: an order whose first page is still to be worked decides its own place
+    let booked = false
     for (const [at, page] of list.entries()) {
       // review-b round 2: the claim is renewed before each page, so a customer's pages worked past 5 minutes on a slow
       // courier day stay one unit; a claim lost meanwhile leaves the rest to the request that has it.
@@ -316,15 +318,51 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       }
       try {
         if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
+        if (kept.get(page.order_id) === page) ctx.ahead.delete(page.order_id)
         const done = await work(page, ctx)
-        if (done) ready.push(done)
+        if (done) { ready.push(done); booked ||= !!done.booked }
       } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
+    }
+    if (booked) await again(ctx, same, lock, ready)
+    // H3 (review-c): a first page numbered by hand words its parcel by F's rule once every page of the person is worked;
+    // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).
+    const decides = (d: Ready) => DECIDES.has(d.page.kind), mine = ready.filter(d => personKey(d.order) === key)
+    const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) } }
+    for (const done of mine.filter(d => FIRST.includes(d.page.kind))) await write(handPaper(ctx, done))
+    for (const done of mine.filter(d => !decides(d) && !mine.some(e => e.order.id === d.order.id && decides(e)))) await write(restate(ctx, done.order))
+    // The lead: the parcels these pages changed (where an order is now, and where it was) keep their other slips' stored words
+    // true for a reprint, written the same way but not printed, so they take nobody out (B3 marks only printed paper). Item D:
+    // stored words never take out an order no printed paper marked; such a slip keeps its last words, and the scan shows that
+    // order red while it may not travel until a printed page of the parcel names and marks it.
+    const parcels = (o: SlipOrder) => [ctx.strips.get(o.id)?.ridesOn?.order ?? num(o.name), boxWas(ctx, o)], touched = new Set(mine.flatMap(d => parcels(d.order)))
+    for (const o of [...ctx.open.values()].filter(o => personKey(o) === key && !heldNow(o) && !mine.some(d => d.order.id === o.id) && parcels(o).some(n => n && touched.has(n)))) {
+      const patches = restate(ctx, o)
+      if (patches.some(([q, fields]) => 'takenOut' in fields && !ctx.strips.get(q.id)?.takenOut)) continue
+      for (const [p, fields] of patches) if (!('takenOut' in fields)) await patch(ctx, p, fields)
     }
   } finally { if (lock) await store.unlockPerson(lock, ctx.token).catch(cause => console.error('person claim not released', why(cause))) }
 }
 
+/** S6 (review-c, lead; design 2.4 point 8, "in the same request if possible"): a page that went red waiting on an order of
+ * the person that booked later in this request is decided once more, so it rides on that number, prints in this batch and
+ * is marked In progress with it. One more pass per person per request, never a loop; a pass that fails leaves the pages red
+ * as they were, to be tried again in 5 minutes. */
+async function again(ctx: Ctx, same: readonly string[], lock: string | null, ready: Ready[]): Promise<void> {
+  const { store } = ctx.deps
+  if (!same.length || (lock && !(await store.lockPerson(lock, ctx.token)))) return
+  let pages: SlipPage[]
+  try { pages = await store.claimWaiting(same, ctx.token) } catch (cause) { console.error('waiting pages not decided again', why(cause)); return }
+  for (const page of pages.sort((a, b) => a.order_number - b.order_number)) {
+    ctx.printing.add(page.order_id)
+    try { const done = await work(page, ctx); if (done) ready.push(done) }
+    catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') }
+  }
+}
+
 /** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
 const MARKING = new Set(['slip', 'released', 'added'])
+/** The pages that decide where their order goes: a first page (R4.5, R5.1, R3.12) and the owner's courier change. */
+const DECIDES: ReadonlySet<string> = new Set([...FIRST, 'courier'])
 /** The lead, after the twin's restart proof: the office PC's print of a batch that was never on paper (the recovery print)
  * also marks In progress the orders its first print did not get to, by the first print's rules, since a slip on paper
  * whose order is not In progress is refused at the scan. Never a held or unpaid order (read now); a fulfilment order In

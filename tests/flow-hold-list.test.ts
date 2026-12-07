@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkHoldList, CRON_ACTOR, holdList, holdListDue, holdListDueNow, holdListLate, HoldListRefused, printHoldList, runHoldListCron, shouldPrintHoldList, type HoldList, type HoldListDeps, type HoldSlip } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import type { AlertInput } from '@/lib/flow/types'
 import { NEED_ADDRESS, type SlipOrder } from '@/lib/slips/types'
+
+// G's cases describe the list with parcels numbered by hand bringing held orders along ("packed in a parcel with no
+// number"), the owner's open question (lead, 7 Dec): they run with `BRINGS_HELD.hand` on. With it off, the setting that goes
+// live, a held order is never in such a parcel and is listed plainly: the last describe here runs the same lists that way.
+const brings = vi.hoisted(() => ({ booked: true, hand: true }))
+vi.mock('@/lib/slips/plan', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/plan')>()), BRINGS_HELD: brings }))
 
 // Day 2026-12-07. Its window: placed 16:31 IST on 6 Dec (11:01Z) to 16:30:59 IST on 7 Dec (11:00:59Z). Invented orders only.
 const DAY = '2026-12-07'
@@ -324,5 +330,31 @@ describe('the office PC prints the sheet by itself (D197, second half)', () => {
     expect(shouldPrintHoldList(true, false, '04:34 pm', '04:31 pm')).toBe(true)
     expect(shouldPrintHoldList(false, false, '04:34 pm', null)).toBe(false)
     expect(shouldPrintHoldList(true, false, undefined, null)).toBe(false)
+  })
+})
+
+describe('the live setting, BRINGS_HELD.hand off (lead): a parcel numbered by hand never brings a held order', () => {
+  beforeEach(() => { brings.hand = false })
+  afterEach(() => { brings.hand = true })
+  const couriers: [Partial<HoldSlip['strip']>, string][] = [[{ dTracking: true }, 'D tracking - DTDC'], [{ carrier: 'Tirupati' }, 'TIRUPATI'], [{ carrier: 'Speed Post' }, 'INDIA POST'],
+    [{ carrier: 'International' as never }, 'INTERNATIONAL'], [{ roll: true }, 'Roll sticker'], [{ carrier: 'Delhivery' }, 'DELHIVERY']]
+  it('each courier without a number (Delhivery while its booking is off too): the held order a newer slip names is listed plainly, under its own courier, no parcel', () => {
+    for (const [strip, courier] of couriers) {
+      const rows = holdList(DAY, [O(300), O(302, { hold: 'none' })], [S(300, strip, '2026-12-07T05:10:00Z', 'HOLD'), S(302, { heldWith: [300], ...strip }, null, 'CLUB')])
+      expect([courier, rows]).toEqual([courier, [{ orderName: 'Qimati300', courier, reason: 'on hold in Shopify', section: 'window' }]])
+    }
+  })
+  it('G\'s point-24 case (held since last week): never "brought"; with no new hold it is on no section', () => {
+    for (const [strip] of couriers) expect(holdList(DAY, [O(300, { at: '2026-12-01T05:00:00Z' }), O(302, { hold: 'none' })], [S(300, {}, '2026-12-01T05:10:00Z', 'HOLD'), S(302, { heldWith: [300], ...strip }, null, 'CLUB')])).toEqual([])
+  })
+  it('host: a held order a hand slip names gets no parcel, under its own courier; a ride on a booked parcel keeps it (R7.9)', () => {
+    const dClub = [S(110, {}, '2026-12-07T04:00:00Z', 'HOLD'), S(112, { dTracking: true, heldWith: [110] }, null, 'CLUB'), S(113, { heldWith: [110] }, null, 'HOLD')]
+    expect(holdList(DAY, [O(110), O(112, { hold: 'none' }), O(113)], dClub).map(row => `${row.orderName} ${row.courier} ${row.parcel}`)).toEqual(['Qimati110 DTDC undefined', 'Qimati113 DTDC undefined'])
+    const slips = [S(100, { roll: true, ridesOn: { order: 102, number: 'X12345678', courier: 'DTDC' } }, '2026-12-07T06:30:00Z'), S(102, { ...live() })]
+    expect(holdList(DAY, [O(100, { at: OLDER }), O(102, { hold: 'none' })], slips)).toEqual([{ orderName: 'Qimati100', courier: 'DTDC', reason: 'on hold in Shopify', section: 'older', parcel: 102 }])
+  })
+  it('a booked parcel still takes its older held order off the list (R3.4), as with the switch on', () => {
+    const carrier = S(230, { heldWith: [160, 225, 231], ...live() }, null, 'CLUB')
+    expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(230, { hold: 'none' }), O(231)], [S(160, {}, '2026-12-07T04:00:00Z'), S(225), carrier, S(231)]))).toEqual([231])
   })
 })

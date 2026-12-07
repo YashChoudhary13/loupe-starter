@@ -31,12 +31,15 @@ export const ACK_LIMIT_MS = 15_000
 const LATE = 'Loupe did not answer in time. Nothing is lost: the print is tried again by itself at the next read.'
 const CUT = 'Loupe took too long to answer. Nothing is lost: the slips it made print by themselves on the office PC within 5 minutes, or press Print now under Not on paper.'
 const BUSY = 'One print at a time: another print was already on its way. Try again in a moment.'
+/** Any other answer that printed nothing (an HTML 503, an empty 500). Never "reload": the page keeps the batches it printed
+ * and could not record, and the office PC tries again by itself (flow-c on the twin, 7 Dec). */
+const FAILED = 'Loupe could not print. Try the click again, or wait: the office PC tries again by itself at its next read.'
 /** Shown for a batch printed on this page whose acknowledgement failed. */
 export const PRINTED_NOT_RECORDED = 'Printed here, not recorded. Press Print now only if the paper did not come out.'
 
 /** The words for an answer that printed nothing. Cloudflare's own page for a request it cut is HTML and never shown. */
 export function noteFor(status: number, body: string): string {
-  if (/^\s*</.test(body) || !body.trim()) return status === 524 || status === 504 || status === 502 ? CUT : 'Loupe could not print. Reload and try again.'
+  if (/^\s*</.test(body) || !body.trim()) return status === 524 || status === 504 || status === 502 ? CUT : FAILED
   return body
 }
 

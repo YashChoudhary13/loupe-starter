@@ -5,7 +5,10 @@ import type { PageDetail, PageKind } from '@/lib/flow/types'
  * `countryCode` (D192): ISO code of the country, read since the print queue; absent on older fixtures, then `country` decides. */
 export interface SlipAddress { name: string | null; phone: string | null; address1: string | null; address2: string | null; city: string | null; provinceCode: string | null; zip: string | null; country: string | null; countryCode?: string | null }
 export interface SlipLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; imageUrl: string | null }
-export interface SlipFulfillmentOrder { id: string; status: string; holdReasons: string[] }
+/** `holdReasons`: each Shopify hold as the page shows it (its note, else its reason in words). `holdCodes`: the same holds'
+ * reasons as Shopify names them (`OTHER`, `INCORRECT_ADDRESS`, …), compared as the scan compares them; absent on a
+ * fixture that never read them, which counts as not read. */
+export interface SlipFulfillmentOrder { id: string; status: string; holdReasons: string[]; holdCodes?: string[] }
 /** One open Shopify order as the rules see it. Read fresh on every print; never stored. */
 export interface SlipOrder {
   id: string; name: string; createdAt: string; note: string | null; tags: string[]; email: string | null; phone: string | null
@@ -15,6 +18,8 @@ export interface SlipOrder {
   customer: { id: string | null; displayName: string | null; email: string | null; phone: string | null } | null
   shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
   fulfillmentOrders: SlipFulfillmentOrder[]; lines: SlipLine[]
+  /** S7: false when Shopify has more fulfilment orders than the read takes (10), so a hold may be unseen; absent on fixtures. */
+  fulfillmentOrdersComplete?: boolean
 }
 export const MARKS = ['PACK', 'HOLD', 'CLUB', 'CLUB + HOLD'] as const
 export type Mark = (typeof MARKS)[number]
@@ -46,9 +51,14 @@ export interface SlipTracking {
  * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
  * With it the slip prints the label's content in place of its header and addresses. */
 export interface SlipLabel { org: string; dst: string; mode: string; service: string; weight: string; date: string }
+/** `with` / `heldWith`: on a slip of a parcel Loupe booked (`paper.ts`), the parcel's other orders and the held ones that go;
+ * on any other slip, and on every slip printed before that, the packing-list grouping: every open order of the same
+ * person, the held ones in `heldWith`. `detail`: the packing list's facts. `words`: the club words printed under the
+ * strip, written at print (none on a slip printed before them). */
 export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
-  dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true
+  dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
+  takenOut?: { order: number; number: string | null } | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

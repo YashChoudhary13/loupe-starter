@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { mayTravel } from '@/lib/slips/plan'
 import type { ShopifyClient } from '@/lib/shopify/client'
 
 const client = (graphql: ReturnType<typeof vi.fn>) => ({ graphql }) as unknown as ShopifyClient
@@ -27,6 +28,21 @@ describe('listOpenOrders', () => {
     expect(graphql.mock.calls[0][1].query).toContain('fulfillment_status:on_hold')
     expect(orders[0]).toMatchObject({ total: 150, customer: { id: 'gid://shopify/Customer/1', displayName: 'R', email: 'r@x.in', phone: null }, fulfillmentOrders: [{ id: 'fo1', status: 'ON_HOLD', holdReasons: ['awaiting payment', 'wants pink'] }], lines: [{ imageUrl: 'https://cdn/x.jpg' }] })
     expect(graphql.mock.calls.every(([query]) => !query.includes('mutation'))).toBe(true)
+  })
+  it('keeps each hold\'s Shopify reason beside the words it shows, so the may-travel rule reads Other even under a typed note (lead, 7 Dec)', async () => {
+    const held = (n: number, fulfillmentHolds: unknown) => raw(n, { displayFulfillmentStatus: 'ON_HOLD', fulfillmentOrders: { nodes: [{ id: `fo${n}`, status: 'ON_HOLD', fulfillmentHolds }] } })
+    const graphql = vi.fn().mockResolvedValueOnce(page([held(1, [{ reason: 'OTHER', reasonNotes: 'customer asked to wait' }]), held(2, [{ reason: 'INCORRECT_ADDRESS', reasonNotes: null }]), held(3, null),
+      raw(4, { fulfillmentOrders: { nodes: [{ id: 'fo4', status: 'OPEN', fulfillmentHolds: [] }] } })]))
+    const { orders } = await listOpenOrders(client(graphql))
+    expect(orders.map(o => [o.name, o.fulfillmentOrders[0].holdReasons, o.fulfillmentOrders[0].holdCodes, mayTravel(o)])).toEqual([
+      ['Qimati1', ['customer asked to wait'], ['OTHER'], true], ['Qimati2', ['incorrect address'], ['INCORRECT_ADDRESS'], false], ['Qimati3', [], [], false], ['Qimati4', [], [], true]])
+  })
+  it('S7: a fulfilment list cut short at 10 is read as such, and such an order never travels', async () => {
+    const graphql = vi.fn().mockResolvedValueOnce(page([raw(1, { displayFulfillmentStatus: 'ON_HOLD', fulfillmentOrders: { pageInfo: { hasNextPage: true }, nodes: [{ id: 'fo1', status: 'ON_HOLD', fulfillmentHolds: [{ reason: 'OTHER', reasonNotes: null }] }] } }),
+      raw(2, { fulfillmentOrders: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'fo2', status: 'OPEN', fulfillmentHolds: [] }] } })]))
+    const { orders } = await listOpenOrders(client(graphql))
+    expect(orders.map(o => [o.name, o.fulfillmentOrdersComplete, mayTravel(o)])).toEqual([['Qimati1', false, false], ['Qimati2', true, true]])
+    expect(graphql.mock.calls[0][0]).toContain('fulfillmentOrders(first: 10) { pageInfo { hasNextPage }')
   })
   it('says so when the page cap is hit', async () => {
     const graphql = vi.fn().mockResolvedValue(page([raw(1)], 'more'))

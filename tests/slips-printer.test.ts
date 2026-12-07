@@ -85,7 +85,10 @@ describe('the page posts again while pages are left (point 36)', () => {
   it('a request Cloudflare cut is said in one plain sentence, never its HTML page', () => {
     expect(noteFor(524, '<!DOCTYPE html><html><title>loupe.qimati-eng.site | 524: A timeout occurred</title>')).toBe('Loupe took too long to answer. Nothing is lost: the slips it made print by themselves on the office PC within 5 minutes, or press Print now under Not on paper.')
     expect(noteFor(409, 'Nothing new to print.')).toBe('Nothing new to print.')
-    expect(noteFor(500, '')).toBe('Loupe could not print. Reload and try again.')
+    expect(noteFor(500, '')).toBe('Loupe could not print. Try the click again, or wait: the office PC tries again by itself at its next read.')
+  })
+  it('no answer that printed nothing tells anyone to reload: the page keeps what it printed and could not record (flow-c, 7 Dec)', () => {
+    for (const [status, body] of [[503, '<html><title>503 Service Temporarily Unavailable</title></html>'], [500, ''], [502, '<html>'], [524, '<html>']] as const) expect(noteFor(status, body)).not.toMatch(/reload/i)
   })
 })
 
