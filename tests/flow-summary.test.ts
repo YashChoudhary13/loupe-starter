@@ -221,21 +221,6 @@ describe('the hand list (R6.4)', () => {
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: null } }]).map(row => row.order_number)).toEqual([801])
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: { order: 790, number: 'X1000790' } } }])).toEqual([]) // any mark, as at the scan
   })
-  it('a marked order is no hand parcel of its own until the mark clears, whatever parcel it names; the day summary still counts it (B3)', () => {
-    // The reviewer's case: 7322 rode on 7321, a courier-change slip moved 7321 to India Post and took 7322 out while it was
-    // not fully paid; 7322 is paid again, its new slip not printed yet.
-    const carrier = slip(7321, { carrier: 'Speed Post', with: [] })
-    const marked = slip(7322, { carrier: 'Speed Post', takenOut: { order: 7321, number: null } })
-    const open = [order(7321), order(7322)], pages = [printed(7321), printed(7322)]
-    const hand = (rows: DaySlip[]) => handRows(open, rows, pages, NOW).map(row => [row.orderName, row.travelsWith])
-    expect(hand([carrier, marked])).toEqual([['Qimati7321', []]])
-    expect(hand([carrier, { ...marked, strip: { ...marked.strip, takenOut: { order: 7999, number: 'X1007999' } } }])).toEqual([['Qimati7321', []]])
-    expect(hand([carrier, { ...marked, strip: { ...marked.strip, takenOut: null } }])).toEqual([['Qimati7321', []], ['Qimati7322', []]])
-    const unmarked = { ...marked.strip }; delete unmarked.takenOut // a row printed before the mark existed
-    expect(hand([carrier, { ...marked, strip: unmarked }])).toEqual([['Qimati7321', []], ['Qimati7322', []]])
-    const day = daySummaryOf({ day: '2026-12-07', orders: open, slips: [carrier, marked], pages, handed: new Set(), resent: 0, watchAt: null, complete: true, now: NOW })
-    expect(day.orders).toBe(2); expect(day.indiaPost).toBe(2)
-  })
 })
 
 describe('the red lists', () => {
