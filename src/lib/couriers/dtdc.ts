@@ -1,0 +1,105 @@
+import { BASE, consignment, readCancel, readLabel, TIMEOUT_MS, type DtdcConfig } from '@/lib/slips/dtdc'
+import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
+
+/**
+ * DTDC as a `Courier` (D192): the calls D184 and D190 proved (Shipsy softdata, cancel, the 4x6 label), every failure
+ * classified as R2.1 wants it, plus Shipsy's track read. Always the account's own service (PRIORITY, the X series): a
+ * Delhi, NCR or Rajasthan parcel is never booked at all (D186), so the GROUND EXPRESS path of `dtdcClient` is not used.
+ *
+ * | answer | kind |
+ * |---|---|
+ * | `NO_SERIES_AVAILABLE` (arrives with reason WRONG_INPUT), HTTP 401/403, any other HTTP error, 5xx, an error object, no connection | account |
+ * | any other `success: false` (a TAT refusal, a service or special destination refusal) | order |
+ * | timeout, a broken connection after sending, an answer with no number and no refusal | unknown |
+ */
+const ACCOUNT = /NO_SERIES_AVAILABLE/i
+/** Connection failures that happen before the request leaves: DTDC cannot have the booking. */
+const BEFORE_SEND = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
+const short = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 200)
+
+/** What DTDC said to a booking, as R2.1 reads it. Exported for the tests and for the answers saved on the Mac. */
+export function readBookingAnswer(status: number, json: unknown): string {
+  if (status === 401 || status === 403) throw new CourierError('account', `DTDC refused the account key (HTTP ${status}).`, `HTTP_${status}`)
+  if (status >= 500) throw new CourierError('account', `DTDC's system is down (HTTP ${status}).`, `HTTP_${status}`)
+  const answer = json as { data?: { success?: boolean; reference_number?: string; message?: string; reason?: string }[]; error?: { message?: string; reason?: string } } | null
+  const row = answer?.data?.[0]
+  if (row?.success === true && typeof row.reference_number === 'string' && /^[A-Z0-9]{8,16}$/.test(row.reference_number)) return row.reference_number
+  if (row?.success === false) {
+    const said = short(row.message || row.reason || 'refused')
+    if (ACCOUNT.test(said)) throw new CourierError('account', `DTDC has no X numbers left (NO_SERIES_AVAILABLE). Ask DTDC for a new series.`, 'NO_SERIES_AVAILABLE')
+    throw new CourierError('order', `DTDC refused this parcel: ${said}`, short(row.reason || 'REFUSED'))
+  }
+  if (status >= 400 || answer?.error) throw new CourierError('account', `DTDC answered ${status}: ${short(answer?.error?.message || 'an error')}`, `HTTP_${status}`)
+  throw new CourierError('unknown', 'DTDC answered without a number or a refusal. The booking may exist.', 'NO_ANSWER')
+}
+
+/** A request that never got its answer: before sending, DTDC cannot have it (account: the network or DTDC is down);
+ * after sending, it may (unknown). */
+export function sendFailure(cause: unknown): CourierError {
+  if (cause instanceof CourierError) return cause
+  const name = (cause as { name?: string } | null)?.name
+  if (name === 'TimeoutError' || name === 'AbortError') return new CourierError('unknown', 'DTDC did not answer in time. The booking may exist.', 'TIMEOUT')
+  const code = (cause as { cause?: { code?: string } } | null)?.cause?.code ?? (cause as { code?: string } | null)?.code
+  if (code && BEFORE_SEND.has(code)) return new CourierError('account', `DTDC could not be reached (${code}).`, 'NETWORK')
+  return new CourierError('unknown', `The connection to DTDC broke: ${short(cause instanceof Error ? cause.message : String(cause))}`, 'CONNECTION')
+}
+
+/** Shipsy's status words, read loosely: tracking is only shown and alerted on (R6.7), never acted on. */
+export function trackedState(raw: string): Tracked['state'] {
+  const word = raw.toLowerCase()
+  if (!word) return 'unknown'
+  if (/deliver/.test(word) && !/undeliver|out_for|out for/.test(word)) return 'delivered'
+  if (/cancel/.test(word)) return 'cancelled'
+  if (/rto|return/.test(word)) return 'returned'
+  if (/softdata|created|not_picked|not picked|pickup_scheduled|pickup_awaited|booked/.test(word)) return 'booked'
+  if (/pick|transit|hub|manifest|inscan|bag|out_for|out for|dispatch|rtb/.test(word)) return 'picked_up'
+  return 'unknown'
+}
+
+export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Courier {
+  const headers = { 'api-key': config.apiKey, Accept: 'application/json' }
+  const call = async (url: string, init: RequestInit): Promise<Response> => {
+    try { return await send(url, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) }, signal: AbortSignal.timeout(TIMEOUT_MS) }) }
+    catch (cause) { throw sendFailure(cause) }
+  }
+  const json = async (response: Response): Promise<unknown> => response.json().catch(() => null)
+  return {
+    id: 'DTDC',
+    book: async (parcel: ParcelSpec) => {
+      const [carrying] = parcel.orders
+      if (!carrying) throw new CourierError('order', 'No order to book.', 'NO_ORDER')
+      let body: Record<string, unknown>
+      try { body = consignment(carrying, config, config.serviceType, parcel.pieces, parcel.reference) }
+      catch (cause) { throw new CourierError('order', `DTDC cannot take this address: ${cause instanceof Error ? cause.message : 'incomplete'}.`, 'ADDRESS') }
+      const response = await call(`${BASE}/softdata`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consignments: [body] }) })
+      return readBookingAnswer(response.status, await json(response))
+    },
+    findByReference: async () => null, // no proven DTDC lookup by reference: an unknown answer waits for a person (design §5, risk 3)
+    label: async number => {
+      const response = await call(`${BASE}/shippinglabel/stream?reference_number=${encodeURIComponent(number)}&label_code=SHIP_LABEL_4X6&label_format=pdf`, {})
+      if (!response.ok) throw new CourierError('account', `DTDC answered ${response.status} for the label.`, `HTTP_${response.status}`)
+      const label: CourierLabel = { courier: 'DTDC', ...readLabel(new Uint8Array(await response.arrayBuffer())) }
+      return label
+    },
+    cancel: async number => {
+      const response = await call(`${BASE}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ AWBNo: [number], customerCode: config.customerCode }) })
+      if (response.status === 401 || response.status === 403 || response.status >= 500) throw new CourierError('account', `DTDC answered ${response.status} to the cancel.`, `HTTP_${response.status}`)
+      try { readCancel(await json(response), number) }
+      catch (cause) {
+        const said = cause instanceof Error ? cause.message : 'refused'
+        throw new CourierError('order', said, /BOOKING_NOT_SYNCED/i.test(said) ? 'BOOKING_NOT_SYNCED' : 'REFUSED')
+      }
+    },
+    track: async numbers => {
+      const out = new Map<string, Tracked>()
+      for (const number of numbers) {
+        const response = await call(`${BASE}/track?reference_number=${encodeURIComponent(number)}`, { method: 'GET' })
+        const answer = (await json(response)) as { status?: unknown; data?: unknown } | null
+        const data = (Array.isArray(answer?.data) ? answer?.data[0] : answer?.data) as { status?: unknown; current_status?: unknown; event_time?: unknown; last_updated_on?: unknown } | undefined
+        const raw = String(data?.status ?? data?.current_status ?? '')
+        out.set(number, { state: response.ok ? trackedState(raw) : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof data?.event_time === 'string' ? data.event_time : typeof data?.last_updated_on === 'string' ? data.last_updated_on : null })
+      }
+      return out
+    },
+  }
+}

@@ -11,7 +11,7 @@ import { NEED_ADDRESS, type SlipAddress, type SlipCarrier, type SlipDocumentRow,
 const CLS: Record<string, string> = { PACK: 'PACK', HOLD: 'HOLD', CLUB: 'CLUB', 'CLUB + HOLD': 'CLUBHOLD' }
 /** The courier line in the middle of the strip (D162), as the packer reads it. DTDC is the default and says nothing;
  * only a parcel leaving DTDC is named (owner, 2026-10-29: Delhivery orders are kept on a list). */
-export const CARRIER_LABEL: Record<SlipCarrier, string> = { DTDC: '', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI' }
+export const CARRIER_LABEL: Record<SlipCarrier, string> = { DTDC: '', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI', International: 'INTERNATIONAL' }
 export const CHECK_COURIER = 'CHECK COURIER'
 export const esc = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
 const ist = (iso: string) => new Date(iso)
@@ -57,7 +57,7 @@ export function trackingBlock(strip: SlipStrip): string {
  * the slip then prints the old header. */
 export function labelBlock(strip: SlipStrip, order: SlipOrder): string {
   const number = strip.tracking?.number, label = strip.tracking?.label
-  if (!number || !label || !/^[A-Z0-9]{8,16}$/.test(number)) return ''
+  if (!number || !label || !('org' in label) || !/^[A-Z0-9]{8,16}$/.test(number)) return ''
   const svg = bwipjs.toSVG({ bcid: 'code128', text: number, scale: 1, height: 10, includetext: false })
   const modules = Number(/viewBox="0 0 (\d+) /.exec(svg)?.[1])
   if (!modules) return ''

@@ -1,0 +1,92 @@
+import 'server-only'
+import { ShopifyClient } from '@/lib/shopify/client'
+import { supabaseServer } from '@/lib/supabase/server'
+import type { PageDetail, PageKind } from './types'
+
+/**
+ * The print queue's pages (D192, design §2.3): everything that must reach paper. Other packages queue and drop pages;
+ * only a print request claims, books and prints them (`slips/print.ts`). Every change writes an `events` row.
+ */
+export type PageState = 'queued' | 'working' | 'printed' | 'red' | 'question' | 'dropped'
+/** account: the courier's account or system (R2.1) · check: no courier answer (R1.9) · answer_lost: a booking may exist
+ * (never tried by itself) · wait: rides in a parcel whose carrying order is red. */
+export type RedKind = 'account' | 'check' | 'answer_lost' | 'wait'
+export interface SlipPage {
+  id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; state: PageState
+  red_kind: RedKind | null; red_reason: string | null; red_code: string | null; tries: number; next_try_at: string | null; red_since: string | null
+  booking_ref: string | null; claim_token: string | null; claimed_at: string | null; batch_id: string | null
+  created_by: string; created_at: string; printed_by: string | null; printed_at: string | null; dropped_reason: string | null
+}
+export const PAGE_FIELDS = 'id,order_id,order_number,kind,detail,state,red_kind,red_reason,red_code,tries,next_try_at,red_since,booking_ref,claim_token,claimed_at,batch_id,created_by,created_at,printed_by,printed_at,dropped_reason'
+const WAITING = ['queued', 'working', 'red', 'question'] as const
+const shop = () => new ShopifyClient().config.storeDomain
+const db = () => supabaseServer()
+
+export async function recordPage(pageId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
+  const { error } = await db().from('events').insert({ entity_type: 'slip_page', entity_id: pageId, event, detail, actor: by })
+  if (error) console.error('slip page event not written', event, error.message)
+}
+
+export interface QueuePageInput { orderId: string; orderNumber: number; kind: Exclude<PageKind, 'slip'>; detail?: PageDetail; by: string }
+/** Queues one page for an order that has a slip row. One waiting page per order and kind: a second request is 'already'
+ * (the waiting page keeps its own detail). Throws when the order has no slip row (it never printed from Loupe). */
+export async function queuePage(input: QueuePageInput): Promise<'queued' | 'already'> {
+  const { data, error } = await db().from('slip_pages')
+    .insert({ shop_domain: shop(), order_id: input.orderId, order_number: input.orderNumber, kind: input.kind, detail: input.detail ?? {}, created_by: input.by }).select('id').single()
+  if (error?.code === '23505') return 'already'
+  if (error?.code === '23503') throw new Error(`Qimati${input.orderNumber} has no slip from Loupe, so no page can be queued for it.`)
+  if (error || !data) throw new Error('The page could not be queued. Try again.')
+  await recordPage(data.id as string, 'page.queued', { order: input.orderNumber, kind: input.kind, detail: input.detail ?? {} }, input.by)
+  return 'queued'
+}
+
+/** Drops every page of the order that has not printed yet: the order was cancelled, fulfilled or held again (R5.2, R4.1).
+ * A page a print request is working on is dropped too; that request then does not print it. Returns how many. */
+export async function dropPages(orderId: string, reason: string, by: string): Promise<number> {
+  const { data, error } = await db().from('slip_pages').update({ state: 'dropped', dropped_reason: reason.slice(0, 300), claim_token: null, next_try_at: null })
+    .eq('shop_domain', shop()).eq('order_id', orderId).in('state', [...WAITING]).select('id,order_number,kind')
+  if (error) throw new Error('The waiting pages could not be dropped. Try again.')
+  for (const page of data ?? []) await recordPage(page.id as string, 'page.dropped', { order: page.order_number, kind: page.kind, reason }, by)
+  return (data ?? []).length
+}
+
+/** Pages a person must see: red, questions, and claims older than 5 minutes (a print request died on them). */
+export async function openPages(): Promise<SlipPage[]> {
+  const { data, error } = await db().from('slip_pages').select(PAGE_FIELDS).eq('shop_domain', shop()).in('state', ['red', 'question', 'working']).order('order_number').limit(300)
+  if (error) throw new Error('The waiting pages could not be read. Reload and try again.')
+  return ((data ?? []) as unknown as SlipPage[]).filter(page => page.state !== 'working' || Date.parse(page.claimed_at ?? '') < Date.now() - 5 * 60_000)
+}
+/** How many pages a print request would take now: the office PC's page prints when this is above zero (R4.5, R5.1). */
+export async function duePageCount(now = new Date()): Promise<number> {
+  const twoDaysAgo = new Date(now.getTime() - 2 * 86_400_000).toISOString(), stale = new Date(now.getTime() - 5 * 60_000).toISOString()
+  const { count, error } = await db().from('slip_pages').select('id', { count: 'exact', head: true }).eq('shop_domain', shop())
+    .or(`state.eq.queued,and(state.eq.red,next_try_at.lte.${now.toISOString()},red_since.gt.${twoDaysAgo}),and(state.eq.working,claimed_at.lt.${stale},tries.lt.20)`)
+  if (error) throw new Error('The waiting pages could not be counted.')
+  return count ?? 0
+}
+
+async function onePage(pageId: string): Promise<SlipPage | null> {
+  const { data, error } = await db().from('slip_pages').select(PAGE_FIELDS).eq('shop_domain', shop()).eq('id', pageId).maybeSingle()
+  if (error) throw new Error('The page could not be read. Reload and try again.')
+  return (data as unknown as SlipPage | null) ?? null
+}
+/** Retry (R2.3, hard rule 4): a red page or one stuck in a dead request goes back to the queue now. The booking whose
+ * answer was lost is forgotten here: the person has checked the courier, and the next booking takes a new reference. */
+export async function retryPage(pageId: string, by: string): Promise<SlipPage> {
+  const page = await onePage(pageId)
+  if (!page || !['red', 'working'].includes(page.state)) throw new Error('This page is not waiting any more. Reload Print slips.')
+  const { error } = await db().from('slip_pages').update({ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, booking_ref: null, claim_token: null })
+    .eq('id', pageId).eq('state', page.state)
+  if (error) throw new Error('The page could not be put back. Try again.')
+  await recordPage(pageId, 'page.retry', { order: page.order_number, kind: page.kind, was: page.state, red: page.red_kind, reason: page.red_reason, lostRef: page.booking_ref }, by)
+  return page
+}
+/** R3.6: the answer to "Is Qimati<older> still in the office?"; the page is decided again with it. */
+export async function answerPage(pageId: string, answer: 'here' | 'left', by: string): Promise<SlipPage> {
+  const page = await onePage(pageId)
+  if (!page || page.state !== 'question') throw new Error('This question was answered already. Reload Print slips.')
+  const { error } = await db().from('slip_pages').update({ state: 'queued', detail: { ...page.detail, answer } }).eq('id', pageId).eq('state', 'question')
+  if (error) throw new Error('The answer could not be saved. Try again.')
+  await recordPage(pageId, 'page.answered', { order: page.order_number, older: page.detail.older ?? null, answer }, by)
+  return page
+}

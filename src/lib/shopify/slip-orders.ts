@@ -7,38 +7,47 @@ import type { SlipAddress, SlipFulfillmentOrder, SlipLine, SlipOrder } from '@/l
 export const OPEN_QUERY = 'status:open (fulfillment_status:unfulfilled OR fulfillment_status:partial OR fulfillment_status:on_hold OR fulfillment_status:scheduled)'
 const MAX_PAGES = 20
 const LINE = 'title variantTitle sku quantity unfulfilledQuantity requiresShipping image { url(transform: {maxWidth: 96, maxHeight: 96}) }'
-const ADDRESS = 'name phone address1 address2 city provinceCode zip country'
-// `customer { … }` needs read_customers, which the owner added to the Loupe app on 2026-10-10 (D146).
-const ORDER = `id name createdAt cancelledAt note tags email phone displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount } }
+const ADDRESS = 'name phone address1 address2 city provinceCode zip country countryCodeV2'
+/** One order as the slips read it; the watcher (E, D192) reads the same fragment with its own fields added, then `toOrder`.
+ * `customer { … }` needs read_customers, which the owner added to the Loupe app on 2026-10-10 (D146). */
+export const ORDER = `id name createdAt cancelledAt note tags email phone displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount } }
   customer { id displayName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
   shippingAddress { ${ADDRESS} } billingAddress { ${ADDRESS} }
   fulfillmentOrders(first: 10) { nodes { id status fulfillmentHolds { reason reasonNotes } } }
   lineItems(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${LINE} } }`
 
-interface RawLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; image: { url: string } | null }
+export interface RawLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; image: { url: string } | null }
 interface RawLines { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: RawLine[] }
-interface RawOrder {
+type RawAddress = Omit<SlipAddress, 'countryCode'> & { countryCodeV2?: string | null }
+/** The answer to `ORDER`. */
+export interface RawOrder {
   id: string; name: string; createdAt: string; cancelledAt: string | null; note: string | null; tags: string[]; email: string | null; phone: string | null
   displayFinancialStatus: string; displayFulfillmentStatus: string; currentTotalPriceSet: { shopMoney: { amount: string } }
   customer: { id: string; displayName: string | null; defaultEmailAddress: { emailAddress: string | null } | null; defaultPhoneNumber: { phoneNumber: string | null } | null } | null
-  shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
+  shippingAddress: RawAddress | null; billingAddress: RawAddress | null
   fulfillmentOrders: { nodes: { id: string; status: string; fulfillmentHolds: { reason: string; reasonNotes: string | null }[] | null }[] }
   lineItems: RawLines
 }
 
 const line = (raw: RawLine): SlipLine => ({ title: raw.title, variantTitle: raw.variantTitle, sku: raw.sku, quantity: raw.quantity, unfulfilledQuantity: raw.unfulfilledQuantity, requiresShipping: raw.requiresShipping, imageUrl: raw.image?.url ?? null })
 const fulfillmentOrder = (raw: RawOrder['fulfillmentOrders']['nodes'][number]): SlipFulfillmentOrder => ({ id: raw.id, status: raw.status, holdReasons: (raw.fulfillmentHolds ?? []).map(hold => hold.reasonNotes || hold.reason.replace(/_/g, ' ').toLowerCase()) })
-function toOrder(raw: RawOrder, lines: RawLine[]): SlipOrder {
+const address = (raw: RawAddress | null): SlipAddress | null => {
+  if (!raw) return null
+  const { countryCodeV2, ...rest } = raw
+  return { ...rest, ...(countryCodeV2 !== undefined ? { countryCode: countryCodeV2 } : {}) }
+}
+/** A raw order to the slips' shape. `lines` defaults to the first page the fragment read; `allLines` reads the rest. */
+export function toOrder(raw: RawOrder, lines: RawLine[] = raw.lineItems.nodes): SlipOrder {
   return {
     id: raw.id, name: raw.name, createdAt: raw.createdAt, note: raw.note, tags: raw.tags ?? [], email: raw.email, phone: raw.phone,
     financialStatus: raw.displayFinancialStatus, fulfillmentStatus: raw.displayFulfillmentStatus, total: Number(raw.currentTotalPriceSet?.shopMoney?.amount ?? 0),
     customer: raw.customer ? { id: raw.customer.id, displayName: raw.customer.displayName, email: raw.customer.defaultEmailAddress?.emailAddress ?? null, phone: raw.customer.defaultPhoneNumber?.phoneNumber ?? null } : null,
-    shippingAddress: raw.shippingAddress, billingAddress: raw.billingAddress,
+    shippingAddress: address(raw.shippingAddress), billingAddress: address(raw.billingAddress),
     fulfillmentOrders: raw.fulfillmentOrders.nodes.map(fulfillmentOrder), lines: lines.map(line),
   }
 }
 /** A wholesale order can pass 100 lines. */
-async function allLines(client: ShopifyClient, raw: RawOrder): Promise<RawLine[]> {
+export async function allLines(client: ShopifyClient, raw: RawOrder): Promise<RawLine[]> {
   const lines = [...raw.lineItems.nodes]
   let page = raw.lineItems.pageInfo
   while (page.hasNextPage && page.endCursor) {
