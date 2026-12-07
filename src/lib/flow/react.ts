@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
 import { addressKey } from '@/lib/slips/dtdc'
-import { holdReason, isHeld, item, PAID, type HoldFacts } from '@/lib/slips/plan'
+import { holdReason, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { assignedNumber, liveNumbers } from './numbers'
@@ -129,9 +129,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     const out = cancel('hold')
     if (row.held_at) return out
-    // R4.8: a new hold while the office is closed. A row printed as HOLD and never released was held all along.
-    const newHold = !isHeld(row.mark) || !!assignedNumber(row.strip)
-    if (newHold && ctx.officeClosed) {
+    // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
+    // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
+    if (ctx.officeClosed) {
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
     }

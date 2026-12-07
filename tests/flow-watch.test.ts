@@ -33,7 +33,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const slips = new Map(rows.map(r => [r.order_id, { ...r, settled_at: null as string | null }]))
   const pages = new Set<string>(), cancels: { number: string; reason: string }[] = [], alerts = new Map<string, AlertInput>()
   const state = new Map<string, string>(), events: { order: string; did: string[] }[] = [], reads = { sweeps: 0 }
-  const lease = { token: '', until: '' }, print = { at: '2026-12-07T04:00:00Z' as string | null }
+  const lease = { token: '', until: '' }, print = { at: '2026-12-07T04:00:00Z' as string | null }, printed = new Map<string, string>()
   const copy = <T>(value: T): T => structuredClone(value)
   const fail = { queue: 0, read: 0, cancel: 0 }
   const unsettled = () => [...slips.values()].filter(r => !r.settled_at)
@@ -50,10 +50,10 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
     updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => s.order.id) },
     readOrders: async ids => ids.flatMap(id => (shop.has(id) ? [copy(shop.get(id)!.order)] : [])),
     rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [complete(r)] : [] }),
-    sweepRows: async days => {
+    sweepRows: async ({ days, printedSince }) => {
       reads.sweeps++
       const ridden = new Set(unsettled().flatMap(r => (r.strip.ridesOn ? [r.strip.ridesOn.order] : [])))
-      return unsettled().filter(r => liveNumbers(r.strip).length || ridden.has(r.order_number) || days.includes(r.window_day ?? '')).map(complete)
+      return unsettled().filter(r => liveNumbers(r.strip).length || ridden.has(r.order_number) || days.includes(r.window_day ?? '') || (printed.get(r.order_id) ?? '') >= printedSince).map(complete)
     },
     oldHoldRows: async () => unsettled().filter(r => (r.mark === 'HOLD' || r.mark === 'CLUB + HOLD') && !r.held_at).map(copy),
     lastPrintAt: async () => print.at,
@@ -80,7 +80,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   }
   const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder, touch = true) => { const s = shop.get(gid(n))!; s.order = edit(s.order); if (touch) s.updatedAt = at.toISOString() }
   /** What B does when it prints a page: the page leaves the queue, held_at is cleared, a new number may be booked. */
-  const printPage = (n: number, kind: string, patch: Partial<WatchRow> = {}) => { pages.delete(`${n}:${kind}`); Object.assign(slips.get(gid(n))!, { held_at: null }, patch) }
+  const printPage = (n: number, kind: string, patch: Partial<WatchRow> = {}, at = t(0)) => { pages.delete(`${n}:${kind}`); printed.set(gid(n), at.toISOString()); Object.assign(slips.get(gid(n))!, { held_at: null }, patch) }
   return { deps, slips, pages, cancels, alerts, state, events, reads, fail, lease, print, change, printPage }
 }
 
@@ -219,6 +219,19 @@ describe('watch: the loop around react', () => {
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(30).toISOString())
     expect([...w.alerts.keys()]).toEqual(['hold_after_cutoff:9801:2026-12-07'])
     expect(w.slips.get(gid(9802))!.held_at).toBeNull() // an older window: its parcel has gone or is on the hold list
+  })
+
+  it('R4.8: an older window\'s order released and printed today (D tracking, no number) is swept too (review-e S4 edge)', async () => {
+    const old = row(9801, '', { window_day: '2026-12-01', mark: 'HOLD', held_at: t(-500).toISOString(), strip: { ...row(9801).strip, tracking: undefined } })
+    const w = world([hold(order(9801))], [old])
+    w.print.at = null
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), release)
+    await watch(t(3), w.deps)
+    w.printPage(9801, 'released', {}, t(4)) // B prints "Hold -> In progress"; a D-series slip still has no number
+    w.change(9801, t(5), hold, false) // held again; updatedAt does not move
+    await watch(t(30), w.deps)
+    expect([...w.alerts.keys()]).toEqual(['hold_after_cutoff:9801:2026-12-07'])
   })
 
   it('a swept row that failed is swept again on the next tick, not 30 minutes later (review-e P5)', async () => {

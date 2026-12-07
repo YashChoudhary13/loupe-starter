@@ -143,12 +143,13 @@ describe('react: one test per row of the design table (§2.5)', () => {
   })
 
   it('R4.8: only a hold that is new since print alerts; a parcel with no number of its own says so', () => {
-    // Printed as HOLD and held ever since (a row from before D195 has no held_at): not a new hold.
-    const heldAtPrint = row(9801, { mark: 'HOLD', strip: strip({ tracking: undefined }) })
-    expect(react(heldAtPrint, onHold(9801), EVENING, CLOSED)).toEqual([{ do: 'held', at: EVENING.toISOString() }])
-    // Printed as HOLD, released and booked, then held again: new.
+    // Printed as HOLD and held ever since: held_at is set (B at print, or the one pass over rows from before B): quiet.
+    const heldAtPrint = row(9801, { mark: 'HOLD', strip: strip({ tracking: undefined }), held_at: '2026-12-07T05:00:00Z' })
+    expect(react(heldAtPrint, onHold(9801), EVENING, CLOSED)).toEqual([])
+    // Printed as HOLD, released and printed again (B cleared held_at), then held again: new, booked or not.
     const rebooked = row(9801, { mark: 'HOLD', strip: strip({ tracking: { number: 'X200', addressKey: '' } }) })
     expect(react(rebooked, onHold(9801), EVENING, CLOSED).map(a => a.do)).toEqual(['cancel', 'alert', 'held'])
+    expect(react({ ...rebooked, strip: strip({ tracking: undefined }) }, onHold(9801), EVENING, CLOSED).map(a => a.do)).toEqual(['alert', 'held'])
     // A rider: nothing of its own to cancel, but its items must come out of the parcel.
     const riding = row(9802, { strip: strip({ tracking: undefined, ridesOn: { order: 9801, number: 'X100', courier: 'DTDC' } }) })
     expect(react(riding, onHold(9802), EVENING, CLOSED).map(a => a.do)).toEqual(['alert', 'held'])

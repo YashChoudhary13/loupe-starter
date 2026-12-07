@@ -4259,7 +4259,8 @@ fakes; the twin and the live proofs are still to come.
      cancelled, held or sent in Shopify) with a `club` page; settle once no such rider rides on it, so a rider cancelled
      before its page printed passes it on (lead's rule).
    - *Held:* cancel its own numbers, a carrying order's too (R3.8); the first time, `held_at`, and the owner's alert while
-     the office is closed (R4.8, below), only for a hold new since print.
+     the office is closed (R4.8, below). A row held at print has `held_at` already (B, or the one pass below), so a null
+     one here is a hold placed since, a released D-series slip without a number included.
    - *`held_at` set, not held* (R4.5): queue `released`, nothing else; `held_at` stays until that page prints and B clears
      it with `address_key` and `lines` (lead). A hold, an address edit and a release print one first page.
    - *Otherwise:* an address hash different from the printed one cancels, queues `address` and hands riders a `club` page
@@ -4274,7 +4275,8 @@ fakes; the twin and the live proofs are still to come.
 6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end;
    a tick stops taking batches 2 minutes before it runs out, so ticks never overlap and the next goes on from state);
    orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number, an unsettled rider
-   or a window day of the last two (a hold on a parcel without a number, R4.8); the sweep runs even when the read of
+   a window day of the last two, or a page printed in the last two days (a hold on a parcel without a number, R4.8:
+   a released or new-address page of an older window too); the sweep runs even when the read of
    changed orders failed. Each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of
    the tick went through, the sweep's stamp only when every swept row did; `watch:cursor` is what Dispatch shows as the
    watcher's last run. Fulfilments older than the first tick (`watch:since`) are not compared. Once (`watch:holds`), rows

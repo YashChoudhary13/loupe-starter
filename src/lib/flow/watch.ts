@@ -43,9 +43,10 @@ export interface WatchDeps {
   /** The unsettled slip rows of these orders, each with its riders (every row whose `strip.ridesOn.order` is it, without
    * `order`) and, for a rider, `parcelCancelled` (the numbers cancelled on the slip of the order it rides on). */
   rowsOf(orderIds: readonly string[]): Promise<WatchRow[]>
-  /** The same for every unsettled row with a live number of its own or an unsettled rider, and every unsettled row of
-   * these window days (a hold on a parcel without a number must be seen too: R4.8). */
-  sweepRows(days: readonly string[]): Promise<WatchRow[]>
+  /** The same for every unsettled row with a live number of its own or an unsettled rider, every unsettled row of these
+   * window days, and every one with a page printed since `printedSince` (a released or new-address page of an older
+   * window): a hold on a parcel without a number must be seen too (R4.8). */
+  sweepRows(recent: { days: readonly string[]; printedSince: string }): Promise<WatchRow[]>
   /** Unsettled rows printed as HOLD or CLUB + HOLD with no `held_at` (rows from before B went live). */
   oldHoldRows(): Promise<WatchRow[]>
   /** When a print request last printed, or null. */
@@ -142,7 +143,8 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     } catch (cause) { outcome.failed.push({ order: 'changed orders', error: cause instanceof Error ? cause.message : String(cause) }) }
     if (!swept || now.getTime() - Date.parse(swept) >= SWEEP_EVERY_MS) {
       const before = outcome.failed.length
-      const rows = (await deps.sweepRows([windowDay(now), windowDay(new Date(now.getTime() - 86_400_000))])).filter(row => !done.has(row.order_id))
+      const dayAgo = new Date(now.getTime() - 86_400_000)
+      const rows = (await deps.sweepRows({ days: [windowDay(now), windowDay(dayAgo)], printedSince: new Date(dayAgo.getTime() - 86_400_000).toISOString() })).filter(row => !done.has(row.order_id))
       outcome.swept = rows.length
       await run(rows)
       if (outcome.failed.length === before) await deps.setStamp(KEYS.sweep, at) // a failed row is swept again next tick
@@ -205,9 +207,10 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     readOrders: ids => readFlowOrders(client, ids),
     rowsOf: async ids => complete(await byIds(ids)),
     // ponytail: a row whose only live number is a box (package I) is swept by its window day only.
-    sweepRows: async days => {
+    sweepRows: async ({ days, printedSince }) => {
       const live = await read<WatchRow>(unsettled().neq('strip->tracking->>number', '').order('printed_at', { ascending: false }).limit(1000))
-      const recent = await read<WatchRow>(unsettled().in('window_day', [...days]).limit(1000))
+      const paged = unique((await read<{ order_id: string }>(db().from('slip_pages').select('order_id').eq('shop_domain', shop).gte('printed_at', printedSince).limit(1000))).map(page => page.order_id))
+      const recent = [...await read<WatchRow>(unsettled().in('window_day', [...days]).limit(1000)), ...await byIds(paged)]
       const ridden = unique((await read<{ on: string }>(prints('on:strip->ridesOn->>order').is('settled_at', null).not('strip->ridesOn', 'is', null).limit(1000))).map(rider => Number(rider.on)))
       const carrying = (await Promise.all(chunks(ridden).map(part => read<WatchRow>(unsettled().in('order_number', part))))).flat()
       return complete([...new Map([...live, ...recent, ...carrying].map(row => [row.order_id, row])).values()])
