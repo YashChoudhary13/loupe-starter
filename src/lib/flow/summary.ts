@@ -210,28 +210,26 @@ export const family = (courier: HandCourier | null) => (courier === 'D tracking'
  * slip names this one, while this slip never named it, is nobody's traveller and stays a row of its own (this parcel may
  * have left the day before: a D parcel stays unfulfilled until its number is typed).
  * H4 (the lead, 8 Dec): an order that may not travel now (`travels`: held or not fully paid, as each reader reads it
- * fresh; `slips` are open orders only) never carries, and an older open order named on a slip that may not travel does
- * not keep that slip from carrying. A carrier on paper that may not travel hands its whole parcel to the oldest of its
- * travellers that may, itself among them: the hand list shows it held, By hand leaves it, the paper takes it out of the
- * box. That order's own slip may be older than some of the parcel (printed before them), so the parcel is the old one's. */
+ * fresh; `slips` are open orders only) never carries. A carrier on paper that may not travel hands its parcel to the
+ * oldest of its travellers that may, itself among them: the hand list shows it held, By hand leaves it, the paper takes
+ * it out of the box. Only that parcel moves (an order no slip of it named stays as it was), and it moves whole even when
+ * the new carrier's own slip is older than part of it. Among orders that may travel the paper decides as before. */
 export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[], travels: (slip: T) => boolean): T[] {
   const all = [carrying, ...slips.filter(slip => slip.order_id !== carrying.order_id)], stays = new Set(all.filter(slip => !travels(slip)).map(slip => slip.order_number))
-  const older = (slip: T) => (slip.strip.with ?? []).filter(item => item.status !== 'HOLD' && item.number < slip.order_number)
-  const carries = (slip: T) => !stays.has(slip.order_number) && !isHeld(slip.mark) && older(slip).every(item => stays.has(item.number))
+  const onPaper = (slip: T) => !isHeld(slip.mark) && (slip.strip.with ?? []).every(item => item.status === 'HOLD' || item.number > slip.order_number)
   const courier = family(handCourier(carrying.strip)), same = (slip: T) => family(handCourier(slip.strip)) === courier
-  if (!carries(carrying) || !courier) return []
   // Point 24: an order another slip of its courier told the desk to bring along while it was held travels in that parcel.
-  // The paper printed for it once its hold was lifted names that order as newer, but it carries no one. That slip carried
-  // as printed (H4: not one that carries only because an older order is held now) and may travel.
-  if (all.some(slip => slip !== carrying && carries(slip) && !older(slip).length && same(slip)
-    && (slip.strip.with ?? []).some(item => item.number === carrying.order_number && item.status === 'HOLD'))) return []
+  // The paper printed for it once its hold was lifted names that order as newer, but it carries no one.
+  const brought = (one: T) => all.some(slip => slip !== one && !stays.has(slip.order_number) && onPaper(slip) && same(slip)
+    && (slip.strip.with ?? []).some(item => item.number === one.order_number && item.status === 'HOLD'))
+  if (stays.has(carrying.order_number) || !courier || brought(carrying)) return []
   // The paper decides who is named; what a marked order (B3, `takenOut`) does is the hand list's and By hand's call.
   const named = (slip: T) => { const numbers = new Set((slip.strip.with ?? []).map(item => item.number)); return all.filter(other => other !== slip && numbers.has(other.order_number) && !assignedNumber(other.strip) && !numberCancelled(other.strip) && (!handCourier(other.strip) || same(other))) }
-  const taken = all.filter(old => stays.has(old.order_number) && !isHeld(old.mark) && !older(old).length && same(old)).flatMap(old => {
-    const its = named(old), next = its.filter(t => !stays.has(t.order_number)).sort((a, b) => a.order_number - b.order_number)[0]
-    return next === carrying ? [old, ...its] : []
+  const inherited = all.filter(old => stays.has(old.order_number) && onPaper(old) && same(old) && !brought(old)).flatMap(old => {
+    const its = named(old), heir = its.filter(t => !stays.has(t.order_number)).sort((a, b) => a.order_number - b.order_number)[0]
+    return heir === carrying ? [old, ...its] : []
   })
-  return [...new Set([...named(carrying), ...taken])].filter(slip => slip !== carrying)
+  return [...new Set([...(onPaper(carrying) ? named(carrying) : []), ...inherited])].filter(slip => slip !== carrying)
 }
 
 /** R6.4 from the open orders read fresh, their slip rows and pages: every printed parcel, not held, not fulfilled, whose

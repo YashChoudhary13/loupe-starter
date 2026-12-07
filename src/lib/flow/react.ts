@@ -114,7 +114,8 @@ function handOver(row: WatchRow): Action[] {
   if (!handCourier(row.strip) || row.strip.ridesOn) return []
   const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }
   const may = (t: Traveller) => !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
-  const next = paperTravellers(self, [self, ...(row.travellers ?? [])], () => true).filter(may).sort((a, b) => a.order_number - b.order_number)[0]
+  // its own paper parcel: it reads as one that travels; the others as Shopify has them (point 24 counts only those that may)
+  const next = paperTravellers(self, [self, ...(row.travellers ?? [])], t => t === self || may(t)).filter(may).sort((a, b) => a.order_number - b.order_number)[0]
   return next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
 }
 

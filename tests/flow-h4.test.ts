@@ -153,6 +153,27 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     w.advance(60_000); await print(w)
     expect(words(w, 7402)).toBe('Carries the parcel. Also in this parcel: 7403. Stays out until staff lift its hold: 7401 (take it out of this parcel).')
   })
+  it('an order that was a parcel of its own and joins the new carrier\'s parcel by its club slip: its stored words follow (review-c\'s seed 72)', async () => {
+    const mk = person(couriers[0]), w = printWorld({ open: [mk(7401), onHold(mk(7402)), mk(7403)], decide: decideParcel })
+    await print(w) // 7401 carries 7403, 7402 held out of it
+    w.state.open.push(mk(7404)); w.advance(60_000); await print(w)
+    expect(words(w, 7404)).toBe('Carries the parcel. Stays out until staff lift its hold: 7402.') // 7401's slip never named it
+    swap(w, 7402, lifted); Object.assign(w.row(7402), { held_at: w.row(7402).held_at ?? w.state.now.toISOString() })
+    await w.store.queuePage({ orderId: gid(7402), orderNumber: 7402, kind: 'released', by: 'order-watch' })
+    w.advance(60_000); await print(w)
+    swap(w, 7401, onHold); expect(await tick(w, 7401)).toEqual(['club 7402', 'held'])
+    w.advance(60_000); await print(w)
+    expect([words(w, 7402), words(w, 7404), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403, 7404. Stays out until staff lift its hold: 7401 (take it out of this parcel).',
+      'Goes in 7402\'s parcel. Also in it: 7403. Stays out until staff lift its hold: 7401 (take it out of 7402\'s parcel).', [['Qimati7402', ['Qimati7403', 'Qimati7404'], ['Qimati7401']]]])
+  })
+  it('the watcher reads holds when it picks the order for the page: a held slip that recorded the carrier as held takes nothing (review-c\'s seed 635)', () => {
+    const strip = (withOrders: [number, string][]) => ({ detail: '', flags: [], how: [], heldWith: [], carrier: 'Tirupati' as const, with: withOrders.map(([number, status]) => ({ number, status })) })
+    const flow = (n: number, held = false): FlowOrder => { const o = person(couriers[0])(n); return { ...(held ? onHold(o) : o), cancelledAt: null, closed: false, fulfillments: [] } }
+    const row = { id: 'r7401', order_id: gid(7401), order_name: 'Qimati7401', order_number: 7401, mark: 'CLUB', strip: strip([[7402, 'HOLD'], [7403, 'Unfulfilled']]), printed_at: T0.toISOString(), held_at: null, address_key: null, lines: null,
+      travellers: [{ order_id: gid(7402), order_number: 7402, held_at: null, mark: 'CLUB', strip: strip([[7401, 'HOLD']]), order: flow(7402, true) },
+        { order_id: gid(7403), order_number: 7403, held_at: null, mark: 'CLUB', strip: strip([[7401, 'Unfulfilled'], [7402, 'HOLD']]), order: flow(7403) }] } as WatchRow
+    expect(react(row, flow(7401, true), T0, { compareFrom: T0.toISOString(), officeClosed: false })).toEqual([{ do: 'queue', kind: 'club', order: { id: gid(7403), number: 7403 } }, { do: 'held', at: T0.toISOString() }])
+  })
   it('a rider no longer fully paid stays in the box its carrier\'s new slip leaves it out of: named to take out, with the mark', async () => {
     const mk = person(couriers[0]), w = printWorld({ open: [mk(7401), mk(7402)], decide: decideParcel })
     await print(w) // 7401 carries 7402

@@ -97,6 +97,8 @@ export function goesIn(ctx: Read, o: SlipOrder, carrier: SlipOrder): boolean {
 /** Item G (review-c's seed 690): the parcel whose box held `o`'s pieces when this request read the slips: the one it rode on,
  * or a parcel numbered by hand whose carrier's slip puts it in (F's rule). */
 export const boxWas = (ctx: Read, o: SlipOrder) => read(ctx, o)?.ridesOn?.order ?? handIn(ctx, o, false)
+/** H4: the parcel by hand `o` travels in now, by F's rule on the slips as this request's pages left them. */
+export const boxNow = (ctx: Read, o: SlipOrder) => ctx.strips.get(o.id)?.ridesOn?.order ?? handIn(ctx, o, true)
 const boxOf = (ctx: Read, o: SlipOrder, parcel: readonly SlipOrder[]) => { const d = boxWas(ctx, o); return d && !takenOut(ctx, o) && !parcel.some(p => num(p.name) === d) ? d : undefined }
 /** `from` and whether its order is still open (any person: a re-addressed carrier is another person and still open). */
 const fromOf = (ctx: Read, o: SlipOrder, parcel: readonly SlipOrder[]) => { const d = boxOf(ctx, o, parcel); return d ? { from: d, left: ![...ctx.open.values()].some(p => num(p.name) === d) } : {} }
