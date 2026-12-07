@@ -55,36 +55,24 @@ export async function readClub(had: ClubView, get: ClubGet): Promise<ClubView> {
 }
 
 /**
- * The club screen's one lane (D201): a scan, a button action or Confirm, and a club refresh never overlap, so a refresh is
- * never thrown away for a scan. A code that arrives while the lane is busy waits, in order, and is sent once; a refresh
- * asked while the lane is busy runs as soon as it is free, before the waiting codes; the waiting codes run after it, also
- * when it failed. A scan that ended without an answer holds the waiting codes until a retry is answered (one saved
- * request at a time). Pure: the screen gives it the three doors and draws `busy` and `waiting`.
+ * When the club refresh runs (D201). Scans never hold it back: it starts on every tick (the 30-second timer, focus, the
+ * Refresh button, the end of Confirm) and always lands (`landClub`). A tick while one is running is kept, and one more
+ * runs when it ends, so a read always follows the tick that asked for it.
  */
-export function clubLane(io: { scan: (code: string) => Promise<boolean>; refresh: () => Promise<void>; changed: (busy: boolean, waiting: number) => void }) {
-  const waiting: string[] = []
-  let busy = false, refreshDue = false, held = false
-  const run = (work: () => Promise<boolean | void>, then: (answered: boolean | void) => void = () => {}) => {
-    busy = true; io.changed(true, waiting.length)
-    void work().then(then, () => {}).finally(() => { busy = false; io.changed(false, waiting.length); next() })
+export function refreshGate(run: () => Promise<void>) {
+  let running = false, due = false
+  const tick = () => {
+    if (running) { due = true; return }
+    running = true; due = false
+    void run().finally(() => { running = false; if (due) tick() })
   }
-  function next() {
-    if (busy) return
-    if (refreshDue) { refreshDue = false; run(io.refresh); return }
-    const code = held ? undefined : waiting.shift()
-    if (code !== undefined) run(() => io.scan(code), answered => { if (answered === false) held = true })
-  }
-  return {
-    /** False only when 20 codes already wait. */
-    code(code: string): boolean { if (waiting.length >= 20) return false; waiting.push(code); io.changed(busy, waiting.length); next(); return true },
-    refresh() { refreshDue = true; next() },
-    /** A button, Confirm or a retry: refused while the lane is busy (the buttons are disabled then). An answer lifts a hold. */
-    action(work: () => Promise<boolean>): boolean { if (busy) return false; run(work, answered => { if (answered) held = false }); return true },
-    /** A request saved without an answer (restored after a reload) holds the codes until its retry is answered. */
-    hold() { held = true },
-    get busy() { return busy },
-    get waiting() { return waiting.length },
-  }
+  return { tick }
+}
+
+/** A refresh lands whole, except the members a scan or Confirm answered after it started (`newer`): their view is newer
+ * than the refresh's read, so it stays. Membership, the anchor and who left come from the refresh. */
+export function landClub(current: ClubView, next: ClubView, newer: ReadonlySet<string>): ClubView {
+  return { ...next, members: next.members.map(member => newer.has(member.order.id) ? current.members.find(item => item.order.id === member.order.id) ?? member : member) }
 }
 
 /** Pieces counted into this checklist, so into the club's box (a checklist that went stale keeps its counts). */
@@ -128,6 +116,8 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // The last club read failed: an order that read clear is shown as not checked until a read succeeds (D201).
   const [readFailed, setReadFailed] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const inFlight = useRef(false)
+  const queue = useRef<string[]>([])
   const [queued, setQueued] = useState(0)
   const cameraOpen = useRef(false)
   const cameraOpenChanged = useCallback((open: boolean) => { cameraOpen.current = open }, [])
@@ -135,37 +125,42 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   // Keyed by the order the screen opened from: the club's anchor can move to another order when that one leaves (readClub).
   const pendingKey = `loupe.qc.pending.club.${club.operatorId}.${initialClub.anchorId}`
   const signal = (tone: QcTone) => { void playQcTone(tone); vibrateQc(tone) }
-  // `latest` is the club as the lane last left it: a code that waited runs before React draws the refresh that let it go.
-  const latest = useRef(club)
+  // Every answer of a scan or Confirm is stamped, so a refresh that was reading meanwhile keeps that member's newer view.
+  const answers = useRef({ count: 0, at: new Map<string, number>() })
   const merge = (view: QcView) => {
-    latest.current = { ...latest.current, members: latest.current.members.map(member => member.order.id === view.order.id ? view : member) }
-    setClub(latest.current)
+    answers.current.at.set(view.order.id, ++answers.current.count)
+    setClub(current => ({ ...current, members: current.members.map(member => member.order.id === view.order.id ? view : member) }))
   }
+  const latest = useRef(club)
+  useEffect(() => { latest.current = club }, [club])
 
-  // The hold and cancel state on screen is never more than about one refresh old however fast the gun fires (D201): the
-  // refresh takes its turn in the lane, and the codes that arrive meanwhile wait for it.
+  // The hold and cancel state on screen is never more than about one refresh old however fast the gun fires (D201):
+  // a refresh runs beside the scans and always lands.
+  const gate = useRef<ReturnType<typeof refreshGate> | null>(null)
   const refresh = useCallback(async () => {
+    const since = answers.current.count
     try {
-      latest.current = await readClub(latest.current, browserGet)
-      setClub(latest.current); setVerified(true); setReadFailed(false); setError(null)
+      const next = await readClub(latest.current, browserGet)
+      const newer = new Set([...answers.current.at].filter(([, at]) => at > since).map(([id]) => id))
+      setClub(current => landClub(current, next, newer)); setVerified(true); setReadFailed(false)
+      if (!newer.size) setError(null) // a scan's own message (a refusal, an extra) stays when it answered meanwhile
     } catch (cause) {
+      if (answers.current.count > since) return // a scan was answered meanwhile: the server is reachable, the screen is current
       setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
     }
   }, [])
-  const lane = useRef<ReturnType<typeof clubLane> | null>(null)
-  const scanRef = useRef<(code: string) => Promise<boolean>>(async () => false)
-  useEffect(() => { lane.current = clubLane({ scan: code => scanRef.current(code), refresh, changed: (now, waiting) => { setBusy(now); setQueued(waiting) } }) }, [refresh])
+  useEffect(() => { gate.current = refreshGate(refresh) }, [refresh])
 
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(pendingKey)
       // eslint-disable-next-line react-hooks/set-state-in-effect -- a browser-only saved request, read after SSR.
-      if (saved) { setPending(JSON.parse(saved)); lane.current?.hold(); setNotice('A previous request has no confirmed response. Retry it before scanning another unit.') }
+      if (saved) { setPending(JSON.parse(saved)); setNotice('A previous request has no confirmed response. Retry it before scanning another unit.') }
     } catch { sessionStorage.removeItem(pendingKey) }
-    lane.current?.refresh()
+    gate.current?.tick()
     input.current?.focus({ preventScroll: true })
-    const interval = setInterval(() => { if (document.visibilityState === 'visible') lane.current?.refresh() }, 30000)
-    const catchUp = () => { if (document.visibilityState === 'visible') lane.current?.refresh() }
+    const interval = setInterval(() => { if (document.visibilityState === 'visible') gate.current?.tick() }, 30000)
+    const catchUp = () => { if (document.visibilityState === 'visible') gate.current?.tick() }
     // A 2D scanner gun types into whatever is focused: pull stray keystrokes back into the code field.
     const capture = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -185,10 +180,10 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     return payload as QcView
   }
 
-  /** One saved request at a time; a lost answer is retried with the same request id, so a unit is never counted twice.
-   * Runs in the lane; true when answered. */
-  async function send(url: string, command: QcCommand): Promise<boolean> {
-    setPending({ url, command }); setError(null)
+  /** One saved request at a time; a lost answer is retried with the same request id, so a unit is never counted twice. */
+  async function send(url: string, command: QcCommand) {
+    if (inFlight.current) return
+    inFlight.current = true; setBusy(true); setPending({ url, command }); setError(null)
     try {
       sessionStorage.setItem(pendingKey, JSON.stringify({ url, command }))
       const view = await post(url, command)
@@ -202,29 +197,15 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       else if (['accepted', 'passed', 'undone', 'removed', 'short'].includes(view.event?.outcome ?? '')) setNotice(said); else { setNotice(null); setError(said) }
       const next = feedbackFor(view)
       if (next) { signal(next.tone); setFeedback({ ...next, order: view.order.name }) }
-      return true
     } catch (cause) {
       signal('reject')
       setError(cause instanceof Error ? cause.message : 'No confirmed response. Retry this request before scanning another unit.')
-      return false
     } finally {
-      if (!cameraOpen.current) input.current?.focus({ preventScroll: true })
+      inFlight.current = false; setBusy(false); if (!cameraOpen.current) input.current?.focus({ preventScroll: true })
+      const next = queue.current.shift(); setQueued(queue.current.length)
+      if (next) queueMicrotask(() => submitCode(next))
     }
   }
-  const act = (url: string, command: QcCommand) => { lane.current?.action(() => send(url, command)) }
-  /** A code's turn in the lane: a slip barcode opens its order, anything else is a scan into the club as it is now. */
-  async function dispatch(code: string): Promise<boolean> {
-    const slip = orderScan(code)
-    if (slip) {
-      // A packing slip's barcode opens that order; a slip of this club is already on the screen (D180).
-      if (latest.current.members.some(member => member.order.name.replace(/^#/, '').toLowerCase() === slip.toLowerCase())) setNotice(`${slip} is on this screen.`)
-      else { setNotice(`Opening ${slip}…`); router.push(orderScanHref(slip)) }
-      return true
-    }
-    if (!/^[\x21-\x7e]{1,64}$/.test(code)) { signal('reject'); setError('Scan a barcode or SKU of 1–64 characters.'); return true }
-    return send(`/api/qc/club/${path(latest.current.anchorId)}`, { action: 'scan', requestId: crypto.randomUUID(), code })
-  }
-  useEffect(() => { scanRef.current = dispatch })
 
   const all = club.members.map(state)
   // Orders that left the club are shown apart and counted nowhere: nothing of theirs is scanned, confirmed or packed here.
@@ -249,39 +230,46 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
   function submitCode(scanned: string): boolean {
     const trimmed = scanned.trim()
     if (!trimmed) return false
-    const queue = lane.current
-    if (!queue) return false
-    // The gun fires faster than a round trip, and a club refresh takes a second: codes wait in order, each is sent once.
-    if (queue.busy || queue.waiting) return queue.code(trimmed)
-    if (!orderScan(trimmed) && blocked) return false // a slip barcode still opens its order
-    if (!orderScan(trimmed) && !/^[\x21-\x7e]{1,64}$/.test(trimmed)) { signal('reject'); setError('Scan a barcode or SKU of 1–64 characters.'); return false }
-    return queue.code(trimmed)
+    if (inFlight.current) {
+      // The gun fires faster than a round trip: each code is sent in order after the current one confirms.
+      if (queue.current.length >= 20) return false
+      queue.current.push(trimmed); setQueued(queue.current.length)
+      return true
+    }
+    // A packing slip's barcode opens that order; a slip of this club is already on the screen (D180).
+    const slip = orderScan(trimmed)
+    if (slip) {
+      if (club.members.some(member => member.order.name.replace(/^#/, '').toLowerCase() === slip.toLowerCase())) setNotice(`${slip} is on this screen.`)
+      else { setNotice(`Opening ${slip}…`); router.push(orderScanHref(slip)) }
+      return true
+    }
+    if (blocked) return false
+    if (!/^[\x21-\x7e]{1,64}$/.test(trimmed)) { signal('reject'); setError('Scan a barcode or SKU of 1–64 characters.'); return false }
+    void send(`/api/qc/club/${anchor}`, { action: 'scan', requestId: crypto.randomUUID(), code: trimmed })
+    return true
   }
   // Only the form empties the field, as the scan leaves: see QcScreen.
   function scan(event: FormEvent) { event.preventDefault(); if (submitCode(code)) setCode('') }
 
   /** Passes every unfinished order, oldest first. Each pass tells the bot about that order's missing pieces. */
-  function confirm() {
-    if (!canConfirm) return
-    lane.current?.action(async () => {
-      setError(null)
-      const said: string[] = []
-      try {
-        for (const member of open) {
-          const view = await post(`/api/qc/${path(member.view.order.id)}`, { action: 'complete', requestId: crypto.randomUUID(), expectedVersion: member.view.session.version })
-          merge(view)
-          if (view.event?.outcome !== 'passed') throw new Error(`${view.order.name}: ${view.event?.message ?? 'QC did not pass.'}`)
-          if (view.botNotice) said.push(view.botNotice)
-        }
-        signal('passed'); setFeedback(null); setNotice(['QC passed for the whole club.', ...said].join(' '))
-      } catch (cause) {
-        signal('reject'); setError(cause instanceof Error ? cause.message : 'QC could not be confirmed. Press Confirm QC again.')
-      } finally {
-        // The club is read once more at the end of Confirm: a member cancelled after its own pass must not keep a green "Pack them".
-        lane.current?.refresh()
+  async function confirm() {
+    if (inFlight.current || !canConfirm) return
+    inFlight.current = true; setBusy(true); setError(null)
+    const said: string[] = []
+    try {
+      for (const member of open) {
+        const view = await post(`/api/qc/${path(member.view.order.id)}`, { action: 'complete', requestId: crypto.randomUUID(), expectedVersion: member.view.session.version })
+        merge(view)
+        if (view.event?.outcome !== 'passed') throw new Error(`${view.order.name}: ${view.event?.message ?? 'QC did not pass.'}`)
+        if (view.botNotice) said.push(view.botNotice)
       }
-      return true
-    })
+      signal('passed'); setFeedback(null); setNotice(['QC passed for the whole club.', ...said].join(' '))
+    } catch (cause) {
+      signal('reject'); setError(cause instanceof Error ? cause.message : 'QC could not be confirmed. Press Confirm QC again.')
+    } finally {
+      // The club is read once more at the end of Confirm: a member cancelled after its own pass must not keep a green "Pack them".
+      inFlight.current = false; setBusy(false); gate.current?.tick()
+    }
   }
 
   function renderLine(member: ReturnType<typeof state>, line: QcLine, locked: boolean) {
@@ -295,7 +283,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         ? <img src={image} alt="" className={`h-16 w-16 shrink-0 rounded-tile bg-chip object-cover ${settled ? 'opacity-50' : ''}`} />
         : <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-tile bg-chip text-[13px] text-ink-soft">No image</div>}
       <div className="min-w-0 flex-1"><h4 className={`text-[15px] font-medium ${settled ? 'text-ink-soft' : ''}`}>{count === line.required && '✓ '}{line.title}</h4><p className="text-[15px] text-ink-soft">{line.variantTitle || 'One option'}</p><p className="mt-1 break-all font-mono text-[13px]">{line.barcode || line.sku || 'No saved code'}</p>
-        {!locked && !settled && <div className="mt-2"><ConfirmAction label={`Don’t have it · mark ${line.required - count - short} missing`} confirm="Mark missing" disabled={blocked} onConfirm={() => act(`/api/qc/${path(member.view.order.id)}`, { action: 'short', requestId: crypto.randomUUID(), lineId: line.id, expectedVersion: member.view.session.version })} /></div>}
+        {!locked && !settled && <div className="mt-2"><ConfirmAction label={`Don’t have it · mark ${line.required - count - short} missing`} confirm="Mark missing" disabled={blocked} onConfirm={() => void send(`/api/qc/${path(member.view.order.id)}`, { action: 'short', requestId: crypto.randomUUID(), lineId: line.id, expectedVersion: member.view.session.version })} /></div>}
       </div>
       <div className="shrink-0 text-right"><p className="text-[22px] font-medium tabular-nums">{count}<span className="text-[15px] text-ink-soft"> / {line.required}</span></p><p className="text-[13px] text-ink-soft">{count === line.required ? 'Checked' : settled ? `${short} missing` : `${line.required - count - short} to scan${short > 0 ? ` · ${short} missing` : ''}`}</p>
         {!locked && !settled && (line.barcode || line.sku) && <button type="button" disabled={blocked && !busy} onClick={() => submitCode(line.barcode || line.sku || '')} title="Use when the QR is cut or will not read; counts one unit exactly like a scan" className={`${button} mt-1 bg-chip`}>By hand</button>}
@@ -333,15 +321,15 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
       {hold && <HoldPanel hold={view.order.hold} readFailed={false} />}
       {member.wrap.extras.length > 0 && <div className="mt-3 space-y-2">{member.wrap.extras.map(item => <article key={item.eventId} className={`flex flex-wrap items-center justify-between gap-2 rounded-panel p-3 ${item.removed ? 'bg-chip' : 'bg-amber text-black'}`}>
         <div className="min-w-0"><h4 className={`break-all text-[16px] font-medium ${item.removed ? 'line-through' : ''}`}>{item.title}</h4><p className="text-[15px]">{item.kind === 'wrong' ? 'Not on any unfinished order of this club' : 'Extra unit'}</p></div>
-        {item.removed ? <p className="text-[15px] font-medium">✓ Removed</p> : <button disabled={blocked} onClick={() => act(`/api/qc/${path(view.order.id)}`, { action: 'clear_extra', requestId: crypto.randomUUID(), extraEventId: item.eventId, expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Tick — removed</button>}
+        {item.removed ? <p className="text-[15px] font-medium">✓ Removed</p> : <button disabled={blocked} onClick={() => void send(`/api/qc/${path(view.order.id)}`, { action: 'clear_extra', requestId: crypto.randomUUID(), extraEventId: item.eventId, expectedVersion: view.session.version })} className={`${button} bg-ink text-white`}>Tick — removed</button>}
       </article>)}</div>}
       {view.shortages.length > 0 && <div className="mt-3 space-y-2">{view.shortages.map(item => <article key={item.id} className="rounded-panel border border-amber p-3">
-        <h4 className="text-[16px] font-medium">Missing · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} missing</p><div className="mt-2"><ConfirmAction label="Undo missing" confirm="Undo" disabled={blocked} onConfirm={() => act(`/api/qc/${path(view.order.id)}`, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
+        <h4 className="text-[16px] font-medium">Missing · {item.title}</h4><p className="text-[15px]">{item.variant_title || 'One option'} · {item.quantity} missing</p><div className="mt-2"><ConfirmAction label="Undo missing" confirm="Undo" disabled={blocked} onConfirm={() => void send(`/api/qc/${path(view.order.id)}`, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: item.event_id, expectedVersion: view.session.version })} /></div>
       </article>)}</div>}
       <div className="mt-3 space-y-2">{toScan.map(line => renderLine(member, line, false))}{member.lines.filter(line => !toScan.includes(line)).map(line => renderLine(member, line, false))}</div>
       <div className="mt-3 flex flex-wrap gap-2" data-club-correct>
-        <ConfirmAction label="Undo my last scan" confirm={`Undo last scan · ${view.order.name}`} disabled={blocked || !lastOwn} onConfirm={() => lastOwn && act(url, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: lastOwn.id, expectedVersion: view.session.version })} />
-        <ConfirmAction label={`Recount ${view.order.name}`} confirm={`Start fresh · recount all ${member.required} units`} disabled={blocked} onConfirm={() => act(url, { action: 'reset', requestId: crypto.randomUUID(), expectedVersion: view.session.version })} />
+        <ConfirmAction label="Undo my last scan" confirm={`Undo last scan · ${view.order.name}`} disabled={blocked || !lastOwn} onConfirm={() => lastOwn && void send(url, { action: 'undo', requestId: crypto.randomUUID(), undoEventId: lastOwn.id, expectedVersion: view.session.version })} />
+        <ConfirmAction label={`Recount ${view.order.name}`} confirm={`Start fresh · recount all ${member.required} units`} disabled={blocked} onConfirm={() => void send(url, { action: 'reset', requestId: crypto.randomUUID(), expectedVersion: view.session.version })} />
       </div>
     </section>
   }
@@ -364,11 +352,11 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
         <p className="mt-3 text-[15px]">Then pack the others in one parcel.</p></div>}
       {allPassed && !unchecked && !toTakeOut.length && <div role="status" className="rounded-panel bg-green p-5 text-white"><h2 className="text-[24px] font-medium leading-tight">QC passed · all {members.length} orders</h2><p className="mt-3 text-[15px]">{packLine}{shortTotal > 0 && ` ${shortTotal} unit(s) are missing; follow up under Shortages.`} Fulfil in Shopify after packing.</p><Link href="/qc" className={`${button} mt-4 inline-flex items-center bg-white text-ink`}>Back to order list →</Link></div>}
       <form onSubmit={scan} className="flex items-end gap-2"><label className="grid min-w-0 flex-1 gap-1 text-[15px]" htmlFor="qc-code">Scan or type the SKU<input ref={input} id="qc-code" value={code} onChange={event => setCode(event.target.value)} readOnly={blocked && !busy} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} placeholder="Scan or type SKU" className="min-h-11 min-w-0 rounded-pill bg-chip px-4 py-2.5 font-mono text-[16px] focus:outline-2 focus:outline-ink" /></label><button disabled={(blocked && !busy) || !code.trim()} className={`${button} shrink-0 bg-ink text-white`}>Check ↵</button></form>
-      <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => lane.current?.refresh()} className={`${button} px-2 underline`}>Refresh</button></div>
+      <div className="flex items-center justify-between gap-2 text-[15px] text-ink-soft"><span>{busy ? (queued > 0 ? `${queued} waiting · keep scanning` : 'Checking…') : verified ? 'Shopify verified' : 'Verifying Shopify…'}</span><button disabled={busy || !!pending} onClick={() => gate.current?.tick()} className={`${button} px-2 underline`}>Refresh</button></div>
       <div className={`min-h-[72px] shrink-0 rounded-panel p-3 text-[16px] leading-snug ${attention.some(message => String(message).includes('Cancelled, do not send.')) ? 'bg-[#b3261e] text-white' : attention.length ? 'bg-amber text-black' : 'bg-chip text-ink'}`} role={attention.length ? 'alert' : 'status'} aria-live={attention.length ? 'assertive' : 'polite'} aria-atomic="true">
         {attention.length ? attention.map(message => <p key={message}>{message}</p>) : <p>{notice || 'Scan a pouch. It is counted in the oldest order that still needs it.'}</p>}
         {/* A club scan is retried through the club's current anchor: the request id finds its checklist whichever order opened it. */}
-        {pending && !busy && <button onClick={() => act(pending.url.startsWith('/api/qc/club/') ? `/api/qc/club/${anchor}` : pending.url, pending.command)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
+        {pending && !busy && <button onClick={() => void send(pending.url.startsWith('/api/qc/club/') ? `/api/qc/club/${anchor}` : pending.url, pending.command)} className={`${button} mt-2 bg-ink text-white`}>Retry the same request safely</button>}
       </div>
       {!allPassed && <div className="min-h-0 space-y-2 md:flex-1 md:overflow-auto">
         {feedback && <div className={`flex items-center gap-3 rounded-panel border-2 p-2 ${feedback.tone === 'reject' ? 'border-amber' : 'border-green'}`}>

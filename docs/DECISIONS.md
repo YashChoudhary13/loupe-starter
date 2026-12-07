@@ -4292,16 +4292,13 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    cancelled one: a piece only a cancelled order needs goes where a piece no order needs goes (recorded "not on this
    order"). Held comes from the club read by the one rule; cancelled from the checklist's own snapshot, which is safe
    because a cancel never reverses. **The club read is at most about a minute old:** a scan never uses one older than
-   60 seconds (`SCAN_REUSE_MS`, five minutes before), and the screen's refresh re-reads one older than 30 seconds. **Scans
-   wait for a club refresh** (lead, after review-k round 3: a refresh that gave way to scans almost never landed once a
-   club read took a second). The club screen has one lane (`clubLane`): a scan, a button or Confirm, and a club refresh
-   never overlap. A code that arrives while the lane is busy waits in order and is sent once; the field's line says
-   "Checking…" or "N waiting · keep scanning". A refresh asked while the lane is busy runs as soon as it is free, before
-   the waiting codes, which run after it, also when it failed (the screen then says it could not check the hold state). A
-   scan without an answer holds the waiting codes until its retry is answered. Confirm asks for a refresh as it ends.
-   Tested with a controlled clock at review-k's cadence: a scan every 2 seconds (1.5 seconds each), a 1-second club read
-   every 30 seconds for two minutes; every refresh lands at most one scan late, every code is sent once, in order, and no
-   two pieces of work overlap. The cost: a scan can wait up to one club read (about a second) once every 30 seconds. **Known, older than this package (D168):** if a club scan's answer is lost and the member it counted into
+   60 seconds (`SCAN_REUSE_MS`, five minutes before), and the screen's refresh re-reads one older than 30 seconds. **The
+   refresh runs beside the scans and always lands** (review-k round 3: a refresh that gave way to scans almost never
+   landed once a club read took a second): it starts on every tick (`refreshGate`; a tick while one runs gets one more
+   after it), and when it lands it keeps the view of any member a scan or Confirm answered while it was reading
+   (`landClub`), so no count goes back and no scan waits. Tested with a controlled clock: a scan answered every 2 seconds,
+   a 1-second club read every 30 seconds, every refresh lands a second after its tick and the news of a departed order
+   shows. **Known, older than this package (D168):** if a club scan's answer is lost and the member it counted into
    leaves the club before the retry, the retry's request-id lookup covers only the current club, so the piece can be
    counted a second time in another member; it needs a lost answer and a leave in the same window. A fix would look the
    request id up across every member the screen had. **Pieces
