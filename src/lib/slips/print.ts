@@ -329,10 +329,15 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     for (const done of mine.filter(d => !decides(d) && !mine.some(e => e.order.id === d.order.id && decides(e))))
       for (const [o, fields] of restate(ctx, done.order)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
     // The lead: the parcels these pages changed (where an order is now, and where it was) keep their other slips' stored words
-    // true for a reprint, written the same way but not printed, so they take nobody out (B3 marks only printed paper).
+    // true for a reprint, written the same way but not printed, so they take nobody out (B3 marks only printed paper). Item D:
+    // stored words never take out an order no printed paper marked; such a slip keeps its last words, and the scan shows that
+    // order red while it may not travel until a printed page of the parcel names and marks it.
     const parcels = (o: SlipOrder) => [ctx.strips.get(o.id)?.ridesOn?.order ?? num(o.name), ctx.rows.get(o.id)?.strip.ridesOn?.order], touched = new Set(mine.flatMap(d => parcels(d.order)))
-    for (const o of [...ctx.open.values()].filter(o => personKey(o) === key && !heldNow(o) && !mine.some(d => d.order.id === o.id) && parcels(o).some(n => n && touched.has(n))))
-      for (const [p, fields] of restate(ctx, o)) if (!('takenOut' in fields)) await patch(ctx, p, fields)
+    for (const o of [...ctx.open.values()].filter(o => personKey(o) === key && !heldNow(o) && !mine.some(d => d.order.id === o.id) && parcels(o).some(n => n && touched.has(n)))) {
+      const patches = restate(ctx, o)
+      if (patches.some(([q, fields]) => 'takenOut' in fields && !ctx.strips.get(q.id)?.takenOut)) continue
+      for (const [p, fields] of patches) if (!('takenOut' in fields)) await patch(ctx, p, fields)
+    }
   } finally { if (lock) await store.unlockPerson(lock, ctx.token).catch(cause => console.error('person claim not released', why(cause))) }
 }
 
