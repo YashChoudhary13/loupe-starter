@@ -229,7 +229,10 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state))
   const rows = slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id), courier = handCourier(slip.strip)
-    if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
+    // B3: an order a slip took out of a parcel is no hand parcel of its own either, until its own next page clears the mark:
+    // its pieces are in the office, and a row would invite a number for a parcel that never left. The day summary still
+    // counts it (it reads the orders and slips itself, not these rows).
+    if (!order || !courier || slip.strip.takenOut || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
     const going = paperTravellers(slip, slips).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
       return fresh && personKey(fresh) === personKey(order) ? [fresh] : []
