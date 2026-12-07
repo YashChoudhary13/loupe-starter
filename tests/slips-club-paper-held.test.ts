@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { react, type FlowOrder, type WatchRow } from '@/lib/flow/react'
+import { handRows } from '@/lib/flow/summary'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { printSlips } from '@/lib/slips/print'
-import type { SlipOrder } from '@/lib/slips/types'
+import type { SlipCarrier, SlipOrder } from '@/lib/slips/types'
 import { X1, X2, as, cancelled, onHold, print, rows, scan, swap, words, type World } from './helpers/club-world'
 import { gid, order, printWorld, T0 } from './helpers/print-world'
 
 /**
- * Item E (lead, from scan-reviewer's final run): an order with paper in a parcel's box that is put on hold after its slip
- * printed (reason Other included) never goes while held. Every paper of the parcel says take it out, with the mark (B3).
- * An older order the carrier's slip recorded as held still goes from hold (R7.8). Invented orders only.
+ * The lead's last items. E (from scan-reviewer's final run): an order with paper in a parcel's box that is put on hold after
+ * its slip printed (reason Other included) never goes while held; every paper of the parcel says take it out, with the mark
+ * (B3); an older order the carrier's slip recorded as held still goes from hold (R7.8). F: a rider's own courier change
+ * makes it the carrier of a parcel of its own. Invented orders only.
  */
 const mark = (w: World, n: number) => [w.row(n).strip.takenOut ?? null, !!w.row(n).held_at]
 const lines = (o: SlipOrder): SlipOrder => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] })
@@ -83,5 +85,32 @@ describe('item E: a rider held for any reason after its slip printed is taken ou
     swap(w, 7321, lines); await w.store.queuePage({ orderId: gid(7321), orderNumber: 7321, kind: 'added', by: 'watcher' })
     w.advance(60_000); await print(w)
     expect([words(w, 7321), w.row(7322).strip.takenOut ?? null]).toEqual(['Carries the number. Stays out: 7322 (on hold).', null])
+  })
+})
+
+describe('item F: a rider\'s own courier change makes it the carrier of a parcel of its own', () => {
+  /** 7321 books X1; 7322 and 7323 ride; the owner changes 7322's courier; one request prints its page. */
+  const change = async (courier: SlipCarrier, gone = false) => {
+    const w = printWorld({ open: [as(7321), as(7322), as(7323)], decide: decideParcel })
+    await print(w)
+    if (gone) { w.state.open = w.state.open.filter(o => num(o.name) !== 7321); cancelled(w, 7321) }
+    await w.store.queuePage({ orderId: gid(7322), orderNumber: 7322, kind: 'courier', detail: { courier }, by: 'owner' })
+    w.advance(3_600_000); expect((await print(w)).rows.map(row => row.order_number)).toEqual([7322])
+    return w
+  }
+  it('booked: 7322 carries X2 alone, no ride, nobody in its `with`; 7321\'s stored words drop it, its `with` is left as printed', async () => {
+    const w = await change('DTDC')
+    expect(w.row(7322).strip).toMatchObject({ tracking: { number: X2 }, with: [], heldWith: [], words: 'Carries the number. 7322 no longer travels with 7321: move it out of 7321\'s parcel into this one.' })
+    expect([w.row(7322).strip.ridesOn ?? null, words(w, 7321), w.row(7321).strip.with.map(item => item.number)]).toEqual([null, 'Carries the number. Also in this parcel: 7323.', [7322, 7323]])
+  })
+  it('by hand (India Post): its own parcel numbered by hand, its own row on the hand list', async () => {
+    const w = await change('Speed Post')
+    expect(w.row(7322).strip).toMatchObject({ carrier: 'Speed Post', with: [], heldWith: [], words: 'Carries the parcel. 7322 no longer travels with 7321: move it out of 7321\'s parcel into this one.' })
+    expect([w.row(7322).strip.ridesOn ?? null, words(w, 7321)]).toEqual([null, 'Carries the number. Also in this parcel: 7323.'])
+    expect(handRows(w.state.open, rows(w), [...w.state.pages.values()], w.state.now).map(row => [row.orderName, row.courier, row.travelsWith])).toEqual([['Qimati7322', 'India Post', []]])
+  })
+  it('its old carrier no longer open (left, or cancelled): the conditional sentence', async () => {
+    const w = await change('DTDC', true)
+    expect(words(w, 7322)).toBe('Carries the number. 7322 no longer travels with 7321. If its pieces are still in 7321\'s parcel, move them into this one.')
   })
 })
