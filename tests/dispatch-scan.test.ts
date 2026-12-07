@@ -141,6 +141,77 @@ describe('refusals before anything is sent', () => {
   })
 })
 
+describe('another slip claims an order only while its own parcel can still leave (lead, 7 Dec)', () => {
+  // Order 7 printed first and named the customer's held order 8 on its slip (X2); 7 left. Days later 8's hold was lifted and
+  // 8 got its own number X. Scanning X must not stop on 7's old slip.
+  const sent = (n: number, number: string) => shopOrder(n, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: `fo${n}`, status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: `f${n}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number }] }] })
+  const parcels = (earlier: ReturnType<typeof shopOrder>, cancelled: string[] = []) => world([shopOrder(8), earlier], [slip(8, { number: X }), slip(7, { number: X2, cancelled }, [[8, 'HOLD']])])
+  const STOP = `Qimati8 is also on Qimati7's slip, which carries ${X2}. Do not send this parcel until the owner says which parcel it is in.`
+  it('the earlier order fulfilled with its own number through Loupe: the held order\'s parcel goes', async () => {
+    const w = parcels(sent(7, X2))
+    w.stage(X2, [7]); Object.assign(w.rows[0], { status: 'fulfilled' })
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'green', title: 'Fulfilled', fulfilled: 1 })
+    expect(w.fulfil.mock.calls.map(([input]) => input.fulfillmentOrderIds)).toEqual([['fo8']])
+  })
+  it('the earlier order fulfilled in the Shopify app, with no Loupe row: goes too (Shopify decides)', async () => {
+    const w = parcels(sent(7, X2))
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+  })
+  it('the earlier order still open: still stops, in today\'s words', async () => {
+    const w = parcels(shopOrder(7))
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: STOP })
+    expect(w.fulfil).not.toHaveBeenCalled()
+  })
+  it('the earlier order partly sent, something still to send: still stops', async () => {
+    const w = parcels(shopOrder(7, 'IN_PROGRESS', { fulfillments: [{ id: 'f7', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X2 }] }] }))
+    expect((await scanParcel(X, by, w.deps)).say).toBe(STOP)
+  })
+  it('the earlier order cancelled, or archived: claims nothing', async () => {
+    for (const earlier of [shopOrder(7, 'IN_PROGRESS', { cancelledAt: '2026-12-07T05:00:00Z' }), shopOrder(7, 'IN_PROGRESS', { closed: true })]) {
+      const w = parcels(earlier)
+      expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+    }
+  })
+  it('the earlier slip\'s number cancelled: claims nothing, and its order is not even read', async () => {
+    const w = parcels(shopOrder(7), [X2])
+    const read = vi.spyOn(w.deps, 'readOrder')
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+    expect(read.mock.calls.map(([id]) => id)).not.toContain(gid(7))
+  })
+  it('the read that decides fails: the scan fails before anything is written, never a guess', async () => {
+    const w = parcels(sent(7, X2))
+    const read = w.deps.readOrder
+    w.deps.readOrder = async id => { if (id === gid(7)) throw new Error('Shopify did not answer.'); return read(id) }
+    await expect(scanParcel(X, by, w.deps)).rejects.toThrow('Shopify did not answer.')
+    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toEqual([]); expect(w.events).toEqual([])
+  })
+  it('an earlier order Shopify no longer returns (deleted, or too old to read) claims nothing: it cannot still be in the office (review C1)', async () => {
+    const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+  })
+  it('the same for a rider: listed on a slip whose order Shopify no longer returns, it goes with the parcel', async () => {
+    const w = world([shopOrder(1), shopOrder(3)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'HOLD']])])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati3', tone: 'plain', say: 'Qimati3 will be fulfilled with this number.' })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+  })
+  it('a failed read of it (Shopify down) still fails the scan with nothing written', async () => {
+    const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
+    const read = w.deps.readOrder
+    w.deps.readOrder = async id => { if (id === gid(7)) throw new Error('Shopify answered 503.'); return read(id) }
+    await expect(scanParcel(X, by, w.deps)).rejects.toThrow('Shopify answered 503.')
+    expect(w.fulfil).not.toHaveBeenCalled(); expect(w.rows).toEqual([]); expect(w.events).toEqual([])
+  })
+  it('a rider listed on an earlier slip that left goes with the parcel; on one still open it stays amber', async () => {
+    const left = world([shopOrder(1), shopOrder(3), sent(4, X2)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'HOLD']])])
+    const sheet = await scanParcel(X, by, left.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati3', tone: 'plain', say: 'Qimati3 will be fulfilled with this number.' })
+    expect(await scanParcel(X, by, left.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+    const open = world([shopOrder(1), shopOrder(3), shopOrder(4)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'HOLD']])])
+    expect((await scanParcel(X, by, open.deps)).lines[1]).toMatchObject({ tone: 'amber', say: expect.stringMatching(/also on Qimati4's slip/) })
+  })
+})
+
 describe('the carrying order', () => {
   it('on hold: nothing is sent, partners are not touched', async () => {
     const w = world([shopOrder(2, 'ON_HOLD'), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])

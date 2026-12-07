@@ -1,7 +1,7 @@
 import { vi } from 'vitest'
 import type { ScanDeps } from '@/lib/dispatch/scan'
 import { addressKey } from '@/lib/slips/dtdc'
-import type { DispatchFulfillmentOrder, DispatchOrderDetail, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
+import { OrderUnavailableError, type DispatchFulfillmentOrder, type DispatchOrderDetail, type ParcelOrderRow, type ParcelRow } from '@/lib/dispatch/types'
 import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
 
 /**
@@ -95,7 +95,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     return parcel ? { ...parcel, orders: rows.filter(row => row.parcel_id === parcelId).map(row => ({ ...row })) } : null
   }
   const deps: ScanDeps = {
-    readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new Error('unavailable'); return structuredClone(order) },
+    readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new OrderUnavailableError(); return structuredClone(order) }, // as Shopify: no order for the id
     fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },

@@ -25,6 +25,11 @@ export interface DispatchOrderSnapshot {
 export interface DispatchOrderDetail extends DispatchOrderSnapshot {
   financialStatus: string; fulfillmentStatus: string; note: string | null; tags: string[]; phone: string | null; shippingAddress: SlipAddress | null
 }
+/** Shopify returned no order for the id: deleted, or older than the app may read (60 days without `read_all_orders`).
+ * Distinct from a failed read (network, 5xx), which says nothing about the order. */
+export class OrderUnavailableError extends Error {
+  constructor() { super('This order is unavailable. It may have been deleted, or the app cannot read orders this old.'); this.name = 'OrderUnavailableError' }
+}
 export type PushPlan =
   | { kind: 'fulfil'; fulfillmentOrderIds: string[] }
   | { kind: 'done'; fulfillmentId: string }

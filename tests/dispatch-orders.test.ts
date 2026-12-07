@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createFulfillment, dispatchShopifyError, listDispatchOrders, readDispatchOrder, releaseHolds } from '@/lib/shopify/dispatch-orders'
 import type { ShopifyClient } from '@/lib/shopify/client'
+import { OrderUnavailableError } from '@/lib/dispatch/types'
 
 const client = (graphql: ReturnType<typeof vi.fn>) => ({ graphql }) as unknown as ShopifyClient
 const listed = (n: number, statuses: string[], address: { name: string | null; zip: string | null; address1: string | null } | null = { name: 'R. Sharma', zip: '302001', address1: '12 MI Road' }) =>
@@ -48,7 +49,10 @@ describe('reading one order for a push', () => {
     expect(graphql.mock.calls[0][0]).toContain('fulfillmentHolds { id reason }')
     expect(order.fulfillmentOrders[0].holds).toEqual([{ id: 'h1', reason: 'OTHER' }, { id: 'h2', reason: 'HIGH_RISK_OF_FRAUD' }])
   })
-  it('fails clearly when the order is gone', async () => { await expect(readDispatchOrder(client(vi.fn().mockResolvedValue({ order: null })), '1')).rejects.toThrow(/unavailable/) })
+  it('fails clearly when the order is gone, as its own kind of error (a scan reads it as an order that cannot still be in the office)', async () => {
+    const read = readDispatchOrder(client(vi.fn().mockResolvedValue({ order: null })), '1')
+    await expect(read).rejects.toThrow(/unavailable/); await expect(read).rejects.toBeInstanceOf(OrderUnavailableError)
+  })
 })
 
 describe('the fulfilment mutation', () => {

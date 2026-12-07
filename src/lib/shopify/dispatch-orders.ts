@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ShopifyClient } from './client'
 import { PAID } from './qc-orders'
 import { orderGid } from '@/lib/qc/validation'
-import type { Carrier, DispatchOrderDetail, DispatchOrderSummary } from '@/lib/dispatch/types'
+import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type DispatchOrderSummary } from '@/lib/dispatch/types'
 import type { SlipAddress } from '@/lib/slips/types'
 
 const MAX_PAGES = 10
@@ -69,7 +69,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
       }
     }`, { id: orderGid(id) })
   const order = data.order
-  if (!order) throw new Error('This order is unavailable. It may have been deleted, or the app cannot read orders this old.')
+  if (!order) throw new OrderUnavailableError()
   return {
     id: order.id, name: order.name, closed: order.closed, cancelledAt: order.cancelledAt,
     financialStatus: order.displayFinancialStatus ?? '', fulfillmentStatus: order.displayFulfillmentStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
