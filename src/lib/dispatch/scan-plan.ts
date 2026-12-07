@@ -1,6 +1,7 @@
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, PAID } from '@/lib/slips/plan'
 import { planPush } from './plan'
+import type { SlipPrintRow } from '@/lib/slips/types'
 import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 
 /**
@@ -123,6 +124,16 @@ export function nextStep(lines: readonly ScanLine[]): 'stop' | 'nothing' | 'now'
   if (carrying.kind === 'stop' || partners.some(line => line.kind === 'block')) return 'stop'
   if (!lines.some(line => SENDS.includes(line.kind))) return 'nothing'
   return carrying.kind === 'fulfil' && partners.every(line => line.kind === 'already') ? 'now' : 'confirm'
+}
+
+/** A rider's `strip.ridesOn` (R3.3, written by order-flow package B; nothing on main writes it yet): read through this
+ * narrow local shape and checked field by field, never trusted. */
+export interface RidesOn { order: number; number: string }
+export function ridesOnOf(row: Pick<SlipPrintRow, 'strip'>): RidesOn | null {
+  const value = (row.strip as { ridesOn?: unknown }).ridesOn as { order?: unknown; number?: unknown } | null | undefined
+  if (!value || typeof value !== 'object') return null
+  const { order, number } = value
+  return typeof order === 'number' && Number.isSafeInteger(order) && order > 0 && typeof number === 'string' && number ? { order, number } : null
 }
 
 export const expectationOf = (number: string, lines: readonly ScanLine[]): ScanExpectation => ({ number, lines: lines.map(line => ({ orderId: line.orderId, kind: line.kind })) })
