@@ -4272,3 +4272,11 @@ has been booked since (a row from before D195 has no `held_at`); baseline rows a
 or refunded with orders riding on its number (lead's rule, the owner told): its oldest rider not held gets a `club` page,
 which B books and moves the other riders onto; held riders wait for their release. `rowsOf` and `sweepRows` hand each
 row its riders (unsettled rows whose `strip.ridesOn.order` is it). A carrying order put on hold stays R3.8.
+
+Wiring (second half, on B's contracts at 3ff40f0): `react` reads strips with B's `liveNumbers` and `assignedNumber`; the
+writes are B's `queuePage`, `dropPages` and `requestCancel`; alerts go to B's `noAlert` until H's `raiseAlert` merges.
+`src/lib/shopify/flow-orders.ts` finds changed orders by id alone (`updated_at:>=`, all statuses, 250 a page, at most
+5,000, else the tick stops red) and reads only the ones with an unsettled slip row whole, with B's `ORDER` plus `closed`
+and `fulfillments(first: 10)`; the 30-minute sweep reads lines too, so one read shape serves every rule.
+`/api/cron/order-watch` runs it every 3 minutes (`loupe-order-watch`); a tick with a failed order writes
+`order_flow.watch_failed`, each order's changes one `order_flow.watched` event on its slip row.

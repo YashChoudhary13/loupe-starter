@@ -29,6 +29,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D195: order watcher, second half: wired on B's contracts (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher on B's real queue, cancels and numbers, with its Shopify reads and cron route.
+
+**Built:**
+- merge of `claude/flow-b` at 3ff40f0 (B's contracts and migration).
+- `src/lib/flow/react.ts` → reads strips with B's `liveNumbers` / `assignedNumber`; `react(row, fresh, now, compareFrom)`.
+- `src/lib/flow/watch.ts` → `supabaseWatchDeps` (rows with riders, `held_at` / `settled_at`, events, `order_flow_state` stamps) and `runWatch`.
+- `src/lib/shopify/flow-orders.ts` → `updatedOrderIds`, `readFlowOrders`.
+- `src/app/api/cron/order-watch/route.ts`; `loupe-order-watch` (`*/3 * * * *`) in `scripts/configure-cron.ts`.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 25 passed (react 14, watch 8, Shopify
+reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean. The full suite fails the same 23 files as
+`claude/order-flow` (database and webhook-secret tests, no `.env` here).
+
+**Not finished / known broken:**
+- `supabaseWatchDeps`' PostgREST filters (jsonb paths for riders and the sweep) are unproven until the twin.
+- Shopify's query cost of `readFlowOrders` (25 orders with lines and fulfilments a call) is unproven until the first live tick.
+- The twin test (a hold and its release printing "Hold -> In progress") waits for the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** the twin, once the lead hands it over.
+
 ## 2026-12-07 — D195: order watcher, first half (branch `claude/flow-e`, not pushed)
 
 **Goal this session:** the watcher's rules as a pure function and its loop, with every outside call injected, proven with fakes.
