@@ -46,6 +46,16 @@ describe('fulfilling an order by hand (R6.5)', () => {
     const again = await fulfilByHand(gid(9801), 'desk', w.deps, [])
     expect(again).toMatchObject({ ok: true, fulfilled: 0, say: 'Qimati9801 was already fulfilled without a tracking number (By hand). Nothing changed.' })
     expect(w.fulfil).toHaveBeenCalledTimes(1)
+    expect([w.parcels.length, w.rows.length]).toEqual([1, 1]) // no second parcel, no second row
+  })
+  it('a click after a failed one reuses the order\'s row in its By hand parcel', async () => {
+    const w = setup([shopOrder(9801)], [d(9801)])
+    w.behaviour.fulfil = 'fails'
+    expect(await fulfilByHand(gid(9801), 'desk', w.deps, [])).toMatchObject({ ok: false, fulfilled: 0 })
+    w.behaviour.fulfil = 'lands'
+    expect(await fulfilByHand(gid(9801), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })
+    expect(w.rows).toEqual([expect.objectContaining({ order_id: gid(9801), status: 'fulfilled' })])
+    expect(w.parcels).toHaveLength(1)
   })
   it('two clicks at once fulfil once', async () => {
     const w = setup([shopOrder(9801)], [d(9801)])
@@ -194,6 +204,14 @@ describe('fulfilling an order by hand (R6.5)', () => {
       const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
       expect(outcome.lines).toEqual([expect.objectContaining({ orderName: 'Qimati300', outcome: 'fulfilled' }),
         { orderName: 'Qimati301', outcome: 'left', say: 'Qimati301 is not a D parcel. By hand is only for nearby D parcels. Type its number instead.' }])
+      expect(w.calls).toEqual(['fulfil fo300'])
+    })
+    it('a traveller open in another parcel of the list is not sent; the carrying order is', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())
+      w.stage('D1230301', [301])
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
+      expect(outcome.lines.slice(0, 2)).toEqual([expect.objectContaining({ orderName: 'Qimati300', outcome: 'fulfilled' }),
+        { orderName: 'Qimati301', outcome: 'failed', say: 'Qimati301 is in another parcel in the list below, so nothing was sent for it. Check it there.' }])
       expect(w.calls).toEqual(['fulfil fo300'])
     })
     it('an order that is not the oldest of its slip takes no one with it', async () => {
