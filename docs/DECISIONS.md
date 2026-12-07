@@ -4451,3 +4451,26 @@ twice). Need Address is checked first (confirmed). Readings where the amended de
 pincode" means the destination's six digits (the word alone could be the shop's pickup pincode, an account matter); an
 added, box or re-send page does not stop a reprint (the slip it adds to stays right); a slip printed before the queue
 (no tracking, or a failed D184 booking) reprints as it did, with the roll-sticker note.
+
+**Review fixes (review-b rounds 1 to 3; design 2.4 points 38 and 39; the lead's rulings of 7 Dec evening).** Hard rule 6:
+a booking is recorded by one SQL call, `flow_book`, only while the page's claim is the request's, with the page's booked
+number and its travellers' `ridesOn` in the same transaction (point 4); a request whose claim was taken over gets null and
+its number goes straight to the row's cancelled list with a cancel queued (reason `stale`), so a number got too late never
+stays live. The customer's claim is renewed before each page. A page found with a booked number that is no longer the
+row's live one is decided again; a HOLD slip never prints over a number (it is cancelled, reason hold) and keeps an
+unanswered reference on the row. `flow_set_tracking` never overwrites another live number; `flow_request_cancel` queues
+only a number the row holds or held (`unknown` otherwise); `flow_move_riders` is gone: the owner's courier change passes
+the same customer's riders to `flow_book`, never another customer's, a settled one or one with its own number. Claims
+taken back from a dead request are counted apart from red retries (`takeovers`, at most 20). A trigger counts a batch's
+printed pages as each settles, so a restart before the request ends never hides a batch from "Not on paper" or the list.
+Retry and the roll sticker take a stuck page only once its claim is 5 minutes old; the roll sticker keeps the reference
+for the row and tells the owner a booking may exist. A booking reference is settled before the Delhivery switch is read.
+Point 38: a taken reference is looked up first, the page's own booking adopted, otherwise the page waits red on the same
+reference; the next one is never booked by itself. Point 39: an "Order edited, added items" page marks the order's open,
+not held fulfilment orders In progress (a new one or the same one: both shapes; which one live Shopify makes is a
+live-only proof). The cancel worker claims one row at a time inside 40 s; a refusal of a number the courier reads as
+cancelled is done. Point 32's added line: a DTDC refusal naming a phone or a name (or the shop's side) waits red; runs of
+ten or more digits in courier text are hidden before anything is stored. The page's printing moved to
+`components/slips/printer.ts`: one print at a time across every caller (a ref, not the rendered stage), the
+acknowledgement awaited with three tries, never sent for a frame replaced before it printed, and Cloudflare's 524 page
+said in one sentence.

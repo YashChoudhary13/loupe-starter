@@ -29,6 +29,34 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D192 review fixes: hard rule 6, paper only with a live number, one print at a time (branch `claude/flow-b`, not pushed)
+
+**Goal this session:** close review-b's open blockers (rounds 1 to 3) and the lead's rulings after them (points 38, 39,
+the added lines on 32 and 34, the single-flight print, the awaited acknowledgement).
+
+**Built:** `flow_book` (a booking recorded only under the page's claim, with its travellers), the claim renewed per page,
+recovered numbers checked, HOLD slips never numbered, guards in `flow_set_tracking` and `flow_request_cancel`,
+`takeovers`, the batch count trigger, Retry and roll only on a dead request's page, point 38's look-up first, point 39's
+In-progress mark for added items, the cancel worker one row at a time, DTDC's person-named refusals and hidden digits,
+`components/slips/printer.ts` for the page's printing.
+
+**Verified:**
+- `npx vitest run tests/slips-*.test.ts tests/dispatch-*.test.ts tests/flow-*.test.ts`: 37 files, 573 tests pass. Full suite
+  1317 pass; the same 23 database or secret files fail as on `claude/order-flow`. `tsc`, `eslint src tests`, `npm run build` clean.
+- Mutations: 14 of the fixes in `book.ts`/`print.ts` and 6 in `printer.ts` each fail a test once removed.
+- SQL on my scratch Postgres: `flow_book` refuses a lost claim and another live number (the number listed cancelled, a
+  `stale` cancel), points travellers but never a settled rider or one with its own number; `flow_set_tracking` and
+  `flow_request_cancel` guards; takeovers counted apart from tries; the trigger counts only a change to printed. Then the
+  whole request end to end through PostgREST, with a stale booking refused and the printed list read from the trigger's counts.
+
+**Not finished / known broken:**
+- Twin proofs on this shape not rerun (the twin went back to the lead at 2ea14fe).
+- Which fulfilment order live Shopify gives an edit's added lines is a live-only proof (point 39).
+
+**Next session should start with:** review-b's last round on this commit range.
+
+---
+
 ## 2026-12-07 — D192 amended: design 2.4 points 1 to 37 in the print queue (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** carry out the amended design (points 1 to 31 from the club, watcher, scan, Delhivery and hold-list
