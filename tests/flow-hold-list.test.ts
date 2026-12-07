@@ -1,0 +1,212 @@
+import { describe, expect, it } from 'vitest'
+import { checkHoldList, CRON_ACTOR, holdList, holdListDue, HoldListRefused, printHoldList, runHoldListCron, type HoldList, type HoldListDeps, type HoldSlip } from '@/lib/flow/hold-list'
+import { renderHoldList } from '@/lib/flow/hold-list-render'
+import type { AlertInput } from '@/lib/flow/types'
+import { NEED_ADDRESS, type SlipOrder } from '@/lib/slips/types'
+
+// Day 2026-12-07. Its window: placed 16:31 IST on 6 Dec (11:01Z) to 16:30:59 IST on 7 Dec (11:00:59Z). Invented orders only.
+const DAY = '2026-12-07'
+const WINDOW = '2026-12-07T05:00:00Z', OLDER = '2026-12-05T05:00:00Z'
+const IST = (hhmm: string) => new Date(`${DAY}T${hhmm}:00+05:30`)
+type Hold = 'shopify' | 'note' | 'tag' | 'none'
+interface Opts { at?: string; fin?: string; hold?: Hold; note?: string; street?: string }
+const gid = (n: number) => `gid://shopify/Order/${n}`
+const O = (n: number, { at = WINDOW, fin = 'PAID', hold = 'shopify', note, street = '1 Test Lane' }: Opts = {}): SlipOrder => ({
+  id: gid(n), name: `Qimati${n}`, createdAt: at, note: note ?? (hold === 'note' ? 'please hold' : null), tags: hold === 'tag' ? ['hold-later'] : [], email: null, phone: null,
+  financialStatus: fin, fulfillmentStatus: hold === 'shopify' ? 'ON_HOLD' : 'UNFULFILLED', total: 100, customer: null, billingAddress: null,
+  shippingAddress: { name: 'Test Buyer', phone: null, address1: street, address2: null, city: 'Testpur', provinceCode: null, zip: '302001', country: null },
+  fulfillmentOrders: [{ id: `gid://shopify/FulfillmentOrder/${n}`, status: hold === 'shopify' ? 'ON_HOLD' : 'OPEN', holdReasons: [] }], lines: [],
+})
+const S = (n: number, strip: Partial<HoldSlip['strip']> = {}, heldAt: string | null = null): HoldSlip => ({ orderId: gid(n), orderNumber: n, heldAt, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...strip } })
+const live = (number = 'X12345678') => ({ tracking: { number, addressKey: '' } })
+const names = (rows: { orderName: string }[]) => rows.map(row => Number(row.orderName.replace(/\D/g, '')))
+
+describe('hold list: who is on it (R4.7)', () => {
+  it('lists every held order of the window, couriers without a number first, then by number', () => {
+    const orders = [O(201), O(202), O(203), O(204), O(205), O(206), O(207), O(208), O(209), O(210), O(211), O(212, { hold: 'none' }),
+      O(213, { at: '2026-12-07T11:01:00Z' }), O(214, { at: '2026-12-07T11:00:59Z' }), O(215, { at: '2026-12-06T11:01:00Z' }), O(216, { at: '2026-12-06T11:00:59Z' })]
+    const slips = [S(201), S(202, { dTracking: true }), S(203, { carrier: 'Tirupati' }), S(204, { carrier: 'Speed Post' }), S(205, { carrier: 'International' as never }),
+      S(206, { carrier: 'Delhivery' }), S(207, { carrier: undefined, flags: [NEED_ADDRESS] }), S(209, { roll: true }), S(210, { carrier: null }), S(211, { dTracking: true }),
+      S(212), S(213), S(214, { carrier: 'Tirupati' }), S(215), S(216)]
+    const rows = holdList(DAY, orders, slips)
+    expect(rows.map(row => `${row.orderName} ${row.courier}`)).toEqual([
+      'Qimati202 D tracking - DTDC', 'Qimati211 D tracking - DTDC', 'Qimati203 TIRUPATI', 'Qimati214 TIRUPATI', 'Qimati204 INDIA POST', 'Qimati205 INTERNATIONAL',
+      'Qimati209 Roll sticker', 'Qimati201 DTDC', 'Qimati215 DTDC', 'Qimati206 DELHIVERY', `Qimati207 ${NEED_ADDRESS}`, 'Qimati208 No slip', 'Qimati210 Courier not set'])
+    expect(rows.every(row => row.section === 'window' && row.reason === 'on hold in Shopify')).toBe(true)
+    expect(JSON.stringify(rows)).not.toContain('CHECK COURIER')
+  })
+  it('puts an older order held since the window opened in its own section, and no other older order', () => {
+    const orders = [O(201), O(150, { at: OLDER }), O(151, { at: OLDER }), O(152, { at: OLDER }), O(153, { at: OLDER }), O(154, { at: OLDER, hold: 'none' }), O(155, { at: OLDER, fin: 'PENDING' })]
+    const slips = [S(201), S(150, {}, '2026-12-07T04:00:00Z'), S(151, { carrier: 'Tirupati' }, '2026-12-06T11:01:00Z'), S(152, {}, '2026-12-06T11:00:59Z'), S(154, {}, '2026-12-07T04:00:00Z'), S(155, {}, '2026-12-07T04:00:00Z')]
+    const rows = holdList(DAY, orders, slips)
+    expect(rows.map(row => [row.section, row.orderName])).toEqual([['window', 'Qimati201'], ['older', 'Qimati151'], ['older', 'Qimati150']])
+  })
+  it('puts window orders not fully paid in their own section, last', () => {
+    const rows = holdList(DAY, [O(222, { fin: 'PARTIALLY_REFUNDED', hold: 'none' }), O(221, { fin: 'PARTIALLY_PAID' }), O(220, { fin: 'PENDING', hold: 'none' }), O(201)], [S(201)])
+    expect(rows.map(row => [row.section, row.orderName, row.courier, row.reason])).toEqual([
+      ['window', 'Qimati201', 'DTDC', 'on hold in Shopify'], ['unpaid', 'Qimati220', 'No slip', 'pending'], ['unpaid', 'Qimati221', 'No slip', 'partially paid']])
+  })
+  it('leaves out a held older order that travels in a newer, booked, unheld parcel of the same person (R3.4)', () => {
+    const carrier = S(230, { heldWith: [160, 225, 231], ...live() })
+    const orders = [O(160, { at: OLDER }), O(225), O(230, { hold: 'none' }), O(231)]
+    const slips = [S(160, {}, '2026-12-07T04:00:00Z'), S(225), carrier, S(231)]
+    expect(names(holdList(DAY, orders, slips))).toEqual([231]) // a held newer partner does not travel: still listed
+    expect(names(holdList(DAY, orders, [...slips.slice(0, 2), S(230, { heldWith: [160, 225, 231], ...live('') }), S(231)]))).toEqual([225, 231, 160]) // no live number
+    expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(230), O(231)], slips))).toEqual([225, 230, 231, 160]) // the carrying order is held itself
+    expect(names(holdList(DAY, [O(160, { at: OLDER, street: '9 Other Road' }), O(225), O(230, { hold: 'none' }), O(231)], slips))).toEqual([231, 160]) // not the same person
+    expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(231)], slips))).toEqual([225, 231, 160]) // the carrying order has left
+  })
+  it('gives the reason in fixed words, never the note text', () => {
+    const rows = holdList(DAY, [O(240, { hold: 'note', note: 'hold please, call 9000000001 at 12 Test Street' }), O(241, { hold: 'tag' }), O(242, { note: 'wait for colour' })], [])
+    expect(rows.map(row => row.reason)).toEqual(['hold word in note', 'hold tag', 'on hold in Shopify, hold word in note'])
+    expect(JSON.stringify(rows)).not.toMatch(/9000000001|Test Street|colour/)
+  })
+})
+
+describe('hold list on paper', () => {
+  const list: HoldList = { id: 'l1', day: DAY, printedAt: '2026-12-07T11:01:00Z', printedBy: 'desk@example.test', checkedAt: null, checkedBy: null,
+    rows: [{ orderName: 'Qimati202', courier: 'D tracking - DTDC', reason: 'on hold in Shopify', section: 'window' }, { orderName: 'Qimati201', courier: '<b>X</b>', reason: 'hold tag', section: 'window' },
+      { orderName: 'Qimati150', courier: 'TIRUPATI', reason: 'on hold in Shopify', section: 'older' }] }
+  it('shows the count on top, each order large with its courier and a tick box, sections with orders only', () => {
+    const html = renderHoldList(list)
+    expect(html).toContain('<strong>3 held</strong>')
+    expect(html).toContain('<td class=box><i></i></td><td class=no>202</td><td class=co>D tracking - DTDC</td>')
+    expect(html).toContain("Today's orders on hold · 2"); expect(html).toContain('Older orders put on hold today · 1'); expect(html).not.toContain('Not fully paid')
+    expect(html).toContain('&lt;b&gt;X&lt;/b&gt;'); expect(html).toContain('7 December 2026')
+  })
+  it('prints no customer name, phone, address or reason', () => {
+    const html = renderHoldList(list)
+    for (const word of ['Test Buyer', 'Test Lane', '302001', 'hold tag', 'on hold in Shopify']) expect(html).not.toContain(word)
+  })
+})
+
+function world(orders: SlipOrder[], slips: HoldSlip[] = []) {
+  const lists = new Map<string, HoldList>()
+  const events: { event: string; by: string; detail: Record<string, unknown> }[] = []
+  const alerts: AlertInput[] = []
+  const state = { orders, truncated: false, reads: 0 }
+  const deps: HoldListDeps & { alert(input: AlertInput): Promise<void> } = {
+    load: async day => (lists.has(day) ? { ...lists.get(day)!, rows: [...lists.get(day)!.rows] } : null),
+    save: async (day, rows) => {
+      if (lists.has(day)) return { list: { ...lists.get(day)! }, made: false }
+      lists.set(day, { id: `list-${day}`, day, rows: [...rows], printedAt: null, printedBy: null, checkedAt: null, checkedBy: null })
+      return { list: { ...lists.get(day)! }, made: true }
+    },
+    markPrinted: async (day, by) => { const list = lists.get(day)!; if (list.printedAt) return false; Object.assign(list, { printedAt: '2026-12-07T11:01:30Z', printedBy: by }); return true },
+    markChecked: async (day, by) => { const list = lists.get(day)!; if (list.checkedAt) return false; Object.assign(list, { checkedAt: '2026-12-07T11:20:00Z', checkedBy: by }); return true },
+    record: async (_id, event, detail, by) => { events.push({ event, detail, by }) },
+    openOrders: async () => { state.reads++; return { orders: state.orders, truncated: state.truncated } },
+    slips: async ids => slips.filter(slip => ids.includes(slip.orderId)),
+    alert: async input => { alerts.push(input) },
+  }
+  return { deps, lists, events, alerts, state }
+}
+
+describe('one print a day', () => {
+  it('makes and stores the list on the first print; a second print the same day reprints the stored list', async () => {
+    const w = world([O(201), O(202, { hold: 'none' })], [S(201, { carrier: 'Tirupati' })])
+    const first = await printHoldList(IST('16:31'), 'desk@example.test', w.deps)
+    expect(names(first.rows)).toEqual([201]); expect(first.printedBy).toBe('desk@example.test')
+    w.state.orders = [O(201, { hold: 'none' }), O(202)] // released and newly held after the list was made
+    const again = await printHoldList(IST('18:00'), 'owner@example.test', w.deps)
+    expect(again.rows).toEqual(first.rows); expect(again.printedBy).toBe('desk@example.test'); expect(w.state.reads).toBe(1)
+    expect(w.events.map(event => `${event.event} ${event.by}`)).toEqual(['hold_list.made desk@example.test', 'hold_list.printed desk@example.test', 'hold_list.reprinted owner@example.test'])
+  })
+  it('makes one list when two requests arrive at once', async () => {
+    const w = world([O(201)], [S(201)])
+    const [a, b] = await Promise.all([printHoldList(IST('16:31'), 'pc@example.test', w.deps), printHoldList(IST('16:31'), 'desk@example.test', w.deps)])
+    expect(a.rows).toEqual(b.rows)
+    expect(w.events.map(event => event.event).sort()).toEqual(['hold_list.made', 'hold_list.printed', 'hold_list.reprinted'])
+  })
+  it('refuses before the window closes, reading nothing', async () => {
+    const w = world([O(201)])
+    await expect(printHoldList(IST('16:30'), 'desk@example.test', w.deps)).rejects.toThrow(HoldListRefused)
+    expect(w.state.reads).toBe(0); expect(w.lists.size).toBe(0)
+  })
+  it('prints nothing when no order is held, and keeps that empty list for the day', async () => {
+    const w = world([O(201, { hold: 'none' })])
+    await expect(printHoldList(IST('16:31'), 'pc@example.test', w.deps)).rejects.toThrow('No held orders today. Nothing to print.')
+    expect(w.lists.get(DAY)?.rows).toEqual([]); expect(w.lists.get(DAY)?.printedAt).toBeNull()
+  })
+  it('stores nothing when Shopify could not return every open order', async () => {
+    const w = world([O(201)]); w.state.truncated = true
+    await expect(printHoldList(IST('16:31'), 'pc@example.test', w.deps)).rejects.toThrow(/incomplete/)
+    expect(w.lists.size).toBe(0)
+  })
+  it('tells the office PC to print once: after the cutoff, while the list is not made or not printed', () => {
+    const rows = [{ orderName: 'Qimati1', courier: 'DTDC', reason: 'held', section: 'window' as const }]
+    expect(holdListDue(IST('16:30'), null)).toBe(false)
+    expect(holdListDue(IST('16:31'), null)).toBe(true)
+    expect(holdListDue(IST('16:40'), { rows, printedAt: null })).toBe(true)
+    expect(holdListDue(IST('16:40'), { rows, printedAt: '2026-12-07T11:01:30Z' })).toBe(false)
+    expect(holdListDue(IST('16:40'), { rows: [], printedAt: null })).toBe(false)
+  })
+})
+
+describe('hold list cron at 16:31 and 17:00 (R4.8)', () => {
+  it('says "Hold list: none today" when nothing is held, under one key for the day', async () => {
+    const w = world([O(201, { hold: 'none' })])
+    expect(await runHoldListCron(IST('16:31'), w.deps)).toMatchObject({ held: 0, alert: 'hold_list_none' })
+    await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts).toEqual([{ kind: 'hold_list_none', key: `hold_list_none:${DAY}`, headline: 'Hold list: none today' }, { kind: 'hold_list_none', key: `hold_list_none:${DAY}`, headline: 'Hold list: none today' }])
+    expect(w.events[0]).toMatchObject({ event: 'hold_list.made', by: CRON_ACTOR })
+  })
+  it('makes the list at 16:31 without an alert; the office PC then prints that same list', async () => {
+    const w = world([O(201)], [S(201)])
+    expect(await runHoldListCron(IST('16:31'), w.deps)).toMatchObject({ held: 1, printed: false, checked: false })
+    expect(w.alerts).toEqual([])
+    w.state.orders = [O(201), O(202)]
+    expect(names((await printHoldList(IST('16:33'), 'pc@example.test', w.deps)).rows)).toEqual([201])
+  })
+  it('alerts at 17:00 when the list was printed and nobody pressed Hold list checked', async () => {
+    const w = world([O(201), O(150, { at: OLDER })], [S(201), S(150, {}, '2026-12-07T04:00:00Z')])
+    await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
+    await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts).toEqual([{ kind: 'hold_list_unchecked', key: `hold_list_unchecked:${DAY}`, headline: 'Hold list not checked by 5:00 pm',
+      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST\.$/i)], orders: [201, 150] }])
+  })
+  it('says the list was not printed when the office PC did not print it', async () => {
+    const w = world([O(201)], [S(201)])
+    await runHoldListCron(IST('16:31'), w.deps); await runHoldListCron(IST('17:00'), w.deps)
+    expect(w.alerts[0].lines).toEqual(['1 held order on today\'s list; nobody pressed Hold list checked in Dispatch.', 'It was not printed. Use Print hold list in Dispatch.'])
+  })
+  it('sends nothing at 17:00 once the list was checked', async () => {
+    const w = world([O(201)], [S(201)])
+    await printHoldList(IST('16:31'), 'pc@example.test', w.deps); await checkHoldList(DAY, 'desk@example.test', w.deps)
+    expect(await runHoldListCron(IST('17:00'), w.deps)).toMatchObject({ checked: true }); expect(w.alerts).toEqual([])
+  })
+  it('alerts at 17:00 when the list could not be made at all; before then the failure is only the cron\'s', async () => {
+    const w = world([O(201)]); w.state.truncated = true
+    await expect(runHoldListCron(IST('16:31'), w.deps)).rejects.toThrow(/incomplete/)
+    expect(await runHoldListCron(IST('17:00'), w.deps)).toMatchObject({ alert: 'hold_list_unchecked' })
+    expect(w.alerts[0].lines?.[0]).toMatch(/^Loupe could not make today's hold list: Shopify has more open orders/)
+  })
+  it('does nothing before 16:31', async () => {
+    const w = world([O(201)])
+    expect(await runHoldListCron(IST('16:30'), w.deps)).toMatchObject({ skipped: 'before 4:31 pm IST' })
+    expect(w.state.reads + w.alerts.length + w.lists.size).toBe(0)
+  })
+})
+
+describe('Hold list checked (R4.8)', () => {
+  it('records who pressed it and when, once', async () => {
+    const w = world([O(201), O(202)], [])
+    await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
+    expect(await checkHoldList(DAY, 'desk@example.test', w.deps)).toBe('Hold list checked: 2 orders.')
+    expect(w.lists.get(DAY)).toMatchObject({ checkedBy: 'desk@example.test', checkedAt: '2026-12-07T11:20:00Z' })
+    expect(w.events.at(-1)).toMatchObject({ event: 'hold_list.checked', by: 'desk@example.test', detail: { day: DAY, held: 2 } })
+    expect(await checkHoldList(DAY, 'other@example.test', w.deps)).toMatch(/^Already checked by desk@example\.test at 0?4:50 pm IST\.$/i)
+    expect(w.lists.get(DAY)?.checkedBy).toBe('desk@example.test')
+  })
+  it('refuses a day without a list, without held orders, or not printed', async () => {
+    const w = world([O(201)])
+    await expect(checkHoldList('7 Dec', 'desk@example.test', w.deps)).rejects.toThrow('Reload Dispatch and try again.')
+    await expect(checkHoldList(DAY, 'desk@example.test', w.deps)).rejects.toThrow('There is no hold list for that day yet.')
+    await runHoldListCron(IST('16:31'), w.deps)
+    await expect(checkHoldList(DAY, 'desk@example.test', w.deps)).rejects.toThrow(/^Print the hold list first/)
+    const none = world([O(201, { hold: 'none' })]); await runHoldListCron(IST('16:31'), none.deps)
+    await expect(checkHoldList(DAY, 'desk@example.test', none.deps)).rejects.toThrow('No held orders that day. Nothing to check.')
+    expect(w.events.filter(event => event.event === 'hold_list.checked')).toEqual([])
+  })
+})
+

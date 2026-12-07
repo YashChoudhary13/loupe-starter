@@ -1,0 +1,171 @@
+import { CUTOFF_IST, istClock, istMinutes } from '@/lib/slips/auto'
+import { personKey } from '@/lib/slips/club'
+import { holdReason, num, paid } from '@/lib/slips/plan'
+import { NEED_ADDRESS, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
+import { istDay, windowDay } from './day'
+import type { AlertInput } from './types'
+
+/** The 4:30 pm hold list (D197; R4.6 to R4.8). Every day after the dispatch cutoff Loupe makes one list of the held orders
+ * of the day's window, stores it, and the office PC prints it once; staff tick each order on the paper, set its parcel
+ * aside and press "Hold list checked" in Dispatch. It exists because D-series DTDC, Tirupati and India Post parcels have
+ * no number Loupe could cancel. The list is pure; the flow functions below take every read and write as `deps`. */
+
+export type HoldSection = 'window' | 'older' | 'unpaid'
+/** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. */
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection }
+export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; checkedAt: string | null; checkedBy: string | null }
+/** `dTracking` (D186), `ridesOn`, `roll` and the International carrier arrive on the strip with package B. */
+type FlowStrip = SlipStrip & { dTracking?: boolean; ridesOn?: { order: number; number: string; courier: string }; roll?: true }
+/** What the list reads from an order's stored slip row. `heldAt`: when Loupe saw the current hold (B at print, E after). */
+export interface HoldSlip { orderId: string; orderNumber: number; strip: FlowStrip; heldAt: string | null }
+
+const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI', International: 'INTERNATIONAL' }
+/** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
+const COURIER_ORDER = ['D tracking - DTDC', 'TIRUPATI', 'INDIA POST', 'INTERNATIONAL', 'Roll sticker', 'DTDC', 'DELHIVERY']
+const SECTION_ORDER: readonly HoldSection[] = ['window', 'older', 'unpaid']
+
+/** The courier as the slip names it. Never "CHECK COURIER" on paper (R1.9). */
+export function courierWord(slip: HoldSlip | undefined): string {
+  if (!slip) return 'No slip'
+  const strip = slip.strip
+  if (strip.roll) return 'Roll sticker'
+  if (strip.ridesOn) return CARRIER_WORD[strip.ridesOn.courier] ?? strip.ridesOn.courier
+  if (strip.flags?.includes(NEED_ADDRESS)) return NEED_ADDRESS
+  if (strip.dTracking) return 'D tracking - DTDC'
+  return (strip.carrier && CARRIER_WORD[strip.carrier]) || 'Courier not set'
+}
+
+const WHY: readonly [RegExp, string][] = [[/(^|; )on hold in Shopify/, 'on hold in Shopify'], [/(^|; )scheduled in Shopify/, 'scheduled in Shopify'], [/(^|; )note says/, 'hold word in note'], [/(^|; )tag /, 'hold tag']]
+/** Why the order is on the list, in fixed words: the hold rule's own text quotes the note, which can carry a phone number. */
+export function reasonWord(o: SlipOrder): string {
+  if (!paid(o)) return o.financialStatus.replace(/_/g, ' ').toLowerCase()
+  const why = holdReason(o)
+  return WHY.filter(([pattern]) => pattern.test(why)).map(([, word]) => word).join(', ') || 'held'
+}
+
+/** When the day's window opened: 16:31 IST the day before (R0). IST has no summer time. */
+export const windowOpens = (day: string): number => Date.parse(`${day}T16:31:00+05:30`) - 86_400_000
+
+/** R4.7. `orders` is a fresh read of every open order, `slips` the stored slip rows of those orders.
+ * - window: every order of the day's window held now (the one hold rule, `holdReason`);
+ * - older: an order placed before the window, held now, whose slip row saw the hold since the window opened, so its
+ *   parcel was printed and is still in the office (open = not fulfilled);
+ * - unpaid: an order of the window not fully paid (R1.3; owner's question 4, default yes).
+ * Left out (R3.4): a held order that travels in a newer parcel of the same person (R0) carrying a live number, not held,
+ * whose slip names it as held; the scan stops that parcel until its hold is lifted (R7.8). */
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[]): HoldRow[] {
+  const opens = windowOpens(day)
+  const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
+  const orderOf = new Map(orders.map(order => [order.id, order]))
+  const held = (o: SlipOrder) => !!holdReason(o)
+  const travels = (o: SlipOrder) => slips.some(slip => {
+    const carrier = orderOf.get(slip.orderId)
+    return !!carrier && carrier.id !== o.id && slip.orderNumber > num(o.name) && !!slip.strip.heldWith?.includes(num(o.name))
+      && !!slip.strip.tracking?.number && paid(carrier) && !held(carrier) && personKey(carrier) === personKey(o)
+  })
+  const rows: (HoldRow & { rank: number; number: number })[] = []
+  for (const o of orders) {
+    const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
+    const section: HoldSection | null = placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
+      : placed < day && paid(o) && held(o) && slip?.heldAt && Date.parse(slip.heldAt) >= opens ? 'older' : null
+    if (!section || travels(o)) continue
+    const courier = courierWord(slip), known = COURIER_ORDER.indexOf(courier)
+    rows.push({ orderName: o.name, courier, reason: reasonWord(o), section, rank: known < 0 ? COURIER_ORDER.length : known, number: num(o.name) })
+  }
+  return rows
+    .sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section) || a.rank - b.rank || a.number - b.number)
+    .map(({ orderName, courier, reason, section }) => ({ orderName, courier, reason, section }))
+}
+
+/** The list can be made once the day's window has closed: from 16:31 IST, so an order placed at 16:30:59 is on it. */
+export const listDue = (now: Date): boolean => istMinutes(now) > CUTOFF_IST
+/** For the office PC's page: print once a day, when the list is not made yet or has orders nobody printed. */
+export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'printedAt'> | null): boolean => listDue(now) && (!list || (list.rows.length > 0 && !list.printedAt))
+/** R4.8: "not pressed by 5:00 pm". */
+export const CHECK_BY = 17 * 60
+export const CRON_ACTOR = 'supabase-pg-cron'
+
+/** A refusal staff read as it is: nothing went wrong, the list is simply not there to print or check. */
+export class HoldListRefused extends Error { constructor(message: string) { super(message); this.name = 'HoldListRefused' } }
+
+export interface HoldListStore {
+  load(day: string): Promise<HoldList | null>
+  /** Inserts the day's list unless one exists (unique per shop and day); answers the stored list and whether this call made it. */
+  save(day: string, rows: readonly HoldRow[], by: string): Promise<{ list: HoldList; made: boolean }>
+  /** Sets printed_at/by only while empty; true for the first print. */
+  markPrinted(day: string, by: string): Promise<boolean>
+  /** Sets checked_at/by only while empty; true for the first press. */
+  markChecked(day: string, by: string): Promise<boolean>
+  record(listId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void>
+}
+export interface HoldListDeps extends HoldListStore {
+  openOrders(): Promise<{ orders: SlipOrder[]; truncated: boolean }>
+  slips(orderIds: readonly string[]): Promise<HoldSlip[]>
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+const count = (rows: readonly HoldRow[]) => Object.fromEntries(SECTION_ORDER.map(section => [section, rows.filter(row => row.section === section).length]))
+
+/** The day's list: the stored one, or made now from fresh reads and stored. Made once; every later call reads it back. */
+export async function ensureHoldList(day: string, by: string, deps: HoldListDeps): Promise<HoldList> {
+  const stored = await deps.load(day)
+  if (stored) return stored
+  const { orders, truncated } = await deps.openOrders()
+  if (truncated) throw new Error('Shopify has more open orders than Loupe reads in one go, so the hold list would be incomplete. Archive old fulfilled orders in Shopify.')
+  const rows = holdList(day, orders, await deps.slips(orders.map(order => order.id)))
+  const { list, made } = await deps.save(day, rows, by)
+  if (made) await deps.record(list.id, 'hold_list.made', { day, held: rows.length, ...count(rows) }, by)
+  return list
+}
+
+/** One print request, from the office PC or Dispatch. The first print of the day is recorded; a second one reprints
+ * the stored list and never makes a new one. No held orders: nothing to print. */
+export async function printHoldList(now: Date, by: string, deps: HoldListDeps): Promise<HoldList> {
+  if (!listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
+  const day = istDay(now)
+  const list = await ensureHoldList(day, by, deps)
+  if (!list.rows.length) throw new HoldListRefused('No held orders today. Nothing to print.')
+  const first = await deps.markPrinted(day, by)
+  await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, held: list.rows.length }, by)
+  return first ? { ...list, printedAt: now.toISOString(), printedBy: by } : list
+}
+
+/** "Hold list checked" (R4.8): who and when, once. Only a printed list with orders on it can be checked. */
+export async function checkHoldList(day: string, by: string, deps: HoldListStore): Promise<string> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HoldListRefused('Reload Dispatch and try again.')
+  const list = await deps.load(day)
+  if (!list) throw new HoldListRefused('There is no hold list for that day yet.')
+  if (!list.rows.length) throw new HoldListRefused('No held orders that day. Nothing to check.')
+  if (!list.printedAt) throw new HoldListRefused('Print the hold list first, tick each order on the paper, then press Hold list checked.')
+  const already = (who: string | null, at: string | null) => `Already checked${who ? ` by ${who}` : ''}${at ? ` at ${istClock(new Date(at))} IST` : ''}.`
+  if (list.checkedAt) return already(list.checkedBy, list.checkedAt)
+  if (!(await deps.markChecked(day, by))) { const again = await deps.load(day); return already(again?.checkedBy ?? null, again?.checkedAt ?? null) }
+  await deps.record(list.id, 'hold_list.checked', { day, held: list.rows.length }, by)
+  return `Hold list checked: ${plural(list.rows.length, 'order')}.`
+}
+
+/** The cron at 16:31 and 17:00 IST (one route, both times; alert keys make a repeat a no-op). It makes the list if
+ * nobody printed it yet, so the day's list is fixed at the cutoff whoever comes first. None held: "Hold list: none
+ * today". From 17:00, a list with orders not checked (or not made at all): an alert. */
+export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(input: AlertInput): Promise<unknown> }): Promise<Record<string, unknown>> {
+  const day = istDay(now)
+  if (!listDue(now)) return { day, skipped: 'before 4:31 pm IST' }
+  let list: HoldList | null = null, failed: string | null = null
+  try { list = await ensureHoldList(day, CRON_ACTOR, deps) } catch (cause) { failed = cause instanceof Error ? cause.message : String(cause) }
+  if (list && !list.rows.length) {
+    await deps.alert({ kind: 'hold_list_none', key: `hold_list_none:${day}`, headline: 'Hold list: none today' })
+    return { day, held: 0, alert: 'hold_list_none' }
+  }
+  if (istMinutes(now) >= CHECK_BY && !list?.checkedAt) {
+    await deps.alert({
+      kind: 'hold_list_unchecked', key: `hold_list_unchecked:${day}`, headline: 'Hold list not checked by 5:00 pm',
+      lines: list
+        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Printed ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
+        : [`Loupe could not make today's hold list: ${failed}`, 'Use Print hold list in Dispatch.'],
+      orders: list?.rows.map(row => num(row.orderName)),
+    })
+    return { day, held: list?.rows.length ?? null, alert: 'hold_list_unchecked', ...(failed ? { failed } : {}) }
+  }
+  if (!list) throw new Error(failed ?? 'The hold list could not be made.')
+  return { day, held: list.rows.length, printed: !!list.printedAt, checked: !!list.checkedAt }
+}
