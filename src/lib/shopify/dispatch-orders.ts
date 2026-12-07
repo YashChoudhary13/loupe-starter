@@ -82,6 +82,21 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
   }
 }
 
+/** Releases every hold on each given fulfilment order (D191, R7.8: an older order held at print leaving with its customer's
+ * new parcel; the release is meant to clear the hold, so no `holdIds`). Needs `write_merchant_managed_fulfillment_orders`,
+ * which the app holds. Call with a single-attempt client; only a re-read says whether the hold is gone. */
+export async function releaseHolds(client: ShopifyClient, fulfillmentOrderIds: readonly string[]): Promise<void> {
+  for (const id of fulfillmentOrderIds) {
+    const data = await client.graphql<{ fulfillmentOrderReleaseHold: { userErrors: { message: string }[] } | null }>(`
+      mutation LoupeDispatchReleaseHold($id: ID!) {
+        fulfillmentOrderReleaseHold(id: $id) { fulfillmentOrder { id status } userErrors { field message } }
+      }`, { id })
+    const result = data.fulfillmentOrderReleaseHold
+    if (!result) throw new Error('Shopify did not answer the hold release.')
+    if (result.userErrors.length) throw new Error(result.userErrors.map(error => error.message).join(' '))
+  }
+}
+
 /** Fulfils every remaining item of the given fulfilment orders. Call only with a single-attempt client. */
 export async function createFulfillment(client: ShopifyClient, input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string }): Promise<{ id: string }> {
   const data = await client.graphql<{ fulfillmentCreate: { fulfillment: { id: string } | null; userErrors: { message: string }[] } }>(`

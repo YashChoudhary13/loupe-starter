@@ -10,8 +10,8 @@ import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelOrderStatus } 
  * Scan to fulfil (D191). One scan of the tracking barcode on a packing slip: the slip row whose live number it is names
  * the carrying order, its `with` names the partners, every order is read fresh from Shopify and classified
  * (`scan-plan.ts`), and the parcel is fulfilled through the Dispatch machinery (`pushRow`: row claim, one mutation, a
- * re-read decides). Loupe never lifts a hold. All I/O is behind `deps`, so the sequence is testable without Shopify or a
- * database.
+ * re-read decides). The one hold Loupe lifts is an older partner's recorded as held at print, at the tap, after the carrying
+ * order went (R7.8). All I/O is behind `deps`, so the sequence is testable without Shopify or a database.
  */
 export type ScanTone = 'green' | 'amber' | 'red'
 export interface ScanOutcomeLine { orderName: string; tone: ScanTone | 'plain'; say: string }
@@ -46,13 +46,15 @@ export interface ScanDeps extends PushDeps {
   openParcel(input: { number: string; carrier: Carrier; order: { id: string; name: string }; by: string }): Promise<string>
   /** The order's row in this parcel, added when missing; null when the order is open in another parcel. */
   addRow(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null>
+  /** Releases every hold on these fulfilment orders (R7.8). Single attempt; only a re-read says whether they are free. */
+  releaseHolds(fulfillmentOrderIds: readonly string[]): Promise<void>
 }
 
 interface Resolved { number: string; carrier: Carrier; anchorId: string | null; lines: ScanLine[] }
 interface Early { outcome: ScanOutcome; code: string; parcelId?: string | null; detail?: Record<string, unknown> }
 const card = (tone: ScanTone, title: string, say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []): ScanOutcome => ({ tone, title, say, number, order, lines, fulfilled: 0 })
 const stop = (say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []) => card('red', 'Stop', say, number, order, lines)
-const toneOf: Record<ScanKind, ScanOutcomeLine['tone']> = { fulfil: 'plain', lifted: 'plain', already: 'green', stop: 'red', block: 'red', out: 'red', skip: 'amber' }
+const toneOf: Record<ScanKind, ScanOutcomeLine['tone']> = { fulfil: 'plain', release: 'plain', lifted: 'plain', already: 'green', stop: 'red', block: 'red', out: 'red', skip: 'amber' }
 const shown = (lines: readonly ScanLine[]): ScanOutcomeLine[] => lines.map(line => ({ orderName: line.orderName, tone: toneOf[line.kind], say: line.say }))
 const why = (cause: unknown) => (cause instanceof Error ? cause.message : 'Loupe could not finish.')
 /** At the table the next step is a scan, never the list's Push. */
@@ -190,7 +192,7 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   // list never shows a shipped order as staged.
   results.set(carrying.orderId, await sendLine(parcelId, carrying, null, p, by, deps))
   const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
-  if (carried) for (const line of partners) if (SENDS.includes(line.kind)) results.set(line.orderId, await sendLine(parcelId, line, line.kind === 'lifted' ? LIFTED : ['IN_PROGRESS'], p, by, deps))
+  if (carried) for (const line of partners) if (SENDS.includes(line.kind)) results.set(line.orderId, await sendLine(parcelId, line, line.kind === 'fulfil' ? ['IN_PROGRESS'] : LIFTED, p, by, deps))
   // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
   const sent = p.lines.filter(line => SENDS.includes(line.kind) && results.has(line.orderId)).map(line => results.get(line.orderId)!)
   if (sent.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier: p.carrier, number: p.number }))
@@ -212,8 +214,8 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   return { ...card(notes ? 'amber' : 'green', 'Fulfilled', done, p.number, carrying.orderName, lines), fulfilled }
 }
 
-/** One order: its row in the parcel, a fresh read, then the shared push of one row. `statuses` null = the carrying
- * order's own (`packedStatuses`). */
+/** One order: its row in the parcel, a fresh read, a held partner's hold released (R7.8), then the shared push of one row.
+ * `statuses` null = the carrying order's own (`packedStatuses`). */
 async function sendLine(parcelId: string, line: ScanLine, statuses: readonly string[] | null, p: Resolved, by: string, deps: ScanDeps): Promise<PushResult> {
   const name = line.orderName
   const result = (status: PushResult['status'], message: string): PushResult => ({ orderId: line.orderId, orderName: name, status, message })
@@ -229,9 +231,33 @@ async function sendLine(parcelId: string, line: ScanLine, statuses: readonly str
     return result('failed', `Loupe's record says ${name} was fulfilled with ${p.number}, but Shopify does not show it. Nothing was sent; ask the owner.`)
   }
   const target = row
-  let plan
-  try { const order = await deps.readOrder(line.orderId); plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order)) }
+  const failRow = async (message: string) => { await guard('dispatch fail write failed', () => deps.store.fail(target.id, message)); return result('failed', message) }
+  let order: DispatchOrderDetail
+  try { order = await deps.readOrder(line.orderId) }
   catch { return result('failed', `Shopify could not be read, so nothing was sent for ${name}. Scan again.`) }
-  if (plan.kind === 'refuse') { const reason = plan.reason; await guard('dispatch fail write failed', () => deps.store.fail(target.id, reason)); return result('failed', reason) }
-  return pushRow(target, plan, p.carrier, p.number, deps, SCAN_STEP)
+  let releasedNow = false
+  const held = line.kind === 'release' ? order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').map(item => item.id) : []
+  if (held.length) {
+    // A hold that is only a note word or a tag has nothing to release in Shopify. A lost answer is normal: the re-read decides,
+    // and a rescan finds the order released (lifted) and finishes it.
+    let refusal = ''
+    try { await deps.releaseHolds(held) } catch (cause) { refusal = why(cause) }
+    try { order = await deps.readOrder(line.orderId) }
+    catch {
+      await audit(deps, parcelId, 'dispatch.hold_release_failed', { origin: 'scan', order_id: line.orderId, order: name, tracking: p.number, fulfillment_orders: held, error: refusal || null, checked: false }, by)
+      return failRow(`Loupe asked Shopify to release the hold of ${name} but could not check it, so nothing was sent for it. Scan this parcel again to finish it.`)
+    }
+    if (order.fulfillmentOrders.some(item => item.status === 'ON_HOLD')) {
+      await audit(deps, parcelId, 'dispatch.hold_release_failed', { origin: 'scan', order_id: line.orderId, order: name, tracking: p.number, fulfillment_orders: held, error: refusal || null, checked: true }, by)
+      return failRow(`Shopify did not release the hold of ${name}${refusal ? ` (${refusal})` : ''}, so nothing was sent for it. Scan this parcel again.`)
+    }
+    releasedNow = true
+    await audit(deps, parcelId, 'dispatch.hold_released', { origin: 'scan', order_id: line.orderId, order: name, tracking: p.number, fulfillment_orders: held }, by)
+  }
+  // Released, but not sent: say so, so the line never reads as sent and the rescan (the order now reads lifted) finishes it.
+  const unsent = (outcome: PushResult): PushResult => (releasedNow && outcome.status === 'failed'
+    ? { ...outcome, message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
+  const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
+  if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
+  return unsent(await pushRow(target, plan, p.carrier, p.number, deps, SCAN_STEP))
 }

@@ -60,8 +60,8 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
       if (waiting.length >= gateSize) release(); else setTimeout(release, 200)
     })
   }
-  /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. */
-  const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails' }
+  /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. A hold release the same. */
+  const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails', release: 'lands' as 'lands' | 'lostResponse' | 'fails' }
   const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string }) => {
     calls.push(`fulfil ${input.fulfillmentOrderIds.join(',')}`)
     await tick()
@@ -72,6 +72,16 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     if (behaviour.fulfil === 'lostResponse') throw new Error('The connection was reset.')
     return { id: 'f-new' }
   })
+  /** Staff lifting a hold by hand in Shopify, or Shopify releasing it: the held items read open again. */
+  const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true }) }
+  const releaseHolds = vi.fn(async (ids: readonly string[]) => {
+    calls.push(`release ${ids.join(',')}`)
+    await tick()
+    if (behaviour.release === 'fails') throw new Error('The fulfillment order is not on hold.')
+    const order = [...shop.values()].find(item => item.fulfillmentOrders.some(fo => ids.includes(fo.id)))!
+    lift(Number(order.id.split('/').pop()))
+    if (behaviour.release === 'lostResponse') throw new Error('The connection was reset.')
+  })
   const loadParcel = async (parcelId: string): Promise<ParcelRow | null> => {
     await tick()
     const parcel = parcels.find(item => item.id === parcelId)
@@ -79,7 +89,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   const deps: ScanDeps = {
     readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new Error('unavailable'); return structuredClone(order) },
-    fulfil, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
+    fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
@@ -132,10 +142,8 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
       record: async (parcelId, event, detail) => { await tick(); events.push({ entity_id: parcelId, event, detail }) },
     },
   }
-  /** Staff lifting a hold by hand in Shopify: the held items read open again. */
-  const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true }) }
   const gate = (n: number) => { gateSize = n }
-  return { deps, shop, parcels, rows, events, calls, fulfil, behaviour, lift, gate, stage: (number: string, orderIds: number[]) => {
+  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, lift, gate, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })

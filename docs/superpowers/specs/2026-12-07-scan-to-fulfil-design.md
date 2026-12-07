@@ -19,7 +19,7 @@ shipping message, so a wrong one cannot be taken back.
 | Where | "Scan a parcel" at the top of `/dispatch`, phone first; the hand list below is unchanged and keeps refusing anything not In progress (R7.12) |
 | Which numbers | Only a live X-series DTDC number on a slip (`strip.tracking.number`); the carrier comes from the number, never `strip.carrier`. D, Tirupati and India Post parcels stay on the hand list |
 | What travels | The carrying order plus the orders its slip recorded (`strip.with`). Nothing is guessed in |
-| Holds | Loupe never lifts a hold (owner, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read; not fully paid counts as held for a partner held at print |
+| Holds | Loupe lifts one hold only: an older partner recorded as held when the slip printed goes out with the parcel, its Shopify hold released at the confirm tap once the carrying order is fulfilled (owner, 7 Dec evening; R7.8, R4.4). "Held" is the packing list's own rule (`holdReason`: Shopify hold, a hold word in the note, a hold tag, scheduled) applied to a fresh read |
 | Trust | The server reads the slip rows and every order fresh. The browser sends only the code and, after a confirm, what it showed |
 | Machinery | The existing parcel tables, the row claim, the single-attempt `fulfillmentCreate`, the re-read that decides, `events`. No schema change |
 | Customer notice | Unchanged: `notifyCustomer: true` on every fulfilment |
@@ -83,10 +83,10 @@ Partner, first match wins:
 | cancelled | red: take its items out |
 | fulfilled with this number, or fully with another | already, skipped |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
-| held at print, older, still held (hold rule) or not fully paid | STOP the whole parcel: "lift its hold in Shopify, then scan again" (`HELD_PARTNER_STOPS_PARCEL`, the one place to change) |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
-| archived, partly fulfilled with another number, no longer paid, another address, its own live number | amber, not fulfilled |
-| held at print, older, hold lifted by staff, Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
+| archived, partly fulfilled with another number, no longer paid, another address, its own live number (held at print or not) | amber, not fulfilled, nothing released |
+| held at print, older, still held, Shopify would fulfil it once released | release: "Was on hold. Goes with this parcel." (plain, counted on the Send button); at the tap its Shopify hold is released, then it is fulfilled although not In progress (R7.8) |
+| held at print, older, hold lifted by staff (or released by an earlier scan), Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
 | In progress | fulfil |
 | anything else | amber: not In progress |
 
@@ -105,7 +105,12 @@ number and every order's verdict, and the server resolves and classifies again a
    A row Loupe marked fulfilled is re-checked in Shopify: if Shopify no longer shows the fulfilment (cancelled in
    Admin), the order fails loudly ("ask the owner"). Partners are sent only once the carrying order is fulfilled.
 3. Each partner to send: its row (`dispatch.grouped`), a fresh read, `pushRow`. A lifted partner is fulfilled from its
-   open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`).
+   open items, only when Shopify lists the create-fulfilment action for them (`canFulfil`). A release partner first has
+   every held fulfilment released (`fulfillmentOrderReleaseHold`, single attempt; a hold that is only a note word or a
+   tag has nothing to release), then a re-read decides: still held, or not readable, and nothing is sent for it
+   (`dispatch.hold_release_failed`); free, `dispatch.hold_released`, then its fulfilment as a lifted partner. Released
+   but not fulfilled, its line says so ("its hold was released, but it was not fulfilled ... Scan this parcel again to
+   finish it"); the rescan reads it as lifted.
 4. `markPushed` once anything was fulfilled, so the parcel shows in "Pushed in the last 30 days"; `dispatch.pushed` or
    `dispatch.failed` with `origin: 'scan'` and each order's verdict and result. A scan that sends nothing records
    `dispatch.scanned` with its outcome, so every refusal is in `events`.
