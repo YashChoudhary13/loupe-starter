@@ -4235,3 +4235,32 @@ Rejected: Loupe releasing a held partner's hold (built first, removed on the own
 partner guessed by customer match at scan time; a schema change; a modal confirm sheet (it blocked the next scan). Not
 built: the fulfilment-mismatch check and alert (R6.3), Delhivery booking, the new club booking rule (R3.3), cancelling a
 number when an order goes on hold (R4.1), the Dispatch day summary (R8).
+
+### D193 — Club rules: which order's slip carries the parcel's tracking number (2026-12-07)
+
+The owner changed the club rule on 7 Dec 2026 (order-flow RULES.md section 3): a printed slip with a live number keeps it
+and a newer order rides on it (R3.3); before, D184 booked the newest order and cancelled the older numbers. Package C of
+the order-flow design (section 2.4). `decideParcel` in `src/lib/slips/club.ts` is pure; the print pipeline (B) reads,
+books, cancels and prints what it answers.
+
+1. **Same person only (R0).** Members are filtered by `personKey` (name, address, pincode, phone); another address is
+   never ridden or carried. The packing-list group still decides the mark on paper (`plan.ts` untouched).
+2. **Held orders are never carried on and never cancelled here.** A held new order is never asked about (R3.1: the call
+   throws). A held member is left out of every choice: it travels in whichever parcel is booked (R3.4), and its own
+   number is the watcher's to cancel (R4.1, R3.8). A member the desk said has left counts as gone (R3.2).
+3. **Order of checks:** ask (R3.6: any member not held, printed strictly more than 3 days ago, unanswered; the oldest
+   first) → ride (any not-held member with a live number, older or newer, since R4.5 rides on a newer carrier booked
+   under R3.4; the oldest number is kept and the others go in `cancel`, R3.7) → otherwise the oldest not-held order with
+   no paper yet and not riding carries: this order → `book`; another → `wait` on it (R3.5, and one parcel, one fate when
+   that order is red). No such order (a released order alone) → `book` (R4.5).
+4. **`rebook` (R3.9, lead) is one constant**, `REBOOK_DELHIVERY`: true when the kept number is Delhivery and pieces join
+   that its booking did not count (the cancelled orders', or this order's when it is newer than a carrier printed before
+   this request). Setting it false keeps Delhivery numbers like DTDC's, if the owner answers question 2 that way.
+5. **What the caller must give** (told to B): pages decided and booked one at a time in ascending order number, each
+   member as it stands then; `printedAt` = first paper in an earlier request, null while none; a booking counts the
+   pieces of the order, its held and number-less older orders, and, for a first slip, the newer not-held orders printing
+   in the same request. `printingNow` and `roll` are not read: a printed slip without a live number is "printed without a
+   number" (R3.4) whatever the reason.
+
+Rejected: asking only about older orders (a released order may ride on a newer one, R4.5); waiting only on older
+orders (a released order and a newer first slip could both book).

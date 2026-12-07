@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import { decideParcel, personKey, type ClubMember } from '@/lib/slips/club'
+import type { SlipOrder } from '@/lib/slips/types'
+
+/** R3 of the order-flow rules (7 Dec 2026): which order's slip carries the club's tracking number. Every name, address,
+ * phone and number below is invented. Order numbers grow with age: 100 is older than 101. */
+const NOW = new Date('2026-12-07T06:00:00Z') // 11:30 IST
+const ago = (days: number, minutes = 0) => new Date(NOW.getTime() - days * 86_400_000 - minutes * 60_000).toISOString()
+const SAME = 'testbuyer|1mainstreet|302001|9800000001'
+const M = (number: number, o: Partial<ClubMember> = {}): ClubMember => ({ number, person: SAME, held: false, printedAt: null, printingNow: false, live: null, ridesOn: null, roll: false, ...o })
+const dtdc = (number: string) => ({ courier: 'DTDC' as const, number })
+const delhivery = (number: string) => ({ courier: 'Delhivery' as const, number })
+/** A slip printed yesterday that carries a live number. */
+const booked = (number: number, live: ClubMember['live'] = dtdc(`X9000${number}`)) => M(number, { printedAt: ago(1), live })
+const decide = (self: ClubMember, group: ClubMember[], answers: Record<number, 'here' | 'left'> = {}) => decideParcel(self, group, NOW, answers)
+const BOOK = { kind: 'book' }
+const ride = (on: number, cancel: number[] = [], rebook = false) => ({ kind: 'ride', on, cancel, rebook })
+
+describe('R0: a club is the same person (name, address, pincode, phone)', () => {
+  const order = (address1: string, phone: string, name = 'Test Buyer'): SlipOrder => ({
+    id: 'gid://shopify/Order/1', name: 'Qimati1', createdAt: '2026-12-07T05:00:00Z', note: null, tags: [], email: null, phone: null,
+    financialStatus: 'PAID', fulfillmentStatus: 'UNFULFILLED', total: 100, customer: null, billingAddress: null,
+    shippingAddress: { name, phone, address1, address2: null, city: 'Jaipur', provinceCode: 'RJ', zip: '302001', country: 'India' },
+    fulfillmentOrders: [], lines: [],
+  })
+  it('matches the same person written with other case, spacing, punctuation and +91', () => {
+    expect(personKey(order('1, Main Street', '+91 98000 00001'))).toBe(personKey(order('1 main street', '9800000001', 'TEST  buyer')))
+  })
+  it('tells another address, another name or another phone apart', () => {
+    const one = personKey(order('1 Main Street', '9800000001'))
+    expect(personKey(order('2 Main Street', '9800000001'))).not.toBe(one)
+    expect(personKey(order('1 Main Street', '9800000001', 'Other Buyer'))).not.toBe(one)
+    expect(personKey(order('1 Main Street', '9800000002'))).not.toBe(one)
+  })
+  it('never rides on the same customer at another address: the new order is booked alone', () => {
+    expect(decide(M(102), [booked(101, dtdc('X900101'))].map(m => ({ ...m, person: 'testbuyer|2mainstreet|302001|9800000001' })))).toEqual(BOOK)
+  })
+  it('ignores the order itself when the group lists it', () => {
+    expect(decide(M(102), [M(102, { live: dtdc('X900102') })])).toEqual(BOOK)
+  })
+})
+
+describe('R3.1: the new order is itself held: HOLD slip, nothing is sent', () => {
+  it('is never decided here: the print pipeline prints HOLD and never asks', () => {
+    expect(() => decide(M(102, { held: true }), [booked(101)])).toThrow(/held/)
+  })
+  it('a newer held order changes nothing for the older one: it is booked alone', () => {
+    expect(decide(M(101), [M(102, { held: true, printingNow: true })])).toEqual(BOOK)
+  })
+  it('a newer held order is never ridden, even with a number not yet cancelled', () => {
+    expect(decide(M(101), [M(102, { held: true, printedAt: ago(1), live: dtdc('X900102') })])).toEqual(BOOK)
+  })
+})
+
+describe('R3.2: the older order has already left: the new order goes alone with its own number', () => {
+  it('a fulfilled order is not open, so the group is empty and the new order is booked', () => {
+    expect(decide(M(102), [])).toEqual(BOOK)
+  })
+  it('an older order the desk said has left counts the same, live number or not', () => {
+    expect(decide(M(102), [M(101, { printedAt: ago(4), live: dtdc('X900101') })], { 101: 'left' })).toEqual(BOOK)
+  })
+})
+
+describe('R3.3: an older printed slip carries a live number and has not left: the new order rides on it', () => {
+  it('rides on a DTDC number with nothing cancelled and nothing booked again', () => {
+    expect(decide(M(102), [booked(101)])).toEqual(ride(101))
+  })
+  it('rides on the carrying order, never on an older order that itself rides', () => {
+    expect(decide(M(102), [booked(100), M(101, { printedAt: ago(1), ridesOn: 100 })])).toEqual(ride(100))
+  })
+  it('rides even when a held older order is in the same parcel (it went in under R3.4)', () => {
+    expect(decide(M(102), [M(100, { held: true, printedAt: ago(1) }), booked(101)])).toEqual(ride(101))
+  })
+})
+
+describe('R3.4: the older order is held, or printed without a number: the new order is booked and they go in its parcel', () => {
+  it('an older held order: the new order is booked', () => {
+    expect(decide(M(102), [M(101, { held: true, printedAt: ago(1) })])).toEqual(BOOK)
+  })
+  it('an older order printed without a number (its booking failed): the new order is booked', () => {
+    expect(decide(M(102), [M(101, { printedAt: ago(1) })])).toEqual(BOOK)
+  })
+  it('an older order printed with a roll sticker: the new order is booked', () => {
+    expect(decide(M(102), [M(101, { printedAt: ago(1), roll: true })])).toEqual(BOOK)
+  })
+  it('held and number-less older orders together: the new order is booked', () => {
+    expect(decide(M(103), [M(100, { held: true, printedAt: ago(2) }), M(101, { printedAt: ago(1) }), M(102, { held: true, printedAt: ago(1) })])).toEqual(BOOK)
+  })
+})
+
+describe('R3.5: club orders that print together, none printed before: the oldest order that is not held is booked', () => {
+  const together = [M(101, { held: true, printingNow: true }), M(102, { printingNow: true }), M(103, { printingNow: true })]
+  it('the oldest not held is booked, the held oldest goes in its parcel', () => {
+    expect(decide(together[1], together)).toEqual(BOOK)
+  })
+  it('once it has its number, the newer order rides on it, not booked again even on Delhivery (booked with the club)', () => {
+    const afterBooking = [together[0], { ...together[1], live: delhivery('DL000000000102') }, together[2]]
+    expect(decide(together[2], afterBooking)).toEqual(ride(102))
+  })
+  it('until it has its number the newer order waits for it, never books a second number', () => {
+    expect(decide(together[2], together)).toEqual({ kind: 'wait', on: 102 })
+  })
+})
+
+describe('R3.6: an older order printed more than 3 days ago, neither held nor fulfilled: ask "Is this order still in the office?"', () => {
+  const old = M(101, { printedAt: ago(4), live: dtdc('X900101') })
+  it('asks before clubbing', () => {
+    expect(decide(M(102), [old])).toEqual({ kind: 'ask', older: 101 })
+  })
+  it('"Still here": decided again with the answer, it rides on the older number', () => {
+    expect(decide(M(102), [old], { 101: 'here' })).toEqual(ride(101))
+  })
+  it('"It has left": the new order is booked alone', () => {
+    expect(decide(M(102), [old], { 101: 'left' })).toEqual(BOOK)
+  })
+  it('more than 3 days means more: exactly 3 days does not ask, 3 days and a minute does', () => {
+    expect(decide(M(102), [{ ...old, printedAt: ago(3) }])).toEqual(ride(101))
+    expect(decide(M(102), [{ ...old, printedAt: ago(3, 1) }])).toEqual({ kind: 'ask', older: 101 })
+  })
+  it('a held older order is not asked about: it is set aside, and the new order is booked (R3.4)', () => {
+    expect(decide(M(102), [M(101, { held: true, printedAt: ago(5) })])).toEqual(BOOK)
+  })
+  it('asks about the oldest first, then the next once that is answered', () => {
+    const group = [M(100, { printedAt: ago(6) }), old]
+    expect(decide(M(102), group)).toEqual({ kind: 'ask', older: 100 })
+    expect(decide(M(102), group, { 100: 'here' })).toEqual({ kind: 'ask', older: 101 })
+    expect(decide(M(102), group, { 100: 'here', 101: 'here' })).toEqual(ride(101))
+  })
+  it('a stale order that has left drops out; a fresher live number is still ridden', () => {
+    expect(decide(M(102), [M(100, { printedAt: ago(6), live: dtdc('X900100') }), booked(101)], { 100: 'left' })).toEqual(ride(101))
+  })
+})
+
+describe('R3.7: two older orders both carry live numbers: the oldest number is kept, the others are cancelled', () => {
+  it('keeps the oldest, cancels the other, and that order rides too', () => {
+    expect(decide(M(102), [booked(101), booked(100)])).toEqual(ride(100, [101]))
+  })
+  it('cancels every newer live number when there are three', () => {
+    expect(decide(M(103), [booked(100), booked(101), booked(102)])).toEqual(ride(100, [101, 102]))
+  })
+  it('a held order\'s number is never in the cancel list (the watcher cancels it, R4.1)', () => {
+    expect(decide(M(103), [booked(100), { ...booked(101), held: true }, booked(102)])).toEqual(ride(100, [102]))
+  })
+  it('"Still here" for a stale oldest keeps its number over a fresher one', () => {
+    expect(decide(M(102), [M(100, { printedAt: ago(6), live: dtdc('X900100') }), booked(101)], { 100: 'here' })).toEqual(ride(100, [101]))
+  })
+})
+
+describe('R3.8: the carrying order is put on hold before the parcel leaves: the whole parcel waits for the release', () => {
+  // Its number is cancelled by the watcher; its riders stay printed without a number of their own.
+  const parcel = [M(100, { held: true, printedAt: ago(1) }), M(101, { printedAt: ago(1), ridesOn: 100 })]
+  it('the held carrier is never ridden, even before its number is cancelled', () => {
+    expect(decide(M(102), [{ ...parcel[0], live: dtdc('X900100') }, parcel[1]])).toEqual(BOOK)
+  })
+  it('a new order then is booked and the held parcel goes in it (R3.4, owner)', () => {
+    expect(decide(M(102), parcel)).toEqual(BOOK)
+  })
+  it('released, the carrier rides on that new number (R4.5), not booked again: it was counted in that booking', () => {
+    expect(decide(M(100, { printedAt: ago(1) }), [parcel[1], M(102, { printedAt: ago(0), live: delhivery('DL000000000102') })])).toEqual(ride(102))
+  })
+})
+
+describe('R3.9: DTDC keeps the number and the desk weighs; Delhivery is booked again with the joint weight', () => {
+  it('DTDC: no re-booking', () => {
+    expect(decide(M(102), [booked(101, dtdc('X900101'))])).toEqual(ride(101, [], false))
+  })
+  it('Delhivery printed before: booked again', () => {
+    expect(decide(M(102), [booked(101, delhivery('DL000000000101'))])).toEqual(ride(101, [], true))
+  })
+  it('Delhivery kept over a cancelled DTDC number: booked again with the cancelled order\'s pieces', () => {
+    expect(decide(M(102), [M(100, { printedAt: ago(0), live: delhivery('DL000000000100') }), booked(101, dtdc('X900101'))])).toEqual(ride(100, [101], true))
+  })
+  it('Delhivery booked in this request for the club printing together: not booked again (R3.5)', () => {
+    expect(decide(M(102), [M(101, { printingNow: true, live: delhivery('DL000000000101') })])).toEqual(ride(101, [], false))
+  })
+})
+
+describe('R4.5: a hold is released: ride on an order already booked; if none, it is booked', () => {
+  it('rides on an older booked order, and a Delhivery number is booked again with its pieces', () => {
+    const released = M(102, { printedAt: ago(1) }) // its HOLD slip printed yesterday
+    expect(decide(released, [booked(101, dtdc('X900101'))])).toEqual(ride(101))
+    expect(decide(released, [booked(101, delhivery('DL000000000101'))])).toEqual(ride(101, [], true))
+  })
+  it('rides on a newer order booked while it was held (R3.4), without booking it again', () => {
+    expect(decide(M(101, { printedAt: ago(2) }), [M(102, { printedAt: ago(1), live: delhivery('DL000000000102') })])).toEqual(ride(102))
+  })
+  it('no booked partner: it is booked', () => {
+    expect(decide(M(101, { printedAt: ago(2) }), [])).toEqual(BOOK)
+  })
+  it('other held orders of the customer stay held: never ridden, and it is booked', () => {
+    expect(decide(M(101, { printedAt: ago(2) }), [M(100, { held: true, printedAt: ago(2), live: dtdc('X900100') }), M(102, { held: true, printedAt: ago(1) })])).toEqual(BOOK)
+  })
+  it('a newer order is due to carry the parcel but has no number yet: it waits for it, never a second number', () => {
+    expect(decide(M(101, { printedAt: ago(1) }), [M(102, { printingNow: true })])).toEqual({ kind: 'wait', on: 102 })
+  })
+})
+
+describe('One parcel, one fate: the carrying order is red, so its club waits with it', () => {
+  it('waits on a red older order rather than booking a second number', () => {
+    expect(decide(M(102, { printingNow: true }), [M(101)])).toEqual({ kind: 'wait', on: 101 })
+  })
+  it('waits on the oldest, not on an order that is waiting itself', () => {
+    expect(decide(M(103, { printingNow: true }), [M(101), M(102)])).toEqual({ kind: 'wait', on: 101 })
+  })
+  it('a red older order that is held is not waited for: the new order is booked (R3.4)', () => {
+    expect(decide(M(102, { printingNow: true }), [M(101, { held: true })])).toEqual(BOOK)
+  })
+})

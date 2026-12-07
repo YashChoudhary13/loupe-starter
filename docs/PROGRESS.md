@@ -29,6 +29,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-07 — D193: Club rules, which order carries the parcel's number (branch `claude/flow-c`, not pushed)
+
+**Goal this session:** package C of the order flow: `decideParcel` answers book, ride, ask or wait for one order that
+can go, under RULES.md section 3 (R3.1 to R3.9) and the ride check of R4.5.
+
+**Built:**
+- `src/lib/slips/club.ts` → `decideParcel` (pure) in place of P0's stub; `personKey` and the contract types unchanged in shape.
+- `tests/slips-club.test.ts` → 45 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate) and their mixes.
+
+**Verified:** `npx vitest run tests/slips-club.test.ts`: 45 passed. `npx tsc --noEmit` clean; `npx eslint` on both files
+clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no person filter (1), wait turned into book
+(4), rebook without the "newer than the carrier" condition (2).
+
+**Not finished / known broken:**
+- Nothing calls it yet: B executes the answers. Must go live with B, never after it (B with the stub books every club order).
+- R3.9's Delhivery half is the lead's assumption (design question 2); `REBOOK_DELHIVERY` is the one line to change.
+- Two print requests holding pages of the same person at once can both get `book`; B must claim a group's pages together (told to B).
+
+**Surprises:** R3.6 and R4.5 cross: a released order can ride on a NEWER carrier, so the ask and the ride look both ways.
+
+**Next session should start with:** read B's caller against the five points under D193 item 5.
+
+---
+
 ## 2026-12-07 — D191: Scan to fulfil at the fulfilment station (branch `claude/scan-fulfil`, not pushed)
 
 **Goal this session:** one scan of the slip's tracking barcode finds the order by the number Loupe booked and fulfils the
