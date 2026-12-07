@@ -4640,6 +4640,14 @@ did not get to, by the first print's rules: first slips, releases and added item
 (read at that moment), a fulfilment order already In progress left alone, the result in the `slips.reprinted` event and a
 failed mark on the batch's Retry as at the first print (the lead, after the twin's restart proof: a slip on paper whose
 order is not In progress is refused at the scan). A reprint of a batch that was on paper still marks nothing.
+The office PC's automatic print is tried once per scheduled read and never from a read the page caused itself: the
+list is read again only when something printed or was recorded (flow-g found 515 refused posts in 97 s on the twin). The
+page retries the acknowledgement, never the paper (the lead's ruling after review-b): a batch whose paper came out on the
+page and whose acknowledgement failed after its three tries is kept for as long as the page is open, never printed again
+by itself, its acknowledgement tried once at each scheduled read, and shown as "Printed here, not recorded. Press Print
+now only if the paper did not come out."; Print now still prints, and a print that never ran (its frame gone) is offered
+again at the next read. Known ceiling: a reload of the page forgets the batch, so it prints once more by itself after a
+reload while its acknowledgement still fails.
 
 ### D195 — The order watcher: what Loupe does when an order changes after its slip printed (2026-12-07)
 

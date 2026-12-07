@@ -8,7 +8,7 @@ import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import type { Mark } from '@/lib/slips/types'
-import { autoWork, printer, type Stage } from './printer'
+import { autoWork, PRINTED_NOT_RECORDED, printer, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
 export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[] }
@@ -70,13 +70,14 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const [stage, setStage] = useState<Stage>('idle')
   const [note, setNote] = useState<string | null>(null)
   const [left, setLeft] = useState(0)
+  const [unrecorded, setUnrecorded] = useState<string[]>([])
   const fromNumber = Number(from.replace(/\D/g, '')) || null
   const printing = fromNumber ? rows.filter(row => row.number >= fromNumber) : rows
   const baseline = fromNumber ? rows.length - printing.length : 0
   const toPack = printing.filter(row => row.mark === 'PACK' || row.mark === 'CLUB').reduce((sum, row) => sum + row.units, 0)
   // The page's printing (printer.ts): one print at a time across every caller (the buttons, the office PC's read, the hold
   // list), each document acknowledged as it is handed to the print (point 37), posted again while pages are left (point 36).
-  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
+  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, unrecorded: setUnrecorded, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
   const printFrom = run.printFrom, printBatch = run.printBatch
   useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', printFrom)
   const printAll = () => run.printAll(from)
@@ -119,7 +120,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     {unacked.length > 0 && <section aria-labelledby="unacked-title" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">
       <h2 id="unacked-title" className="font-medium">Not on paper</h2>
       <ul className="mt-2 grid gap-2">{unacked.map(batch => <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2">
-        <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, never handed to the printer</span>
+        <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, {unrecorded.includes(batch.id) ? <b>{PRINTED_NOT_RECORDED}</b> : 'never handed to the printer'}</span>
         <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle'} onClick={() => printBatch(batch.id)}>Print now</button>
       </li>)}</ul>
     </section>}
