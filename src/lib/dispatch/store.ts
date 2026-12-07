@@ -49,7 +49,9 @@ async function createParcelWithRow(order: { id: string; name: string }, fields: 
   }
   return { id: parcel.data.id, row: (row.data ?? null) as unknown as ParcelOrderRow | null }
 }
-const lone = (parcel: ParcelRow) => parcel.orders.length === 1 && !parcel.pushed_at && parcel.orders[0].status === 'staged'
+/** One order, never pushed, not being pushed. A `failed` row counts: a refused or failed push sent nothing that Loupe
+ * keeps, and the deletes this guards are limited to staged and failed rows anyway (F3, 8 Dec). */
+const lone = (parcel: ParcelRow) => parcel.orders.length === 1 && !parcel.pushed_at && ['staged', 'failed'].includes(parcel.orders[0].status)
 /** A pushed parcel's number is what a customer was told, so it is frozen: only a discard clears what is left. */
 const frozen = (parcel: ParcelRow) => `Part of this parcel was already pushed with ${parcel.carrier} ${parcel.tracking_number}, so its number can no longer change. Discard the remaining order and stage it again.`
 /** Deletes the parcel only once no order row references it any more — called after a conditional order-row delete.
@@ -99,7 +101,9 @@ export async function stageTracking(input: StageInput): Promise<void> {
   if (!parcel) {
     if (!tracking && next.source === 'auto') return
     parcelId = await createParcel(order, fields, input.by)
-  } else if (!tracking && next.source === 'auto' && lone(parcel)) {
+  } else if (!tracking && (next.source === 'auto' || parcel.tracking_number) && lone(parcel)) {
+    // Emptying a number the row had removes a lone row whatever the courier source; a courier picked before any number
+    // was typed is someone mid-entry and stays (F3, 8 Dec).
     const openOrder = parcel.orders[0]
     const gone = await db.from('dispatch_parcel_orders').delete().eq('id', openOrder.id).in('status', ['staged', 'failed']).select('id')
     if (gone.error) throw new Error('The tracking number could not be cleared. Try again.')

@@ -42,6 +42,61 @@ describe('staging', () => {
     expect(did('dispatch_parcels', 'update')[0].args[0]).toMatchObject({ tracking_number: null, carrier: null })
     expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.unstaged', detail: { order: 'Qimati1', tracking: 'X1234567' } })
   })
+  describe('F3: a lone row without a number never stays stuck on the desk', () => {
+    const refused = { ...solo, carrier_source: 'manual', orders: [{ ...solo.orders[0], status: 'failed', error: 'Refused.' }] }
+    it('the tester: courier picked by hand, push refused, number emptied: the row and its parcel go, and the clear is recorded', async () => {
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'failed' } }, { data: refused }, { data: [{ id: 'r1' }] }, { data: [] }, { error: null }, { error: null })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })
+      expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(1)
+      expect(did('dispatch_parcel_orders', 'in')[0].args).toEqual(['status', ['staged', 'failed']])
+      expect(did('dispatch_parcels', 'delete')).toHaveLength(1); expect(did('dispatch_parcels', 'update')).toHaveLength(0)
+      expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.unstaged', detail: { order: 'Qimati1', tracking: 'X1234567' } })
+    })
+    it('a refused row with a detected courier goes the same way', async () => {
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'failed' } }, { data: { ...refused, carrier_source: 'auto' } }, { data: [{ id: 'r1' }] }, { data: [] }, { error: null }, { error: null })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })
+      expect(did('dispatch_parcels', 'delete')).toHaveLength(1); expect(did('dispatch_parcels', 'update')).toHaveLength(0)
+    })
+    it('a courier picked by hand on a staged row, number emptied: the row goes', async () => {
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'staged' } }, { data: { ...solo, carrier_source: 'manual' } }, { data: [{ id: 'r1' }] }, { data: [] }, { error: null }, { error: null })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })
+      expect(did('dispatch_parcels', 'delete')).toHaveLength(1); expect(did('dispatch_parcels', 'update')).toHaveLength(0)
+    })
+    it('a courier picked before any number was typed stays: someone is mid-entry', async () => {
+      const picked = { ...solo, tracking_number: null, carrier: 'DTDC', carrier_source: 'manual' }
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'staged' } }, { data: picked }, { data: [{ id: 'p1' }] })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', carrier: 'Delhivery', by: 'op' })
+      expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(0)
+      expect(did('dispatch_parcels', 'update')[0].args[0]).toMatchObject({ tracking_number: null, carrier: 'Delhivery', carrier_source: 'manual' })
+      expect(did('events', 'insert')).toHaveLength(0)
+    })
+    it('a grouped parcel whose number is emptied after a refused push keeps its parcel and both rows', async () => {
+      const grouped = { ...refused, orders: [...refused.orders, { ...refused.orders[0], id: 'r2', order_id: 'gid://shopify/Order/2', order_name: 'Qimati2', position: 1, status: 'staged' }] }
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'failed' } }, { data: grouped }, { data: [{ id: 'p1' }] }, { error: null })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })
+      expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(0); expect(did('dispatch_parcels', 'delete')).toHaveLength(0)
+      expect(did('dispatch_parcels', 'update')[0].args[0]).toMatchObject({ tracking_number: null })
+      expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.unstaged' })
+    })
+    it('a row being pushed is untouched', async () => {
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'pushing' } }, { data: { ...refused, orders: [{ ...refused.orders[0], status: 'pushing' }] } })
+      await expect(stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })).rejects.toThrow(/being pushed/)
+      expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(0); expect(did('dispatch_parcels', 'update')).toHaveLength(0); expect(did('events', 'insert')).toHaveLength(0)
+    })
+    it('a row whose parcel was already pushed is untouched', async () => {
+      const pushed = { ...refused, pushed_by: 'owner@example.test', pushed_at: '2026-09-21T06:00:00Z' }
+      db.queue.push({ data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'failed' } }, { data: pushed })
+      await expect(stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: '', by: 'op' })).rejects.toThrow(/already pushed with DTDC X1234567/)
+      expect(did('dispatch_parcel_orders', 'delete')).toHaveLength(0); expect(did('dispatch_parcels', 'update')).toHaveLength(0); expect(did('events', 'insert')).toHaveLength(0)
+    })
+    it('a refused lone row is absorbed when its order is added to another parcel', async () => {
+      const target = { ...solo, id: 'p2', tracking_number: null, carrier: null, orders: [{ ...solo.orders[0], id: 'r9', parcel_id: 'p2', order_id: 'gid://shopify/Order/9', order_name: 'Qimati9' }] }
+      db.queue.push({ data: { id: 'r9', parcel_id: 'p2', position: 0, status: 'staged' } }, { data: target }, { data: { id: 'r1', parcel_id: 'p1', position: 0, status: 'failed' } }, { data: refused }, { data: [{ id: 'r1' }] }, { data: [] }, { error: null }, { error: null }, { error: null })
+      await groupOrder({ primaryOrderId: '9', primaryOrderName: 'Qimati9', orderId: '1', orderName: 'Qimati1', by: 'op' })
+      expect(did('dispatch_parcel_orders', 'insert')[0].args[0]).toMatchObject({ parcel_id: 'p2', order_id: 'gid://shopify/Order/1', position: 1 })
+      expect(did('events', 'insert')[0].args[0]).toMatchObject({ event: 'dispatch.grouped', detail: { absorbed_tracking: 'X1234567' } })
+    })
+  })
   it('refuses to change the number of a parcel part of which was already pushed, and writes nothing', async () => {
     const pushed = { ...solo, pushed_by: 'owner@example.test', pushed_at: '2026-09-21T06:00:00Z', orders: [{ ...solo.orders[0], status: 'fulfilled', fulfillment_id: 'f1' }, { ...solo.orders[0], id: 'r2', order_id: 'gid://shopify/Order/2', order_name: 'Qimati2', position: 1, status: 'failed' }] }
     db.queue.push({ data: { id: 'r2', parcel_id: 'p1', position: 1, status: 'failed' } }, { data: pushed })
