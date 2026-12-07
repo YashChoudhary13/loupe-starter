@@ -36,7 +36,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const state = new Map<string, string>(), events: { order: string; did: string[] }[] = [], reads = { sweeps: 0 }
   const lease = { token: '', until: '' }, print = { at: '2026-12-07T04:00:00Z' as string | null }, printed = new Map<string, string>()
   const copy = <T>(value: T): T => structuredClone(value)
-  const fail = { queue: 0, read: 0, cancel: 0 }
+  const fail = { queue: 0, read: 0, cancel: 0, alert: 0 }
   const unsettled = () => [...slips.values()].filter(r => !r.settled_at)
   const complete = (r: WatchRow): WatchRow => {
     const on = r.strip.ridesOn?.order
@@ -78,7 +78,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
       r.strip = { ...r.strip, tracking: { ...tracking, number: tracking.number === input.number ? '' : tracking.number, cancelled: [...(tracking.cancelled ?? []), input.number] } }
       cancels.push({ number: input.number, reason: input.reason }); return 'requested'
     },
-    raiseAlert: async input => { if (alerts.has(input.key)) return 'already'; alerts.set(input.key, input); return 'raised' },
+    raiseAlert: async input => { if (fail.alert && fail.alert--) return 'failed'; if (alerts.has(input.key)) return 'already'; alerts.set(input.key, input); return 'raised' },
   }
   const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder, touch = true) => { const s = shop.get(gid(n))!; s.order = edit(s.order); if (touch) s.updatedAt = at.toISOString() }
   /** What B does when it prints a page: the page leaves the queue, held_at is cleared, a new number may be booked. */
@@ -307,6 +307,37 @@ describe('watch: the loop around react', () => {
     await watch(t(3), w.deps)
     expect(w.state.get(KEYS.holds)).toBe(t(3).toISOString())
     expect([...w.slips.values()].every(r => r.held_at === t(-120).toISOString())).toBe(true)
+  })
+
+  it('H\'s answer: an alert that could not be stored stops the order before held_at or settled_at, and the next tick raises it', async () => {
+    const sent = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: `f-${o.name}`, status: 'SUCCESS', createdAt: t(1).toISOString(), tracking: [{ company: 'DTDC', number: 'X1' }] }] })
+    const w = world([order(9801), order(9802)], [row(9801), row(9802)])
+    await watch(t(0), w.deps)
+    w.print.at = null // the office is closed: a new hold alerts
+    w.change(9801, t(1), hold); w.change(9802, t(1), sent)
+    w.fail.alert = 2
+    const first = await watch(t(3), w.deps)
+    expect(first.failed.map(f => f.order).sort()).toEqual(['Qimati9801', 'Qimati9802'])
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }]) // the number goes first, whatever the alert does
+    expect(w.slips.get(gid(9801))!.held_at).toBeNull()
+    expect(w.slips.get(gid(9802))!.settled_at).toBeNull()
+    expect(w.state.get(KEYS.cursor)).toBe(t(0).toISOString())
+    await watch(t(6), w.deps)
+    expect([...w.alerts.keys()].sort()).toEqual(['hold_after_cutoff:9801:2026-12-07', 'mismatch:f-Qimati9802'])
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(6).toISOString())
+    expect(w.slips.get(gid(9802))!.settled_at).toBe(t(6).toISOString())
+  })
+
+  it('H\'s answer: an alert already raised is no change and writes no event (a part fulfilment compared on every tick)', async () => {
+    const part = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: [{ id: 'f-part', status: 'SUCCESS', createdAt: t(1).toISOString(), tracking: [{ company: 'DTDC', number: 'X1' }] }] })
+    const w = world([order(9801)], [row(9801)])
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), part)
+    expect((await watch(t(3), w.deps)).changed).toBe(1)
+    const again = await watch(t(6), w.deps)
+    expect(again.changed).toBe(0)
+    expect(again.failed).toEqual([])
+    expect(w.events).toEqual([{ order: 'Qimati9801', did: ['alert'] }])
   })
 
   it('R5.2: a cancelled order is cancelled, its pages dropped, the row settled and not read again', async () => {

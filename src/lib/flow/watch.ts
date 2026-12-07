@@ -62,7 +62,9 @@ export interface WatchDeps {
    * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
   requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
-  raiseAlert(input: AlertInput): Promise<unknown>
+  /** H (D198): stores the alert, then sends it; never throws. 'already' = this key was raised before (no change);
+   * 'failed' = it could not be stored, so the tick stops this order and raises it again next time. */
+  raiseAlert(input: AlertInput): Promise<'raised' | 'already' | 'failed'>
 }
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
@@ -76,7 +78,11 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<bo
       const page = action.order ? { ...order, orderId: action.order.id, orderNumber: action.order.number } : order
       return (await deps.queuePage({ ...page, kind: action.kind, ...(action.detail ? { detail: action.detail } : {}) })) === 'queued'
     }
-    case 'alert': return (await deps.raiseAlert(action.alert)) !== 'already'
+    case 'alert': {
+      const answer = await deps.raiseAlert(action.alert)
+      if (answer === 'failed') throw new Error(`The alert ${action.alert.key} could not be stored.`)
+      return answer === 'raised'
+    }
     case 'held': await deps.saveRow(row.order_id, { held_at: action.at }); return true
     case 'settle': await deps.saveRow(row.order_id, { settled_at: action.at }); return true
   }
@@ -260,7 +266,7 @@ export async function runWatch(now = new Date()): Promise<WatchOutcome> {
     if (error) console.error('order watch failure not recorded', error.message)
   }
   let outcome: WatchOutcome
-  try { outcome = await watch(now, supabaseWatchDeps(new ShopifyClient(), async input => { await raiseAlert(input) })) }
+  try { outcome = await watch(now, supabaseWatchDeps(new ShopifyClient(), raiseAlert)) }
   catch (cause) { await failed({ at: now.toISOString(), error: cause instanceof Error ? cause.message : String(cause) }); throw cause }
   if (outcome.failed.length) await failed({ ...outcome })
   return outcome
