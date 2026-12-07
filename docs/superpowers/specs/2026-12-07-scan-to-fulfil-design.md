@@ -132,6 +132,16 @@ button focus. A screen reader's activation (VoiceOver, TalkBack) also arrives wi
 that is the rule's cost, not a bug. Live test: scan with the real desk scanner while Stop and while Send has focus (it
 may end a scan with Enter or Tab, both submit), and send one club by tap on the phone and by click at the desk.
 
+Camera (`src/lib/dispatch/finder-scan.ts`, `src/components/dispatch/finderDecoder.ts`; Order QC's camera is untouched):
+the browser's own `BarcodeDetector` where it reads Code 128 (Android Chrome), which sees every barcode in the frame
+with its box, and a barcode counts only when its box centre is in the aiming frame. Elsewhere (iPhone Safari) zxing,
+Code 128 only, on the aiming frame's band across the visible width, row by row from the middle out. A detector that
+throws hands over to zxing without stopping the camera. One decode per video frame. Of the barcodes in the frame, a
+tracking number by the scan's own rules is taken first (the order barcode beside it is ignored); the order barcode alone
+is sent as before. A number counts once it is read twice at least 150 ms apart; the same number is not read again while
+it is in view or for 3 s after, while a different number is taken at once (QC's "clear the view" rule does not apply:
+a second read of a parcel is answered ALREADY SENT). The finder says "Read. Next parcel." after a read.
+
 Not built from the screen draft's "feels instant" list (`fulfilment-ux/notes.md` section 7): today's slip index on the
 phone (naming the order at 0 ms), answering the order barcode and D pattern on the phone without the server (the server
 answers them in one database read and records them in `events`), a request id kept in IndexedDB across reloads and
