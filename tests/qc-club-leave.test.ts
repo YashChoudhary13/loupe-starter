@@ -13,7 +13,8 @@ vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'
 import { readQcOrder } from '@/lib/shopify/qc-orders'
-import { ClubQcScreen, inBox, landClub, mergeClub, readClub, refreshGate, type ClubGet } from '@/components/qc/ClubQcScreen'
+import { ClubQcScreen, clubLane, mergeClub, readClub, type ClubGet } from '@/components/qc/ClubQcScreen'
+import { HoldPanel } from '@/components/qc/QcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import type { ClubView, QcOrder, QcView } from '@/lib/qc/types'
 
@@ -172,48 +173,72 @@ describe('D201 review round 2: the refresh as the screen runs it, on a controlle
   })
 })
 
-describe('D201 review round 3: a club refresh runs beside the scans and always lands (controlled clock)', () => {
+describe('D201: the club lane, scans wait for a club refresh (controlled clock)', () => {
   afterEach(() => { vi.useRealTimers() })
-  const counted = (n: number, pieces: number): QcView => { const v = view(clear(n)); return { ...v, session: { ...v.session, status: 'checking', counts: { [line.id]: pieces } } } }
-
-  it('a scan every 2 s and a 1-second club read every 30 s: every refresh lands, the news shows, no count goes back', async () => {
-    vi.useFakeTimers(); const start = Date.now(), now = () => Date.now() - start
-    // The screen's state and its two writers, as ClubQcScreen wires them: a scan answer stamps its member; a refresh lands with landClub.
-    let club: ClubView = { anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [counted(1, 0), counted(2, 0)] }
-    let server = 0, stamps = 0
-    const stamped = new Map<string, number>()
-    let leftAt: number | null = null // Probe2 is cancelled at 10 s and leaves the club
-    const landed: number[] = []
-    const gate = refreshGate(async () => {
-      const since = stamps, readAt = server // the read sees Probe1's count as it is when the refresh starts
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-      const fresh: ClubView = { ...club, members: [counted(1, readAt)], left: leftAt !== null && now() > leftAt ? [gid(2)] : undefined }
-      const next = mergeClub(club, fresh, [{ ...counted(2, 0), order: { ...clear(2), hold: { state: 'cancelled', why: ['cancelled'] } } }])
-      club = landClub(club, next, new Set([...stamped].filter(([, at]) => at > since).map(([id]) => id)))
-      landed.push(now())
+  const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+  /** A lane with doors that log when each piece of work starts and ends, and fail if two ever overlap. */
+  function harness(scanMs: number, refreshMs: number, refreshFails = () => false) {
+    const start = Date.now(), now = () => Date.now() - start
+    const log = { sent: [] as string[], refreshes: [] as [number, number][], readFailed: false, overlaps: 0, active: 0 }
+    const enter = () => { if (++log.active > 1) log.overlaps++ }
+    const lane = clubLane({
+      scan: async code => { enter(); await sleep(scanMs); log.sent.push(code); log.active--; return true },
+      refresh: async () => {
+        enter(); const began = now(); await sleep(refreshMs); log.active--
+        if (refreshFails()) { log.readFailed = true; throw new Error('Shopify did not answer') }
+        log.readFailed = false; log.refreshes.push([began, now()])
+      },
+      changed: () => {},
     })
-    leftAt = 10_000
-    setInterval(gate.tick, 30_000)
-    for (let t = 1_000; t < 120_000; t += 2_000) setTimeout(() => { server++; stamped.set(gid(1), ++stamps); club = { ...club, members: club.members.map(m => m.order.id === gid(1) ? counted(1, server) : m) } }, t + 1_500)
-    await vi.advanceTimersByTimeAsync(122_000)
-    expect(landed).toEqual([31_000, 61_000, 91_000, 121_000]) // every refresh lands, a second after its tick
-    expect(club.left).toEqual([gid(2)]) // the news reached the screen
-    expect(inBox(club.members.find(m => m.order.id === gid(1))!)).toBe(60) // Probe1 kept every scanned piece: no count went back
+    return { lane, log, now }
+  }
+
+  it("review-k's cadence: a scan every 2 s (1.5 s each) and a 1-second club read every 30 s: every refresh lands, every code is sent once, in order", async () => {
+    vi.useFakeTimers()
+    const { lane, log } = harness(1_500, 1_000)
+    const codes: string[] = []
+    setInterval(() => lane.refresh(), 30_000)
+    for (let t = 1_000, n = 0; t < 120_000; t += 2_000, n++) setTimeout(() => { const code = `RS${n}`; codes.push(code); expect(lane.code(code)).toBe(true) }, t)
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(log.refreshes).toHaveLength(4) // 30, 60, 90, 120 s: none thrown away
+    for (const [index, [began]] of log.refreshes.entries()) expect(began - (index + 1) * 30_000).toBeLessThanOrEqual(1_500) // at most one scan late
+    expect(log.sent).toEqual(codes) // never dropped, never twice, in order
+    expect(log.overlaps).toBe(0)
   })
-  it('a tick while a refresh is running gets one more refresh after it', async () => {
-    vi.useFakeTimers(); const start = Date.now()
-    const runs: number[] = []
-    const gate = refreshGate(async () => { runs.push(Date.now() - start); await new Promise(resolve => setTimeout(resolve, 1_000)) })
-    gate.tick(); setTimeout(gate.tick, 500); setTimeout(gate.tick, 600) // the end of Confirm, then the Refresh button
-    await vi.advanceTimersByTimeAsync(3_000)
-    expect(runs).toEqual([0, 1_000])
+  it('a code that arrives while the refresh fails still runs after it, and the screen says the hold state could not be checked', async () => {
+    vi.useFakeTimers()
+    const { lane, log } = harness(500, 1_000, () => true)
+    lane.refresh()
+    setTimeout(() => lane.code('RS1'), 300) // scanned during the failing read
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(log.sent).toEqual(['RS1'])
+    expect(log.readFailed).toBe(true)
+    const html = renderToString(createElement(HoldPanel, { hold: { state: 'clear', why: [] }, readFailed: log.readFailed })).replace(/<!-- -->/g, '')
+    expect(html).toContain('Could not check the hold state.')
   })
-  it('landClub keeps the view a scan answered during the refresh, and takes the rest (and who left) from the refresh', () => {
-    const current: ClubView = { anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members: [counted(1, 5), counted(2, 1), counted(3, 0)] }
-    const next: ClubView = { ...current, anchorId: gid(2), members: [counted(1, 4), counted(2, 1), counted(3, 0)], left: [gid(3)] }
-    const club = landClub(current, next, new Set([gid(1)]))
-    expect(inBox(club.members[0])).toBe(5)
-    expect(club.left).toEqual([gid(3)])
-    expect(club.anchorId).toBe(gid(2))
+  it('a scan without an answer holds the waiting codes until its retry is answered; a refresh still runs meanwhile', async () => {
+    vi.useFakeTimers()
+    const sent: string[] = []
+    let answer = false, refreshes = 0
+    const lane = clubLane({ scan: async code => { await sleep(100); sent.push(code); return answer }, refresh: async () => { refreshes++ }, changed: () => {} })
+    lane.code('RS1'); lane.code('RS2')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(sent).toEqual(['RS1']) // RS1 got no answer: RS2 waits
+    lane.refresh(); await vi.advanceTimersByTimeAsync(10)
+    expect(refreshes).toBe(1)
+    answer = true
+    expect(lane.action(async () => true)).toBe(true) // the retry is answered
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(sent).toEqual(['RS1', 'RS2'])
+  })
+  it('a button or Confirm waits for nothing and is refused while the lane is busy; the refresh asked at the end of Confirm runs next', async () => {
+    vi.useFakeTimers()
+    const order: string[] = []
+    const lane = clubLane({ scan: async code => { order.push(code); return true }, refresh: async () => { order.push('refresh') }, changed: () => {} })
+    expect(lane.action(async () => { order.push('confirm'); await sleep(500); lane.refresh(); return true })).toBe(true)
+    expect(lane.action(async () => true)).toBe(false)
+    lane.code('RS1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(order).toEqual(['confirm', 'refresh', 'RS1'])
   })
 })
