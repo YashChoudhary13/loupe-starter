@@ -16,6 +16,7 @@ type Env = Record<string, string | undefined>
 const retryable = (status: number): boolean => status === 408 || status === 429 || status >= 500
 export const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const MAX = 3800 // Telegram takes 4096 characters; the rest is room for the "more" line
+export const TELEGRAM_WAIT_MS = 8000
 
 export function telegramHtml(alert: Pick<AlertInput, 'headline' | 'lines' | 'orders'>): string {
   const bullets = (alert.lines ?? []).map(line => {
@@ -37,7 +38,7 @@ export async function sendTelegram(html: string, env: Env = process.env, post: P
   try {
     const response = await post(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text: html, parse_mode: 'HTML' }), signal: AbortSignal.timeout(8000) })
+      body: JSON.stringify({ chat_id: chat, text: html, parse_mode: 'HTML' }), signal: AbortSignal.timeout(TELEGRAM_WAIT_MS) })
     if (response.ok) return { state: 'sent' }
     const answer = await response.json().catch(() => null) as { description?: unknown } | null
     const said = typeof answer?.description === 'string' ? `: ${answer.description.slice(0, 120)}` : ''

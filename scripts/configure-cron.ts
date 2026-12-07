@@ -64,7 +64,8 @@ const JOBS: readonly CronJob[] = [
     name: 'loupe-alerts',
     schedule: '*/5 * * * *',
     path: '/api/cron/alerts',
-    timeoutMilliseconds: 120_000,
+    // A run is at most 10 alerts × (8 + 20) s; the alerts' lease (5 min) is longer than that.
+    timeoutMilliseconds: 285_000,
   },
 ]
 

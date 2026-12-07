@@ -4252,7 +4252,9 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    and shown. 408, 429, 5xx and no answer are tried again; any other refusal fails at once. Only the channels still
    waiting are tried again. `next_try_at` is also the lease of the attempt in flight; the cron's claim is a
    compare-and-set on `tries`, so two cron calls try an alert once, a sender that died is taken over when its lease
-   passes, and a fourth try that died is failed without a fifth.
+   passes, and a fourth try that died is failed without a fifth. Waits: 8 s for Telegram, 20 s for the door (lead). The
+   lease is 5 minutes, longer than a whole run at full waits (10 alerts × (8 + 20) s = 280 s), so a slow door never lets
+   a second run take the same alert; the first try's lease is its 1-minute resend time.
 3. **A channel not set up is off and says so** (`sent.<channel> = { state: 'off', note }`), the row is stored and shown,
    and an off channel is not tried later for that alert (turning a channel on does not send old alerts).
 4. **Telegram (owner)**: `sendMessage` with `ALERT_TELEGRAM_BOT_TOKEN` to `ALERT_TELEGRAM_CHAT_ID`, `parse_mode: HTML`,
@@ -4261,12 +4263,15 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    request URL: stored notes and logs use fixed sentences and Telegram's own description.
 5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
    `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
-   `{ list, text }`. `text` is the headline and lines joined with `; `, one line with no control character and no run of
+   `{ list, text, key }`: the key is the alert's own, as stored (cleaned, at most 200 characters, refused rather than
+   cut), so the door remembers (list, key) and answers a repeat 200 `duplicate: true` without sending. `text` is the
+   headline and lines joined with `; `, one line with no control character and no run of
    spaces, at most 400 characters (the door takes 500). Loupe never calls WhatsApp; the bot keeps the numbers and sends
    the approved template. The door's address is `BOT_ALERT_WEBHOOK_URL`, or the missing-pieces door's with
    `loupe-missing` replaced by `loupe-alert`. Its answers, as the lead fixed them: 200 sent (the count, and `failed: k`,
    go in the note) and 200 `held: true` (its limit of one message per list a minute; the next message names it) are
-   delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 400 (its error in
+   delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 200 `duplicate`
+   is delivered too (an earlier try went, its answer was lost), state sent with a "Duplicate" note; 400 (its error in
    the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
    Beyond the contract: any gateway answer (504, Cloudflare's 52x) is resent like a timeout; a 500 (the door ran and
    broke, perhaps after sending) and a 404 (the door is not there) fail for good and are shown, never a duplicate.
@@ -4276,8 +4281,9 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    allowed, not glued to a letter or digit) or an email, before the row is stored, so it reaches no channel, row, event
    or log. A refused input is logged without its key. Kept (tested): X and D numbers even when their digits start 6 to 9
    (`D9876543210`), Tirupati's 12 digits, Delhivery's 14, an order number then a pincode. Lost, by design: a bare
-   10-digit number from 6 to 9 cannot be told from a phone, a Delhivery waybill that short included. A cut never
-   leaves half an emoji, and the door's text cuts a long headline first so the numbers in the lines still fit.
+   10-digit number from 6 to 9 cannot be told from a phone, a Delhivery waybill that short included. A lone surrogate
+   in the input is dropped and a cut never leaves half an emoji (the door refuses one with a 400); a headline with no
+   letter or digit (only invisible characters) is refused, as the door would refuse it; and the door's text cuts a long headline first so the numbers in the lines still fit.
    A channel that is off or failed is also said in the server log (channel and fixed note, never a value).
 7. **Resolving (R6.6)**: `resolveAlertAction(alertId, resolved, note?)` in `src/app/(shell)/dispatch/alert-actions.ts`,
    actor from the session. A `still_in_office` alert is the owner's (admin) to mark, as R6.6 says; any operator marks

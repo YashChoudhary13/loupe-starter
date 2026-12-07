@@ -17,7 +17,15 @@ import { ALERT_CHANNELS, type AlertChannel, type AlertInput, type AlertKind } fr
  */
 export const RESEND_MINUTES = [1, 2, 5] as const
 const MAX_TRIES = 1 + RESEND_MINUTES.length
-const LEASE_MS = 2 * 60_000
+/** Waits for an answer: the door takes up to 20 s when WhatsApp is slow (lead, 2026-12-07); Telegram is quick. */
+export const DOOR_WAIT_MS = 20_000
+export { TELEGRAM_WAIT_MS } from './telegram'
+/** Alerts one cron run tries, one after another. */
+export const RESEND_LIMIT = 10
+/** How long a claimed attempt is the claimer's. Longer than a whole cron run with every alert at both full waits
+ * (10 × (8 + 20) s = 280 s, plus room for the database), so a slow door never lets a second run take the same alert;
+ * a sender that died is taken over at the run after. The first try's lease is the 1-minute resend time, far above 20 s. */
+export const LEASE_MS = 5 * 60_000
 
 export interface ChannelState extends ChannelOutcome { at: string }
 export type ChannelStates = Partial<Record<AlertChannel, ChannelState>>
@@ -53,7 +61,7 @@ const PHONE = /(?<![0-9A-Za-z])(?:\+?91|0)?[ .-]?[6-9](?:[ .-]?\d){9}(?!\d)/g
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g
 /** One line, no phone number, no email, at most `max` UTF-16 units (never half an emoji). */
 export const clean = (text: string, max: number): string => {
-  const flat = text.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').trim()
+  const flat = text.replace(/\p{Cs}/gu, '').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').trim()
   return flat.length > max ? `${flat.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : flat
 }
 /** The door's `text`: one line (a template variable takes no line break). A long headline is cut first, so the lines
@@ -68,7 +76,8 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
   // Cleaned like the text, so no phone or email reaches the row, the events or a log through the key either.
   const key = typeof input.key === 'string' ? clean(input.key, 1000) : ''
   const headline = typeof input.headline === 'string' ? clean(input.headline, 300) : ''
-  if (!key || key.length > 200 || !headline) return null
+  // The key goes to the door as is, so one too long is refused, never cut; a headline must say something visible.
+  if (!key || key.length > 200 || !/[\p{L}\p{N}]/u.test(headline)) return null
   return {
     kind: input.kind, key, headline, channels: [...ALERT_CHANNELS[input.kind]], tries: 1,
     lines: (Array.isArray(input.lines) ? input.lines : []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
@@ -82,25 +91,27 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
 
 /**
  * The bot's loupe-alert door: BOT_ALERT_WEBHOOK_URL, or the missing-pieces door's address with `loupe-missing` →
- * `loupe-alert`. Its answers: 200 sent (n numbers, maybe `failed: k`) and 200 held by its one-a-minute limit are both
- * delivered and never resent (a resend would reach someone twice); 400 (with its error) and 403 (the secret) are refused
- * for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
+ * `loupe-alert`. The body is `{ list, text, key }`; the door remembers (list, key) after a send. Its answers: 200 sent
+ * (n numbers, maybe `failed: k`), 200 held by its one-a-minute limit and 200 `duplicate: true` (it had sent this key
+ * already: an earlier try went but its answer was lost) are all delivered and never resent (a resend would reach
+ * someone twice); 400 (with its error) and 403 (the secret) are refused for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
  * (504, Cloudflare's 52x) means the door did not run or did not answer, so it is resent like a timeout; a 500 means the
  * door ran and broke, perhaps after sending, and a 404 that the door is not there: both fail for good and are shown.
  */
-interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; failed?: unknown; error?: unknown }
-async function sendDoor(list: 'team' | 'wallet', text: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
+interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; duplicate?: unknown; failed?: unknown; error?: unknown }
+async function sendDoor(list: 'team' | 'wallet', text: string, key: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
   const beside = env.BOT_MISSING_WEBHOOK_URL?.trim() ?? '', secret = env.BOT_WEBHOOK_SECRET?.trim()
   const url = env.BOT_ALERT_WEBHOOK_URL?.trim() || (/\/loupe-missing\/?$/.test(beside) ? beside.replace(/loupe-missing(\/?)$/, 'loupe-alert$1') : '')
   if (!/^https:\/\//.test(url) || !URL.canParse(url) || !secret) return { state: 'off', note: 'WhatsApp is not set up (the bot\'s loupe-alert door, BOT_WEBHOOK_SECRET).' }
   try {
     const response = await post(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-      body: JSON.stringify({ list, text }), signal: AbortSignal.timeout(8000) })
+      body: JSON.stringify({ list, text, key }), signal: AbortSignal.timeout(DOOR_WAIT_MS) })
     const answer = await response.json().catch(() => null) as DoorAnswer | null
     const error = typeof answer?.error === 'string' && answer.error.trim() ? `: ${clean(answer.error, 120)}` : ''
     if (response.ok) {
       if (answer?.ok === false) return { state: 'failed', note: `The WhatsApp bot refused it${error}.` }
       if (answer?.held === true) return { state: 'held', note: 'Held by the bot\'s limit of one message a minute; its next message names it.' }
+      if (answer?.duplicate === true) return { state: 'sent', note: 'Duplicate: the bot had sent this key already, so it did not send it again.' }
       const failed = typeof answer?.failed === 'number' && answer.failed > 0 ? `; ${answer.failed} did not take it` : ''
       return typeof answer?.sent === 'number' ? { state: 'sent', note: `Sent to ${answer.sent} number${answer.sent === 1 ? '' : 's'}${failed}.` } : { state: 'sent' }
     }
@@ -117,7 +128,7 @@ async function attempt(row: AlertRow, deps: AlertDeps): Promise<ChannelStates> {
   const states = await Promise.all(row.channels.map(async (channel): Promise<[AlertChannel, ChannelState]> => {
     const before = row.sent[channel]
     if (before && before.state !== 'waiting') return [channel, before]
-    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), deps.env, deps.post)
+    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), row.key, deps.env, deps.post)
     return [channel, { ...outcome, at }]
   }))
   return Object.fromEntries(states)
@@ -174,7 +185,7 @@ export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised
 }
 
 /** The cron's work: each due alert is tried once more by exactly one caller; one whose last try died is failed. */
-export async function resendDue(deps: AlertDeps, limit = 10): Promise<{ due: number; tried: number; sent: number; failed: number }> {
+export async function resendDue(deps: AlertDeps, limit = RESEND_LIMIT): Promise<{ due: number; tried: number; sent: number; failed: number }> {
   const now = deps.now()
   const rows = await deps.store.due(now.toISOString(), limit)
   const counts = { due: rows.length, tried: 0, sent: 0, failed: 0 }

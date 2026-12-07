@@ -2,7 +2,7 @@ import { serverEnv } from '@/lib/env'
 import { createCronPostHandler } from '@/lib/cron/handler'
 
 export const runtime = 'nodejs'
-export const maxDuration = 120
+export const maxDuration = 300
 
 // D198: every 5 minutes, order-flow alerts that did not go are sent again (after 1, 2 and 5 minutes, then failed).
 const handlePost = createCronPostHandler({

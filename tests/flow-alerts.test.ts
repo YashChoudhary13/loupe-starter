@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(db.answer).then(resolve)
   return builder
 } }) }))
-import { clean, raise, resendDue, resolve, settle, supabaseAlertStore, whatsappText, type AlertDeps, type AlertRow, type AlertStore } from '@/lib/flow/alerts'
+import { clean, DOOR_WAIT_MS, LEASE_MS, raise, RESEND_LIMIT, RESEND_MINUTES, resendDue, resolve, settle, supabaseAlertStore, TELEGRAM_WAIT_MS, whatsappText, type AlertDeps, type AlertRow, type AlertStore } from '@/lib/flow/alerts'
 import { telegramHtml } from '@/lib/flow/telegram'
 
 // --- fakes: an in-memory flow_alerts with the table's unique key and the claim's compare-and-set, a clock, the network ---
@@ -80,7 +80,7 @@ describe('raiseAlert', () => {
   it('sends the owner to Telegram and the wallet list to the bot door, each once', async () => {
     await raise(walletLow, deps())
     expect(telegramPosts()).toHaveLength(1)
-    expect(doorPosts().map(body)).toEqual([{ list: 'wallet', text: 'Delhivery wallet is Rs 840, below Rs 1,000' }])
+    expect(doorPosts().map(body)).toEqual([{ list: 'wallet', text: 'Delhivery wallet is Rs 840, below Rs 1,000', key: 'wallet_low:2026-12-07' }])
   })
   it('a channel that is not set up is off and says so; the alert is still stored and nothing is sent', async () => {
     expect(await raise(walletLow, deps({}))).toBe('raised')
@@ -164,13 +164,14 @@ describe('resending (hard rule 4)', () => {
 })
 
 describe('what leaves Loupe', () => {
-  it('WhatsApp: only the bot door, bearer, body { list, text }, one line, no phone or email', async () => {
+  it('WhatsApp: only the bot door, bearer, body { list, text, key }, one line, no phone or email', async () => {
     await raise({ ...mismatch, headline: 'Qimati9801 left with a different number\nCustomer +91 98290 12345 asked', lines: [...mismatch.lines, 'Note: mail a.b@example.test or 09829012345'] }, deps())
     expect(posts.every(p => /^https:\/\/(api\.telegram\.org|bot\.example\.test)\//.test(p.url))).toBe(true)
     const [door] = doorPosts()
     expect(door.url).toBe('https://bot.example.test/webhook/loupe-alert')
     expect(new Headers(door.init.headers).get('authorization')).toBe('Bearer door-secret')
-    expect(Object.keys(body(door))).toEqual(['list', 'text'])
+    expect(Object.keys(body(door))).toEqual(['list', 'text', 'key'])
+    expect(body(door).key).toBe(store.rows[0].key)
     const text = String(body(door).text)
     expect(body(door).list).toBe('team')
     expect(text).not.toMatch(/[\n\r\t]/); expect(text).not.toMatch(/ {2}/)
@@ -401,5 +402,64 @@ describe('review round 1', () => {
     ])
     expect(JSON.stringify(warned.mock.calls)).not.toContain('AAFakeToken')
     warned.mockRestore()
+  })
+})
+
+describe('the key at the door, the waits and the lease (lead, 2026-12-07)', () => {
+  it('a duplicate answer is delivered, noted and never resent', async () => {
+    answers['bot.example.test'] = () => new Response(JSON.stringify({ ok: true, sent: 0, held: false, duplicate: true }), { status: 200 })
+    await raise(walletLow, deps())
+    clock = later(1); await resendDue(deps()); clock = later(10); await resendDue(deps())
+    expect(doorPosts()).toHaveLength(1)
+    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'sent', note: expect.stringMatching(/^Duplicate: /) } } })
+  })
+  it('the same key goes on every try, so the door can drop a repeat', async () => {
+    answers['bot.example.test'] = () => new Response('', { status: 503 })
+    await raise(walletLow, deps())
+    clock = later(1); await resendDue(deps())
+    expect(doorPosts().map(p => body(p).key)).toEqual(['wallet_low:2026-12-07', 'wallet_low:2026-12-07'])
+  })
+  it('a key longer than 200 characters is refused, never cut and sent', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await raise({ ...walletLow, key: `wallet_low:${'x'.repeat(190)}` }, deps())).toBe('failed')
+    expect(await raise({ ...walletLow, key: `wallet_low:${'x'.repeat(189)}` }, deps())).toBe('raised')
+    expect(body(doorPosts()[0]).key).toHaveLength(200)
+  })
+  it('waits 20 s for the door and 8 s for Telegram', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    await raise(walletLow, deps())
+    expect(timeout.mock.calls.map(call => call[0]).sort((a, b) => a - b)).toEqual([8000, 20_000])
+    expect([TELEGRAM_WAIT_MS, DOOR_WAIT_MS]).toEqual([8000, 20_000])
+    timeout.mockRestore()
+  })
+  it('the lease outlasts a whole cron run at full waits, and the first try\'s resend time outlasts one send', () => {
+    const run = RESEND_LIMIT * (TELEGRAM_WAIT_MS + DOOR_WAIT_MS) // channels one after another: the worst case
+    expect(run).toBe(280_000)
+    expect(LEASE_MS).toBeGreaterThanOrEqual(run + 20_000) // room for the database
+    expect(RESEND_MINUTES[0] * 60_000).toBeGreaterThan(Math.max(TELEGRAM_WAIT_MS, DOOR_WAIT_MS) * 2)
+  })
+  it('a claimed alert is not taken by a run that starts while the slow send is still on', async () => {
+    answers['api.telegram.org'] = () => new Response('', { status: 500 })
+    await raise(courierDown, deps())
+    clock = later(1)
+    const row = store.rows[0]
+    expect(await store.claim(row.id, row.tries, clock.toISOString(), new Date(clock.getTime() + LEASE_MS).toISOString())).toBe(true)
+    clock = new Date(later(1).getTime() + RESEND_LIMIT * (TELEGRAM_WAIT_MS + DOOR_WAIT_MS)) // the first run is still sending
+    expect(await resendDue(deps())).toMatchObject({ due: 0, tried: 0 })
+  })
+})
+
+describe('review round 1 addendum', () => {
+  it('no half emoji ever reaches the door: a cut, the 400 cut, or a lone surrogate in the input', async () => {
+    const lone = /\p{Cs}/u
+    expect(clean(`${'a'.repeat(298)}\u{1F600}${'b'.repeat(10)}`, 300)).not.toMatch(lone)
+    expect(whatsappText({ headline: 'h', lines: [`${'a'.repeat(395)}\u{1F600}${'b'.repeat(10)}`] })).not.toMatch(lone)
+    await raise({ ...walletLow, headline: 'Wallet low \uD83D here', lines: ['tail \uDE00'] }, deps())
+    expect(String(body(doorPosts()[0]).text)).toBe('Wallet low here; tail')
+  })
+  it('a headline with nothing visible is refused, as the door would refuse it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await raise({ ...walletLow, headline: '​‍⁠ ﻿' }, deps())).toBe('failed')
+    expect(posts).toHaveLength(0)
   })
 })
