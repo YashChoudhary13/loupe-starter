@@ -47,10 +47,14 @@ const netError = (code: string) => Object.assign(new TypeError('fetch failed'), 
 describe('Delhivery booking (R1.5): the shipment Loupe sends', () => {
   it('books one prepaid Express shipment under the reference, with weight, box, phone and pincode as Delhivery wants them', () => {
     expect(shipment(parcel())).toMatchObject({
-      name: 'Buyer 9001', add: '9001 Test Lane, Block B', pin: '560001', city: 'Testpur', state: 'KA', country: 'India', phone: '9000000001', order: 'Qimati9001',
+      name: 'Buyer 9001', add: '9001 Test Lane, Block B', pin: '560001', city: 'Testpur', state: 'Karnataka', country: 'India', phone: '9000000001', order: 'Qimati9001',
       payment_mode: 'Prepaid', cod_amount: '0', total_amount: '1200.56', products_desc: 'Artificial jewellery', hsn_code: '7117', quantity: '10',
       weight: '350', shipment_length: 20, shipment_width: 15, shipment_height: 5, shipping_mode: 'Express', seller_inv: 'Qimati9001',
     })
+  })
+  it('sends the state by name, as the Mac books, from the new and the old province codes; an unknown code as it is', () => {
+    const at = (code: string) => shipment(parcel({ orders: [order(9001, { shippingAddress: { ...order(9001).shippingAddress!, provinceCode: code } })] })).state
+    expect(['RJ', 'TS', 'TG', 'UK', 'CG', 'OD', 'OR', 'dl', 'XX'].map(at)).toEqual(['Rajasthan', 'Telangana', 'Telangana', 'Uttarakhand', 'Chhattisgarh', 'Odisha', 'Odisha', 'Delhi', 'XX'])
   })
   it('names every order of a club, sums their totals and keeps the later reference of a re-booking', () => {
     const s = shipment(parcel({ reference: 'Qimati9001-2', orders: [order(9001), order(8990, { total: 100 })], pieces: 33 }))
@@ -94,10 +98,21 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
   it('any other refusal waits in red for a person, never moving couriers by itself', () => {
     expect(kind(refused('ClientWarehouse matching query does not exist'))).toEqual(['account', 'REFUSED'])
     expect(kind({ ...created, success: false, error: true, rmk: 'client is not active', packages: [] })).toEqual(['account', 'REFUSED'])
+    // Our side named, address words or not: a fault of the account would otherwise move every Delhivery parcel (R2.1).
+    for (const remark of ['Pickup location address is not registered', 'Return address missing for client', 'Seller phone number is invalid', 'ClientWarehouse state inactive', 'Origin city not found'])
+      expect(kind(refused(remark))).toEqual(['account', 'REFUSED'])
+    expect(kind(refused('Pincode not serviceable for client', { serviceable: false }))).toEqual(['order', 'NOT_SERVICEABLE'])
     expect(kind({ ...created, success: false, rmk: 'An internal Error has occurred, Please get in touch with client.support@delhivery.com', packages: [] })).toEqual(['account', 'REFUSED'])
   })
   it('a reference already taken may be our own lost booking: unknown, so the caller asks findByReference', () => {
     expect(kind(refused('Duplicate order id'))).toEqual(['unknown', 'REFERENCE_TAKEN'])
+  })
+  it('never carries a phone number from what Delhivery says into the reason; the waybill stays', () => {
+    const message = (answer: unknown) => { try { readBooking(answer); return '' } catch (error) { return (error as Error).message } }
+    expect(message(refused('Invalid consignee phone 9876543210'))).toBe('Delhivery did not book: Invalid consignee phone …')
+    expect(message(refused('Consignee phone +91 98765 43210 is not valid'))).toBe('Delhivery did not book: Consignee phone … is not valid')
+    expect(message(refused(`Duplicate order id for ${WAYBILL}`))).toContain(WAYBILL)
+    expect(() => readCancel({ status: false, waybill: WAYBILL, error: 'Call 919876543210 to cancel' }, WAYBILL)).toThrow('Call … to cancel')
   })
   it('classifies the network and HTTP the same way', async () => {
     const cases: [Response | Error, string, string][] = [
@@ -114,11 +129,13 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
 })
 
 describe('Delhivery: find by reference, label, cancel, track', () => {
-  it('finds the live waybill of a reference, never a cancelled one', async () => {
+  it('finds a waybill under a reference only while it is Manifested, the state of an answer just lost', async () => {
     const list = (...items: unknown[]) => ({ ShipmentData: items })
     expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001')).toBe(WAYBILL)
-    expect(liveByReference(list(shipmentOf('90000000000024', 'Qimati9001', 'Cancelled', 'CN'), shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001')).toBe(WAYBILL)
-    expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', 'Cancelled', 'CN')), 'Qimati9001')).toBeNull()
+    // A cancelled booking reads "Not Picked" (vault 7234, 6652), like 9739's on the Mac (vault 8405): never adopted.
+    expect(liveByReference(list(shipmentOf('90000000000024', 'Qimati9001', 'Not Picked', 'UD'), shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001')).toBe(WAYBILL)
+    for (const [status, type] of [['Not Picked', 'UD'], ['In Transit', 'UD'], ['Delivered', 'DL'], ['Returned', 'RT'], ['Cancelled', 'CN']])
+      expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', status!, type!)), 'Qimati9001')).toBeNull()
     expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001-2', 'Manifested', 'UD')), 'Qimati9001')).toBeNull()
     expect(liveByReference({ Error: 'No such reference' }, 'Qimati9001')).toBeNull()
     const { seen, send } = network(() => json(list(shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD'))))
@@ -143,6 +160,10 @@ describe('Delhivery: find by reference, label, cancel, track', () => {
       { status: 'Failure', waybill: WAYBILL, error: 'Shipment data cannot be changed as Current status is In Transit' },
       { status: true, waybill: WAYBILL, remark: 'Shipment cannot be cancelled' },
       { status: false, waybill: WAYBILL, error: 'Shipment is already picked up, cannot be cancelled' },
+      { status: true, waybill: WAYBILL, remark: 'Shipment will be cancelled once the request is processed' },
+      { status: true, waybill: WAYBILL, remark: 'Shipment marked to be cancelled' },
+      { status: true, waybill: '', remark: 'Shipment has been cancelled.' },
+      { status: true, remark: 'Shipment has been cancelled.' },
     ]
     for (const answer of refusals) expect(() => readCancel(answer, WAYBILL)).toThrow(CourierError)
     expect(() => readCancel({ status: true, waybill: '90000000000024', remark: 'Shipment has been cancelled.' }, WAYBILL)).toThrow('another waybill')
@@ -157,7 +178,7 @@ describe('Delhivery: find by reference, label, cancel, track', () => {
       .toEqual(['booked', 'booked', 'picked_up', 'picked_up', 'picked_up', 'delivered', 'returned', 'cancelled', 'unknown'])
     const tracked = readTrack({ ShipmentData: [shipmentOf(WAYBILL, 'Qimati9001', 'In Transit', 'UD')] })
     expect(tracked.get(WAYBILL)).toEqual({ state: 'picked_up', raw: 'In Transit: In Transit note', at: '2026-12-07T12:00:00' })
-    expect(() => readTrack({ Error: 'parameter ref_ids/ref_nos or waybill is required' })).toThrow('waybill is required')
+    expect(readTrack({ Error: 'No such waybill or Order Id found' }).size).toBe(0)
   })
   it('tracks up to 50 waybills a call', async () => {
     const numbers = Array.from({ length: 120 }, (_, i) => String(90000000000000 + i))
@@ -165,6 +186,14 @@ describe('Delhivery: find by reference, label, cancel, track', () => {
     const tracked = await delhiveryCourier({ apiKey: 'k', one: null }, send).track(numbers)
     expect(seen.map(s => new URL(s.url).searchParams.get('waybill')!.split(',').length)).toEqual([50, 50, 20])
     expect(tracked.size).toBe(120)
+  })
+  it('keeps the other calls when one call of 50 finds nothing', async () => {
+    const numbers = Array.from({ length: 60 }, (_, i) => String(90000000000000 + i))
+    const { send } = network(url => {
+      const asked = new URL(url).searchParams.get('waybill')!.split(',')
+      return json(asked.length === 10 ? { Error: 'No such waybill or Order Id found' } : { ShipmentData: asked.map(awb => shipmentOf(awb, 'Qimati1', 'Manifested', 'UD')) })
+    })
+    expect((await delhiveryCourier({ apiKey: 'k', one: null }, send).track(numbers)).size).toBe(50)
   })
 })
 
@@ -191,6 +220,9 @@ describe('Delhivery wallet (R2.5)', () => {
     expect(readWallet(JSON.stringify({ min_balance: 100, balance: -143.87 }))).toBe(-143.87)
     expect(readWallet(JSON.stringify({ result: [{ name: 'prepaid', available_balance: 'Rs 1,250.00' }] }))).toBe(1250)
     expect(readWallet('Wallet balance: ₹ 364.97 (threshold 100)')).toBe(364.97)
+    expect(readWallet('Minimum balance threshold: 100. Current balance: Rs 742.50')).toBe(742.5)
+    expect(readWallet(JSON.stringify({ low_balance_alert: 500, balance: 742.5 }))).toBe(742.5)
+    expect(readWallet(JSON.stringify({ total_balance: 5000, available_balance: 400 }))).toBe(400)
     expect(() => readWallet(JSON.stringify({ threshold_balance: 100 }))).toThrow('no wallet balance')
     expect(() => readWallet('Error: The tool call failed (HTTP 401).')).toThrow('no wallet balance')
   })

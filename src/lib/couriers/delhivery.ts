@@ -28,6 +28,16 @@ const WAYBILL = /^\d{10,16}$/
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
 /** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have arrived. */
 const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+/** Shopify's Indian province codes (the 2023 ISO codes and the older ones) to the state names the Mac books with. */
+const STATE: Readonly<Record<string, string>> = {
+  AN: 'Andaman and Nicobar Islands', AP: 'Andhra Pradesh', AR: 'Arunachal Pradesh', AS: 'Assam', BR: 'Bihar', CH: 'Chandigarh', CG: 'Chhattisgarh', CT: 'Chhattisgarh',
+  DH: 'Dadra and Nagar Haveli and Daman and Diu', DN: 'Dadra and Nagar Haveli and Daman and Diu', DD: 'Dadra and Nagar Haveli and Daman and Diu', DL: 'Delhi', GA: 'Goa',
+  GJ: 'Gujarat', HR: 'Haryana', HP: 'Himachal Pradesh', JK: 'Jammu and Kashmir', JH: 'Jharkhand', KA: 'Karnataka', KL: 'Kerala', LA: 'Ladakh', LD: 'Lakshadweep',
+  MP: 'Madhya Pradesh', MH: 'Maharashtra', MN: 'Manipur', ML: 'Meghalaya', MZ: 'Mizoram', NL: 'Nagaland', OD: 'Odisha', OR: 'Odisha', PY: 'Puducherry', PB: 'Punjab',
+  RJ: 'Rajasthan', SK: 'Sikkim', TN: 'Tamil Nadu', TS: 'Telangana', TG: 'Telangana', TR: 'Tripura', UP: 'Uttar Pradesh', UK: 'Uttarakhand', UT: 'Uttarakhand', WB: 'West Bengal',
+}
+/** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
+const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
 /** One shipment in the shape `delhivery_book.py` books. Throws an `order` failure when the order cannot be booked as it stands. */
 export function shipment(parcel: ParcelSpec): Record<string, string | number> {
@@ -38,7 +48,7 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   if (pin.length !== 6) throw new CourierError('order', 'No six-digit pincode.', 'ADDRESS')
   const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
   return {
-    name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: a.provinceCode ?? '', country: 'India', phone,
+    name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
     order: parcel.reference, payment_mode: 'Prepaid', cod_amount: '0', order_date: first.createdAt,
     total_amount: String(Math.round(parcel.orders.reduce((sum, order) => sum + order.total, 0) * 100) / 100),
     products_desc: names.length > 1 ? `Artificial jewellery (${names.join(', ')})` : 'Artificial jewellery', hsn_code: '7117', quantity: String(parcel.pieces),
@@ -49,21 +59,25 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
 
 type Package = { status?: string; waybill?: string; remarks?: string | string[]; serviceable?: boolean }
 /** Delhivery's answer to a booking: the waybill, or a classified failure (design 2.2). A package refusal moves the parcel
- * only when it is about the destination; any other refusal is treated as the account's, so it waits in red for a person
- * instead of silently going by another courier. */
+ * only when it is about the destination; one naming our side (pickup, return, seller, client, warehouse, origin) or any
+ * other reason is the account's, so it waits in red for a person instead of silently going by another courier (design
+ * 2.4 point 10). REFERENCE_TAKEN: see `liveByReference` for when a found waybill may be adopted. */
 export function readBooking(json: unknown): string {
   const answer = json as { success?: boolean; rmk?: string; packages?: unknown[] } | null
   const first = answer?.packages?.[0], pkg = first && typeof first === 'object' ? first as Package : undefined
   if (answer?.success === true && pkg?.status === 'Success' && WAYBILL.test(pkg.waybill ?? '')) return pkg.waybill!
-  const remarks = [pkg?.remarks ?? []].flat().filter(Boolean).join(' ').trim(), why = `Delhivery did not book: ${(remarks || answer?.rmk || 'unexpected answer').slice(0, 200)}`
+  const remarks = [pkg?.remarks ?? []].flat().filter(Boolean).join(' ').trim(), why = `Delhivery did not book: ${mask(remarks || answer?.rmk || 'unexpected answer').slice(0, 200)}`
   if (/manifest charge|insufficient balance|wallet/i.test(`${remarks} ${answer?.rmk ?? ''}`)) throw new CourierError('account', why, 'WALLET')
   if (/duplicate order id|already exists/i.test(remarks)) throw new CourierError('unknown', why, 'REFERENCE_TAKEN')
-  if (pkg?.status === 'Fail' && (pkg.serviceable === false || /\bpin\b|pincode|serviceab|address|\bcity\b|\bstate\b|phone|consignee/i.test(remarks))) throw new CourierError('order', why, pkg.serviceable === false ? 'NOT_SERVICEABLE' : 'ADDRESS')
+  if (pkg?.status === 'Fail' && pkg.serviceable === false) throw new CourierError('order', why, 'NOT_SERVICEABLE')
+  if (/pickup|return|seller|client|warehouse|origin/i.test(remarks)) throw new CourierError('account', why, 'REFUSED')
+  if (pkg?.status === 'Fail' && /\bpin\b|pincode|serviceab|address|\bcity\b|\bstate\b|phone|consignee/i.test(remarks)) throw new CourierError('order', why, 'ADDRESS')
   if (answer?.success === false) throw new CourierError('account', why, 'REFUSED')
   throw new CourierError('unknown', why, 'UNEXPECTED')
 }
 /** Delhivery's packing slip as JSON (not the PDF): the sort code it routes by, and the few other label fields the slip
- * prints. Throws without the sort code; the slip then prints its plain header and the number stays good. */
+ * prints. Throws a plain Error without the sort code (and `label()` a CourierError when the call fails): the caller
+ * catches both, the slip prints its plain header and the number stays good. */
 export function readLabel(json: unknown, number: string): CourierLabel {
   const pkg = (json as { packages?: Record<string, unknown>[] } | null)?.packages?.find(item => String(item?.wbn) === number)
   if (!pkg || typeof pkg.sort_code !== 'string' || !pkg.sort_code.trim()) throw new Error(`Delhivery label for ${number} without its sort code`)
@@ -71,13 +85,15 @@ export function readLabel(json: unknown, number: string): CourierLabel {
   for (const key of LABEL_FIELDS) if (typeof pkg[key] === 'string' || typeof pkg[key] === 'number') fields[key] = String(pkg[key]).trim()
   return { courier: 'Delhivery', fields }
 }
-/** Delhivery's answer to a cancel: only a plain "has been cancelled" (or "already cancelled") for this waybill resolves.
- * A parcel must never travel on a number Loupe believes cancelled, so "cannot be cancelled" never reads as a yes. */
+/** Delhivery's answer to a cancel. Resolves only on the proven yes (status true, this waybill, "Shipment has been
+ * cancelled", 8 saved answers) or on "already cancelled"; "will be cancelled", "marked to be cancelled" and "cannot be
+ * cancelled" throw. A parcel must never travel on a number Loupe believes cancelled. Delhivery cancels a parcel in
+ * transit too (vault 7327), so a picked-up parcel shows only in `track`, never in this answer. */
 export function readCancel(json: unknown, number: string): void {
   const answer = json as { status?: unknown; waybill?: unknown; remark?: string; error?: string } | null
-  const said = String(answer?.remark || answer?.error || '').slice(0, 200)
-  if (answer?.waybill && String(answer.waybill) !== number) throw new CourierError('unknown', `Delhivery answered for another waybill than ${number}.`, 'UNEXPECTED')
-  const yes = (answer?.status === true && /cancelled/i.test(said)) || /already\s+(been\s+)?cancel/i.test(said)
+  const said = mask(String(answer?.remark || answer?.error || '')).slice(0, 200), waybill = String(answer?.waybill ?? '')
+  if (waybill && waybill !== number) throw new CourierError('unknown', `Delhivery answered for another waybill than ${number}.`, 'UNEXPECTED')
+  const yes = (answer?.status === true && waybill === number && /has been cancell?ed/i.test(said)) || /already\s+(been\s+)?cancell?ed/i.test(said)
   if (yes && !/\bnot\b|cannot|can't|unable/i.test(said)) return
   throw said ? new CourierError('order', `Delhivery did not cancel ${number}: ${said}`, 'REFUSED') : new CourierError('unknown', `Delhivery did not cancel ${number}: unexpected answer`, 'UNEXPECTED')
 }
@@ -96,14 +112,20 @@ export function trackedState(status: string, type: string): Tracked['state'] {
   if (s === 'in transit' || s === 'pending' || s === 'dispatched' || t === 'PU') return 'picked_up'
   return 'unknown'
 }
+/** One answer of the track call. An answer without shipments ("No such waybill or Order Id found") is nothing found for
+ * that call, so one unknown number never loses the others. */
 export function readTrack(json: unknown): Map<string, Tracked> {
-  const list = shipments(json)
-  if (!list) throw new Error(`Delhivery track: ${String((json as { Error?: unknown } | null)?.Error ?? 'unexpected answer').slice(0, 200)}`)
-  return new Map(list.map(s => [String(s.AWB), { state: trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? ''), raw: [s.Status?.Status, s.Status?.Instructions].filter(Boolean).join(': '), at: s.Status?.StatusDateTime || null }]))
+  return new Map((shipments(json) ?? []).map(s => [String(s.AWB), { state: trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? ''), raw: [s.Status?.Status, s.Status?.Instructions].filter(Boolean).join(': '), at: s.Status?.StatusDateTime || null }]))
 }
-/** The live waybill booked under a reference, or null. A cancelled booking keeps its reference taken (vault 8405) and is never returned. */
+/** A waybill booked under this reference and still only Manifested, or null. Tracking cannot tell a cancelled booking
+ * from a live one: a cancelled booking keeps its reference taken (vault 8405) and reads "Not Picked" at once and weeks
+ * later (vault 7234, 6652), so only "Manifested" is taken; a parcel in transit, delivered or returned is never the
+ * answer just lost. Contract for the caller (B): adopt a found waybill only after Loupe's own attempt with this
+ * reference got no answer (`unknown`, its attempt recorded). REFERENCE_TAKEN after a definite failure (the wallet crash
+ * "might have been partially saved") or on a reference Loupe never sent (the Mac, the panel) is not adopted: the next
+ * reference, or red for a person. */
 export function liveByReference(json: unknown, reference: string): string | null {
-  const live = (shipments(json) ?? []).find(s => String(s.ReferenceNo) === reference && trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? '') !== 'cancelled' && WAYBILL.test(String(s.AWB)))
+  const live = (shipments(json) ?? []).find(s => String(s.ReferenceNo) === reference && (s.Status?.Status ?? '').trim().toLowerCase() === 'manifested' && WAYBILL.test(String(s.AWB)))
   return live ? String(live.AWB) : null
 }
 /** The text of a Delhivery One tool's answer, sent as server-sent events or as plain JSON-RPC (as `d1-mcp-mint` reads it). */
@@ -114,21 +136,26 @@ export function readToolText(body: string): string {
   if (!rpc || rpc.error || rpc.result?.isError || typeof text !== 'string') throw new CourierError('account', `Delhivery One: ${String(rpc?.error?.message ?? (typeof text === 'string' ? text : 'unexpected answer')).slice(0, 200)}`, 'GATEWAY')
   return text
 }
-/** The wallet in rupees from `get-wallet-details`. Its exact fields were never recorded (only "works", vault 1144), so the
- * balance is the first number under a key that says balance and not a threshold or limit; anything else throws.
- * ponytail: key search, not a fixed path; pin it to the field once the owner's first server read shows the answer. */
+/** The wallet in rupees from `get-wallet-details`. Its exact fields were never recorded (only "works", vault 1144), so
+ * every number labelled balance is a candidate (a JSON key, or the words before it in plain text), never one labelled a
+ * threshold, minimum, limit, hold, alert or low mark; an available, current or wallet balance (or a bare `balance`) wins,
+ * else the first. Nothing readable throws.
+ * ponytail: label search, not a fixed path; pin it to the field once the owner's first server read shows the answer. */
 export function readWallet(text: string): number {
-  let found: number | null = null
-  const visit = (value: unknown, key: string): void => {
-    if (found !== null || value === null || value === undefined) return
-    if (typeof value === 'object') { for (const [inner, item] of Object.entries(value)) visit(item, inner); return }
-    if (!/balance/i.test(key) || /threshold|min|limit|hold|block/i.test(key) || (typeof value !== 'number' && typeof value !== 'string')) return
+  const found: { label: string; amount: number }[] = []
+  const add = (label: string, value: unknown): void => {
+    if (!/balance/i.test(label) || /threshold|min|limit|hold|block|alert|low/i.test(label) || (typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '') return
     const amount = typeof value === 'number' ? value : Number(value.replace(/rs\.?|₹|,|\s/gi, ''))
-    if (Number.isFinite(amount) && String(value).trim() !== '') found = amount
+    if (Number.isFinite(amount)) found.push({ label, amount })
   }
-  try { visit(JSON.parse(text), '') } catch { const match = /balance[^\d-]{0,40}(-?[\d,]+(?:\.\d+)?)/i.exec(text); if (match) found = Number(match[1]!.replace(/,/g, '')) }
-  if (found === null) throw new CourierError('account', 'Delhivery One gave no wallet balance.', 'GATEWAY')
-  return found
+  const visit = (value: unknown, key: string): void => { if (value && typeof value === 'object') for (const [inner, item] of Object.entries(value)) visit(item, inner); else add(key, value) }
+  let json: unknown
+  try { json = JSON.parse(text) } catch { json = undefined }
+  if (json !== undefined) visit(json, '')
+  else for (const match of text.matchAll(/([a-z ]{0,30}balance[^\d-]{0,40}?)(-?[\d,]+(?:\.\d+)?)/gi)) add(match[1]!, match[2]!.replace(/,/g, ''))
+  const pick = found.find(item => /available|current|wallet|^balance$/i.test(item.label)) ?? found[0]
+  if (!pick) throw new CourierError('account', 'Delhivery One gave no wallet balance.', 'GATEWAY')
+  return pick.amount
 }
 
 export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): Courier {
