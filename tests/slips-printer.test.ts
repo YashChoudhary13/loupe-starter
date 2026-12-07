@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { autoWork, noteFor, printer, ROUNDS, type PrinterIO } from '@/components/slips/printer'
+import { autoWork, noteFor, PRINTED_NOT_RECORDED, printer, ROUNDS, type PrinterIO } from '@/components/slips/printer'
 
 /** The Print slips page's own printing (design 2.4 points 36 and 37, the lead's single-flight rule after review-g), run
  * with a pretend server and print. */
 type Answer = { status?: number; body?: string; batch?: string; left?: number } | 'down'
 function page(answers: Record<string, Answer[]>, options: { handed?: boolean } = {}) {
-  const posts: string[] = [], prints: string[] = [], notes: (string | null)[] = [], lefts: number[] = [], slept: number[] = []
+  const posts: string[] = [], prints: string[] = [], notes: (string | null)[] = [], lefts: number[] = [], slept: number[] = [], kept: string[][] = []
   let refreshes = 0
   const io: PrinterIO = {
     fetch: async (path, init) => {
@@ -17,8 +17,9 @@ function page(answers: Record<string, Answer[]>, options: { handed?: boolean } =
     },
     printDocument: async (html, handed) => { if (options.handed !== false) { handed?.(); prints.push(html) } },
     stage: () => {}, note: note => { notes.push(note) }, left: left => { lefts.push(left) }, refresh: () => { refreshes++ }, sleep: async ms => { slept.push(ms) },
+    unrecorded: ids => { kept.push(ids) },
   }
-  return { run: printer(io), posts, prints, notes, lefts, slept, refreshes: () => refreshes }
+  return { run: printer(io), io, posts, prints, notes, lefts, slept, kept, refreshes: () => refreshes }
 }
 const doc = (batch: string, left = 0): Answer => ({ body: `<html>${batch}</html>`, batch, left })
 
@@ -72,6 +73,61 @@ describe('the page posts again while pages are left (point 36)', () => {
     expect(noteFor(524, '<!DOCTYPE html><html><title>loupe.qimati-eng.site | 524: A timeout occurred</title>')).toBe('Loupe took too long to answer. Nothing is lost: the slips it made print by themselves on the office PC within 5 minutes, or press Print now under Not on paper.')
     expect(noteFor(409, 'Nothing new to print.')).toBe('Nothing new to print.')
     expect(noteFor(500, '')).toBe('Loupe could not print. Reload and try again.')
+  })
+})
+
+describe('a refused print never loops (flow-g on the twin: 515 posts in 97 s)', () => {
+  it('the office PC\'s print reads the list again only when something printed; a refusal waits for the 3-minute read', async () => {
+    const refused = page({ '/api/slips': Array.from({ length: 5 }, () => ({ status: 403, body: 'Open Print slips in Loupe before printing.' })) })
+    const work = autoWork({ auto: { due: true }, truncated: false, rows: 3, due: 0, unacked: [] })!
+    for (let read = 0; read < 3 && refused.refreshes() === read; read++) await refused.run.autoRun(work, '') // what the page's effect does on each read
+    expect(refused.posts).toEqual(['POST /api/slips']); expect(refused.refreshes()).toBe(0)
+    const printed = page({ '/api/slips': [doc('b1')] })
+    await printed.run.autoRun(work, '')
+    expect(printed.refreshes()).toBe(1)
+    const recovered = page({ '/api/slips/b0': [doc('b0')] }) // a batch not on paper printed, nothing new: read again once
+    await recovered.run.autoRun({ batches: ['b0'], fresh: false }, '')
+    expect(recovered.refreshes()).toBe(1)
+  })
+  it('a click reads the list again whatever came back, so its notes and red pages show', async () => {
+    const p = page({ '/api/slips': [{ status: 409, body: 'Nothing printed. Waiting red, tried again in 5 minutes: Qimati1 (DTDC is down).' }] })
+    await p.run.printAll('')
+    expect(p.refreshes()).toBe(1); expect(p.notes).toContain('Nothing printed. Waiting red, tried again in 5 minutes: Qimati1 (DTDC is down).')
+  })
+})
+
+describe('the acknowledgement is tried again, never the paper (the lead\'s ruling after review-b)', () => {
+  const work = { batches: ['b0'], fresh: false }
+  const acks = (p: ReturnType<typeof page>) => p.posts.filter(post => post === 'POST /api/slips/b0/ack').length
+  it('acknowledgement down for five reads: one copy, its acknowledgement tried at every read, the batch shown as printed here and not recorded', async () => {
+    const p = page({ '/api/slips/b0': [doc('b0'), doc('b0')], '/api/slips/b0/ack': Array.from({ length: 8 }, () => ({ status: 400, body: 'The print could not be acknowledged.' })) })
+    for (let read = 0; read < 5; read++) await p.run.autoRun(work, '')
+    expect(p.prints).toEqual(['<html>b0</html>'])
+    expect(acks(p)).toBe(3 + 4) // three tries as the paper came out, then one at each of the four reads after it
+    expect(p.kept).toEqual([['b0']]); expect(p.refreshes()).toBe(1) // one read after the print, none from the failed tries
+    expect(PRINTED_NOT_RECORDED).toBe('Printed here, not recorded. Press Print now only if the paper did not come out.')
+  })
+  it('the acknowledgement back at the third read clears the line, with no second copy', async () => {
+    const p = page({ '/api/slips/b0': [doc('b0'), doc('b0')], '/api/slips/b0/ack': [...Array.from({ length: 4 }, () => ({ status: 503 })), { status: 204 }] })
+    for (let read = 0; read < 3; read++) await p.run.autoRun(work, '')
+    expect(p.prints).toEqual(['<html>b0</html>']); expect(p.kept).toEqual([['b0'], []]); expect(acks(p)).toBe(5)
+    expect(p.refreshes()).toBe(2) // after the paper, and after the acknowledgement went through
+  })
+  it('a page reload is the one way the same batch prints by itself again; a person\'s Print now always prints', async () => {
+    const answers = { '/api/slips/b0': [doc('b0'), doc('b0'), doc('b0')], '/api/slips/b0/ack': Array.from({ length: 9 }, () => ({ status: 503 })) }
+    const p = page(answers)
+    await p.run.autoRun(work, ''); await p.run.autoRun(work, '')
+    expect(p.prints).toHaveLength(1)
+    await p.run.printBatch('b0') // Print now
+    expect(p.prints).toHaveLength(2)
+    const reloaded = { ...p, run: printer(p.io) } // the same page, reloaded: the printer starts empty
+    await reloaded.run.autoRun(work, '')
+    expect(p.prints).toHaveLength(3)
+  })
+  it('a print that never ran (its frame gone) is no paper: nothing is acknowledged or kept, and the next read prints it', async () => {
+    const p = page({ '/api/slips/b0': [doc('b0'), doc('b0')] }, { handed: false })
+    await p.run.autoRun(work, ''); await p.run.autoRun(work, '')
+    expect(p.posts).toEqual(['GET /api/slips/b0', 'GET /api/slips/b0']); expect(p.kept).toEqual([]); expect(p.refreshes()).toBe(0)
   })
 })
 
