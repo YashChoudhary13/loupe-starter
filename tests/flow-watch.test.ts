@@ -7,7 +7,7 @@ import type { SlipStrip, SlipTracking } from '@/lib/slips/types'
 
 // Invented orders and numbers. Ticks every 3 minutes from 13:30 IST (08:00Z).
 const t = (minutes: number) => new Date(Date.parse('2026-12-07T08:00:00Z') + minutes * 60_000)
-type Strip = SlipStrip & { tracking?: SlipTracking & { courier?: CourierId } }
+type Strip = SlipStrip & { tracking?: SlipTracking & { courier?: CourierId }; ridesOn?: { order: number; number: string; courier: CourierId } }
 const liveNumbers = (strip: Strip) => (strip.tracking?.number ? [{ courier: strip.tracking.courier ?? 'DTDC' as CourierId, number: strip.tracking.number }] : [])
 const assignedNumber = (strip: Strip) => strip.tracking?.number || null
 const gid = (n: number) => `gid://shopify/Order/${n}`
@@ -31,12 +31,13 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const state = new Map<string, string>(), events: { order: string; did: string[] }[] = [], reads = { sweeps: 0 }
   const copy = <T>(value: T): T => structuredClone(value)
   const fail = { queue: 0, read: 0 }
+  const withRiders = (r: WatchRow): WatchRow => ({ ...copy(r), riders: [...slips.values()].filter(o => !o.settled_at && (o.strip as Strip).ridesOn?.order === r.order_number).map(o => ({ order_id: o.order_id, order_number: o.order_number, held_at: o.held_at })) })
   const deps: WatchDeps = {
     liveNumbers, assignedNumber,
     updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => copy(s.order)) },
     readOrders: async ids => ids.flatMap(id => (shop.has(id) ? [copy(shop.get(id)!.order)] : [])),
-    rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [copy(r)] : [] }),
-    sweepRows: async () => { reads.sweeps++; return [...slips.values()].filter(r => !r.settled_at && liveNumbers(r.strip).length).map(copy) },
+    rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [withRiders(r)] : [] }),
+    sweepRows: async () => { reads.sweeps++; return [...slips.values()].filter(r => !r.settled_at && liveNumbers(r.strip).length).map(withRiders) },
     saveRow: async (id, patch) => { Object.assign(slips.get(id)!, patch) },
     record: async (r, changed) => { events.push({ order: r.order_name, did: changed.map(a => a.do) }) },
     stamp: async key => state.get(key) ?? null,
@@ -156,6 +157,18 @@ describe('watch: the loop around react', () => {
     expect(w.slips.get(gid(9801))!.settled_at).toBe(t(3).toISOString())
     await watch(t(6), w.deps)
     expect(w.events).toEqual([{ order: 'Qimati9801', did: ['cancel', 'drop', 'settle'] }])
+  })
+
+  it('R5.2 (lead): a cancelled carrying order queues one club page for its oldest rider not held, also on doubled ticks', async () => {
+    const rider = (n: number, held_at: string | null = null): WatchRow => ({ ...row(n), held_at, strip: { ...row(n).strip, tracking: undefined, ridesOn: { order: 9801, number: 'X9801', courier: 'DTDC' } } as Strip })
+    const w = world([order(9801), order(9802), order(9803)], [row(9801), rider(9802, t(-30).toISOString()), rider(9803)])
+    await watch(t(0), w.deps)
+    w.change(9801, t(1), o => ({ ...o, cancelledAt: t(1).toISOString() }))
+    await watch(t(3), w.deps)
+    await Promise.all([watch(t(6), w.deps), watch(t(6), w.deps)])
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'cancelled' }])
+    expect([...w.pages]).toEqual(['9803:club'])
+    expect(w.events).toEqual([{ order: 'Qimati9801', did: ['cancel', 'queue', 'settle'] }])
   })
 
   it('R6.3: fulfilments are compared from the first tick on: an old one only settles its row, a new mismatch alerts once', async () => {

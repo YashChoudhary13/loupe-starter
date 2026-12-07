@@ -20,8 +20,10 @@ export interface FlowFulfilment { id: string; status: string; createdAt: string;
 export type FlowOrder = SlipOrder & { cancelledAt: string | null; closed: boolean; fulfillments: readonly FlowFulfilment[] }
 /** One line as the slip printed it; `key` finds the same line again after an order edit. */
 export interface StoredLine extends PageLine { key: string }
-/** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9). */
-export interface WatchRow { order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null }
+/** An unsettled slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. */
+export interface Rider { order_id: string; order_number: number; held_at: string | null }
+/** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders. */
+export interface WatchRow { order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[] }
 /** Package B's reading of a strip's numbers, and the first moment fulfilments are compared (the watcher's first run). */
 export interface ReactContext {
   /** The numbers this order's own slip carries and could still travel on: its number and its boxes. */
@@ -33,7 +35,8 @@ export interface ReactContext {
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
-  | { do: 'queue'; kind: 'released' | 'address' | 'added'; detail?: PageDetail }
+  /** `order`: another order's page (a rider's); absent = this row's order. */
+  | { do: 'queue'; kind: 'released' | 'address' | 'added' | 'club'; detail?: PageDetail; order?: { id: string; number: number } }
   | { do: 'alert'; alert: AlertInput }
   | { do: 'held'; at: string | null }
   | { do: 'settle'; at: string }
@@ -101,7 +104,13 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: ReactCont
   }
   const live = ctx.liveNumbers(row.strip)
   const cancel = (reason: CancelReason): Action[] => live.map(({ courier, number }) => ({ do: 'cancel', courier, number, reason }))
-  if (fresh.cancelledAt || GONE.has(fresh.financialStatus)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, { do: 'settle', at }] // R5.2
+  if (fresh.cancelledAt || GONE.has(fresh.financialStatus)) { // R5.2
+    // Its riders must not wait on a cancelled number for a scan to find out (lead, D195): the oldest one not held gets a
+    // `club` page, which B books and the other riders move onto. Held riders wait for their release (R4.5).
+    const next = [...(row.riders ?? [])].filter(rider => !rider.held_at).sort((a, b) => a.order_number - b.order_number)[0]
+    const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
+    return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, { do: 'settle', at }]
+  }
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     const out = cancel('hold')
     if (row.held_at) return out

@@ -36,9 +36,9 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Built:**
 - `src/lib/flow/react.ts` → `react`, `heldReason`, `addressHash`, `slipLines`, `lineChanges` (D195).
 - `src/lib/flow/watch.ts` → one tick: cursor with 10 minutes' overlap, the 30-minute sweep, actions applied in order, events per order.
-- `tests/flow-react.test.ts` (13), `tests/flow-watch.test.ts` (7).
+- `tests/flow-react.test.ts` (14), `tests/flow-watch.test.ts` (8).
 
-**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 20 passed; `npx tsc --noEmit` and
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 22 passed; `npx tsc --noEmit` and
 eslint on the four files clean. Each row of the design's table has a test; a missed tick, a failed tick, a failed action
 and two ticks at once each end in the same state as one clean tick; a first tick over rows printed before B goes live queues nothing.
 

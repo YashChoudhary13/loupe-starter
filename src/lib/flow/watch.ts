@@ -22,9 +22,9 @@ export interface WatchDeps extends Omit<ReactContext, 'compareFrom'> {
   updatedSince(since: string): Promise<FlowOrder[]>
   /** Shopify: these orders by id; one Shopify cannot return is left out. */
   readOrders(ids: readonly string[]): Promise<FlowOrder[]>
-  /** The unsettled slip rows of these orders. */
+  /** The unsettled slip rows of these orders, each with its riders (unsettled rows whose `strip.ridesOn.order` is it). */
   rowsOf(orderIds: readonly string[]): Promise<WatchRow[]>
-  /** Every unsettled slip row with a live number of its own. */
+  /** Every unsettled slip row with a live number of its own, with its riders. */
   sweepRows(): Promise<WatchRow[]>
   saveRow(orderId: string, patch: { held_at?: string | null; settled_at?: string }): Promise<void>
   /** One `events` row for what the watcher changed on one order. */
@@ -47,7 +47,10 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<bo
   switch (action.do) {
     case 'cancel': return (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })) === 'requested'
     case 'drop': return (await deps.dropPages(row.order_id, action.reason, ACTOR)) > 0
-    case 'queue': return (await deps.queuePage({ ...order, kind: action.kind, ...(action.detail ? { detail: action.detail } : {}) })) === 'queued'
+    case 'queue': {
+      const page = action.order ? { ...order, orderId: action.order.id, orderNumber: action.order.number } : order
+      return (await deps.queuePage({ ...page, kind: action.kind, ...(action.detail ? { detail: action.detail } : {}) })) === 'queued'
+    }
     case 'alert': await deps.raiseAlert(action.alert); return true
     case 'held': await deps.saveRow(row.order_id, { held_at: action.at }); return true
     case 'settle': await deps.saveRow(row.order_id, { settled_at: action.at }); return true

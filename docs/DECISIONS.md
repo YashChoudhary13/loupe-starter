@@ -4267,5 +4267,7 @@ fakes; the Shopify reads, the cron route and the twin wait for package B.
 
 Defaults where the rules are silent: an order edit that only removes pieces also prints the edited-items page, so a
 refunded piece is not packed; the hold-after-4:30 alert counts a hold only when the order was not printed as HOLD or
-has been booked since (a row from before D195 has no `held_at`); baseline rows are left alone. Not handled: the riders of
-a carrying order that is cancelled keep riding a cancelled number (the scan stops them, R7.2); nothing re-books them.
+has been booked since (a row from before D195 has no `held_at`); baseline rows are left alone. A carrying order cancelled
+or refunded with orders riding on its number (lead's rule, the owner told): its oldest rider not held gets a `club` page,
+which B books and moves the other riders onto; held riders wait for their release. `rowsOf` and `sweepRows` hand each
+row its riders (unsettled rows whose `strip.ridesOn.order` is it). A carrying order put on hold stays R3.8.

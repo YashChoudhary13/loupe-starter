@@ -59,6 +59,22 @@ describe('react: one test per row of the design table (§2.5)', () => {
     expect(react(rider, order(9802, { cancelledAt: '2026-12-07T08:00:00Z' }), BEFORE_CUTOFF, ctx)).toEqual(expected.slice(2))
   })
 
+  it('R5.2 (lead): a cancelled carrying order queues a club page for its oldest rider not held; the riders move in B, not here', () => {
+    const riders = [{ order_id: gid(9803), order_number: 9803, held_at: null }, { order_id: gid(9802), order_number: 9802, held_at: '2026-12-07T08:00:00Z' }, { order_id: gid(9804), order_number: 9804, held_at: null }]
+    const carrying = row(9801, { riders })
+    const club: Action = { do: 'queue', kind: 'club', order: { id: gid(9803), number: 9803 } }
+    const expected: Action[] = [{ do: 'cancel', courier: 'DTDC', number: 'X100', reason: 'cancelled' }, { do: 'drop', reason: 'cancelled' }, club, { do: 'settle', at: BEFORE_CUTOFF.toISOString() }]
+    expect(react(carrying, order(9801, { cancelledAt: '2026-12-07T08:00:00Z' }), BEFORE_CUTOFF, ctx)).toEqual(expected)
+    expect(react(carrying, order(9801, { financialStatus: 'REFUNDED' }), BEFORE_CUTOFF, ctx)).toEqual(expected)
+    // Run again on the state it leaves: the number is cancelled, and once B books 9803 the others ride on it, so this
+    // order has no riders left and nothing more happens.
+    expect(react(after({ ...carrying, riders: [] }, expected), order(9801, { cancelledAt: '2026-12-07T08:00:00Z' }), BEFORE_CUTOFF, ctx).map(a => a.do)).toEqual(['drop', 'settle'])
+    // Every rider held: no page; each waits for its own release (R4.5).
+    expect(react(row(9801, { riders: [riders[1]] }), order(9801, { cancelledAt: '2026-12-07T08:00:00Z' }), BEFORE_CUTOFF, ctx).some(a => a.do === 'queue')).toBe(false)
+    // A carrying order put on hold keeps R3.8: its number is cancelled and the whole parcel waits; no club page.
+    expect(react(carrying, onHold(9801), BEFORE_CUTOFF, ctx).map(a => a.do)).toEqual(['cancel', 'held'])
+  })
+
   it('R4.1, R3.8: a hold after print cancels the number (a carrying order too) and records when the hold was seen', () => {
     const carrying = row(9801, { strip: strip({ with: [{ number: 9802, status: 'In progress' }] }) })
     const answer = react(carrying, onHold(9801), BEFORE_CUTOFF, ctx)
