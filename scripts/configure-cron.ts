@@ -59,6 +59,13 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/match-register',
     timeoutMilliseconds: 120_000,
   },
+  {
+    // D198: order-flow alerts that did not go are sent again (after 1, 2 and 5 minutes, then failed and shown).
+    name: 'loupe-alerts',
+    schedule: '*/5 * * * *',
+    path: '/api/cron/alerts',
+    timeoutMilliseconds: 120_000,
+  },
 ]
 
 function required(key: string): string {

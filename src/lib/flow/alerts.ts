@@ -1,0 +1,241 @@
+import 'server-only'
+import { shopifyConfig } from '@/lib/shopify/config'
+import { supabaseServer } from '@/lib/supabase/server'
+import { sendTelegram, telegramHtml, retryable, type ChannelOutcome, type Post } from './telegram'
+import { ALERT_CHANNELS, type AlertChannel, type AlertInput, type AlertKind } from './types'
+
+/**
+ * Order-flow alerts (D198, package H). `raiseAlert` stores the alert under its key (a repeat does nothing) and sends it
+ * at once; `/api/cron/alerts` sends again what did not go, after 1, 2 and 5 minutes, then it is failed and shown;
+ * `openAlerts` and `resolveAlert` serve Dispatch's red lists. A channel that is not set up is off and says so: the
+ * alert is still stored and shown, and nothing fails because a channel is missing.
+ *
+ * owner → the owner's Telegram bot (`telegram.ts`). team, wallet → the WhatsApp bot's `loupe-alert` door, which keeps
+ * the numbers and sends the approved template: Loupe never calls WhatsApp itself and sends the door one line.
+ * Alert text carries order numbers, tracking numbers and couriers only. Callers never put a customer's name or address
+ * in it; anything shaped like a phone number or an email is removed here before the row is stored.
+ */
+export const RESEND_MINUTES = [1, 2, 5] as const
+const MAX_TRIES = 1 + RESEND_MINUTES.length
+const LEASE_MS = 2 * 60_000
+
+export interface ChannelState extends ChannelOutcome { at: string }
+export type ChannelStates = Partial<Record<AlertChannel, ChannelState>>
+export interface AlertRow {
+  id: string; kind: AlertKind; key: string; headline: string; lines: string[]; orders: number[]; channels: AlertChannel[]
+  sent: ChannelStates; tries: number; next_try_at: string | null; created_at: string; sent_at: string | null
+  resolved_at: string | null; resolved_by: string | null; resolution: 'resolved' | 'not_resolved' | null; note: string | null
+}
+export type NewAlert = Pick<AlertRow, 'kind' | 'key' | 'headline' | 'lines' | 'orders' | 'channels' | 'tries' | 'next_try_at'>
+type Settled = Pick<AlertRow, 'sent' | 'next_try_at' | 'sent_at'>
+export interface AlertStore {
+  /** The new row, or null when the key exists already. */
+  insert(alert: NewAlert): Promise<AlertRow | null>
+  /** Takes the next attempt: tries moves from `tries` to `tries + 1` only if nobody else moved it. */
+  claim(id: string, tries: number, now: string, leaseUntil: string): Promise<boolean>
+  save(id: string, tries: number, settled: Settled): Promise<void>
+  due(now: string, limit: number): Promise<AlertRow[]>
+  open(kinds: readonly AlertKind[]): Promise<AlertRow[]>
+  get(id: string): Promise<AlertRow | null>
+  /** True when this call closed it; false when it was closed already. */
+  resolve(id: string, resolution: AlertRow['resolution'], by: string, note: string | null, at: string): Promise<boolean>
+  record(id: string, event: string, detail: Record<string, unknown>, actor: string): Promise<void>
+}
+export interface AlertDeps { store: AlertStore; env: Record<string, string | undefined>; post: Post; now: () => Date }
+const ACTOR = 'loupe-alerts'
+
+// --- text ------------------------------------------------------------------------------------------------------------
+
+const PHONE = /(?<!\d)(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?!\d)/g
+const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g
+/** One line, no phone number, no email, at most `max` characters. */
+export const clean = (text: string, max: number): string => {
+  const flat = text.replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+/** The door's `text`: one line (a template variable takes no line break), the headline then each line. */
+export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): string => clean([alert.headline, ...alert.lines].join('; '), 400)
+
+function newAlert(input: AlertInput, now: Date): NewAlert | null {
+  const channels = ALERT_CHANNELS[input.kind]
+  const key = typeof input.key === 'string' ? input.key.trim() : ''
+  const headline = typeof input.headline === 'string' ? clean(input.headline, 300) : ''
+  if (!channels || !key || key.length > 200 || !headline) return null
+  return {
+    kind: input.kind, key, headline, channels: [...channels], tries: 1,
+    lines: (input.lines ?? []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
+    orders: [...new Set((input.orders ?? []).filter(order => Number.isSafeInteger(order) && order > 0 && order < 2 ** 31))].slice(0, 50),
+    // The first attempt's lease, and its resend time if it does not go.
+    next_try_at: new Date(now.getTime() + RESEND_MINUTES[0] * 60_000).toISOString(),
+  }
+}
+
+// --- sending ---------------------------------------------------------------------------------------------------------
+
+async function sendDoor(list: 'team' | 'wallet', text: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
+  const beside = env.BOT_MISSING_WEBHOOK_URL?.trim(), secret = env.BOT_WEBHOOK_SECRET?.trim()
+  const url = env.BOT_ALERT_WEBHOOK_URL?.trim() || (beside && URL.canParse(beside) && /^https:\/\//.test(beside) ? new URL('loupe-alert', beside).toString() : '')
+  if (!/^https:\/\//.test(url) || !URL.canParse(url) || !secret) return { state: 'off', note: 'WhatsApp is not set up (the bot\'s loupe-alert door, BOT_WEBHOOK_SECRET).' }
+  try {
+    const response = await post(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ list, text }), signal: AbortSignal.timeout(8000) })
+    if (response.ok) return { state: 'sent' }
+    return { state: retryable(response.status) ? 'waiting' : 'failed', note: `The WhatsApp bot answered ${response.status}.` }
+  } catch {
+    return { state: 'waiting', note: 'The WhatsApp bot did not answer.' }
+  }
+}
+
+/** Sends every channel not settled yet. */
+async function attempt(row: AlertRow, deps: AlertDeps): Promise<ChannelStates> {
+  const at = deps.now().toISOString()
+  const states = await Promise.all(row.channels.map(async (channel): Promise<[AlertChannel, ChannelState]> => {
+    const before = row.sent[channel]
+    if (before && before.state !== 'waiting') return [channel, before]
+    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), deps.env, deps.post)
+    return [channel, { ...outcome, at }]
+  }))
+  return Object.fromEntries(states)
+}
+
+/** After attempt number `tries`: what still waits goes again after 1, 2 and 5 minutes; after the fourth it failed. */
+export function settle(sent: ChannelStates, tries: number, now: Date): Settled {
+  const states = Object.values(sent)
+  if (states.some(state => state.state === 'waiting') && tries < MAX_TRIES) {
+    return { sent, next_try_at: new Date(now.getTime() + RESEND_MINUTES[tries - 1] * 60_000).toISOString(), sent_at: null }
+  }
+  const final: ChannelStates = Object.fromEntries(Object.entries(sent).map(([channel, state]) => [channel, state.state === 'waiting' ? { ...state, state: 'failed' } : state]))
+  const all = Object.values(final)
+  const delivered = all.some(state => state.state === 'sent') && all.every(state => state.state === 'sent' || state.state === 'off')
+  return { sent: final, next_try_at: null, sent_at: delivered ? now.toISOString() : null }
+}
+
+const summary = (sent: ChannelStates) => Object.fromEntries(Object.entries(sent).map(([channel, state]) => [channel, state.state]))
+async function quietly(work: () => Promise<void>, what: string): Promise<void> {
+  try { await work() } catch (cause) { console.error(`flow alert: ${what}:`, cause instanceof Error ? cause.message : String(cause)) }
+}
+async function deliver(row: AlertRow, tries: number, deps: AlertDeps): Promise<Settled> {
+  const settled = settle(await attempt(row, deps), tries, deps.now())
+  await quietly(() => deps.store.save(row.id, tries, settled), `${row.key} could not be saved`)
+  await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries, channels: summary(settled.sent), next_try_at: settled.next_try_at }, ACTOR), `${row.key} attempt not recorded`)
+  return settled
+}
+
+// --- the module's offers ---------------------------------------------------------------------------------------------
+
+/** Stores and sends. Never throws: 'failed' means it could not be stored (bad input or the database). */
+export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised' | 'already' | 'failed'> {
+  const alert = newAlert(input, deps.now())
+  if (!alert) { console.error('flow alert refused: kind, key or headline missing', input?.kind, input?.key); return 'failed' }
+  let row: AlertRow | null
+  try { row = await deps.store.insert(alert) } catch (cause) {
+    console.error(`flow alert ${alert.key} could not be stored:`, cause instanceof Error ? cause.message : String(cause))
+    return 'failed'
+  }
+  if (!row) return 'already'
+  const stored = row
+  await quietly(() => deps.store.record(stored.id, 'flow.alert_raised', { kind: stored.kind, key: stored.key, orders: stored.orders, channels: stored.channels }, ACTOR), `${stored.key} raise not recorded`)
+  await deliver(stored, 1, deps)
+  return 'raised'
+}
+
+/** The cron's work: each due alert is tried once more by exactly one caller; one whose last try died is failed. */
+export async function resendDue(deps: AlertDeps, limit = 10): Promise<{ due: number; tried: number; sent: number; failed: number }> {
+  const now = deps.now()
+  const rows = await deps.store.due(now.toISOString(), limit)
+  const counts = { due: rows.length, tried: 0, sent: 0, failed: 0 }
+  for (const row of rows) {
+    try {
+      let settled: Settled
+      if (row.tries >= MAX_TRIES) { // the fourth attempt's sender died before it saved: no fifth
+        const stopped: ChannelStates = Object.fromEntries(row.channels.map(channel => [channel, row.sent[channel] ?? { state: 'waiting', at: now.toISOString(), note: 'The sender stopped before it answered.' }]))
+        settled = settle(stopped, row.tries, now)
+        await deps.store.save(row.id, row.tries, settled)
+        await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries: row.tries, channels: summary(settled.sent), next_try_at: null }, ACTOR), `${row.key} not recorded`)
+      } else {
+        if (!(await deps.store.claim(row.id, row.tries, now.toISOString(), new Date(now.getTime() + LEASE_MS).toISOString()))) continue
+        counts.tried++
+        settled = await deliver(row, row.tries + 1, deps)
+      }
+      if (settled.sent_at) counts.sent++
+      else if (!settled.next_try_at) counts.failed++
+    } catch (cause) { console.error(`flow alert ${row.key} was not resent:`, cause instanceof Error ? cause.message : String(cause)) }
+  }
+  return counts
+}
+
+/** R6.6: the owner marks a still-in-office alert; any operator marks the others. Throws a sentence for the screen. */
+export async function resolve(input: { id: string; resolved: boolean; by: string; note: string | null; admin: boolean }, deps: AlertDeps): Promise<'resolved' | 'already'> {
+  const sentence = <T>(work: Promise<T>): Promise<T> => work.catch((cause: unknown) => {
+    console.error('flow alert resolve:', cause instanceof Error ? cause.message : String(cause))
+    throw new Error('The alert could not be marked. Try again.')
+  })
+  const row = await sentence(deps.store.get(input.id))
+  if (!row) throw new Error('That alert was not found. Reload Dispatch.')
+  if (row.kind === 'still_in_office' && !input.admin) throw new Error('Only the owner marks this one.')
+  if (row.resolved_at) return 'already'
+  const resolution = input.resolved ? 'resolved' : 'not_resolved'
+  if (!(await sentence(deps.store.resolve(row.id, resolution, input.by, input.note, deps.now().toISOString())))) return 'already'
+  await quietly(() => deps.store.record(row.id, 'flow.alert_resolved', { kind: row.kind, key: row.key, resolution }, input.by), `${row.key} resolve not recorded`)
+  return 'resolved'
+}
+
+// --- Supabase and the live wiring ------------------------------------------------------------------------------------
+
+const COLUMNS = 'id,kind,key,headline,lines,orders,channels,sent,tries,next_try_at,created_at,sent_at,resolved_at,resolved_by,resolution,note'
+const shop = () => shopifyConfig().storeDomain
+const fail = (what: string, error: { message: string } | null) => { if (error) throw new Error(`flow_alerts ${what}: ${error.message}`) }
+
+export function supabaseAlertStore(): AlertStore {
+  const table = () => supabaseServer().from('flow_alerts')
+  return {
+    async insert(alert) {
+      const { data, error } = await table().upsert({ ...alert, shop_domain: shop() }, { onConflict: 'shop_domain,key', ignoreDuplicates: true }).select(COLUMNS)
+      fail('insert', error)
+      return (data?.[0] as AlertRow | undefined) ?? null
+    },
+    async claim(id, tries, now, leaseUntil) {
+      const { data, error } = await table().update({ tries: tries + 1, next_try_at: leaseUntil })
+        .eq('id', id).eq('shop_domain', shop()).eq('tries', tries).lte('next_try_at', now).is('resolved_at', null).select('id')
+      fail('claim', error)
+      return (data?.length ?? 0) === 1
+    },
+    async save(id, tries, settled) {
+      const { error } = await table().update(settled).eq('id', id).eq('shop_domain', shop()).eq('tries', tries)
+      fail('save', error)
+    },
+    async due(now, limit) {
+      const { data, error } = await table().select(COLUMNS).eq('shop_domain', shop()).is('resolved_at', null).lte('next_try_at', now).order('next_try_at').limit(limit)
+      fail('due', error)
+      return (data ?? []) as AlertRow[]
+    },
+    async open(kinds) {
+      const { data, error } = await table().select(COLUMNS).eq('shop_domain', shop()).is('resolved_at', null).in('kind', [...kinds]).order('created_at', { ascending: false }).limit(200)
+      fail('open', error)
+      return (data ?? []) as AlertRow[]
+    },
+    async get(id) {
+      const { data, error } = await table().select(COLUMNS).eq('id', id).eq('shop_domain', shop()).maybeSingle()
+      fail('read', error)
+      return (data as AlertRow | null) ?? null
+    },
+    async resolve(id, resolution, by, note, at) {
+      const { data, error } = await table().update({ resolution, resolved_by: by, resolved_at: at, note, next_try_at: null })
+        .eq('id', id).eq('shop_domain', shop()).is('resolved_at', null).select('id')
+      fail('resolve', error)
+      return (data?.length ?? 0) === 1
+    },
+    async record(id, event, detail, actor) {
+      const { error } = await supabaseServer().from('events').insert({ entity_type: 'flow_alert', entity_id: id, event, detail, actor })
+      fail('event', error)
+    },
+  }
+}
+
+const live = (): AlertDeps => ({ store: supabaseAlertStore(), env: process.env, post: fetch, now: () => new Date() })
+/** The function every package is handed as `deps.alert`. */
+export const raiseAlert = (input: AlertInput): Promise<'raised' | 'already' | 'failed'> => raise(input, live())
+export const resendDueAlerts = () => resendDue(live())
+/** Unresolved alerts of these kinds, newest first: Dispatch's red lists. */
+export const openAlerts = (kinds: readonly AlertKind[]): Promise<AlertRow[]> => live().store.open(kinds)
+export const resolveAlert = (input: Parameters<typeof resolve>[0]) => resolve(input, live())
