@@ -24,7 +24,7 @@ function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
     // The scan's parcel finder keyed on "no number" is exactly a By hand parcel.
     openParcel: async (order, by) => (await w.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order, by })).parcelId,
     // By hand's own dep: the order's row in this parcel, added when missing (the world's insert places it itself).
-    addRow: async (parcelId, order, by) => (await w.deps.addRow(parcelId, order, by, { position: 0, parcelOf: '', tracking: '' }))?.row ?? null,
+    addRow: async (parcelId, order, by, parcelOf) => (await w.deps.addRow(parcelId, order, by, { parcelOf, tracking: 'By hand' }))?.row ?? null,
   }
   return { ...w, deps, handed, pending }
 }

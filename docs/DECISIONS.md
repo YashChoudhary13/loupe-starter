@@ -4582,9 +4582,10 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
    click is "already fulfilled without a tracking number (By hand), nothing changed" and settles a row a lost answer
    left failed, without calling Shopify. The By hand parcel's creation writes `dispatch.staged`. The customer is notified (the shipped message carries the GST bill).
 10. **Rows through the scan's store.** By hand opens its own By hand parcel (carrier "By hand", no number, its first
-    row at position 0); a traveller's row is added through one small function, `rowIn` in `by-hand.ts`, the only place
-    By hand calls the scan's `addScanRow`, which only inserts and takes its position from the caller (after the scan's
-    speed work), so a change to how the store places rows follows there alone.
+    row at position 0); every other row goes through one small function, `rowIn` in `by-hand.ts`, the only place By hand
+    calls the scan's `addScanRow` (since e2e54b1 it returns the order's row in the parcel or adds it after the parcel's
+    real last row, and answers null when the order is open in another parcel), so a change to it follows there alone.
+    A second click settles the order's own open By hand row directly.
 11. **Migration.** `dispatch_parcels_carrier_check` is rewritten with every value D194 allows plus `By hand`, and
     `dispatch_parcels_by_hand_no_number`: a By hand parcel never carries a number (a number typed into one later moves
     it to that number's courier, since its source is `auto`). `By hand` is not added to `CARRIERS`: it is never typed.

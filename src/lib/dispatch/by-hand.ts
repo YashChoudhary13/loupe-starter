@@ -33,7 +33,9 @@ export interface ByHandDeps {
   waitingPages(orderIds: readonly string[]): Promise<Set<string>>
   /** The order's open By hand parcel, or a new one holding its row; null when its open row is in a parcel with a number. */
   openParcel(order: { id: string; name: string }, by: string): Promise<string | null>
-  addRow(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null>
+  /** The order's row in this parcel (`parcelOf` names the parcel's order in the history), added when missing; null when the
+   * order is open in another parcel. A `fulfilled` row means another click or scan just sent it. */
+  addRow(parcelId: string, order: { id: string; name: string }, by: string, parcelOf: string): Promise<ParcelOrderRow | null>
   /** Must be a single-attempt call: a blind retry is never sent. */
   fulfil(input: { fulfillmentOrderIds: readonly string[]; company: typeof BY_HAND; number: null }): Promise<{ id: string }>
   now(): Date
@@ -82,10 +84,10 @@ export function refuseByHand(o: DispatchOrderDetail, slip: SlipPrintRow | undefi
 }
 
 /** One order: its row in the parcel, a claim, one mutation, and a re-read that decides. Never throws. */
-async function send(parcelId: string, o: DispatchOrderDetail, ids: readonly string[], by: string, deps: ByHandDeps): Promise<ByHandLine> {
+async function send(parcelId: string, parcelOf: string, o: DispatchOrderDetail, ids: readonly string[], by: string, deps: ByHandDeps): Promise<ByHandLine> {
   const line = (outcome: ByHandLine['outcome'], say: string): ByHandLine => ({ orderName: o.name, outcome, say })
   let row: ParcelOrderRow | null
-  try { row = await deps.addRow(parcelId, { id: o.id, name: o.name }, by) } catch { return line('failed', `Loupe could not start ${o.name}, so nothing was sent for it. Try again.`) }
+  try { row = await deps.addRow(parcelId, { id: o.id, name: o.name }, by, parcelOf) } catch { return line('failed', `Loupe could not start ${o.name}, so nothing was sent for it. Try again.`) }
   if (!row) return line('failed', `${o.name} is in another parcel in the list below, so nothing was sent for it. Check it there.`)
   if (row.status === 'fulfilled') return line('already', `${o.name} was already fulfilled by hand.`)
   const requestId = deps.newId()
@@ -110,9 +112,8 @@ async function send(parcelId: string, o: DispatchOrderDetail, ids: readonly stri
 async function settle(o: DispatchOrderDetail, fulfillmentId: string, deps: ByHandDeps): Promise<void> {
   const open = (await deps.parcelRowsOf([o.id])).find(row => row.status !== 'fulfilled' && row.carrier === BY_HAND)
   if (!open) return
-  const row = await deps.addRow(open.parcel_id, { id: o.id, name: o.name }, 'loupe')
   const requestId = deps.newId()
-  if (row && row.status !== 'fulfilled' && await deps.store.claim(row.id, requestId, deps.now())) await deps.store.finish(row.id, requestId, { fulfillmentId }, deps.now())
+  if (await deps.store.claim(open.id, requestId, deps.now())) await deps.store.finish(open.id, requestId, { fulfillmentId }, deps.now())
 }
 
 /** R6.5. `expected`: the travelling orders the screen showed (`HandRow.travelsWith`, [] for none); if the parcel changed
@@ -157,7 +158,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
 
   const parcelId = await deps.openParcel({ id: order.id, name: order.name }, by)
   if (!parcelId) return refused(`${order.name} is in another parcel in the list below. Push or clear it there instead.`)
-  const lines: ByHandLine[] = [await send(parcelId, order, ids, by, deps)]
+  const lines: ByHandLine[] = [await send(parcelId, order.name, order, ids, by, deps)]
   const carried = lines[0].outcome === 'fulfilled' || lines[0].outcome === 'already'
   for (const { row, fresh } of travellers) {
     const n = fresh.name, left = (say: string) => lines.push({ orderName: n, outcome: 'left', say })
@@ -175,7 +176,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
       const its = pageWaits.has(fresh.id) ? (heldAtPrint.has(row.order_number) ? waitForPage : `A new page for ${n} has not printed yet. Loupe leaves it unfulfilled; send it with its new slip.`)
         : fulfillable(fresh, heldAtPrint.has(row.order_number) ? waitForPage : `${n} is not In progress in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
       if (typeof its === 'string') left(its)
-      else lines.push(await send(parcelId, fresh, its, by, deps))
+      else lines.push(await send(parcelId, order.name, fresh, its, by, deps))
     }
   }
   const fulfilled = lines.filter(item => item.outcome === 'fulfilled').length
@@ -208,17 +209,11 @@ async function openParcel(order: { id: string; name: string }, by: string): Prom
   throw new Error(`${order.name} could not be started. Try again.`)
 }
 
-/** The order's row in this By hand parcel, added at the end when missing; null when it is open in another parcel. The one
- * place By hand adds a row through the scan's store (`addScanRow` only inserts), so a change to how the store places rows
- * follows here alone. */
-async function rowIn(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null> {
-  const rows = await parcelRowsOf([order.id]), mine = rows.filter(row => row.parcel_id === parcelId)
-  const here = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
-  if (here) return here
-  if (rows.some(row => row.status !== 'fulfilled')) return null
-  const parcel = await supabasePushStore().loadParcel(parcelId)
-  if (!parcel) throw new Error(`${order.name} could not be added to the parcel. Try again.`)
-  const added = await addScanRow(parcelId, order, by, { position: Math.max(-1, ...parcel.orders.map(row => row.position)) + 1, parcelOf: parcel.orders[0]?.order_name ?? order.name, tracking: BY_HAND })
+/** The one place By hand adds a row through the scan's store: `addScanRow` returns the order's row in this parcel or adds
+ * it after the parcel's real last row, and answers null when the order is open in another parcel. Its history row is
+ * awaited here. */
+async function rowIn(parcelId: string, order: { id: string; name: string }, by: string, parcelOf: string): Promise<ParcelOrderRow | null> {
+  const added = await addScanRow(parcelId, order, by, { parcelOf, tracking: BY_HAND })
   await added?.recorded
   return added?.row ?? null
 }
