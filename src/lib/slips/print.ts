@@ -5,7 +5,7 @@ import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
-import { drop, FIRST, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
+import { drop, FIRST, heldNow, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
@@ -321,6 +321,28 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
     }
   } finally { if (lock) await store.unlockPerson(lock, ctx.token).catch(cause => console.error('person claim not released', why(cause))) }
+}
+
+/** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
+const MARKING = new Set(['slip', 'released', 'added'])
+/** The lead, after the twin's restart proof: the office PC's print of a batch that was never on paper (the recovery print)
+ * also marks In progress the orders its first print did not get to, by the first print's rules, since a slip on paper
+ * whose order is not In progress is refused at the scan. Never a held or unpaid order (read now); a fulfilment order In
+ * progress already is left as it is; a failed mark is stored for the batch's Retry, as at the first print. */
+export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_id' | 'order_name' | 'mark' | 'page'>[], orders: readonly SlipOrder[], by: string,
+  deps: { reportProgress: PrintDeps['reportProgress']; setProgress: PrintStore['setProgress'] }): Promise<{ marked: string[]; failed: { name: string; error: string }[] }> {
+  const byId = new Map(orders.map(order => [order.id, order])), note = `Packing slip printed from Loupe by ${by}`
+  const marked: string[] = [], failed: { name: string; error: string }[] = []
+  const todo = rows.filter(row => MARKING.has(row.page?.kind ?? '') && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
+  for (let start = 0; start < todo.length; start += MARK_AT_ONCE) {
+    await Promise.all(todo.slice(start, start + MARK_AT_ONCE).map(async row => {
+      const result = await markInProgress(byId.get(row.order_id)!, row.mark, note, deps.reportProgress)
+      if (result.progress === 'not_needed') return
+      await deps.setProgress(row.order_id, result.progress, result.error)
+      if (result.error) failed.push({ name: row.order_name, error: result.error }); else if (result.progress === 'marked') marked.push(row.order_name)
+    }))
+  }
+  return { marked, failed }
 }
 
 /** Marks again every order whose In-progress write failed. */

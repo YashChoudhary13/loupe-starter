@@ -3,7 +3,7 @@ import { CourierError } from '@/lib/couriers/types'
 import { slipLines } from '@/lib/flow/numbers'
 import type { SlipPage } from '@/lib/flow/pages'
 import { decideParcel } from '@/lib/slips/club'
-import { firstPrintedOf, printSlips } from '@/lib/slips/print'
+import { firstPrintedOf, markRecovered, printSlips } from '@/lib/slips/print'
 import { renderSlipDocument } from '@/lib/slips/render'
 import type { SlipOrder } from '@/lib/slips/types'
 import { gid, held, order, printWorld, sameAs, seedRow, T0 } from './helpers/print-world'
@@ -111,6 +111,22 @@ describe('review-b round 4', () => {
     w.store.closeBatch = async id => { order_.push('close'); return close(id) }
     await print(w)
     expect(order_.at(-1)).toBe('close'); expect(order_.filter(step => step === 'close')).toHaveLength(1); expect(w.state.batches.at(-1)).toMatchObject({ finished: true, count: 2 })
+  })
+})
+
+describe('the recovery print marks what the first print did not (the lead, after the twin\'s restart proof)', () => {
+  const row = (n: number, kind: string, mark: 'PACK' | 'CLUB' | 'HOLD' = 'PACK') => ({ order_id: gid(n), order_name: `Qimati${n}`, mark, page: { kind: kind as never, detail: {}, firstPrinted: null, number: null } })
+  it('first slips, releases and added items of open, paid, unheld orders are marked; the rest are left; a refusal is kept for Retry', async () => {
+    const reported: string[] = [], stored: Record<string, string> = {}
+    const orders = [order(1), order(2, { fulfillmentOrders: [{ id: 'fo2', status: 'IN_PROGRESS', holdReasons: [] }] }), order(3), order(4, { note: 'hold please' }), order(5, { financialStatus: 'PENDING' }), order(6), order(7), order(8)]
+    const rows = [row(1, 'slip'), row(2, 'released'), row(3, 'added', 'CLUB'), row(4, 'slip'), row(5, 'slip'), row(6, 'address'), row(7, 'slip', 'HOLD'), row(8, 'slip')]
+    const result = await markRecovered(rows, orders, 'office-pc', {
+      reportProgress: async id => { if (id === 'fo8') throw new Error('Shopify refused.'); reported.push(id) },
+      setProgress: async (orderId, progress) => { stored[orderId] = progress },
+    })
+    expect(reported.sort()).toEqual(['fo1', 'fo3'])
+    expect(result).toEqual({ marked: ['Qimati1', 'Qimati3'], failed: [{ name: 'Qimati8', error: 'Shopify refused.' }] })
+    expect(stored).toEqual({ [gid(1)]: 'marked', [gid(2)]: 'already', [gid(3)]: 'marked', [gid(8)]: 'failed' })
   })
 })
 
