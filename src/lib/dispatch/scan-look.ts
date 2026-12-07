@@ -10,8 +10,9 @@ export type Shape = 'ok' | 'look' | 'stop' | 'wait' | 'dash'
 
 /** The draft's words, one per answer the server can give. */
 const WORDS: Record<string, string> = {
-  Fulfilled: 'Sent', 'Already fulfilled': 'Already sent', Confirm: 'Confirm', Stop: 'Stop', Changed: 'Stop', 'Not finished': 'Stop',
-  'Not a Loupe number': 'Not sent', 'Send as usual': 'Not sent', 'Order barcode': 'Try again', 'Not a tracking number': 'Try again',
+  Fulfilled: 'Sent', 'Already fulfilled': 'Already sent', Confirm: 'Confirm', Stop: 'Stop', Changed: 'Stop', 'Not finished': 'Not sure',
+  // A D parcel is meant to leave: its big word must not say NOT SENT while its sentence says to send it (lead, 7 Dec).
+  'Not a Loupe number': 'Not sent', 'Send as usual': 'Send as usual', 'Order barcode': 'Try again', 'Not a tracking number': 'Try again',
   'No answer': 'Try again', Busy: 'Try again',
 }
 const TONES: readonly string[] = ['green', 'amber', 'red']
@@ -57,10 +58,17 @@ export function showsLines(outcome: ScanOutcome): boolean {
   const [only, ...more] = outcome.lines
   return !!only && (more.length > 0 || only.orderName !== outcome.order || only.tone !== 'green')
 }
-/** The second, smaller sentence: a stopped parcel says nothing went. Never on 'Not finished': there a fulfilment may have
- * landed although its answer was lost, and the lines say to check Shopify. */
+/** 'Not finished': Loupe cannot say for certain what went (a fulfilment may have landed although its answer was lost and
+ * the re-read failed). The plate says so and what to do, in the stop colour; a rescan is safe, the server never sends
+ * twice. Its own sentence stays below. */
+export function unsureOf(outcome: Pick<ScanOutcome, 'title' | 'fulfilled'>): string | null {
+  if (outcome.title !== 'Not finished') return null
+  return outcome.fulfilled ? 'Not sure every order was sent. Scan it again.' : 'Not sure this was sent. Scan it again.'
+}
+/** The second, smaller sentence: a stopped parcel says nothing went, only where that is certain: the server stopped before
+ * sending anything. Never on 'Not finished'. */
 export function moreOf(outcome: ScanOutcome): string | null {
-  return lookOf(outcome).tone === 'red' && outcome.fulfilled === 0 && outcome.title !== 'Not finished' ? 'Nothing was sent.' : null
+  return lookOf(outcome).tone === 'red' && outcome.fulfilled === 0 && !unsureOf(outcome) ? 'Nothing was sent.' : null
 }
 /** The one button names exactly what the tap does; with an order to take out, it says so first. */
 export function confirmLabel(outcome: ScanOutcome): string {
@@ -68,9 +76,10 @@ export function confirmLabel(outcome: ScanOutcome): string {
   return outcome.lines.some(line => line.tone === 'red') ? `Items taken out · send ${orders}` : `Send ${orders}`
 }
 
-/** This phone's session so far, from its own rows: no request. */
+/** This phone's session so far, from its own rows: no request. A parcel whose outcome is not known counts as neither sent
+ * nor stopped. */
 export function tally(rows: readonly ScanRow[]): { sent: number; look: number; stopped: number } {
-  const settled = rows.filter(row => row.state === 'settled' && row.outcome)
+  const settled = rows.filter(row => row.state === 'settled' && row.outcome && !unsureOf(row.outcome))
   const tone = (row: ScanRow) => lookOf(row.outcome!).tone
   return {
     sent: settled.filter(row => tone(row) === 'green').length,

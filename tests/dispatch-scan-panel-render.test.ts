@@ -24,8 +24,17 @@ describe('the scan panel (D191 look)', () => {
     expect(html.match(/Waiting for your tap/g)).toHaveLength(2)
     expect(html).toContain('X40000731901'); expect(html).toContain('X40000731988'); expect(html).not.toMatch(/class="[^"]*truncate[^"]*"[^>]*>[^<]*X400007319/)
   })
+  it('never says nothing was sent when the outcome is not known', () => {
+    const html = render([row('f', { tone: 'red', title: 'Not finished', fulfilled: 0, say: '0 of 1 order fulfilled with X40000731901. Read each order below.', lines: [{ orderName: '#7319', tone: 'red', say: 'Shopify could not be re-read after the push. Check the order in Shopify, then scan again.' }] })])
+    expect(html).toContain('Not sure this was sent. Scan it again.'); expect(html).not.toContain('Nothing was sent'); expect(html).toContain('bg-[#b3261e]')
+    expect(html).toMatch(/<b[^>]*>0<\/b>sent[\s\S]*<b[^>]*>0<\/b>to look at[\s\S]*<b[^>]*>0<\/b>stopped/)
+  })
+  it('a D parcel says SEND AS USUAL beside the sentence that says to send it', () => {
+    const html = render([row('d', { tone: 'amber', title: 'Send as usual', number: 'D1007314999', order: '#7314', say: 'Not fulfilled here. Send it as usual; its number goes in the hand list tomorrow.' })])
+    expect(html).toMatch(/Send as usual[\s\S]*Not fulfilled here\. Send it as usual; its number goes in the hand list tomorrow\./); expect(html).not.toMatch(/>Not sent</)
+  })
   it('shows an answer it does not know as a red STOP', () => {
     const html = render([row('u', { tone: 'amber', title: 'Hold list open', say: 'Something new.' })])
-    expect(html).toContain('aria-label="Stop: #7319"'); expect(html).toContain('bg-[#b3261e]')
+    expect(html).toContain('aria-label="Stop: #7319"'); expect(html).toContain('bg-[#b3261e]'); expect(html).toContain('Something new.')
   })
 })

@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CameraScan } from '@/components/qc/CameraScan'
 import type { ScanOutcome, ScanTone } from '@/lib/dispatch/scan'
-import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, type Shape } from '@/lib/dispatch/scan-look'
+import { awaitingTap, clock, confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, unsureOf, type Shape } from '@/lib/dispatch/scan-look'
 import { SLOW_MS, type ScanRow } from '@/lib/dispatch/scan-rows'
 import { primeQcAudio } from '@/lib/qc/sound'
 import { CheckingDots, ScanShape } from './ScanShapes'
@@ -61,7 +61,7 @@ function Checking({ row, plate }: { row: ScanRow; plate: boolean }) {
 
 /** The newest parcel, or a club opened from its bar: the one loud thing on the screen. */
 function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: ScanOutcome; onConfirm: () => void; onDismiss: () => void }) {
-  const { word, tone } = lookOf(outcome), heading = headingOf(outcome), more = moreOf(outcome), takeOut = takeOutOf(outcome)
+  const { word, tone } = lookOf(outcome), heading = headingOf(outcome), more = moreOf(outcome), takeOut = takeOutOf(outcome), unsure = unsureOf(outcome)
   const on = tone === 'amber' ? 'focus-visible:outline-ink' : 'focus-visible:outline-white'
   return <li aria-label={`${word}: ${heading}`} className={`rounded-card px-4 pb-4 pt-3.5 ${PLATE[tone]}`}>
     <div className="flex items-center gap-2.5">
@@ -71,7 +71,8 @@ function Plate({ row, outcome, onConfirm, onDismiss }: { row: ScanRow; outcome: 
     </div>
     <p className="mt-2.5 text-[25px] font-bold leading-tight tracking-[-.01em]">{heading}</p>
     {numberLine(outcome) && <p className="mt-0.5 break-all font-mono text-[16px] opacity-90">{numberLine(outcome)}</p>}
-    <p className="mt-2.5 max-w-[34ch] text-[18px] font-semibold leading-snug min-[860px]:max-w-[52ch]">{outcome.say}</p>
+    <p className="mt-2.5 max-w-[34ch] text-[18px] font-semibold leading-snug min-[860px]:max-w-[52ch]">{unsure ?? outcome.say}</p>
+    {unsure && <p className="mt-1.5 max-w-[52ch] text-[15px] opacity-95">{outcome.say}</p>}
     {more && <p className="mt-1.5 max-w-[40ch] text-[15px] opacity-95">{more}</p>}
     {takeOut && <p className="mt-2.5 max-w-[34ch] text-[18px] font-bold leading-snug min-[860px]:max-w-[52ch]">{takeOut}</p>}
     {outcome.confirm && <p className="mt-1.5 max-w-[52ch] text-[15px] leading-snug opacity-95">Shopify emails each customer and the WhatsApp bot sends the shipped message. This cannot be taken back.</p>}
@@ -103,7 +104,7 @@ const Compact = memo(function Compact({ row, outcome }: { row: ScanRow; outcome:
       {outcome.order && <p className="break-all font-mono text-[13px] text-ink-soft">{outcome.number}</p>}
     </div>
     {row.answeredAt ? <time className="whitespace-nowrap text-[13px] font-semibold text-ink-soft">{clock(row.answeredAt)}</time> : <span />}
-    <p className="col-start-2 col-end-4 text-[15px] leading-snug text-ink-soft">{outcome.say}</p>
+    <p className="col-start-2 col-end-4 text-[15px] leading-snug text-ink-soft">{unsureOf(outcome) ?? outcome.say}</p>
   </li>
 })
 
@@ -160,7 +161,7 @@ export function ScanPanel() {
           <span key={label} className="inline-flex min-h-10 shrink-0 items-center gap-[7px] whitespace-nowrap rounded-pill bg-surface px-3.5 text-[14px] text-ink-soft min-[860px]:min-h-0 min-[860px]:px-0">
             <span aria-hidden="true" className={`h-2 w-2 rounded-full ${DOT[tone]}`} /><b className="text-[16px] font-semibold tabular-nums text-ink">{n}</b>{label}</span>)}
       </div>
-      {latest && <p className="sr-only" aria-live="assertive">{lookOf(latest).word}. {headingOf(latest)}. {latest.say}</p>}
+      {latest && <p className="sr-only" aria-live="assertive">{lookOf(latest).word}. {headingOf(latest)}. {unsureOf(latest) ?? latest.say}</p>}
       {rows.length === 0
         ? <p className="px-2 py-6 text-center text-[15px] text-ink-soft">Nothing scanned yet. Scan the tracking barcode on a slip; each parcel shows here, newest first.</p>
         : <ol aria-label="Scanned parcels, newest first" className="flex flex-col gap-2 min-[860px]:max-h-[70vh] min-[860px]:overflow-auto">

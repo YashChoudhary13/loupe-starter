@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, wordOf } from '@/lib/dispatch/scan-look'
+import { confirmLabel, headingOf, lineShape, lookOf, moreOf, numberLine, SHAPE, showsLines, takeOutOf, tally, unsureOf, wordOf } from '@/lib/dispatch/scan-look'
 import { repeated, settled, started } from '@/lib/dispatch/scan-rows'
 import type { ScanOutcome } from '@/lib/dispatch/scan'
 
@@ -12,7 +12,7 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
       ['Not a Loupe number', 'amber'], ['Send as usual', 'amber'], ['Order barcode', 'amber'], ['Not a tracking number', 'amber'], ['No answer', 'amber'],
       ['Busy', 'amber'], ['Not sent', 'amber'], ['Not sent', 'red'],
     ].map(([title, tone]) => wordOf({ title, tone: tone as ScanOutcome['tone'] }))).toEqual(
-      ['Sent', 'Already sent', 'Confirm', 'Stop', 'Stop', 'Stop', 'Not sent', 'Not sent', 'Try again', 'Try again', 'Try again', 'Try again', 'Set aside', 'Stop'])
+      ['Sent', 'Already sent', 'Confirm', 'Stop', 'Stop', 'Not sure', 'Not sent', 'Send as usual', 'Try again', 'Try again', 'Try again', 'Try again', 'Set aside', 'Stop'])
     expect(lookOf({ title: 'Hold list open', tone: 'amber' })).toEqual({ word: 'Stop', tone: 'red' }) // an answer the screen does not know is a stop
     expect(lookOf({ title: 'Fulfilled', tone: 'purple' as ScanOutcome['tone'] })).toEqual({ word: 'Stop', tone: 'red' })
     expect(lookOf({ title: 'Fulfilled', tone: 'green' })).toEqual({ word: 'Sent', tone: 'green' })
@@ -32,6 +32,18 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
     expect(showsLines(outcome({ tone: 'red', title: 'Stop', lines: [{ orderName: 'Qimati1', tone: 'red', say: "It was Qimati1's number." }] }))).toBe(true)
     expect(showsLines(outcome({ lines: [{ orderName: 'Qimati1', tone: 'green', say: '' }, { orderName: 'Qimati2', tone: 'green', say: '' }] }))).toBe(true)
     expect(showsLines(outcome())).toBe(false)
+  })
+  it('a D parcel says SEND AS USUAL, an unknown number NOT SENT (lead, 7 Dec)', () => {
+    expect(lookOf({ title: 'Send as usual', tone: 'amber' })).toEqual({ word: 'Send as usual', tone: 'amber' })
+    expect(lookOf({ title: 'Not a Loupe number', tone: 'amber' })).toEqual({ word: 'Not sent', tone: 'amber' })
+  })
+  it('a parcel whose outcome is not known says so in the stop colour, and is counted neither sent nor stopped', () => {
+    const unsure = outcome({ tone: 'red', title: 'Not finished', fulfilled: 0 })
+    expect(lookOf(unsure)).toEqual({ word: 'Not sure', tone: 'red' })
+    expect(unsureOf(unsure)).toBe('Not sure this was sent. Scan it again.'); expect(unsureOf({ ...unsure, fulfilled: 1 })).toBe('Not sure every order was sent. Scan it again.')
+    expect(unsureOf(outcome({ tone: 'red', title: 'Stop' }))).toBeNull()
+    const rows = settled(settled(started(started([], 'a', 'X1'), 'b', 'X2'), 'a', unsure, 1), 'b', outcome({ tone: 'red', title: 'Stop' }), 2)
+    expect(tally(rows)).toEqual({ sent: 0, look: 0, stopped: 1 })
   })
   it('says a stopped parcel sent nothing, never a partly sent one', () => {
     expect(moreOf(outcome({ tone: 'red', title: 'Stop', fulfilled: 0 }))).toBe('Nothing was sent.'); expect(moreOf(outcome({ tone: 'red', fulfilled: 1 }))).toBeNull(); expect(moreOf(outcome())).toBeNull()
