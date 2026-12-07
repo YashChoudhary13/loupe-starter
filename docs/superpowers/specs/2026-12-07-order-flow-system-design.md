@@ -477,6 +477,23 @@ interface HoldList { day: string; printedAt: string | null; checkedBy: string | 
 Counts come from slip rows, pages, cancels and alerts, plus one fresh Shopify read of the day's orders (at most 3 calls of
 50); Delhivery picked up through `track` on the day's numbers. A past day is read the same way (R8.2).
 
+**Amended 7 Dec, for package F** (the architect's readings where the design was silent; the lead agrees):
+1. *The hand list's travellers (R6.4).* Same person is `personKey` (R0). The hand list follows R7.12 strictly: only an
+   In progress order is fulfilled there; R7.8's exception belongs to the scan alone. A traveller that was held at print
+   and whose hold staff have lifted becomes In progress when its "Hold -> In progress" page prints (R4.5) and is shown as
+   waiting for that page until then; the carrying row can be pushed without it, and it is fulfilled later with the same
+   number. Every order is a row of its own unless it travels in another row, so no order can vanish: an order printed
+   later that says "put in 100 parcel" but is not on 100's slip stays its own row. A Delhivery order printed with no
+   booking (2.4 points 19 and 31) is a hand-list row too.
+2. *The day summary (R8.1).* Each order of the window is counted in exactly one place, in this order of precedence:
+   cancelled, By hand, held (not fully paid included), Need Address, red booking, red address, waiting, then the slip's
+   courier, then no courier known. "Fulfilled" is a split inside each courier's place, not a place of its own; a
+   fulfilled order whose slip names no courier goes under its fulfilment's tracking company. Riders are counted under
+   their parcel's courier, as booked. A failed In progress mark is a highlight inside its courier. Counts are of orders,
+   never of parcels or boxes.
+3. *The red lists* also carry, for each alert, the state of each of its channels and the channel's note (off, failed),
+   and the same-customer pairs that were not clubbed because the address or the courier differs (2.4 points 13 and 27).
+
 ## 3. Work packages
 
 Integration branch: `claude/order-flow` (this one). A package branches from it when its dependencies are merged there; one
