@@ -54,7 +54,7 @@ A sample sheet rendered in headless Chrome looked as designed.
 **Not finished / known broken:**
 - The office PC's print (`holdListDue` read in `dispatch/print/page.tsx`, one effect in `PrintScreen.tsx`): package B's
   files, waits for B and the lead.
-- The alert is a logged stand-in until package H's `raiseAlert` merges.
+- Alerts go through package H's `raiseAlert` since the merge of `claude/order-flow` at 60672a4 (they were a logged stand-in before).
 - `slip_prints.held_at` is package B's column: the older section reads it, so G cannot go live before B's migration.
 - Not run against a database or the twin.
 

@@ -210,7 +210,7 @@ describe('hold list cron at 16:31 and 17:00 (R4.8)', () => {
     await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
     await runHoldListCron(IST('17:00'), w.deps)
     expect(w.alerts).toEqual([{ kind: 'hold_list_unchecked', key: `hold_list_unchecked:${DAY}`, headline: 'Hold list not checked by 5:00 pm',
-      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST by pc@example\.test\.$/i)], orders: [201, 150] }])
+      lines: ['2 held orders on today\'s list; nobody pressed Hold list checked in Dispatch.', expect.stringMatching(/^Printed 0?4:31 pm IST\.$/i)], orders: [201, 150] }])
   })
   it('says the list was not printed when the office PC did not print it', async () => {
     const w = world([O(201)], [S(201)])

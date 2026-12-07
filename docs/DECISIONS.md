@@ -4277,7 +4277,8 @@ Order-flow rules R4.6 to R4.8, package G of `docs/superpowers/specs/2026-12-07-o
 6. **Print door**: `POST /api/slips/hold-list` from Loupe's own origin (a GET could be triggered from elsewhere and mark
    the list printed, which would stop the office PC printing it). The first print records `printed_at/by`, when the
    document is served: a print from Dispatch whose dialog is cancelled still counts, so the office PC will not print it
-   again; the 17:00 alert then names who printed it and when.
+   again; the 17:00 alert then says when it was printed (not who: alert text drops email addresses, D198); the
+   list keeps who in `printed_by`.
 7. **Hold list checked** (`markHoldListCheckedAction(day)`): only a stored, printed list with orders; the first press is
    kept with who and when; a second answers "Already checked by …".
 8. **Cron**: one route, `loupe-hold-list` (16:31) and `loupe-hold-list-check` (17:00). From 17:00 a list with orders and

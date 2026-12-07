@@ -181,7 +181,7 @@ export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(in
     await deps.alert({
       kind: 'hold_list_unchecked', key: `hold_list_unchecked:${day}`, headline: 'Hold list not checked by 5:00 pm',
       lines: list
-        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Printed ${istClock(new Date(list.printedAt))} IST${list.printedBy ? ` by ${list.printedBy}` : ''}.` : 'It was not printed. Use Print hold list in Dispatch.']
+        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Printed ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
         : [`Loupe could not make today's hold list: ${failed}`, 'Use Print hold list in Dispatch.'],
       orders: list?.rows.map(row => num(row.orderName)),
     })

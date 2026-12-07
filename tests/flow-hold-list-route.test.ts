@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HoldList, HoldListDeps } from '@/lib/flow/hold-list'
 import type { SlipOrder } from '@/lib/slips/types'
 
-const mocks = vi.hoisted(() => ({ operator: vi.fn(), deps: null as unknown as HoldListDeps }))
+const SECRET = 'c'.repeat(40)
+const mocks = vi.hoisted(() => ({ operator: vi.fn(), alert: vi.fn(async () => 'raised'), deps: null as unknown as HoldListDeps }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/auth/authorize', () => ({
   requireOperatorForAction: mocks.operator, actorFor: (operator: { email: string }) => operator.email,
@@ -11,8 +12,11 @@ vi.mock('@/lib/auth/authorize', () => ({
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/shopify/slip-orders', () => ({ slipShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
 vi.mock('@/lib/flow/hold-list-store', () => ({ holdListDeps: () => mocks.deps }))
+vi.mock('@/lib/env', () => ({ serverEnv: { cronSecret: 'c'.repeat(40) } }))
+vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: mocks.alert }))
 import { NotAuthorisedError } from '@/lib/auth/authorize'
 import { POST } from '@/app/api/slips/hold-list/route'
+import { POST as CRON } from '@/app/api/cron/hold-list/route'
 
 const held = { id: 'gid://shopify/Order/301', name: 'Qimati301', createdAt: '2026-12-07T05:00:00Z', note: null, tags: [], email: null, phone: null, financialStatus: 'PAID', fulfillmentStatus: 'ON_HOLD', total: 1, customer: null, shippingAddress: null, billingAddress: null, fulfillmentOrders: [{ id: 'f', status: 'ON_HOLD', holdReasons: [] }], lines: [] } satisfies SlipOrder
 function fake(orders: SlipOrder[]): HoldListDeps {
@@ -44,5 +48,22 @@ describe('POST /api/slips/hold-list (D197)', () => {
     const early = await post(); expect(early.status).toBe(409); expect(await early.text()).toMatch(/after 4:30 pm/)
     vi.setSystemTime(new Date('2026-12-07T11:01:00Z')); mocks.deps = fake([{ ...held, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: [] }])
     const none = await post(); expect(none.status).toBe(409); expect(await none.text()).toBe('No held orders today. Nothing to print.')
+  })
+})
+
+describe('POST /api/cron/hold-list (D197, alerts through D198)', () => {
+  const cron = (secret = SECRET) => CRON(new Request('https://loupe.example.test/api/cron/hold-list', { method: 'POST', headers: { authorization: `Bearer ${secret}` } }))
+  it('sends "none today" at 16:31 and "not checked" at 17:00 through raiseAlert, each under its key for the day', async () => {
+    mocks.deps = fake([{ ...held, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: [] }])
+    expect((await cron()).status).toBe(200)
+    expect(mocks.alert).toHaveBeenLastCalledWith({ kind: 'hold_list_none', key: 'hold_list_none:2026-12-07', headline: 'Hold list: none today' })
+    mocks.deps = fake([held]); vi.setSystemTime(new Date('2026-12-07T11:30:00Z'))
+    expect(await (await cron()).json()).toMatchObject({ ok: true, alert: 'hold_list_unchecked' })
+    expect(mocks.alert).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'hold_list_unchecked', key: 'hold_list_unchecked:2026-12-07', orders: [301] }))
+    expect(mocks.alert).toHaveBeenCalledTimes(2)
+  })
+  it('refuses a wrong secret and reads or sends nothing', async () => {
+    expect((await cron('wrong')).status).toBe(401)
+    expect(mocks.deps.openOrders).not.toHaveBeenCalled(); expect(mocks.alert).not.toHaveBeenCalled()
   })
 })
