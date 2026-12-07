@@ -5,6 +5,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, isHeld, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { istDay } from './day'
+import { assignedNumber, liveNumbers } from './numbers'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
 /**
@@ -23,15 +24,7 @@ export interface StoredLine extends PageLine { key: string }
 /** An unsettled slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. */
 export interface Rider { order_id: string; order_number: number; held_at: string | null }
 /** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders. */
-export interface WatchRow { order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[] }
-/** Package B's reading of a strip's numbers, and the first moment fulfilments are compared (the watcher's first run). */
-export interface ReactContext {
-  /** The numbers this order's own slip carries and could still travel on: its number and its boxes. */
-  liveNumbers(strip: SlipStrip): readonly { courier: CourierId; number: string }[]
-  /** The number its parcel travels on: its own, a box, or the carrying order's (`ridesOn`). */
-  assignedNumber(strip: SlipStrip): string | null
-  compareFrom: string
-}
+export interface WatchRow { id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[] }
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
@@ -75,11 +68,11 @@ const courierName = (strip: SlipStrip): string => (strip.carrier === 'Speed Post
 
 /** R6.3: each fulfilment made since the watcher started, against the number Loupe assigned. One alert per fulfilment
  * (H keys it); a fulfilment with a number Loupe never assigned is the hand list's (D tracking, Tirupati) and is fine. */
-function compare(row: WatchRow, fresh: FlowOrder, ctx: ReactContext): Action[] {
-  const assigned = clean(ctx.assignedNumber(row.strip))
-  const fine = new Set([assigned, ...ctx.liveNumbers(row.strip).map(live => clean(live.number))].filter(Boolean))
+function compare(row: WatchRow, fresh: FlowOrder, compareFrom: string): Action[] {
+  const assigned = clean(assignedNumber(row.strip)?.number)
+  const fine = new Set([assigned, ...liveNumbers(row.strip).map(live => clean(live.number))].filter(Boolean))
   const cancelled = new Set((row.strip.tracking?.cancelled ?? []).map(clean))
-  const from = Date.parse(ctx.compareFrom)
+  const from = Date.parse(compareFrom)
   return fresh.fulfillments.filter(f => active(f) && Date.parse(f.createdAt) >= from).flatMap((f): Action[] => {
     const used = f.tracking.map(info => clean(info.number)).filter(Boolean)
     const dead = used.find(number => cancelled.has(number))
@@ -91,18 +84,18 @@ function compare(row: WatchRow, fresh: FlowOrder, ctx: ReactContext): Action[] {
   })
 }
 
-/** The design's table (§2.5), first match wins. Order inside each answer matters: the watcher applies the actions in
+/** The design's table (§2.5), first match wins. `compareFrom` is the watcher's first tick: older fulfilments are not compared. Order inside each answer matters: the watcher applies the actions in
  * turn and stops at the first that fails, so a number is cancelled before anything else, and the row's own mark
  * (`held_at`, `settled_at`) is written last, after the work it stands for. */
-export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: ReactContext): Action[] {
+export function react(row: WatchRow, fresh: FlowOrder, now: Date, compareFrom: string): Action[] {
   if (row.mark === 'BASELINE') return [] // printed before Loupe: no slip, no number of Loupe's
   const at = now.toISOString()
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
   if (SENT.has(fresh.fulfillmentStatus) || fresh.fulfillments.some(active)) {
-    const alerts = compare(row, fresh, ctx)
+    const alerts = compare(row, fresh, compareFrom)
     return fresh.fulfillmentStatus === 'FULFILLED' ? [...alerts, { do: 'settle', at }] : alerts
   }
-  const live = ctx.liveNumbers(row.strip)
+  const live = liveNumbers(row.strip)
   const cancel = (reason: CancelReason): Action[] => live.map(({ courier, number }) => ({ do: 'cancel', courier, number, reason }))
   if (fresh.cancelledAt || GONE.has(fresh.financialStatus)) { // R5.2
     // Its riders must not wait on a cancelled number for a scan to find out (lead, D195): the oldest one not held gets a
@@ -115,7 +108,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: ReactCont
     const out = cancel('hold')
     if (row.held_at) return out
     // R4.8: a new hold after 4:30 pm. A row printed as HOLD and never released was held all along (rows before D195 have no held_at).
-    const newHold = !isHeld(row.mark) || !!ctx.assignedNumber(row.strip)
+    const newHold = !isHeld(row.mark) || !!assignedNumber(row.strip)
     if (newHold && istMinutes(now) >= CUTOFF_IST) {
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${istDay(now)}`, headline: `${row.order_name} was put on hold after 4:30 pm.`, lines, orders: [row.order_number] } })

@@ -59,6 +59,13 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/match-register',
     timeoutMilliseconds: 120_000,
   },
+  {
+    // Every 3 minutes, day and night (D195): the order watcher. Dispatch shows it red when its cursor is 15 minutes old.
+    name: 'loupe-order-watch',
+    schedule: '*/3 * * * *',
+    path: '/api/cron/order-watch',
+    timeoutMilliseconds: 120_000,
+  },
 ]
 
 function required(key: string): string {

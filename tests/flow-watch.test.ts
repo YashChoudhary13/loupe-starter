@@ -1,15 +1,17 @@
-import { describe, expect, it } from 'vitest'
-import type { CourierId } from '@/lib/couriers/types'
+import { describe, expect, it, vi } from 'vitest'
+import { liveNumbers } from '@/lib/flow/numbers'
 import { addressHash, slipLines, type FlowOrder, type WatchRow } from '@/lib/flow/react'
 import type { AlertInput } from '@/lib/flow/types'
 import { KEYS, watch, type WatchDeps } from '@/lib/flow/watch'
-import type { SlipStrip, SlipTracking } from '@/lib/slips/types'
+import type { ShopifyClient } from '@/lib/shopify/client'
+import { MAX_ID_PAGES, readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
+import type { SlipStrip } from '@/lib/slips/types'
+
+vi.mock('server-only', () => ({}))
 
 // Invented orders and numbers. Ticks every 3 minutes from 13:30 IST (08:00Z).
 const t = (minutes: number) => new Date(Date.parse('2026-12-07T08:00:00Z') + minutes * 60_000)
-type Strip = SlipStrip & { tracking?: SlipTracking & { courier?: CourierId }; ridesOn?: { order: number; number: string; courier: CourierId } }
-const liveNumbers = (strip: Strip) => (strip.tracking?.number ? [{ courier: strip.tracking.courier ?? 'DTDC' as CourierId, number: strip.tracking.number }] : [])
-const assignedNumber = (strip: Strip) => strip.tracking?.number || null
+type Strip = SlipStrip
 const gid = (n: number) => `gid://shopify/Order/${n}`
 const order = (n: number, changes: Partial<FlowOrder> = {}): FlowOrder => ({
   id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', note: null, tags: [], email: null, phone: '9000000001', financialStatus: 'PAID', fulfillmentStatus: 'IN_PROGRESS', total: 100, customer: null, billingAddress: null,
@@ -18,7 +20,7 @@ const order = (n: number, changes: Partial<FlowOrder> = {}): FlowOrder => ({
   lines: [{ title: 'Ring', variantTitle: null, sku: 'RS101', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }],
   cancelledAt: null, closed: false, fulfillments: [], ...changes,
 })
-const row = (n: number, number = `X${n}`): WatchRow => ({ order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number, addressKey: '' } }, held_at: null, address_key: addressHash(order(n)), lines: slipLines(order(n)) })
+const row = (n: number, number = `X${n}`): WatchRow => ({ id: `row-${n}`, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number, addressKey: '' } }, held_at: null, address_key: addressHash(order(n)), lines: slipLines(order(n)) })
 const hold = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: o.fulfillmentOrders.map(fo => ({ ...fo, status: 'ON_HOLD' })) })
 const release = (o: FlowOrder): FlowOrder => ({ ...o, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: o.fulfillmentOrders.map(fo => ({ ...fo, status: 'OPEN' })) })
 
@@ -33,8 +35,7 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const fail = { queue: 0, read: 0 }
   const withRiders = (r: WatchRow): WatchRow => ({ ...copy(r), riders: [...slips.values()].filter(o => !o.settled_at && (o.strip as Strip).ridesOn?.order === r.order_number).map(o => ({ order_id: o.order_id, order_number: o.order_number, held_at: o.held_at })) })
   const deps: WatchDeps = {
-    liveNumbers, assignedNumber,
-    updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => copy(s.order)) },
+    updatedSince: async since => { if (fail.read && fail.read--) throw new Error('Shopify did not answer.'); return [...shop.values()].filter(s => s.updatedAt >= since).map(s => s.order.id) },
     readOrders: async ids => ids.flatMap(id => (shop.has(id) ? [copy(shop.get(id)!.order)] : [])),
     rowsOf: async ids => ids.flatMap(id => { const r = slips.get(id); return r && !r.settled_at ? [withRiders(r)] : [] }),
     sweepRows: async () => { reads.sweeps++; return [...slips.values()].filter(r => !r.settled_at && liveNumbers(r.strip).length).map(withRiders) },
@@ -183,5 +184,48 @@ describe('watch: the loop around react', () => {
     expect([...w.alerts.values()]).toEqual([{ kind: 'mismatch', key: 'mismatch:f-Qimati9802', headline: "Qimati9802 was fulfilled with X1; Loupe's number is X9802.", orders: [9802] }])
     expect(w.slips.get(gid(9802))!.settled_at).toBe(t(3).toISOString())
     expect(w.state.get(KEYS.since)).toBe(t(0).toISOString())
+  })
+})
+
+describe('the watcher\'s Shopify reads', () => {
+  const raw = (n: number, changes: Record<string, unknown> = {}) => ({
+    id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', cancelledAt: null, closed: false, note: null, tags: [], email: null, phone: null,
+    displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'FULFILLED', currentTotalPriceSet: { shopMoney: { amount: '100.0' } }, customer: null,
+    shippingAddress: { name: 'Buyer', phone: null, address1: '1 Main St', address2: null, city: 'Jaipur', provinceCode: 'RJ', zip: '302001', country: 'India', countryCodeV2: 'IN' }, billingAddress: null,
+    fulfillmentOrders: { nodes: [{ id: 'fo', status: 'CLOSED', fulfillmentHolds: [] }] },
+    lineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ title: 'Ring', variantTitle: null, sku: 'RS101', quantity: 1, unfulfilledQuantity: 0, requiresShipping: true, image: null }] },
+    fulfillments: [{ id: 'gid://shopify/Fulfillment/1', status: 'SUCCESS', createdAt: '2026-12-07T10:00:00Z', trackingInfo: [{ company: 'DTDC', number: 'X1' }] }], ...changes,
+  })
+  const client = (answer: (query: string, variables: Record<string, unknown>) => unknown) => {
+    const graphql = vi.fn(async (query: string, variables: Record<string, unknown> = {}) => answer(query, variables))
+    return { client: { graphql } as unknown as ShopifyClient, graphql }
+  }
+
+  it('finds changed orders by id alone, every status, from the second the cursor names, page after page', async () => {
+    const pages = [{ nodes: [{ id: gid(1) }, { id: gid(2) }], pageInfo: { hasNextPage: true, endCursor: 'c1' } }, { nodes: [{ id: gid(2) }, { id: gid(3) }], pageInfo: { hasNextPage: false, endCursor: null } }]
+    const { client: c, graphql } = client((_, variables) => ({ orders: pages[variables.after ? 1 : 0] }))
+    expect(await updatedOrderIds(c, '2026-12-07T07:50:00.123Z')).toEqual([gid(1), gid(2), gid(3)])
+    expect(graphql.mock.calls[0][1]).toEqual({ query: "updated_at:>='2026-12-07T07:50:00Z'", after: null })
+    expect(graphql.mock.calls[0][0]).toMatch(/sortKey: UPDATED_AT/)
+    expect(graphql.mock.calls[0][0]).not.toMatch(/status:/)
+  })
+
+  it('stops red rather than read a window past its page cap', async () => {
+    const { client: c, graphql } = client(() => ({ orders: { nodes: [{ id: gid(1) }], pageInfo: { hasNextPage: true, endCursor: 'more' } } }))
+    await expect(updatedOrderIds(c, '2026-12-07T07:50:00Z')).rejects.toThrow(`More than ${MAX_ID_PAGES * 250} orders changed`)
+    expect(graphql).toHaveBeenCalledTimes(MAX_ID_PAGES)
+  })
+
+  it('reads orders by id with the slips\' fragment plus cancelled, archived and fulfilments; a missing order is left out', async () => {
+    const { client: c, graphql } = client((query, variables) => ({ nodes: (variables.ids as string[]).map(id => (id === gid(2) ? null : raw(Number(id.split('/').pop()), id === gid(3) ? { cancelledAt: '2026-12-07T09:00:00Z', closed: true } : {}))) }))
+    const ids = Array.from({ length: 30 }, (_, i) => gid(i + 1))
+    const orders = await readFlowOrders(c, ids)
+    expect(graphql).toHaveBeenCalledTimes(2) // 25 a call
+    expect(graphql.mock.calls[0][0]).toContain('closed fulfillments(first: 10) { id status createdAt trackingInfo { company number } }')
+    expect(orders).toHaveLength(29)
+    const one = orders[0]
+    expect(one.fulfillments).toEqual([{ id: 'gid://shopify/Fulfillment/1', status: 'SUCCESS', createdAt: '2026-12-07T10:00:00Z', tracking: [{ company: 'DTDC', number: 'X1' }] }])
+    expect(one.shippingAddress?.countryCode).toBe('IN')
+    expect(orders.find(o => o.id === gid(3))).toMatchObject({ cancelledAt: '2026-12-07T09:00:00Z', closed: true })
   })
 })
