@@ -153,6 +153,11 @@ describe('the hand list (R6.4)', () => {
     expect(handRows([order(100), order(101)], club, [page(100, 'slip', 'printed'), page(100, 'released', 'printed'), printed(101)], NOW))
       .toEqual([expect.objectContaining({ orderName: 'Qimati101', travelsWith: ['Qimati100'], waiting: [], held: [] })])
   })
+  it('a traveller that is printed but not In progress waits on the carrying row and is not a row of its own', () => {
+    const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
+    const notMarked = order(301, undefined, { fulfillmentOrders: [{ id: 'fo301', status: 'OPEN', holdReasons: [] }] })
+    expect(handRows([order(300), notMarked], club, [printed(300), printed(301)], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: [], waiting: ['Qimati301'] })])
+  })
   it('a traveller with a new page still to print waits', () => {
     const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
     expect(handRows([order(300), order(301)], club, [printed(300), printed(301), page(301, 'address', 'queued')], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: [], waiting: ['Qimati301'] })])
