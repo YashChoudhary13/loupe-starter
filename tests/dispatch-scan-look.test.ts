@@ -56,6 +56,9 @@ describe('how a scan answer reads on the screen (presentation only)', () => {
     expect(lineShape(line('green'), plate('Confirm', 'amber'))).toBe('dash'); expect(lineShape(line('green'), plate('Stop', 'red'))).toBe('dash')
     expect(lineShape(line('green'), plate('Fulfilled', 'green'))).toBe('ok')
     expect(lineShape(line('green'), plate('Fulfilled', 'amber'))).toBe('ok') // a club sent with a cancelled partner: the sent order is a tick (review S2)
+    expect(lineShape(line('green'), plate('Not finished', 'red'))).toBe('ok') // a part-sent club shows which order went (review round 2)
+    expect(lineShape(line('green'), plate('Busy', 'amber'))).toBe('ok')
+    for (const title of ['Changed', 'Already fulfilled']) expect(lineShape(line('green'), plate(title, title === 'Changed' ? 'red' : 'green'))).toBe('dash')
     expect(lineShape(line('red'), plate('Confirm', 'amber'))).toBe('stop'); expect(lineShape(line('amber'), plate('Confirm', 'amber'))).toBe('look')
   })
   it('names the order to take out before the button can be tapped (review S3)', () => {

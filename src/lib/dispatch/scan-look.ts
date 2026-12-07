@@ -27,12 +27,15 @@ export function lookOf(outcome: Pick<ScanOutcome, 'title' | 'tone'>): { word: st
 export const wordOf = (outcome: Pick<ScanOutcome, 'title' | 'tone'>): string => lookOf(outcome).word
 /** The shape carries the outcome too, so nothing is told by colour alone. */
 export const SHAPE: Record<ScanTone, Shape> = { green: 'ok', amber: 'look', red: 'stop' }
+/** The plates where a green line can only be an order sent before: nothing is sent on them. */
+const SENT_BEFORE: readonly string[] = ['Confirm', 'Stop', 'Changed', 'Already fulfilled']
 /** A line's shape: to be sent (a tick), held back with a stopped parcel (a dash), needs a look, out. A green line is an
- * order that leaves with this number: a tick on a plate where this scan sent orders, a dash where it was sent before
- * (a club waiting for its tap, a stopped parcel, an already-sent parcel), as in the draft. */
+ * order that leaves with this number: a dash where it can only have been sent before (a club waiting for its tap, a
+ * stopped or changed parcel, an already-sent parcel), as in the draft; a tick everywhere else, so a part-sent club shows
+ * which order went (review). */
 export function lineShape(line: ScanOutcomeLine, outcome: Pick<ScanOutcome, 'title' | 'tone'>): Shape {
   if (line.tone === 'plain') return lookOf(outcome).tone === 'red' ? 'dash' : 'ok'
-  if (line.tone === 'green') return outcome.title === 'Fulfilled' ? 'ok' : 'dash'
+  if (line.tone === 'green') return SENT_BEFORE.includes(outcome.title) ? 'dash' : 'ok'
   return line.tone === 'amber' ? 'look' : 'stop'
 }
 /** A club with an order to take out names it in big type before the list, so the order to take out is read before the
