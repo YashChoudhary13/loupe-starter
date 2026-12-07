@@ -4284,7 +4284,10 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    the screen was opened from is the one that left, the club read answers 409; the screen asks again through the oldest
    remaining order (`readClub`) and takes the club as ended only when that answers 409 too, so two good orders are never
    told "Not in this club now"; scans then follow the club that is left. The club is read once more at the end of Confirm
-   QC, so a member cancelled after its own pass does not keep a green "Pack them".
+   QC, so a member cancelled after its own pass does not keep a green "Pack them". The line under the scan field drops
+   "QC passed for the whole club." when a club read shows the pass no longer holds as said (an order left, was cancelled,
+   went on hold or is no longer passed; `passStillHolds`), so the only verdict on screen is the current one (lead, after
+   the twin screenshot).
 6. The look follows the fulfilment screens: amber with the word ON HOLD, red (`#b3261e`) with the word CANCELLED; colour
    is never alone.
 7. **Club scans fill the order that ships today first** (lead, 7 Dec): `pickScanTarget` counts a piece in the oldest

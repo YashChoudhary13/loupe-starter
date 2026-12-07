@@ -13,7 +13,7 @@ vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'
 import { readQcOrder } from '@/lib/shopify/qc-orders'
-import { afterConfirm, afterRead, answerMember, ClubQcScreen, clubLane, inBox, LANE_FULL, mergeClub, readClub, readyToPack, type ClubGet, type PackChecks } from '@/components/qc/ClubQcScreen'
+import { afterConfirm, afterRead, answerMember, CLUB_PASSED, ClubQcScreen, clubLane, inBox, LANE_FULL, mergeClub, passStillHolds, readClub, readyToPack, type ClubGet, type PackChecks } from '@/components/qc/ClubQcScreen'
 import { HoldPanel } from '@/components/qc/QcScreen'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import type { ClubView, QcOrder, QcView } from '@/lib/qc/types'
@@ -151,6 +151,15 @@ describe('D201 review round 2: the refresh as the screen runs it, on a controlle
     expect(html).not.toContain('Not in this club now')
     expect(html).toContain('Take these pieces out first') // its piece was in the box: no green
     expect(html).not.toContain('QC passed')
+  })
+  it('the lead\'s fix: after an order leaves a passed club, the read says the pass no longer holds, so "QC passed" is dropped', async () => {
+    shop = page(node(1), node(2), node(3))
+    const opened = (await loadClubView(gid(1), operator))! // all three passed: Confirm said "QC passed for the whole club."
+    expect(CLUB_PASSED).toBe('QC passed for the whole club.')
+    at(31); shop = page(node(1), node(2), node(3, { cancelledAt: '2026-12-07T10:00:20Z' }))
+    const after = await readClub(opened, get({ 3: await alone(3, { cancelledAt: '2026-12-07T10:00:20Z' }) }))
+    expect(passStillHolds(opened, after)).toBe(false)
+    expect(passStillHolds(opened, opened)).toBe(true) // the same club read again: the line stays
   })
   it('the order the screen opened from is cancelled in a club of two: the club has ended, and both orders say so', async () => {
     shop = page(node(1), node(2))
@@ -300,5 +309,22 @@ describe('D201, the lead\'s final rule: an answer may only make a hold worse; on
     for (let n = 1; n <= 20; n++) expect(lane.code(`RS${n}`)).toBeNull() // 20 waiting
     expect(lane.code('RS21')).toBe(LANE_FULL)
     expect(LANE_FULL).toBe('20 codes are waiting. Wait for them, then scan this piece again.')
+  })
+})
+
+describe('D201, the lead\'s fix: the "QC passed" line holds only while the club read still says so', () => {
+  const passed = (n: number, hold: 'clear' | 'held' | 'cancelled' = 'clear'): QcView => view({ ...clear(n), hold: { state: hold, why: hold === 'clear' ? [] : [hold === 'held' ? 'hold tag' : 'cancelled'] } })
+  const club = (members: QcView[], left?: string[]): ClubView => ({ anchorId: gid(1), customer: 'Probe Buyer', operatorId: 'op', members, left })
+  it('unchanged, or a hold lifted: it holds', () => {
+    expect(passStillHolds(club([passed(1), passed(2)]), club([passed(1), passed(2)]))).toBe(true)
+    expect(passStillHolds(club([passed(1, 'held'), passed(2)]), club([passed(1), passed(2)]))).toBe(true)
+  })
+  it('an order left, or one still in the club was cancelled or put on hold, or is no longer passed: it does not', () => {
+    const before = club([passed(1), passed(2), passed(3)])
+    expect(passStillHolds(before, club([passed(1), passed(2), passed(3, 'cancelled')], [gid(3)]))).toBe(false)
+    expect(passStillHolds(before, club([passed(1), passed(2), passed(3, 'cancelled')]))).toBe(false)
+    expect(passStillHolds(before, club([passed(1), passed(2, 'held'), passed(3)]))).toBe(false)
+    const changed = { ...passed(2), session: { ...passed(2).session, status: 'stale' as const } }
+    expect(passStillHolds(before, club([passed(1), changed, passed(3)]))).toBe(false)
   })
 })

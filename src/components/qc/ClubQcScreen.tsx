@@ -101,6 +101,21 @@ export function answerMember(have: QcView, answer: QcView): QcView {
   return severity(have) > severity(answer) ? { ...answer, order: have.order } : answer
 }
 
+/** What Confirm says when every order passed. */
+export const CLUB_PASSED = 'QC passed for the whole club.'
+/**
+ * Whether a club read still holds the club's pass as Confirm said it (D201): no order left the club, none got a worse hold
+ * (held, not checked, cancelled), and every order still in it is still passed. When it does not, the screen drops the
+ * "QC passed" line, so the only verdict on screen is the current one (a red take-out box, a hold).
+ */
+export function passStillHolds(before: ClubView, after: ClubView): boolean {
+  if ((after.left ?? []).some(id => !(before.left ?? []).includes(id))) return false
+  return after.members.filter(member => !after.left?.includes(member.order.id)).every(member => {
+    const was = before.members.find(item => item.order.id === member.order.id)
+    return member.session.status === 'passed' && (!was || severity(member) <= severity(was))
+  })
+}
+
 /**
  * Green (or the red take-out box) only on a club read that started after the last Confirm answer landed (D201): Confirm
  * passes one order on a fresh read of that order alone; whether the others were cancelled meanwhile is known only from the
@@ -174,8 +189,10 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
     const startedAt = confirms.current
     try {
       // A club read is always fresh: loadQcView with no command never reuses a snapshot (D133 reuse is for scans only).
+      const before = latest.current
       latest.current = await readClub(latest.current, browserGet)
       setClub(latest.current); setVerified(true); setReadFailed(false); setError(null); setChecks(current => afterRead(current, startedAt))
+      if (!passStillHolds(before, latest.current)) setNotice(current => current?.startsWith(CLUB_PASSED) ? null : current)
     } catch (cause) {
       setVerified(false); setReadFailed(true); setError(cause instanceof Error ? cause.message : 'Connection interrupted. Refresh before scanning.')
     }
@@ -303,7 +320,7 @@ export function ClubQcScreen({ initialClub }: { initialClub: ClubView }) {
           if (view.event?.outcome !== 'passed') throw new Error(`${view.order.name}: ${view.event?.message ?? 'QC did not pass.'}`)
           if (view.botNotice) said.push(view.botNotice)
         }
-        signal('passed'); setFeedback(null); setNotice(['QC passed for the whole club.', ...said].join(' '))
+        signal('passed'); setFeedback(null); setNotice([CLUB_PASSED, ...said].join(' '))
       } catch (cause) {
         signal('reject'); setError(cause instanceof Error ? cause.message : 'QC could not be confirmed. Press Confirm QC again.')
       } finally {
