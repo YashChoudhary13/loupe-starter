@@ -286,8 +286,10 @@ describe('Delhivery label on the slip (R1.5)', () => {
 
 describe('the wallet cron route', () => {
   const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
+  const raised: AlertInput[] = []
   const call = async (env: Record<string, string>, auth = `Bearer ${secret}`) => {
     vi.resetModules(); vi.doMock('server-only', () => ({}))
+    vi.doMock('@/lib/flow/alerts', () => ({ raiseAlert: async (input: AlertInput) => { raised.push(input); return 'raised' } }))
     const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
     for (const key of keys) delete process.env[key]
     Object.assign(process.env, { CRON_SECRET: secret, ...env })
@@ -299,19 +301,19 @@ describe('the wallet cron route', () => {
   it('refuses a caller without the cron secret', async () => {
     expect((await call({}, 'Bearer wrong')).status).toBe(401)
   })
-  it('says the wallet is not read without the D1 settings, and reads it and alerts below Rs 1,000 with them', async () => {
+  it('says the wallet is not read without the D1 settings, and reads it and raises the alert through raiseAlert below Rs 1,000', async () => {
     expect(await (await call({})).json()).toMatchObject({ ok: true, balance: null, alerted: false })
     const fake = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => String(input).startsWith('https://auth.test')
       ? json({ access_token: 'minted' }) : new Response(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"wallet_balance": 420.5}' }] } })}\n`))
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const d1 = { D1_CLIENT_ID: 'cid', D1_CLIENT_SECRET: 'cs', D1_AUTH_URL: 'https://auth.test', D1_REALM: 'r', D1_CLIENT_CMS: 'cms', D1_MCP_URL: 'https://gateway.test/mcp' }
       expect(await (await call(d1)).json()).toMatchObject({ ok: true, balance: 420.5, alerted: true })
-      expect(warn.mock.calls[0]?.[0]).toMatch(/^alert wallet_low:\d{4}-\d{2}-\d{2} .*Rs 420\.50/)
+      expect(raised).toHaveLength(1)
+      expect(raised[0]).toMatchObject({ kind: 'wallet_low', key: expect.stringMatching(/^wallet_low:\d{4}-\d{2}-\d{2}$/), headline: expect.stringContaining('Rs 420.50') })
       // A URL not on https is not configured: the client secret never goes over plain http.
       expect(await (await call({ ...d1, D1_AUTH_URL: 'http://auth.test' })).json()).toMatchObject({ balance: null })
       expect(fake).toHaveBeenCalledTimes(2)
-    } finally { fake.mockRestore(); warn.mockRestore() }
+    } finally { fake.mockRestore() }
   })
 })
 
