@@ -130,7 +130,8 @@ ${head}
 }
 
 export const SLIP_DOCUMENT_HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'no-referrer' } as const
-export interface SlipDocument { rows: readonly SlipDocumentRow[]; orders: readonly SlipOrder[]; title: string; printedBy: string; printedAt: string; backHref: string }
+/** `notes`: what the toolbar must also say (a reprint's left-out orders, point 37). */
+export interface SlipDocument { rows: readonly SlipDocumentRow[]; orders: readonly SlipOrder[]; title: string; printedBy: string; printedAt: string; backHref: string; notes?: readonly string[] }
 export function renderSlipDocument(doc: SlipDocument): string {
   const byId = new Map(doc.orders.map(order => [order.id, order]))
   const rows = doc.rows.filter(row => row.mark !== 'BASELINE').sort((a, b) => a.order_number - b.order_number)
@@ -145,6 +146,7 @@ export function renderSlipDocument(doc: SlipDocument): string {
     ...(failed.length ? [`Not marked In progress in Shopify (mark by hand or use Retry on the Print slips page): ${failed.join(', ')}`] : []),
     ...(missing.length ? [`Could not be read from Shopify: ${missing.join(', ')}`] : []),
     ...(unbooked.length ? [`No tracking number on these slips, printed before the print queue: use a sticker from the roll. ${unbooked.join('; ')}`] : []),
+    ...(doc.notes ?? []),
   ].map(text => `<p class=warn>${esc(text)}</p>`).join('')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(doc.title)}</title><style>
 @page{size:A4;margin:0}

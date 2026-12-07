@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { CourierError, type Courier, type CourierId, type CourierLabel } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { boxReference, lineChanges, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
@@ -30,6 +31,16 @@ export const why = (cause: unknown): string => (cause instanceof Error ? cause.m
 const onDelhiveryList = (order: SlipOrder, phones: ReadonlySet<string> | undefined): boolean => !!phones?.size && [...contactPhones(order), ...notePhones(order)].some(phone => phones.has(phone))
 /** Held, one definition (RULES §0): the hold rule, or not fully paid (R1.3). */
 export const heldNow = (order: SlipOrder): boolean => !!holdReason(order) || !paid(order)
+/** Point 34: what Loupe's own order lacks for any courier (name and street, a ten-digit phone, a six-digit pincode). */
+function ownDataProblem(order: SlipOrder): string | null {
+  const a = order.shippingAddress
+  if (!a?.name?.trim() || !a.address1?.trim()) return 'The shipping address has no name or street.'
+  if ((a.phone ?? order.phone ?? '').replace(/\D/g, '').slice(-10).length !== 10) return 'The order has no ten-digit phone number.'
+  if (!pinOf(order)) return 'The address has no six-digit pincode.'
+  return null
+}
+const ANSWERED = new Set(['REFUSED', 'OUR_DATA'])
+const shortHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 8)
 
 /** The courier a parcel goes by (§2.2), first match wins. An order with no address prints Need Address and no courier
  * whatever else it is (R1.4, owner). null = nobody could say: the page waits red and is tried again (R1.9). */
@@ -241,12 +252,16 @@ async function book(ctx: Ctx, page: SlipPage, order: SlipOrder, first: Courier, 
 /** One courier, one booking (and its one retry after 10 s, R2.2). 'next' = an order refusal: the parcel moves on. */
 async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier, kind: Kind, pieces: number, riders: readonly SlipOrder[], again: boolean): Promise<Ready | null | 'next' | 'again'> {
   const { store } = ctx.deps, id = courier.id, strip = ctx.strips.get(order.id)!
+  // Point 34: Loupe's own data must be whole before a courier is asked; no courier refused it, so it never moves courier.
+  const problem = ownDataProblem(order)
+  if (problem) return red(ctx, page, 'check', `${problem} Correct it in Shopify; Loupe tries again in 5 minutes.`, 'OUR_DATA')
   const ref = again && page.booking_ref ? page.booking_ref : referenceFor(kind, order, strip, id)
   if (!(await store.markPage(page.id, ctx.token, { booking_ref: ref }))) return null // dropped by another hand meanwhile
   page.booking_ref = ref
   const parcel = { reference: ref, orders: [order], pieces }
   let answer = await attempt(courier, parcel)
-  if (answer instanceof CourierError && answer.kind === 'account' && !(await healthOf(ctx, id)).down) { await ctx.deps.sleep(RETRY_AFTER_MS); answer = await attempt(courier, parcel) }
+  // R2.2 is for an outage: a refusal (REFUSED) or Loupe's own data (OUR_DATA) is an answer and is not asked again in 10 s.
+  if (answer instanceof CourierError && answer.kind === 'account' && !ANSWERED.has(answer.code ?? '') && !(await healthOf(ctx, id)).down) { await ctx.deps.sleep(RETRY_AFTER_MS); answer = await attempt(courier, parcel) }
   if (!(answer instanceof CourierError)) { noteHealth(ctx, id, null); return booked(ctx, page, order, courier, kind, answer, ref, riders) }
   if (answer.code === 'REFERENCE_TAKEN') {
     // Point 22. After Loupe's own unanswered attempt with this reference: adopt what Delhivery holds under it, or wait red
@@ -263,13 +278,20 @@ async function bookAt(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     await rememberRef(ctx, order, ref)
     return 'again'
   }
-  if (answer.kind === 'unknown') return lost(ctx, page, order, courier, ref, answer, kind, riders)
+  if (answer.kind === 'unknown') {
+    // Point 35: three answers lost in a row mark the courier down like three account failures; each is answer-lost.
+    if (noteHealth(ctx, id, 'NO_ANSWER')) alertDown(ctx, id, new CourierError('unknown', `${id} answered none of three bookings in a row (${answer.message}).`, 'NO_ANSWER'), order)
+    return lost(ctx, page, order, courier, ref, answer, kind, riders)
+  }
   await store.markPage(page.id, ctx.token, { booking_ref: null })
   page.booking_ref = null
+  // Point 34: the adapter found Loupe's own data incomplete: red with what to correct, no alert, no courier blamed.
+  if (answer.code === 'OUR_DATA') return red(ctx, page, 'check', answer.message, answer.code)
   if (answer.kind === 'account') {
+    // Point 32: an unknown refusal (REFUSED) waits at the same courier like an account failure, shown as a check.
     noteHealth(ctx, id, answer.code ?? 'ACCOUNT')
     alertDown(ctx, id, answer, order)
-    return red(ctx, page, 'account', answer.message, answer.code)
+    return red(ctx, page, answer.code === 'REFUSED' ? 'check' : 'account', answer.message, answer.code)
   }
   noteHealth(ctx, id, null) // it answered: the account works
   if (kind === 'box') return red(ctx, page, 'check', `${id} refused the second box: ${answer.message}`, answer.code)
@@ -343,8 +365,9 @@ async function healthOf(ctx: Ctx, id: CourierId): Promise<CourierHealth> {
   if (!ctx.health.has(id)) ctx.health.set(id, await ctx.deps.store.health(id).catch(() => HEALTHY))
   return ctx.health.get(id)!
 }
-/** null = the courier answered (booked or refused the parcel): the run of account failures ends. */
-function noteHealth(ctx: Ctx, id: CourierId, code: string | null): void {
+/** null = the courier answered (booked or refused the parcel): the run of account failures ends. True when this marked
+ * the courier down. */
+function noteHealth(ctx: Ctx, id: CourierId, code: string | null): boolean {
   const was = ctx.health.get(id) ?? HEALTHY
   const next: CourierHealth = code === null ? HEALTHY : (() => {
     const failures = was.code === code ? was.failures + 1 : 1, down = was.down || failures >= DOWN_AFTER
@@ -353,11 +376,13 @@ function noteHealth(ctx: Ctx, id: CourierId, code: string | null): void {
   if (code === null && was.down) ctx.out.pages.push({ courier: id, up: true, was: was.code })
   if (next.down && !ctx.probe.has(id)) ctx.probe.set(id, Promise.resolve(false)) // down in this request: the rest wait without a call
   if (JSON.stringify(next) !== JSON.stringify(was)) { ctx.health.set(id, next); ctx.changed.add(id) }
+  return next.down && !was.down
 }
 /** R2.1: an account failure tells the owner, once per courier, code and day (H keeps the key). Never awaited inside a
  * print request (point 20). */
 function alertDown(ctx: Ctx, id: CourierId, error: CourierError, order: SlipOrder): void {
-  const key = `courier_down:${id}:${error.code ?? 'ACCOUNT'}:${istDay(ctx.now)}`
+  // Point 32: one alert per courier, message and day for an unknown refusal; per code for the rest.
+  const key = `courier_down:${id}:${error.code ?? 'ACCOUNT'}:${error.code === 'REFUSED' ? `${shortHash(error.message)}:` : ''}${istDay(ctx.now)}`
   if (ctx.alerted.has(key)) return
   ctx.alerted.add(key)
   void ctx.deps.alert({ kind: 'courier_down', key, headline: `${id} is not booking: ${error.code ?? 'account problem'}.`, lines: [error.message, 'Those orders wait red in Print slips and are tried again every 5 minutes. Loupe does not move them to another courier.'], orders: [num(order.name)] })

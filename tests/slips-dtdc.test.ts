@@ -79,19 +79,27 @@ describe('Delhi, NCR and Rajasthan go by GROUND EXPRESS, the D series (owner, 20
 })
 
 describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from the answers saved on the Mac', () => {
-  const answer = (row: Record<string, unknown>) => ({ status: 'OK', data: [row] })
-  const kind = (status: number, json: unknown) => { try { return readBookingAnswer(status, json) } catch (cause) { return cause instanceof CourierError ? `${cause.kind}:${cause.code}` : 'thrown' } }
+  const answer = (row: Record<string, unknown>) => ({ status: 'OK', data: [row] }), answerOf = answer
+  const kind = (status: number, json: unknown, pin = '') => { try { return readBookingAnswer(status, json, pin) } catch (cause) { return cause instanceof CourierError ? `${cause.kind}:${cause.code}` : 'thrown' } }
   it('a number only from a plain success', () => {
     expect(readBookingAnswer(200, answer({ success: true, reference_number: 'X1011864824', customer_reference_number: 'Qimati9765' }))).toBe('X1011864824')
   })
-  it('NO_SERIES_AVAILABLE is the account, though it arrives with reason WRONG_INPUT (7 Dec); any other refusal is this order', () => {
+  it('NO_SERIES_AVAILABLE is the account, though it arrives with reason WRONG_INPUT (7 Dec); only the listed refusals or one naming the destination pincode are this order (point 32)', () => {
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'NO_SERIES_AVAILABLE', reference_number: '' }))).toBe('account:NO_SERIES_AVAILABLE')
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'TAT data not found for source pincode 302004, destination pincode 110001 and service type B2C PREMIUM' }))).toBe('order:WRONG_INPUT')
     expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: "SERVICE TYPE 'GROUND_EXPRESS' NOT APPLICABLE FOR THIS PINCODE PAIR" }))).toBe('order:WRONG_INPUT')
     expect(kind(200, answer({ success: false, message: 'Special destination not enabled' }))).toBe('order:REFUSED')
+    expect(kind(200, answer({ success: false, message: 'Pincode 110030 is not serviceable' }), '110030')).toBe('order:REFUSED')
+    // An unknown refusal waits at DTDC (the same courier, an alert, R2.3): a message without the destination's pincode,
+    // the shop's own pickup pincode, anything new on DTDC's side.
+    expect(kind(200, answer({ success: false, message: 'Pincode 110030 is not serviceable' }))).toBe('account:REFUSED')
+    expect(kind(200, answer({ success: false, message: 'Origin pincode 302004 is not mapped to the customer code' }), '110030')).toBe('account:REFUSED')
+    expect(kind(200, answer({ reason: 'WRONG_INPUT', success: false, message: 'Customer code is blocked' }), '110030')).toBe('account:REFUSED')
   })
   it('a refused key, any HTTP error, DTDC down or an error object are the account; an answer without a number or a refusal is unknown', () => {
-    expect(kind(401, null)).toBe('account:HTTP_401'); expect(kind(403, {})).toBe('account:HTTP_403'); expect(kind(503, null)).toBe('account:HTTP_503')
+    expect(kind(401, null)).toBe('account:HTTP_401'); expect(kind(403, {})).toBe('account:HTTP_403'); expect(kind(503, null)).toBe('account:HTTP_503'); expect(kind(500, null)).toBe('account:HTTP_500')
+    // Point 33: a gateway's 502 or 504 may hide a saved booking: unknown, answer-lost, never sent again by itself.
+    expect(kind(502, null)).toBe('unknown:HTTP_502'); expect(kind(504, { data: [{ success: true, reference_number: 'X1011864824' }] })).toBe('unknown:HTTP_504')
     expect(kind(400, { error: { message: 'bad request' } })).toBe('account:HTTP_400'); expect(kind(200, { error: { message: 'Wrong api key' } })).toBe('account:HTTP_200')
     expect(kind(200, { status: 'OK' })).toBe('unknown:NO_ANSWER'); expect(kind(200, null)).toBe('unknown:NO_ANSWER')
   })
@@ -118,13 +126,25 @@ describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from t
     const sent = (seen[0]!.body!.consignments as Record<string, unknown>[])[0]!
     expect(sent).toMatchObject({ service_type_id: 'PRIORITY', customer_reference_number: 'Qimati9812-2', invoice_number: 'Qimati9812', weight: '0.93', length: '24' }); expect(seen[0]!.key).toBe('k')
   })
-  it('a timeout is unknown, an address DTDC cannot take is this order, a cancel refused is classified and BOOKING_NOT_SYNCED named', async () => {
+  it('a timeout is unknown, an order Loupe cannot send is OUR_DATA (point 34), a cancel refused is classified and BOOKING_NOT_SYNCED named', async () => {
     await expect(fake({ softdata: { throws: Object.assign(new Error('x'), { name: 'TimeoutError' }) } }).courier.book({ reference: 'Qimati1', orders: [order(1)], pieces: 1 })).rejects.toMatchObject({ kind: 'unknown' })
-    await expect(fake({}).courier.book({ reference: 'Qimati1', orders: [order(1, { shippingAddress: null })], pieces: 1 })).rejects.toMatchObject({ kind: 'order', code: 'ADDRESS' })
+    const ours = fake({})
+    await expect(ours.courier.book({ reference: 'Qimati1', orders: [order(1, { shippingAddress: null })], pieces: 1 })).rejects.toMatchObject({ kind: 'account', code: 'OUR_DATA' })
+    await expect(ours.courier.book({ reference: 'Qimati1', orders: [order(1, { phone: '123' })], pieces: 1 })).rejects.toMatchObject({ code: 'OUR_DATA', message: expect.stringContaining('Correct it in Shopify') })
+    expect(ours.seen).toEqual([]) // nothing was sent
+    await expect(fake({ softdata: { json: answerOf({ success: false, message: 'Destination pincode 110030 is not serviceable' }) } }).courier.book({ reference: 'Qimati1', orders: [order(1)], pieces: 1 })).rejects.toMatchObject({ kind: 'order' })
     await expect(fake({ cancel: { json: { status: 'OK', failures: [{ reference_number: 'X1', message: 'BOOKING_NOT_SYNCED' }] } } }).courier.cancel('X1')).rejects.toMatchObject({ kind: 'order', code: 'BOOKING_NOT_SYNCED' })
     await expect(fake({ cancel: { status: 502 } }).courier.cancel('X1')).rejects.toMatchObject({ kind: 'account', code: 'HTTP_502' })
     await expect(fake({ cancel: { json: { status: 'OK', success: true, successConsignments: [{ success: true, reference_number: 'X1' }] } } }).courier.cancel('X1')).resolves.toBeUndefined()
     expect(await fake({}).courier.findByReference('Qimati1')).toBeNull()
+  })
+  it('one booking call waits at most 20 s; a label, a cancel or a track read keeps the 30 s of D184 (point 35)', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      const { courier } = fake({ softdata: { json: answerOf({ success: true, reference_number: 'X1011864830' }) }, cancel: { json: { status: 'OK', success: true, successConsignments: [{ reference_number: 'X1' }] } } })
+      await courier.book({ reference: 'Qimati1', orders: [order(1)], pieces: 1 }); await courier.cancel('X1')
+      expect(timeout.mock.calls.map(call => call[0])).toEqual([20_000, 30_000])
+    } finally { timeout.mockRestore() }
   })
   it('reads the label as a DTDC CourierLabel, and the track status loosely, shown only', async () => {
     const send = (async () => new Response(labelPdf(LABEL_TEXTS) as unknown as BodyInit)) as unknown as typeof fetch

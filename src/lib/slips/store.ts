@@ -9,7 +9,7 @@ import type { Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
 /** slip_pages points at slip_batches and at slip_prints, so the batch's own rows are named by their key (D192). */
-const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
+const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
 const READ_FAILED = 'Printed slips could not be read. Reload and try again.'
 const shop = () => new ShopifyClient().config.storeDomain
 const db = () => supabaseServer()
@@ -26,7 +26,8 @@ export async function printedOrderIds(ids: readonly string[]): Promise<Set<strin
   return found
 }
 export async function createBatch(input: { by: string; fromNumber: number | null }): Promise<string> {
-  const { data, error } = await db().from('slip_batches').insert({ shop_domain: shop(), printed_by: input.by, from_number: input.fromNumber }).select('id').single()
+  // acked_at null: not on paper until the page acknowledges it (point 37; the column's default is for older Loupe builds).
+  const { data, error } = await db().from('slip_batches').insert({ shop_domain: shop(), printed_by: input.by, from_number: input.fromNumber, acked_at: null }).select('id').single()
   if (error || !data) throw new Error('The print could not be recorded, so nothing was printed. Try again.')
   return data.id as string
 }
@@ -53,6 +54,32 @@ export async function loadBatch(batchId: string): Promise<SlipBatchRow | null> {
   const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).eq('id', batchId).maybeSingle()
   if (error) throw new Error(READ_FAILED)
   return data ? sorted(data as unknown as SlipBatchRow) : null
+}
+/** Point 37: the page handed this batch's document to the browser's print. The first acknowledgement stands. */
+export async function ackBatch(batchId: string, by: string): Promise<boolean> {
+  const { data, error } = await db().from('slip_batches').update({ acked_at: new Date().toISOString() }).eq('shop_domain', shop()).eq('id', batchId).is('acked_at', null).select('id')
+  if (error) throw new Error('The print could not be acknowledged.')
+  if ((data ?? []).length) await record(batchId, 'slips.acked', {}, by)
+  return (data ?? []).length === 1
+}
+/** Point 37: batches with slips that were never acknowledged two minutes after they were made: not on paper. */
+export async function unackedBatches(now = new Date()): Promise<SlipBatchRow[]> {
+  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).is('acked_at', null).gt('order_count', 0)
+    .lt('printed_at', new Date(now.getTime() - 2 * 60_000).toISOString()).order('printed_at').limit(10)
+  if (error) throw new Error(READ_FAILED)
+  return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted)
+}
+/** Point 37: orders with a new slip still waiting (queued, being printed, red or a question): a reprint leaves them out.
+ * An added, box or re-send page is an add-on: the slip it adds to stays right, so it does not stop a reprint. */
+export async function waitingOrders(orderIds: readonly string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  for (const part of chunks([...new Set(orderIds)])) {
+    const { data, error } = await db().from('slip_pages').select('order_id').eq('shop_domain', shop()).in('order_id', part).in('state', ['queued', 'working', 'red', 'question'])
+      .in('kind', ['slip', 'released', 'address', 'club', 'courier'])
+    if (error) throw new Error(READ_FAILED)
+    for (const row of data ?? []) found.add(row.order_id as string)
+  }
+  return found
 }
 /** The stored slip row of one order number, for a one-order reprint (D181). */
 export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow | null> {

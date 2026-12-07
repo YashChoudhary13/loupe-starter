@@ -35,6 +35,12 @@ describe('Print slips screen', () => {
     expect(staff).not.toContain('Print with roll sticker'); expect(staff).toContain('>Retry</button>')
     expect(render(props({ waiting, due: 1 }))).not.toMatch(/CHECK COURIER/i)
   })
+  it('shows a batch not on paper with one button, and nothing of the kind when every batch was handed to the print (point 37)', () => {
+    const html = render(props({ unacked: [{ id: 'b2', count: 3, printedAt: '2026-12-07T05:00:00Z', first: 6201, last: 6203 }] }))
+    expect(html).toContain('Not on paper'); expect(html).toContain('3 slips · Qimati6201 to Qimati6203 · made'); expect(html).toContain('never handed to the printer')
+    expect(html).toMatch(/<button type="button"[^>]*>Print now<\/button>/)
+    expect(render(props())).not.toContain('Not on paper')
+  })
   it('keeps Print on when only waiting pages are due', () => {
     expect(render(props({ rows: [], leftOut: [], unprinted: 0, oldest: null, due: 1 }))).toMatch(/<button type="submit"[^>]*>Print 0 slips and 1 waiting page<\/button>/)
   })

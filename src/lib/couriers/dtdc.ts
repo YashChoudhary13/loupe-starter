@@ -8,18 +8,27 @@ import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tr
  *
  * | answer | kind |
  * |---|---|
- * | `NO_SERIES_AVAILABLE` (arrives with reason WRONG_INPUT), HTTP 401/403, any other HTTP error, 5xx, an error object, no connection | account |
- * | any other `success: false` (a TAT refusal, a service or special destination refusal) | order |
- * | timeout, a broken connection after sending, an answer with no number and no refusal | unknown |
+ * | `NO_SERIES_AVAILABLE` (arrives with reason WRONG_INPUT), HTTP 401/403, 500, 503, any other HTTP error, an error object, no connection | account |
+ * | a refusal on the list below, or one naming the destination's pincode: about the destination or the service to it (design 2.4 point 32) | order: the next courier |
+ * | any other `success: false`: an unknown refusal, red at the same courier with an alert (`REFUSED`, point 32) | account |
+ * | timeout, HTTP 502 or 504 (point 33), a broken connection after sending, an answer with no number and no refusal | unknown |
+ * Loupe's own missing data (no name, street, ten-digit phone or pincode) is `OUR_DATA`: red, never another courier (point 34).
  */
 const ACCOUNT = /NO_SERIES_AVAILABLE/i
+/** Refusals about the destination or the service to it (point 32; the special destination one per the owner, 2 Dec 2026).
+ * The word "pincode" alone is not enough: the shop's own pickup pincode is an account matter. */
+const ORDER_REFUSALS = /SERVICE TYPE\b.*\bNOT APPLICABLE|TAT data not found|Special destination not enabled/i
+/** Point 35: one booking call waits at most 20 seconds; labels, cancels and tracking keep the 30 of D184. */
+const BOOK_TIMEOUT_MS = 20_000
 /** Connection failures that happen before the request leaves: DTDC cannot have the booking. */
 const BEFORE_SEND = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
 const short = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 200)
 
-/** What DTDC said to a booking, as R2.1 reads it. Exported for the tests and for the answers saved on the Mac. */
-export function readBookingAnswer(status: number, json: unknown): string {
+/** What DTDC said to a booking, as R2.1 reads it, `pin` being the destination's six digits. Exported for the tests and
+ * for the answers saved on the Mac. */
+export function readBookingAnswer(status: number, json: unknown, pin = ''): string {
   if (status === 401 || status === 403) throw new CourierError('account', `DTDC refused the account key (HTTP ${status}).`, `HTTP_${status}`)
+  if (status === 502 || status === 504) throw new CourierError('unknown', `DTDC's gateway answered ${status}; the booking may have been saved.`, `HTTP_${status}`)
   if (status >= 500) throw new CourierError('account', `DTDC's system is down (HTTP ${status}).`, `HTTP_${status}`)
   const answer = json as { data?: { success?: boolean; reference_number?: string; message?: string; reason?: string }[]; error?: { message?: string; reason?: string } } | null
   const row = answer?.data?.[0]
@@ -27,7 +36,8 @@ export function readBookingAnswer(status: number, json: unknown): string {
   if (row?.success === false) {
     const said = short(row.message || row.reason || 'refused')
     if (ACCOUNT.test(said)) throw new CourierError('account', `DTDC has no X numbers left (NO_SERIES_AVAILABLE). Ask DTDC for a new series.`, 'NO_SERIES_AVAILABLE')
-    throw new CourierError('order', `DTDC refused this parcel: ${said}`, short(row.reason || 'REFUSED'))
+    if (ORDER_REFUSALS.test(said) || (/^\d{6}$/.test(pin) && said.includes(pin))) throw new CourierError('order', `DTDC refused this parcel: ${said}`, short(row.reason || 'REFUSED'))
+    throw new CourierError('account', `DTDC refused this parcel: ${said}`, 'REFUSED')
   }
   if (status >= 400 || answer?.error) throw new CourierError('account', `DTDC answered ${status}: ${short(answer?.error?.message || 'an error')}`, `HTTP_${status}`)
   throw new CourierError('unknown', 'DTDC answered without a number or a refusal. The booking may exist.', 'NO_ANSWER')
@@ -58,8 +68,8 @@ export function trackedState(raw: string): Tracked['state'] {
 
 export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Courier {
   const headers = { 'api-key': config.apiKey, Accept: 'application/json' }
-  const call = async (url: string, init: RequestInit): Promise<Response> => {
-    try { return await send(url, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) }, signal: AbortSignal.timeout(TIMEOUT_MS) }) }
+  const call = async (url: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> => {
+    try { return await send(url, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) }, signal: AbortSignal.timeout(timeout) }) }
     catch (cause) { throw sendFailure(cause) }
   }
   const json = async (response: Response): Promise<unknown> => response.json().catch(() => null)
@@ -67,12 +77,12 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
     id: 'DTDC',
     book: async (parcel: ParcelSpec) => {
       const [carrying] = parcel.orders
-      if (!carrying) throw new CourierError('order', 'No order to book.', 'NO_ORDER')
+      if (!carrying) throw new CourierError('account', 'No order to book.', 'OUR_DATA')
       let body: Record<string, unknown>
       try { body = consignment(carrying, config, config.serviceType, parcel.pieces, parcel.reference) }
-      catch (cause) { throw new CourierError('order', `DTDC cannot take this address: ${cause instanceof Error ? cause.message : 'incomplete'}.`, 'ADDRESS') }
-      const response = await call(`${BASE}/softdata`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consignments: [body] }) })
-      return readBookingAnswer(response.status, await json(response))
+      catch (cause) { throw new CourierError('account', `The order cannot be sent to DTDC: ${cause instanceof Error ? cause.message : 'incomplete'}. Correct it in Shopify.`, 'OUR_DATA') }
+      const response = await call(`${BASE}/softdata`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consignments: [body] }) }, BOOK_TIMEOUT_MS)
+      return readBookingAnswer(response.status, await json(response), String((body.destination_details as { pincode?: unknown } | undefined)?.pincode ?? ''))
     },
     findByReference: async () => null, // no proven DTDC lookup by reference: an unknown answer waits for a person (design §5, risk 3)
     label: async number => {

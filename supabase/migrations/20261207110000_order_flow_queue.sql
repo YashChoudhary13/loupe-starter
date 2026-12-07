@@ -19,6 +19,13 @@ comment on column public.slip_prints.address_key is 'sha256 of the address the l
 comment on column public.slip_prints.lines is 'The items as last printed: [{key, title, sku, quantity}], key = sku, title and variant (R5.3). No prices, no customer.';
 comment on column public.slip_prints.settled_at is 'Set by the watcher when nothing about the order is pending any more (fulfilled, or cancelled with its numbers cancelled).';
 
+-- Design 2.4 point 37: a batch is marked printed before its document leaves the server, so the page acknowledges that it
+-- handed the document to the browser's print. Unacknowledged two minutes after it was made, it is "not on paper": the
+-- office PC's page prints it by itself. The default stamps every batch made before this build, and any batch an older
+-- Loupe makes between this migration and the deploy, as on paper; this build inserts null itself (`createBatch`).
+alter table public.slip_batches add column acked_at timestamptz default now();
+comment on column public.slip_batches.acked_at is 'When the Print slips page handed this batch''s document to the browser''s print (D192, point 37). Null two minutes after printed_at = not on paper. Defaults to now() for a batch made by a Loupe before D192; D192 inserts null.';
+
 create table public.slip_pages (
   id             uuid primary key default gen_random_uuid(),
   shop_domain    text not null,

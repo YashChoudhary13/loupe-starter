@@ -1,11 +1,13 @@
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
+import { canBook, couriers } from '@/lib/couriers'
+import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { queuePage } from '@/lib/flow/pages'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
-import { NewPageQueued, NoSuchSlip, reprintOne } from '@/lib/slips/print'
+import { NewPageQueued, NoSuchSlip, notReprinted, reprintOne } from '@/lib/slips/print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
-import { loadRowByNumber, record } from '@/lib/slips/store'
+import { loadRowByNumber, record, waitingOrders } from '@/lib/slips/store'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -22,6 +24,8 @@ export async function GET(_request: Request, context: Context) {
     if (!Number.isInteger(orderNumber) || orderNumber < 1 || orderNumber > 99_999_999) return text('Give the order number, for example 9058.', 400)
     const client = new ShopifyClient()
     const { row, order } = await reprintOne(orderNumber, by, { loadRow: loadRowByNumber, readOrders: ids => readOrders(client, ids), requestCancel, queuePage })
+    const live = couriers(serverEnv), why = notReprinted(row, await waitingOrders([row.order_id]), id => canBook(id, serverEnv) && !!live[id])
+    if (why) return text(`${row.order_name} is not reprinted: ${why}.`, 409) // point 37
     await record(row.batch_id, 'slips.reprinted_one', { order: row.order_name, courier: row.strip.carrier ?? null, number: row.strip.tracking?.number || null }, by)
     const html = renderSlipDocument({ rows: [row], orders: [order], title: `Qimati packing slip ${row.order_name}`, printedBy: by, printedAt: row.printed_at, backHref: '/dispatch/print' })
     return new Response(html, { headers: SLIP_DOCUMENT_HEADERS })

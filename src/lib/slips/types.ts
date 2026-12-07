@@ -61,4 +61,4 @@ export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'or
 /** A print request that printed something, or recorded baseline rows. `rows`: the slip rows it created; `pages` (D192): the
  * pages it printed, which may belong to rows of earlier batches. A batch before D192 has no pages: its rows are its paper. */
 export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; booked_number: string | null; printed_at: string | null }
-export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; rows: SlipPrintRow[]; pages?: BatchPage[] }
+export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; acked_at?: string | null; rows: SlipPrintRow[]; pages?: BatchPage[] }

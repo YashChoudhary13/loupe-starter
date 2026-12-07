@@ -93,6 +93,8 @@ export interface PrintDeps {
   now(): Date
   sleep(ms: number): Promise<void>
   newToken(): string
+  /** Point 36: how long one request may work from its start (60 s; Cloudflare cuts a request at 100 s). Tests shorten it. */
+  workMs?: number
 }
 /** `needAddress` (R1.4): orders whose slip printed without an address and still have none. `pairs` (R0, point 27): the
  * same customer by the packing-list rules at different addresses, which Loupe never clubs; the owner sees them. */
@@ -104,14 +106,17 @@ export interface PrintOutcome {
   red: { name: string; reason: string }[]; questions: string[]; dropped: { name: string; reason: string }[]
   /** In-progress marks Shopify refused */
   failed: { name: string; error: string }[]
+  /** Point 36: pages this request did not start (its time ran out); queued as they were, for the page's next post. */
+  left: number
   leftOut: string[]; printedAt: string; rows: SlipDocumentRow[]; orders: SlipOrder[]
 }
 export class NothingToPrint extends Error { constructor(message = 'Nothing new to print.') { super(message); this.name = 'NothingToPrint' } }
 
-/** Eight Shopify writes at a time (2026-10-16); four people booked at a time, each person's pages one by one in order
- * number, so the club rules see what was booked a moment before (point 1). */
+/** Eight Shopify writes at a time (2026-10-16); three people booked at a time (point 36), each person's pages one by one
+ * in order number, so the club rules see what was booked a moment before (point 1). */
 const MARK_AT_ONCE = 8
-const GROUPS_AT_ONCE = 4
+const GROUPS_AT_ONCE = 3
+export const WORK_MS = 60_000
 /** E's write rule: `address_key` is rewritten when one of these prints (an `added`, `box` or `resend` page keeps it). */
 const ADDRESS_PAGES = new Set(['slip', 'released', 'address'])
 const byNumber = (a: SlipOrder, b: SlipOrder) => num(a.name) - num(b.name)
@@ -197,14 +202,25 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
 
-  // 4. One person's pages one by one in order number, under that person's claim (points 1 and 7), four people at a time.
+  // 4. One person's pages one by one in order number, under that person's claim (points 1 and 7), three people at a time,
+  // for at most 60 s (point 36).
   const people = new Map<string, SlipPage[]>()
   for (const page of pages) { const o = open.get(page.order_id), key = o ? personKey(o) : `order:${page.order_id}`; people.set(key, [...(people.get(key) ?? []), page]) }
-  const ready: Ready[] = []
+  const ready: Ready[] = [], unstarted: SlipPage[] = [], deadline = started + (deps.workMs ?? WORK_MS) // counted from the request's start
   const queue = [...people.entries()]
+  let begun = 0
   await Promise.all(Array.from({ length: Math.min(GROUPS_AT_ONCE, queue.length) }, async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) await person(ctx, next[0], next[1], ready)
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      // Point 36: once the time is up no new person is started (one always is); their pages stay as they were. A person
+      // started is finished, never split: the club rules decide a customer's orders printing together (point 7).
+      // ponytail: a person started just before 60 s may run on (at most one 20 s booking per page before R2.3 stops a
+      // dead courier); add a per-page cut-off if Cloudflare's 100 s is ever reached.
+      if (begun > 0 && Date.now() >= deadline) { unstarted.push(...next[1]); continue }
+      begun++
+      await person(ctx, next[0], next[1], ready)
+    }
   }))
+  if (unstarted.length) { await store.unclaim(unstarted.map(page => page.id), token); for (const page of unstarted) ctx.printing.delete(page.order_id) }
   for (const [id, health] of ctx.health) if (ctx.changed.has(id)) await store.saveHealth(id, health).catch(cause => console.error('courier health not saved', id, why(cause)))
   const booking = Date.now()
 
@@ -234,7 +250,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const failed = printed.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
   const outcome: PrintOutcome = {
     batchId, printed: printed.length, baseline, marks: countMarks(printed.filter(done => done.page.kind === 'slip').map(done => done.mark)),
-    booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped, failed, leftOut: selection.leftOut, printedAt,
+    booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped, failed, left: unstarted.length, leftOut: selection.leftOut, printedAt,
     rows: printed.map(done => ({
       order_id: done.order.id, order_name: done.order.name, order_number: num(done.order.name), mark: done.mark, strip: ctx.strips.get(done.order.id) ?? done.strip,
       progress: progress.get(done.order.id)?.progress ?? ctx.rows.get(done.order.id)?.progress ?? 'not_needed',
@@ -246,7 +262,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   for (const done of printed) { const key = done.strip.ridesOn ? 'rides' : done.strip.roll ? 'roll sticker' : done.strip.dTracking ? 'D tracking' : done.strip.carrier ?? 'no courier'; couriers[key] = (couriers[key] ?? 0) + 1 }
   await store.record(batchId, 'slips.printed', {
     printed: outcome.printed, baseline, marks: outcome.marks, couriers, booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped,
-    failed: failed.map(item => item.name), pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
+    failed: failed.map(item => item.name), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
     ms: { read: read - started, book: booking - read, mark: Date.now() - booking },
   }, by)
   return outcome
@@ -296,6 +312,19 @@ export async function retryProgress(batchId: string, rows: readonly { order_id: 
   }
   await deps.store.record(batchId, 'slips.progress_retried', { fixed, failed: failed.map(item => item.name) }, by)
   return { fixed, failed }
+}
+
+/** Design 2.4 point 37: why a stored slip must not be printed again, or null when it may. A reprint never books, so an
+ * order with a new slip waiting (`waiting`, see `waitingOrders`) prints with that slip, and a slip whose number is gone
+ * (cancelled since, or its answer lost) is not reprinted without one. A slip printed before the print queue, with no
+ * tracking or a failed D184 booking, reprints as it did (the roll-sticker note). `booking(courier)`: whether that
+ * courier books in this server now. */
+export function notReprinted(row: Pick<SlipDocumentRow, 'order_id' | 'mark' | 'strip'>, waiting: ReadonlySet<string>, booking: (courier: CourierId) => boolean): string | null {
+  if (waiting.has(row.order_id)) return 'a new slip of it is waiting and prints instead'
+  const strip = row.strip, tracking = strip.tracking
+  if (row.mark === 'BASELINE' || isHeld(row.mark) || strip.roll || strip.ridesOn || strip.dTracking || !tracking || tracking.error) return null
+  const courier = strip.carrier === 'DTDC' || strip.carrier === 'Delhivery' ? strip.carrier : null
+  return courier && booking(courier) && !tracking.number ? 'it has no live tracking number now' : null
 }
 
 export class NoSuchSlip extends Error { constructor(message: string) { super(message); this.name = 'NoSuchSlip' } }
