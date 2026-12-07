@@ -223,6 +223,15 @@ describe('the hand list (R6.4)', () => {
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: null } }]).map(row => row.order_number)).toEqual([801])
     expect(paperTravellers(carrying, [{ ...takenOut, strip: { ...takenOut.strip, takenOut: { order: 790, number: 'X1000790' } } }])).toEqual([]) // any mark, as at the scan
   })
+  it('the day summary still counts a marked order where its slip puts it (B3)', () => {
+    // 7322 rode on 7321; a courier-change slip moved 7321 to India Post and took 7322 out; 7322's new slip has not printed.
+    const carrier = slip(7321, { carrier: 'Speed Post', with: [] })
+    const marked = slip(7322, { carrier: 'Speed Post', takenOut: { order: 7321, number: null } })
+    const open = [order(7321), order(7322)], pages = [printed(7321), printed(7322)]
+    expect(handRows(open, [carrier, marked], pages, NOW).map(row => row.orderName)).toEqual(['Qimati7321', 'Qimati7322'])
+    const day = daySummaryOf({ day: '2026-12-07', orders: open, slips: [carrier, marked], pages, handed: new Set(), resent: 0, watchAt: null, complete: true, now: NOW })
+    expect(day.orders).toBe(2); expect(day.indiaPost).toBe(2)
+  })
 })
 
 describe('the red lists', () => {
