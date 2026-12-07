@@ -37,6 +37,14 @@ export const LIFTED: readonly string[] = ['OPEN', 'IN_PROGRESS']
 export const released = (order: DispatchOrderDetail): DispatchOrderDetail => ({ ...order, fulfillmentOrders: order.fulfillmentOrders.map(item => (item.status === 'ON_HOLD' ? { ...item, status: 'OPEN', canFulfil: true } : item)) })
 /** The confirm sheet's words for it: the normal case of a customer who asked to wait for the next order, not a warning. */
 export const GOES_WITH = 'Was on hold. Goes with this parcel.'
+/** Loupe releases only a Shopify hold whose reason is OTHER, the one staff use (R7.8, lead 7 Dec evening). The other
+ * reasons of the order's held fulfilments, in plain words; '' when every hold is OTHER. A held fulfilment whose reasons
+ * were not read is never released. */
+export function unreleasable(order: DispatchOrderDetail): string {
+  const reasons = order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').flatMap(item => (item.holds?.length ? item.holds : ['']))
+  return [...new Set(reasons.filter(reason => reason !== 'OTHER'))].map(reason => (reason ? reason.replace(/_/g, ' ').toLowerCase() : 'a reason Loupe could not read')).join(', ')
+}
+export const heldFor = (name: string, reasons: string) => `${name} is on hold in Shopify for ${reasons}. Take its items out of the parcel; ask the owner.`
 
 const active = (order: DispatchOrderDetail) => order.fulfillments.filter(item => item.status !== 'CANCELLED')
 /** The fulfilment that already carries this number: one order is never fulfilled twice with one number. */
@@ -103,9 +111,12 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
   const hold = held(order), paid = PAID.has(order.financialStatus)
   if (facts.heldAtPrint && !facts.older) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
   if (hold && !facts.heldAtPrint) return line('out', `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
+  const reasons = hold ? unreleasable(order) : ''
+  if (reasons) return line('out', heldFor(n, reasons))
   if (order.closed) return skip(`${n} is archived in Shopify. ${LEFT}; ask the owner.`)
   if (other) return skip(`${n} is partly fulfilled with ${other}. ${LEFT}; ask the owner.`)
-  if (!paid) return skip(`${n} is no longer paid (${pretty(order.financialStatus)}). ${LEFT}; ask the owner.`)
+  // Not fully paid counts as held (R1.3), and it became so after the slip printed: its items must not leave (R7.7, R7.9).
+  if (!paid) return line('out', `${n} is no longer fully paid (${pretty(order.financialStatus)}). Take its items out of the parcel.`)
   if (addressKey(order) !== facts.parcelAddress) return skip(`${n}'s address differs from the parcel. ${LEFT}; ask the owner.`)
   if (facts.ownNumber) return skip(`${n} still has its own number ${facts.ownNumber} on its slip. ${LEFT}; ask the owner which parcel it is in.`)
   // Held at print, older, paid, same address: it leaves with this parcel (R7.8). Still held: its Shopify hold is released at

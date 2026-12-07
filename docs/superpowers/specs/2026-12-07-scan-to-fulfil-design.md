@@ -84,8 +84,10 @@ Partner, first match wins:
 | fulfilled with this number, or fully with another | already, skipped |
 | held at print and newer than the carrying order | amber, not fulfilled; does not stop the parcel |
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
-| archived, partly fulfilled with another number, no longer paid, another address, its own live number (held at print or not) | amber, not fulfilled, nothing released |
-| held at print, older, still held, Shopify would fulfil it once released | release: "Was on hold. Goes with this parcel." (plain, counted on the Send button); at the tap its Shopify hold is released, then it is fulfilled although not In progress (R7.8) |
+| held at print, older, a Shopify hold whose reason is not OTHER (or not read) | red: "on hold in Shopify for <reason>. Take its items out of the parcel; ask the owner." Never released (R7.8) |
+| no longer fully paid | red: take its items out (R7.7, R7.9) |
+| archived, partly fulfilled with another number, another address, its own live number (held at print or not) | amber, not fulfilled, nothing released |
+| held at print, older, still held, every Shopify hold OTHER (or only a note word or tag), Shopify would fulfil it once released | release: "Was on hold. Goes with this parcel." (plain, counted on the Send button); at the tap its Shopify hold is released, then it is fulfilled although not In progress (R7.8) |
 | held at print, older, hold lifted by staff (or released by an earlier scan), Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
 | In progress | fulfil |
 | anything else | amber: not In progress |

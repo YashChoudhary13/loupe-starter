@@ -15,7 +15,7 @@ const address = { name: 'R. Sharma', phone: '+919800000001', address1: '12 MI Ro
 export const KEY = addressKey({ shippingAddress: address, phone: null })
 
 export function shopOrder(n: number, status = 'IN_PROGRESS', changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail {
-  const fo: DispatchFulfillmentOrder = { id: `fo${n}`, status, canFulfil: status === 'OPEN' || status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true }
+  const fo: DispatchFulfillmentOrder = { id: `fo${n}`, status, canFulfil: status === 'OPEN' || status === 'IN_PROGRESS', remaining: 2, locationId: 'loc1', complete: true, ...(status === 'ON_HOLD' ? { holds: ['OTHER'] } : {}) }
   return { id: gid(n), name: `Qimati${n}`, closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo], financialStatus: 'PAID', fulfillmentStatus: status === 'ON_HOLD' ? 'ON_HOLD' : status, note: null, tags: [], phone: null, shippingAddress: address, ...changes }
 }
 export function slip(n: number, tracking: Partial<NonNullable<SlipStrip['tracking']>> | null, withOrders: [number, string][] = [], carrier: SlipStrip['carrier'] = 'DTDC'): SlipPrintRow {
@@ -73,7 +73,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     return { id: 'f-new' }
   })
   /** Staff lifting a hold by hand in Shopify, or Shopify releasing it: the held items read open again. */
-  const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true }) }
+  const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true, holds: [] }) }
   const releaseHolds = vi.fn(async (ids: readonly string[]) => {
     calls.push(`release ${ids.join(',')}`)
     await tick()

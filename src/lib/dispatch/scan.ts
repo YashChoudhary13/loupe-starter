@@ -3,7 +3,7 @@ import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { carryingLine, expectationOf, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow } from './types'
 
@@ -313,6 +313,9 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   let releasedNow = false
   const held = line.kind === 'release' ? order.fulfillmentOrders.filter(item => item.status === 'ON_HOLD').map(item => item.id) : []
   if (held.length) {
+    // Only a hold whose reason is OTHER is ever released (R7.8), checked again on the order this send uses.
+    const reasons = unreleasable(order)
+    if (reasons) return failRow(heldFor(name, reasons))
     // A hold that is only a note word or a tag has nothing to release in Shopify. A lost answer is normal: the re-read decides,
     // and a rescan finds the order released (lifted) and finishes it.
     let refusal = ''

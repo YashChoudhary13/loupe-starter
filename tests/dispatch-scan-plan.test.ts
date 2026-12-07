@@ -6,7 +6,7 @@ import type { DispatchOrderDetail, DispatchFulfillmentOrder } from '@/lib/dispat
 
 const N = 'X1234567'
 const fo = (changes: Partial<DispatchFulfillmentOrder> = {}): DispatchFulfillmentOrder => ({ id: 'fo1', status: 'IN_PROGRESS', canFulfil: true, remaining: 3, locationId: 'loc1', complete: true, ...changes })
-const heldFo = fo({ status: 'ON_HOLD', canFulfil: false })
+const heldFo = fo({ status: 'ON_HOLD', canFulfil: false, holds: ['OTHER'] })
 const openFo = fo({ status: 'OPEN' })
 const order = (changes: Partial<DispatchOrderDetail> = {}): DispatchOrderDetail => ({
   id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillmentOrdersComplete: true, fulfillments: [], fulfillmentOrders: [fo()],
@@ -62,8 +62,13 @@ describe('a partner (R7.7 to R7.9)', () => {
     ['older, held at print, still held in Shopify: goes with the parcel, its hold released at the tap (R7.8)', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'release', /^Was on hold\. Goes with this parcel\.$/],
     ['older, held at print by its note, note still there: goes with the parcel', { note: 'pending payment', fulfillmentOrders: [openFo] }, lifted, 'release', /^Was on hold\. Goes with this parcel\.$/],
     ['older, held at print by a tag, In progress: goes with the parcel', { tags: ['HOLD'] }, lifted, 'release', /Goes with this parcel/],
-    ['older, held at print, not fully paid: never sent, shown for the owner (R7.7)', { financialStatus: 'PARTIALLY_PAID', fulfillmentOrders: [openFo] }, lifted, 'skip', /no longer paid \(partially paid\)/],
-    ['older, held at print, still held, not fully paid: never released', { financialStatus: 'PENDING', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'skip', /no longer paid/],
+    ['older, held at print, not fully paid: red, its items out (R7.7)', { financialStatus: 'PARTIALLY_PAID', fulfillmentOrders: [openFo] }, lifted, 'out', /^Qimati1 is no longer fully paid \(partially paid\)\. Take its items out of the parcel\.$/],
+    ['older, held at print, still held, not fully paid: never released, its items out', { financialStatus: 'PENDING', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /no longer fully paid \(pending\)/],
+    ['older, held at print, held for fraud risk: never released, its items out (R7.8)', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: ['HIGH_RISK_OF_FRAUD'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /^Qimati1 is on hold in Shopify for high risk of fraud\. Take its items out of the parcel; ask the owner\.$/],
+    ['older, held at print, OTHER beside an incorrect-address hold: never released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false, holds: ['OTHER', 'INCORRECT_ADDRESS'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for incorrect address\./],
+    ['older, held at print, awaiting payment on a second fulfilment: never released', { fulfillmentOrders: [heldFo, fo({ id: 'fo2', status: 'ON_HOLD', canFulfil: false, holds: ['AWAITING_PAYMENT'] })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for awaiting payment\./],
+    ['older, held at print, a hold whose reason was not read: never released', { fulfillmentOrders: [fo({ status: 'ON_HOLD', canFulfil: false })], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /for a reason Loupe could not read/],
+    ['older, held at print by its note, a Shopify OTHER hold added since: released with it', { note: 'hold', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'release', /Goes with this parcel/],
     ['older, held at print, still held, another address: never released', { fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD', shippingAddress: { ...order().shippingAddress!, zip: '302002' } }, lifted, 'skip', /address differs from the parcel/],
     ['older, held at print, still held, cancelled: red, take its items out', { cancelledAt: '2026-12-07T05:00:00Z', fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'out', /cancelled[\s\S]*Take its items out/],
     ['older, held at print, still held, archived: never released', { closed: true, fulfillmentOrders: [heldFo], fulfillmentStatus: 'ON_HOLD' }, lifted, 'skip', /archived/],
@@ -79,8 +84,8 @@ describe('a partner (R7.7 to R7.9)', () => {
     ['open, never held: not In progress', { fulfillmentOrders: [openFo] }, {}, 'skip', /not In progress/],
     ['partly fulfilled with another number', { fulfillments: [fulfilled('X999')] }, {}, 'skip', /partly fulfilled with DTDC X999/],
     ['archived', { closed: true }, {}, 'skip', /archived/],
-    ['no longer paid', { financialStatus: 'REFUNDED' }, {}, 'skip', /no longer paid \(refunded\)/],
-    ['voided', { financialStatus: 'VOIDED' }, {}, 'skip', /no longer paid/],
+    ['no longer paid: red, its items out (R7.7)', { financialStatus: 'REFUNDED' }, {}, 'out', /^Qimati1 is no longer fully paid \(refunded\)\. Take its items out of the parcel\.$/],
+    ['voided', { financialStatus: 'VOIDED' }, {}, 'out', /no longer fully paid/],
     ['another address', { shippingAddress: { ...order().shippingAddress!, address1: 'Shop 4, Johari Bazaar' } }, {}, 'skip', /address differs from the parcel/],
     ['another phone', { phone: '+919811111111', shippingAddress: { ...order().shippingAddress!, phone: '+919811111111' } }, {}, 'skip', /address differs/],
     ['its own live number', {}, { ownNumber: 'X7777777' }, 'skip', /own number X7777777/],

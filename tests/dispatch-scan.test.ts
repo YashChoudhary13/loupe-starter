@@ -299,11 +299,12 @@ describe('a club parcel', () => {
     expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 amber']); expect(sheet.sends).toBe(1)
     expect((await scanParcel(X, by, w.deps, sheet.confirm)).fulfilled).toBe(1); expect(w.calls).toEqual(['fulfil fo1'])
   })
-  it('a partner at another address, or no longer paid, is amber and not fulfilled', async () => {
+  it('a partner at another address is amber, and one no longer fully paid is red, its items out; neither is fulfilled', async () => {
     const other = shopOrder(1, 'IN_PROGRESS', { shippingAddress: { ...shopOrder(1).shippingAddress!, zip: '302002' } })
     const w = world([shopOrder(3), other, shopOrder(2, 'IN_PROGRESS', { financialStatus: 'REFUNDED' })], [slip(3, { number: X }, [[1, 'In progress'], [2, 'In progress']]), slip(1, null), slip(2, null)])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(tones(sheet.lines)).toEqual(['Qimati3 plain', 'Qimati1 amber', 'Qimati2 amber'])
+    expect(tones(sheet.lines)).toEqual(['Qimati3 plain', 'Qimati1 amber', 'Qimati2 red'])
+    expect(sheet.lines[2].say).toBe('Qimati2 is no longer fully paid (refunded). Take its items out of the parcel.')
     await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo3'])
   })
   it('a partner without a slip row is named by its number and left unfulfilled', async () => {
@@ -334,6 +335,22 @@ describe('a club parcel', () => {
 describe('a held older partner going with the parcel: what can go wrong (R7.8)', () => {
   const club = () => world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
   const partnerFulfilments = (w: ReturnType<typeof club>) => w.shop.get(gid(1))!.fulfillments.filter(f => f.tracking.some(t => t.number === X)).length
+  it('a hold for any reason but OTHER is never released: red, its items out, and only the carrying order goes (R7.8)', async () => {
+    const w = world([shopOrder(2), shopOrder(1, 'ON_HOLD')], [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)])
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['HIGH_RISK_OF_FRAUD']
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet).toMatchObject({ title: 'Confirm', sends: 1 })
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati1', tone: 'red', say: 'Qimati1 is on hold in Shopify for high risk of fraud. Take its items out of the parcel; ask the owner.' })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
+    expect(w.calls).toEqual(['fulfil fo2']); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('a hold whose reason changed between the sheet and the tap is not released: Changed, nothing sent', async () => {
+    const w = club()
+    const sheet = await scanParcel(X, by, w.deps)
+    w.shop.get(gid(1))!.fulfillmentOrders[0].holds = ['INCORRECT_ADDRESS']
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ tone: 'red', title: 'Changed' })
+    expect(w.calls).toEqual([])
+  })
   it('Shopify refuses the release: the line says so, nothing claims sent, and a rescan finishes it', async () => {
     const w = club()
     const sheet = await scanParcel(X, by, w.deps)
@@ -422,7 +439,7 @@ describe('what the held-partner rule leaves unchanged', () => {
     const w = world([shopOrder(5), shopOrder(1, 'ON_HOLD', { financialStatus: 'PARTIALLY_PAID' }), elsewhere, shopOrder(4, 'ON_HOLD', { cancelledAt: '2026-12-07T06:00:00Z' })],
       [slip(5, { number: X }, [[1, 'HOLD'], [3, 'HOLD'], [4, 'HOLD']]), slip(1, null), slip(3, null), slip(4, null)])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(tones(sheet.lines)).toEqual(['Qimati5 plain', 'Qimati1 amber', 'Qimati3 amber', 'Qimati4 red']); expect(sheet.sends).toBe(1)
+    expect(tones(sheet.lines)).toEqual(['Qimati5 plain', 'Qimati1 red', 'Qimati3 amber', 'Qimati4 red']); expect(sheet.sends).toBe(1)
     await scanParcel(X, by, w.deps, sheet.confirm)
     expect(w.calls).toEqual(['fulfil fo5'])
   })
