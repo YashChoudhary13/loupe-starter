@@ -165,12 +165,13 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   results.set(carrying.orderId, await sendLine(parcelId, carrying, null, p, by, deps))
   const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
   if (carried) for (const line of partners) if (SENDS.includes(line.kind)) results.set(line.orderId, await sendLine(parcelId, line, line.kind === 'lifted' ? LIFTED : ['IN_PROGRESS'], p, by, deps))
-  const sent = [...results.values()]
+  // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
+  const sent = p.lines.filter(line => SENDS.includes(line.kind) && results.has(line.orderId)).map(line => results.get(line.orderId)!)
   if (sent.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier: p.carrier, number: p.number }))
   await audit(deps, parcelId, sent.every(result => result.status === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { origin: 'scan', tracking: p.number, carrier: p.carrier, orders: p.lines.map(line => ({ order: line.orderName, kind: line.kind, status: results.get(line.orderId)?.status ?? null })) }, by)
 
   const lines: ScanOutcomeLine[] = p.lines.map(line => {
-    const result = results.get(line.orderId)
+    const result = SENDS.includes(line.kind) ? results.get(line.orderId) : undefined
     if (!result) return SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'amber', say: `Not sent: ${carrying.orderName} was not fulfilled first.` } : { orderName: line.orderName, tone: toneOf[line.kind], say: line.say }
     if (result.status === 'busy') return { orderName: line.orderName, tone: 'amber', say: `Another phone is fulfilling ${line.orderName} right now. Wait a moment, then scan again.` }
     return { orderName: line.orderName, tone: result.status === 'fulfilled' ? 'green' : 'red', say: result.message }
