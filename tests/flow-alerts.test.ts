@@ -443,6 +443,18 @@ describe('the key at the door, the waits and the lease (lead, 2026-12-07)', () =
     expect(LEASE_MS).toBeGreaterThanOrEqual(run + 20_000) // room for the database
     expect(RESEND_MINUTES[0] * 60_000).toBeGreaterThan(Math.max(TELEGRAM_WAIT_MS, DOOR_WAIT_MS) * 2)
   })
+  it('each alert in a run is leased from its own claim, so the last one keeps a full lease after a slow run', async () => {
+    answers['api.telegram.org'] = () => new Response('', { status: 500 })
+    for (const key of ['a', 'b', 'c']) await raise({ ...courierDown, key }, deps())
+    clock = later(1)
+    const slow = vi.fn(async (url: string, init: RequestInit) => { clock = new Date(clock.getTime() + DOOR_WAIT_MS); return post(url, init) })
+    const claims: { at: string; until: string }[] = []
+    const claim = store.claim.bind(store)
+    store.claim = async (id, tries, at, until) => { claims.push({ at, until }); return claim(id, tries, at, until) }
+    await resendDue({ ...deps(), post: slow })
+    expect(claims.map(c => Date.parse(c.at) - later(1).getTime())).toEqual([0, 20_000, 40_000])
+    expect(claims.every(c => Date.parse(c.until) - Date.parse(c.at) === LEASE_MS)).toBe(true)
+  })
   it('a claimed alert is not taken by a run that starts while the slow send is still on', async () => {
     answers['api.telegram.org'] = () => new Response('', { status: 500 })
     await raise(courierDown, deps())

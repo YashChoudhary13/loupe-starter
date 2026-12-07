@@ -4253,7 +4253,7 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    waiting are tried again. `next_try_at` is also the lease of the attempt in flight; the cron's claim is a
    compare-and-set on `tries`, so two cron calls try an alert once, a sender that died is taken over when its lease
    passes, and a fourth try that died is failed without a fifth. Waits: 8 s for Telegram, 20 s for the door (lead). The
-   lease is 5 minutes, longer than a whole run at full waits (10 alerts × (8 + 20) s = 280 s), so a slow door never lets
+   lease is 5 minutes from each alert's own claim (the clock is read per alert), longer than a whole run at full waits (10 alerts × (8 + 20) s = 280 s), so a slow door never lets
    a second run take the same alert; the first try's lease is its 1-minute resend time.
 3. **A channel not set up is off and says so** (`sent.<channel> = { state: 'off', note }`), the row is stored and shown,
    and an off channel is not tried later for that alert (turning a channel on does not send old alerts).

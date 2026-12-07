@@ -22,9 +22,10 @@ export const DOOR_WAIT_MS = 20_000
 export { TELEGRAM_WAIT_MS } from './telegram'
 /** Alerts one cron run tries, one after another. */
 export const RESEND_LIMIT = 10
-/** How long a claimed attempt is the claimer's. Longer than a whole cron run with every alert at both full waits
- * (10 × (8 + 20) s = 280 s, plus room for the database), so a slow door never lets a second run take the same alert;
- * a sender that died is taken over at the run after. The first try's lease is the 1-minute resend time, far above 20 s. */
+/** How long a claimed attempt is the claimer's, from its own claim. One attempt takes at most one 20 s wait (both
+ * channels at once) plus the database; 5 minutes is longer even than a whole run at full waits one after another
+ * (10 × (8 + 20) s = 280 s), so a slow door or a slow database never lets a second run take the same alert, and a
+ * sender that died is taken over at the run after. The first try's lease is the 1-minute resend time, far above 20 s. */
 export const LEASE_MS = 5 * 60_000
 
 export interface ChannelState extends ChannelOutcome { at: string }
@@ -200,7 +201,8 @@ export async function resendDue(deps: AlertDeps, limit = RESEND_LIMIT): Promise<
         await deps.store.save(row.id, row.tries, settled)
         await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries: row.tries, channels: summary(settled.sent), next_try_at: null }, ACTOR), `${row.key} not recorded`)
       } else {
-        if (!(await deps.store.claim(row.id, row.tries, now.toISOString(), new Date(now.getTime() + LEASE_MS).toISOString()))) continue
+        const at = deps.now() // each alert's lease starts at its own claim, not at the run's start
+        if (!(await deps.store.claim(row.id, row.tries, at.toISOString(), new Date(at.getTime() + LEASE_MS).toISOString()))) continue
         counts.tried++
         settled = await deliver(row, row.tries + 1, deps)
       }
