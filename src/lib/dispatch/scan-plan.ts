@@ -130,7 +130,7 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
   // A partner the slip recorded as not held was put on hold after it printed. A rider's hold may be older than this slip
   // (it rode on a number since cancelled, or on a carrier that now rides itself), and its pieces may not be in the box.
   if (hold && !facts.heldAtPrint) return line('out', facts.rider
-    ? `${n} is on hold (${hold}) and does not go with this parcel. If its pieces are in the box, take them out.`
+    ? `${n} does not go with this parcel: ${hold}. If its pieces are in the box, take them out.`
     : `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
   const reasons = hold ? unreleasable(order) : ''
   if (reasons) return line('out', heldFor(n, reasons))

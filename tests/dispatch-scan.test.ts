@@ -276,7 +276,7 @@ describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
   it('a rider goes through the same checks: on hold now, it is red and stays out; the slip did not record it, so no claim about when', async () => {
     const w = world([shopOrder(1), shopOrder(2, 'ON_HOLD')], [slip(1, { number: X }), rider(2, 1, X)])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 red']); expect(sheet.lines[1].say).toBe('Qimati2 is on hold (on hold in Shopify) and does not go with this parcel. If its pieces are in the box, take them out.')
+    expect(tones(sheet.lines)).toEqual(['Qimati1 plain', 'Qimati2 red']); expect(sheet.lines[1].say).toBe('Qimati2 does not go with this parcel: on hold in Shopify. If its pieces are in the box, take them out.')
     await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo1'])
   })
   it('a held order pointed at a new carrier after the number it rode on was cancelled: true words, red, the parcel goes (review-c)', async () => {
@@ -284,7 +284,7 @@ describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
     const held = { ...rider(6, 5, X), strip: { ...rider(6, 5, X).strip, tracking: { number: '', addressKey: '', cancelled: ['X1000000009'] } } }
     const w = world([shopOrder(5), shopOrder(6, 'ON_HOLD')], [slip(5, { number: X, cancelled: ['X1000000009'] }), held])
     const sheet = await scanParcel(X, by, w.deps)
-    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati6', tone: 'red', say: 'Qimati6 is on hold (on hold in Shopify) and does not go with this parcel. If its pieces are in the box, take them out.' })
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati6', tone: 'red', say: 'Qimati6 does not go with this parcel: on hold in Shopify. If its pieces are in the box, take them out.' })
     expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 }); expect(w.calls).toEqual(['fulfil fo5'])
   })
   it('a held order that rode on a former carrier which now rides on another order itself: the same true words (review-c)', async () => {
@@ -292,7 +292,7 @@ describe('riders: newer orders that joined a printed parcel (R3.3)', () => {
     const w = world([shopOrder(7), shopOrder(4), shopOrder(3, 'ON_HOLD')], [slip(7, { number: X }), rider(4, 7, X), rider(3, 7, X)])
     const sheet = await scanParcel(X, by, w.deps)
     expect(tones(sheet.lines)).toEqual(['Qimati7 plain', 'Qimati4 plain', 'Qimati3 red'])
-    expect(sheet.lines[2].say).toBe('Qimati3 is on hold (on hold in Shopify) and does not go with this parcel. If its pieces are in the box, take them out.')
+    expect(sheet.lines[2].say).toBe('Qimati3 does not go with this parcel: on hold in Shopify. If its pieces are in the box, take them out.')
     expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ fulfilled: 2 }); expect(w.calls).toEqual(['fulfil fo7', 'fulfil fo4'])
   })
   it('an order both listed and riding counts once', async () => {
@@ -356,7 +356,7 @@ describe('a newer order the carrying slip recorded as held, now riding on its nu
   it('held again: red in the rider\'s true words, and only the carrying order goes', async () => {
     const w = office(shopOrder(7328, 'ON_HOLD'))
     const sheet = await scanParcel(X, by, w.deps)
-    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7328', tone: 'red', say: 'Qimati7328 is on hold (on hold in Shopify) and does not go with this parcel. If its pieces are in the box, take them out.' })
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7328', tone: 'red', say: 'Qimati7328 does not go with this parcel: on hold in Shopify. If its pieces are in the box, take them out.' })
     await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7319'])
   })
   it('recorded HOLD with no ridesOn (today\'s live case): amber, unsent, as before', async () => {
