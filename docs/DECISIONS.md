@@ -4260,7 +4260,10 @@ books, cancels and prints what it answers.
    that its booking did not count (the cancelled orders', or this order's when it is newer than a carrier printed before
    this request). It is read from order numbers and print times, so it is wrong both ways in rare cases (a `ponytail:`
    note names them); the exact fix is the list of orders each booking counted, on `live`, a contract change worth making
-   only if the owner keeps R3.9's re-booking (question 2). Setting the constant false keeps Delhivery numbers like DTDC's.
+   only if the owner keeps R3.9's re-booking (question 2). **Set false by the lead on 7 Dec** until the owner answers: a
+   re-book is a cancel, a new number and a second first page on the desk, more room for a wrong label than a declared
+   weight a little low, and couriers bill on the weight they measure. Delhivery keeps its number like DTDC. The path
+   stays built and tested with it on (`decideWith(true)`); turning it on is the constant plus that contract change.
 5. **What the caller must give** (told to B and the lead): one person's pages decided and booked one at a time in
    ascending order number, each member as it stands then; `printedAt` = the first slip that could leave, printed in an
    earlier request (a HOLD slip never counts: a held order is not packed, R4.2), `slip_prints.printed_at` for rows printed

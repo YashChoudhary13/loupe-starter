@@ -36,20 +36,21 @@ can go, under RULES.md section 3 (R3.1 to R3.9) and the ride check of R4.5.
 
 **Built:**
 - `src/lib/slips/club.ts` → `decideParcel` (pure) in place of P0's stub; `personKey` and the contract types unchanged in shape.
-- `tests/slips-club.test.ts` → 61 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate, riders follow) and their mixes.
+- `tests/slips-club.test.ts` → 63 cases, grouped by rule (R0, R3.1 to R3.9, R4.5, one parcel one fate, riders follow) and their mixes.
 - Review C round 1: `travellers` (who moves to the carrying number, so no rider is left on a cancelled one); a HOLD slip
   is not paper that could leave (`printedAt`); a rider shares its carrier's R3.6 answer; the group holds only couriers
   Loupe books. Checked with the reviewer's pipeline model, adapted, over 2000 fuzzed office days: no invariant broken,
   every order settled.
 - R3.10 (lead): a roll-sticker order of the same person, not held, is always asked about before clubbing.
+- R3.9's Delhivery re-booking off (lead, 7 Dec): `REBOOK_DELHIVERY = false`; the path is tested through `decideWith(true)`.
 
-**Verified:** `npx vitest run tests/slips-club.test.ts`: 61 passed after review round 1 and R3.10 (45 before). `npx tsc --noEmit` clean; `npx eslint` on both files
+**Verified:** `npx vitest run tests/slips-club.test.ts`: 63 passed after review round 1, R3.10 and the re-booking default (45 before). `npx tsc --noEmit` clean; `npx eslint` on both files
 clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no person filter (1), wait turned into book
 (4), rebook without the "newer than the carrier" condition (2).
 
 **Not finished / known broken:**
 - Nothing calls it yet: B executes the answers. Must go live with B, never after it (B with the stub books every club order).
-- R3.9's Delhivery half is the lead's assumption (design question 2); `REBOOK_DELHIVERY` is the one line to change.
+- R3.9's Delhivery re-booking is off until the owner answers design question 2; `REBOOK_DELHIVERY` turns it on.
 - Two print requests holding pages of the same person at once can both get `book`; B must claim a group's pages together (told to B).
 
 **Surprises:** R3.6 and R4.5 cross: a released order can ride on a NEWER carrier, so the ask and the ride look both ways.

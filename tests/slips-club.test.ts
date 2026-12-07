@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decideParcel, personKey, travellers, type ClubMember, type ParcelDecision } from '@/lib/slips/club'
+import { decideParcel, decideWith, personKey, travellers, type ClubMember, type ParcelDecision } from '@/lib/slips/club'
 import type { SlipOrder } from '@/lib/slips/types'
 
 /** R3 of the order-flow rules (7 Dec 2026): which order's slip carries the club's tracking number. Every name, address,
@@ -12,7 +12,8 @@ const dtdc = (number: string) => ({ courier: 'DTDC' as const, number })
 const delhivery = (number: string) => ({ courier: 'Delhivery' as const, number })
 /** A slip printed yesterday that carries a live number. */
 const booked = (number: number, live: ClubMember['live'] = dtdc(`X9000${number}`)) => M(number, { printedAt: ago(1), live })
-const decide = (self: ClubMember, group: ClubMember[], answers: Record<number, 'here' | 'left'> = {}) => decideParcel(self, group, NOW, answers)
+/** R3.9's Delhivery re-booking is off in Loupe (lead, 7 Dec); these tests keep its path proven with it on. */
+const decide = (self: ClubMember, group: ClubMember[], answers: Record<number, 'here' | 'left'> = {}) => decideWith(true)(self, group, NOW, answers)
 const BOOK: ParcelDecision = { kind: 'book' }
 const ride = (on: number, cancel: number[] = [], rebook = false): ParcelDecision => ({ kind: 'ride', on, cancel, rebook })
 
@@ -188,7 +189,7 @@ describe('R3.8: the carrying order is put on hold before the parcel leaves: the 
   })
 })
 
-describe('R3.9: DTDC keeps the number and the desk weighs; Delhivery is booked again with the joint weight', () => {
+describe('R3.9, with the Delhivery re-booking on: DTDC keeps the number and the desk weighs; Delhivery is booked again with the joint weight', () => {
   it('DTDC: no re-booking', () => {
     expect(decide(M(102), [booked(101, dtdc('X900101'))])).toEqual(ride(101, [], false))
   })
@@ -200,6 +201,17 @@ describe('R3.9: DTDC keeps the number and the desk weighs; Delhivery is booked a
   })
   it('Delhivery booked in this request for the club printing together: not booked again (R3.5)', () => {
     expect(decide(M(102), [M(101, { printingNow: true, live: delhivery('DL000000000101') })])).toEqual(ride(101, [], false))
+  })
+})
+
+describe('R3.9 as set today (lead, 7 Dec): Delhivery keeps its number like DTDC until the owner answers', () => {
+  it('rides on a Delhivery number printed before without booking it again', () => {
+    expect(decideParcel(M(102), [booked(101, delhivery('DL000000000101'))], NOW, {})).toEqual(ride(101, [], false))
+    expect(decideParcel(M(102), [M(100, { printedAt: ago(0), live: delhivery('DL000000000100') }), booked(101)], NOW, {})).toEqual(ride(100, [101], false))
+  })
+  it('decides everything else as with the re-booking on', () => {
+    expect(decideParcel(M(102), [M(101, { printedAt: ago(4), live: delhivery('DL000000000101') })], NOW, {})).toEqual({ kind: 'ask', older: 101 })
+    expect(decideParcel(M(102, { printingNow: true }), [M(101)], NOW, {})).toEqual({ kind: 'wait', on: 101 })
   })
 })
 

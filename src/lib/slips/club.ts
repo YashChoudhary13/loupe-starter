@@ -20,9 +20,12 @@ export type ParcelDecision =
   | { kind: 'wait'; on: number }
 export type DecideParcel = (self: ClubMember, group: readonly ClubMember[], now: Date, answers: Readonly<Record<number, 'here' | 'left'>>) => ParcelDecision
 
-/** R3.9 (lead): a Delhivery number is booked again with the joint weight when a club adds pieces to it; DTDC keeps its
- * number and the desk weighs. The owner may keep Delhivery numbers like DTDC's (design question 2): then set this false. */
-const REBOOK_DELHIVERY = true
+/** R3.9 (lead): a Delhivery number may be booked again with the joint weight when a club adds pieces to it; DTDC keeps
+ * its number and the desk weighs. Off (lead, 7 Dec 2026): a re-book is a cancel, a new number and a second first page on
+ * the desk, more room for a wrong label than a declared weight a little low, and couriers bill on the weight they
+ * measure. The owner is asked (design question 2); until he answers, Delhivery keeps its number like DTDC. Turning it
+ * on wants the contract change named at `added` below. */
+const REBOOK_DELHIVERY = false
 /** R3.6 (lead): a slip printed longer ago than this may have left without the scan. */
 const ASK_AFTER_MS = 3 * 86_400_000
 
@@ -41,7 +44,9 @@ const partners = (self: ClubMember, group: readonly ClubMember[], answers: Answe
  * its number. Same person only (R0): another address is never ridden. Held orders are never carried on and never
  * cancelled here: they go in whichever parcel is booked (R3.4, see `travellers`) and the watcher cancels a held order's
  * own number (R4.1, R3.8). */
-export const decideParcel: DecideParcel = (self, group, now, answers) => {
+export const decideParcel: DecideParcel = (self, group, now, answers) => decideWith(REBOOK_DELHIVERY)(self, group, now, answers)
+/** `decideParcel` with R3.9's Delhivery re-booking on or off: the tests run the re-booking path with it on. */
+export const decideWith = (rebookDelhivery: boolean): DecideParcel => (self, group, now, answers) => {
   if (self.held) throw new Error(`Qimati${self.number} is held: it prints HOLD and is never booked (R3.1).`)
   const others = partners(self, group, answers).filter(m => !m.held)
   // R3.6: ask before clubbing with a slip printed more than 3 days ago that is neither held nor fulfilled, older or newer
@@ -64,7 +69,7 @@ export const decideParcel: DecideParcel = (self, group, now, answers) => {
     // crash before print), none when a newer carrier was booked before this order joined the person (paid late, its
     // address arrived or changed). Exact fix: the orders each booking counted, on `live` (a contract change).
     const added = rest.length > 0 || (kept.number < self.number && kept.printedAt !== null)
-    return { kind: 'ride', on: kept.number, cancel: rest.map(m => m.number), rebook: REBOOK_DELHIVERY && kept.live?.courier === 'Delhivery' && added }
+    return { kind: 'ride', on: kept.number, cancel: rest.map(m => m.number), rebook: rebookDelhivery && kept.live?.courier === 'Delhivery' && added }
   }
   // R3.4, R3.5: no live number. The oldest order with no slip that could leave carries: a printed slip cannot print again.
   // If that is another order, it is red or not booked yet: one parcel, one fate. None (a released order whose slip
