@@ -6,7 +6,7 @@ import type { SlipOrder } from './types'
  * books and cancels; this only decides. The rules are in `Qimati SHIPPING/order-flow-2026-12-07/RULES.md` section 3. */
 
 /** R0: same name, address, pincode and phone. */
-export const personKey = (o: SlipOrder): string => [o.shippingAddress?.name, o.shippingAddress?.address1, o.shippingAddress?.zip, (o.shippingAddress?.phone ?? o.phone ?? '').replace(/\D/g, '').slice(-10)].map(norm).join('|')
+export const personKey = (o: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string => [o.shippingAddress?.name, o.shippingAddress?.address1, o.shippingAddress?.zip, (o.shippingAddress?.phone ?? o.phone ?? '').replace(/\D/g, '').slice(-10)].map(norm).join('|')
 /** One open order of the customer as the print pipeline sees it at the moment it decides. `held`: held now (fresh read,
  * unpaid counts). `printedAt`: when the order's first slip that could leave printed in an earlier request (a HOLD slip
  * never counts: a held order is not packed); for rows printed before this build, `slip_prints.printed_at`; null while it
