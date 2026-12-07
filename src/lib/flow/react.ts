@@ -117,7 +117,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   const live = liveNumbers(row.strip), riders = row.riders ?? []
   // A rider already fulfilled with this parcel's number (the Shopify app, one order at a time): the parcel has left too.
   const leftWith = new Set(riders.flatMap(r => (r.order ? sentSince(r.order, printed) : []).flatMap(f => f.tracking.map(info => clean(info.number)))))
-  if (live.some(n => leftWith.has(clean(n.number)))) return []
+  if (live.some(n => leftWith.has(clean(n.number)))) return gone(fresh) ? [{ do: 'drop', reason: 'cancelled' }, { do: 'settle', at }] : []
   const cancel = (reason: CancelReason): Action[] => live.map(({ courier, number }) => ({ do: 'cancel', courier, number, reason }))
   // Its riders must not wait on a number that goes (lead, D195): the oldest one still going gets a `club` page, which B
   // decides at print (it books, or rides again) and moves the other riders onto. Held riders wait for their release.
@@ -133,7 +133,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     const newHold = !isHeld(row.mark) || !!assignedNumber(row.strip)
     if (newHold && ctx.officeClosed) {
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
-      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after 4:30 pm.`, lines, orders: [row.order_number] } })
+      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
     }
     return [...out, { do: 'held', at }]
   }

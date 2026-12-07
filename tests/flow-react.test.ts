@@ -85,7 +85,8 @@ describe('react: one test per row of the design table (§2.5)', () => {
   it('a parcel that left with a rider (fulfilled by itself, as in the Shopify app) is never cancelled under its carrying order', () => {
     const gone = [rider(9802, fulfilled(9802, ['X100']))]
     expect(react(row(9801, { riders: gone }), onHold(9801), EVENING, CLOSED)).toEqual([])
-    expect(react(row(9801, { riders: gone }), cancelled(9801), EVENING, OPEN)).toEqual([])
+    // Cancelled after its parcel left: nothing to cancel; its own waiting pages go and the row settles (review-e note L).
+    expect(react(row(9801, { riders: gone }), cancelled(9801), EVENING, OPEN)).toEqual([{ do: 'drop', reason: 'cancelled' }, { do: 'settle', at: EVENING.toISOString() }])
     expect(react(row(9801, { riders: gone }), moved(9801), EVENING, OPEN)).toEqual([])
     // A rider fulfilled with another number, or before this slip printed, says nothing about this parcel.
     expect(react(row(9801, { riders: [rider(9802, fulfilled(9802, ['X999']))] }), onHold(9801), EVENING, OPEN)[0]).toEqual({ do: 'cancel', courier: 'DTDC', number: 'X100', reason: 'hold' })
@@ -118,7 +119,7 @@ describe('react: one test per row of the design table (§2.5)', () => {
     const answer = react(row(9801), onHold(9801), EVENING, CLOSED)
     expect(answer).toEqual([
       { do: 'cancel', courier: 'DTDC', number: 'X100', reason: 'hold' },
-      { do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after 4:30 pm.', lines: ['Its DTDC number X100 is being cancelled.', 'Make sure its parcel does not leave.'], orders: [9801] } },
+      { do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after the 4:30 pm cutoff.', lines: ['Its DTDC number X100 is being cancelled.', 'Make sure its parcel does not leave.'], orders: [9801] } },
       { do: 'held', at: EVENING.toISOString() },
     ])
     expect(JSON.stringify(answer)).not.toMatch(/Buyer|Main St|9000000001/)

@@ -21,8 +21,10 @@ import type { AlertInput } from './types'
  */
 export const OVERLAP_MS = 10 * 60_000
 export const SWEEP_EVERY_MS = 30 * 60_000
-/** A tick that dies keeps the next ones out this long; Dispatch shows the watcher red after 15 minutes. */
+/** A tick that dies keeps the next ones out this long; Dispatch shows the watcher red after 15 minutes. A tick stops
+ * taking new batches 2 minutes before its lease runs out, so two ticks never overlap; the next one goes on from state. */
 export const LEASE_MS = 10 * 60_000
+const STOP_AFTER_MS = LEASE_MS - 2 * 60_000
 export const ACTOR = 'order-watch'
 const BATCH = 25
 /** `order_flow_state` keys. `watch:cursor` is the start of the last tick that went through: Dispatch shows the watcher
@@ -78,7 +80,10 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<bo
   }
 }
 
-export async function watch(now: Date, deps: WatchDeps, token: string = randomUUID()): Promise<WatchOutcome> {
+/** `clock` is wall time, for the lease only; `now` is the tick's time for every rule. */
+export async function watch(now: Date, deps: WatchDeps, options: { token?: string; clock?: () => number } = {}): Promise<WatchOutcome> {
+  const { token = randomUUID(), clock = Date.now } = options, started = clock()
+  let outOfTime = false
   const at = now.toISOString()
   const outcome: WatchOutcome = { at, read: 0, swept: null, changed: 0, failed: [] }
   if (!(await deps.claim(token, at, new Date(now.getTime() + LEASE_MS).toISOString()))) return { ...outcome, skipped: true }
@@ -92,6 +97,11 @@ export async function watch(now: Date, deps: WatchDeps, token: string = randomUU
     const each = async (rows: readonly WatchRow[], act: (row: WatchRow, order: FlowOrder) => Promise<void>) => {
       const todo = rows.filter(row => !done.has(row.order_id))
       for (let start = 0; start < todo.length; start += BATCH) {
+        if (outOfTime || clock() - started > STOP_AFTER_MS) {
+          if (!outOfTime) outcome.failed.push({ order: 'the rest of this tick', error: 'The tick ran out of its turn; the next tick goes on.' })
+          outOfTime = true
+          return
+        }
         const batch = todo.slice(start, start + BATCH)
         const ids = [...new Set(batch.flatMap(row => [row.order_id, ...(row.riders ?? []).map(rider => rider.order_id)]))]
         const fresh = new Map((await deps.readOrders(ids)).map(order => [order.id, order]))
@@ -202,7 +212,14 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       const carrying = (await Promise.all(chunks(ridden).map(part => read<WatchRow>(unsettled().in('order_number', part))))).flat()
       return complete([...new Map([...live, ...recent, ...carrying].map(row => [row.order_id, row])).values()])
     },
-    oldHoldRows: async () => read<WatchRow>(unsettled().in('mark', ['HOLD', 'CLUB + HOLD']).is('held_at', null).limit(1000)),
+    oldHoldRows: async () => {
+      const rows: WatchRow[] = []
+      for (let from = 0; ; from += 1000) {
+        const page = await read<WatchRow>(unsettled().in('mark', ['HOLD', 'CLUB + HOLD']).is('held_at', null).order('printed_at').range(from, from + 999))
+        rows.push(...page)
+        if (page.length < 1000) return rows
+      }
+    },
     lastPrintAt: async () => {
       const [last] = await read<{ printed_at: string }>(db().from('slip_batches').select('printed_at').eq('shop_domain', shop).order('printed_at', { ascending: false }).limit(1))
       return last?.printed_at ?? null

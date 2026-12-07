@@ -4253,7 +4253,8 @@ fakes; the twin and the live proofs are still to come.
    - *Left:* fulfilled, or a fulfilment made since the slip printed (a part fulfilment from before print is not this
      parcel), or a rider fulfilled with this parcel's number: never cancel. Compare the numbers used since print and since
      the first tick with the one Loupe assigned (R6.3: another number, one cancelled on this slip or on the slip it rides
-     on, or none when one was assigned alerts the team, keyed per fulfilment); settle when fully fulfilled.
+     on, or none when one was assigned alerts the team, keyed per fulfilment); settle when fully fulfilled. A cancelled
+     order whose parcel left with a rider drops its pages and settles, with no cancel.
    - *Cancelled, refunded or voided* (R5.2): cancel, drop, and hand the parcel to the oldest rider still going (not
      cancelled, held or sent in Shopify) with a `club` page; settle once no such rider rides on it, so a rider cancelled
      before its page printed passes it on (lead's rule).
@@ -4270,7 +4271,8 @@ fakes; the twin and the live proofs are still to come.
 5. **R4.8's window** is from 4:30 pm until the office PC prints by itself again (`officeClosed`: no print before 4:30 pm
    IST since the last cutoff; an evening print by the button does not end it), keyed by order and window day, so a hold
    seen after midnight or an alert retried then goes once.
-6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end);
+6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end;
+   a tick stops taking batches 2 minutes before it runs out, so ticks never overlap and the next goes on from state);
    orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number, an unsettled rider
    or a window day of the last two (a hold on a parcel without a number, R4.8); the sweep runs even when the read of
    changed orders failed. Each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of

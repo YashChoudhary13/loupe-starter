@@ -112,6 +112,21 @@ describe('watch: the loop around react', () => {
     expect(w.lease.until).toBe('') // freed when done
   })
 
+  it('a tick near the end of its lease stops taking batches and frees it; the next tick goes on from state', async () => {
+    const w = world(Array.from({ length: 60 }, (_, i) => order(9801 + i)), Array.from({ length: 60 }, (_, i) => row(9801 + i)))
+    await watch(t(0), w.deps)
+    for (let i = 0; i < 60; i++) w.change(9801 + i, t(1), hold)
+    let wall = 0
+    const slow = await watch(t(3), w.deps, { clock: () => (wall += 3 * 60_000) }) // each batch looks 3 minutes long
+    expect(slow.failed).toEqual([{ order: 'the rest of this tick', error: 'The tick ran out of its turn; the next tick goes on.' }])
+    expect(w.cancels.length).toBeGreaterThan(0)
+    expect(w.cancels.length).toBeLessThan(60)
+    expect(w.state.get(KEYS.cursor)).toBe(t(0).toISOString())
+    expect(w.lease.until).toBe('')
+    await watch(t(6), w.deps)
+    expect(w.cancels).toHaveLength(60)
+  })
+
   it('a missed tick and a failed tick heal: the cursor stays where the last good tick began, so the next tick reads the change', async () => {
     const w = world([order(9801), order(9802)], [row(9801), row(9802)])
     await watch(t(0), w.deps)

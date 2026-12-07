@@ -41,7 +41,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
   went through, rows with riders and of the last two window days swept, the sweep run even when the changed read
   fails, a tick that throws recorded, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
 
-**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 34 passed (react 17, watch 14,
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 35 passed (react 17, watch 15,
 Shopify reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean.
 
 **Not finished / known broken:** the twin; the PostgREST filters of `supabaseWatchDeps` (lease, riders, ridden rows) are unproven until it.
