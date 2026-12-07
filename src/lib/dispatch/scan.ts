@@ -35,8 +35,9 @@ export interface ScanDeps extends PushDeps {
   /** Slip rows holding a live number whose `with` lists this order number. */
   slipsListing(orderNumber: number): Promise<SlipPrintRow[]>
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
-  /** Slip rows riding on this number (`strip.ridesOn.number`, R3.3): partners the carrying slip's `with` cannot name. */
-  ridersOf(number: string): Promise<SlipPrintRow[]>
+  /** Slip rows riding on this number or on this carrying order (`strip.ridesOn.number` / `.order`, R3.3): partners the
+   * carrying slip's `with` cannot name. Returned as stored, whether or not `ridesOn` reads cleanly. */
+  ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
   /** Every Dispatch row of these orders, any status, with its parcel's number and carrier. */
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
   /** Every open (not fulfilled) Dispatch row in any parcel carrying this number. */
@@ -115,14 +116,17 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }
   const [claimed] = (await deps.slipsListing(slip.order_number)).filter(row => row.order_id !== slip.order_id && row.strip.tracking!.number !== number)
   if (claimed) return { code: 'two_parcels', outcome: stop(`${name} is also on ${claimed.order_name}'s slip, which carries ${claimed.strip.tracking!.number}. Do not send this parcel until the owner says which parcel it is in.`, number, name) }
+  const ridingElsewhere = ridesOnOf(slip)
+  if (ridingElsewhere) return { code: 'two_parcels', outcome: stop(`${name}'s slip says it rides on order ${ridingElsewhere.order}'s parcel (${ridingElsewhere.number}), yet it carries this number. Do not send this parcel; ask the owner.`, number, name) }
 
-  // Partners: the orders this slip recorded, and nothing else. Each got a slip or a baseline row in the same print.
   // Partners: the orders this slip recorded, and the riders that joined it after it printed (R3.3); nothing else. Each
   // order in `with` got a slip or a baseline row in the same print; a rider is its own slip row.
   const listed = slip.strip.with ?? []
   const listedSlips = listed.length ? await deps.slipsByNumbers(listed.map(item => item.number)) : []
   const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...listed.filter(item => item.status === 'HOLD').map(item => item.number)])
-  const riders = (await deps.ridersOf(number)).filter((row, i, all) => ridesOnOf(row)?.number === number && row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
+  // Every row the database says rides on this number or on this order, readable or not: a rider is never dropped
+  // silently, because its items are in the box. One that does not fit this parcel exactly is shown amber below.
+  const riders = (await deps.ridersOf(number, slip.order_number)).filter((row, i, all) => row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
   const partners: { number: number; rows: SlipPrintRow[]; heldAtPrint: boolean; rider: boolean }[] = [
     ...listed.map(item => ({ number: item.number, rows: listedSlips.filter(row => row.order_number === item.number), heldAtPrint: heldAtPrint.has(item.number), rider: false })),
     ...riders.map(row => ({ number: row.order_number, rows: [row], heldAtPrint: false, rider: true })),
@@ -155,8 +159,16 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const partner = found[0], order = fresh.get(partner.order_id)!
     const elsewhere = typed(partner.order_id, anchorId)
     if (elsewhere) { lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'block', say: clear(order.name, elsewhere) }); continue }
-    const rides = item.rider ? ridesOnOf(partner) : null
-    if (rides && rides.order !== slip.order_number) { lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'skip', say: `${order.name}'s slip says it rides on order ${rides.order}, not ${name}. Loupe leaves it unfulfilled; ask the owner.` }); continue }
+    // A partner rides on exactly this parcel, or on no parcel at all: one recorded as riding elsewhere (another order, or
+    // an older number of this one) must never leave on this number, and a record that cannot be read is not guessed.
+    const skip = (say: string) => lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'skip', say: `${say} Loupe leaves it unfulfilled; ask the owner.` })
+    const rides = ridesOnOf(partner)
+    if (item.rider && !rides) { skip(`${order.name}'s slip record of this parcel cannot be read.`); continue }
+    if (rides && (rides.order !== slip.order_number || rides.number !== number)) { skip(`${order.name}'s slip says it rides on order ${rides.order}'s parcel (${rides.number}).`); continue }
+    if (item.rider) {
+      const other = (await deps.slipsListing(partner.order_number)).find(row => row.order_id !== slip.order_id && row.strip.tracking?.number !== number)
+      if (other) { skip(`${order.name} is also on ${other.order_name}'s slip, which carries ${other.strip.tracking?.number}.`); continue }
+    }
     const own = partner.strip.tracking?.number
     lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, ...(own && own !== number ? { ownNumber: own } : {}) }))
   }

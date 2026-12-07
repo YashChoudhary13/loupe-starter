@@ -44,9 +44,12 @@ The code is normalised with `normalizeTracking`. Then, in order:
 8. Partners: `strip.with`, each mapped by order number to its own `slip_prints` row (every order in `with` got a slip or
    a baseline row in the same print), plus the riders: every slip row whose `strip.ridesOn.number` is the scan
    (`src/lib/dispatch/scan-slips.ts`, `strip->ridesOn->>number`). A rider joined after the carrying slip printed (R3.3),
-   so `with` never names it; it goes through the same partner checks, is never "held at print", and is left amber when
-   its `ridesOn.order` is not the carrying order. `ridesOn` (written by order-flow package B, nothing on main writes it
-   yet) is read through a narrow local shape (`ridesOnOf`) and checked field by field. "Held at print" is
+   so `with` never names it; it goes through the same partner checks and is never "held at print". Rows riding on the
+   carrying order with another number (an older one after a re-booking) are read too. A partner rides on exactly this
+   parcel or on none: any partner whose `ridesOn` names another order or another number, a rider whose record cannot
+   be read, and a rider another live slip lists are all amber, never sent and never dropped. A carrying slip that itself
+   records riding elsewhere stops. `ridesOn` (written by order-flow package B, nothing on main writes it yet) is read
+   through a narrow local shape (`ridesOnOf`) and checked field by field. "Held at print" is
    `with[].status === 'HOLD'` / `heldWith`.
 9. A number typed by hand in the list below against the carrying order or a partner (an open Dispatch row in another
    parcel, with another number or none) is a STOP: "Clear it there first, then scan again." The scan never pushes or
