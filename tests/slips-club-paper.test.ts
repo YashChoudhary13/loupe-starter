@@ -136,6 +136,21 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     expect((await scan(w, X0, rows(w))).shown).toEqual(['7321 fulfil', '7318 out', '7323 fulfil'])
   })
 
+  it('R3.7: two older live numbers: the new order rides on the oldest, and its slip moves the cancelled number\'s parcel', async () => {
+    const X0 = 'X1000000001', X5 = 'X1000000005', first = packing(as(7300)), second = packing(as(7310)), rider = packing(as(7312))
+    const w = printWorld({ open: [first, second, rider, as(7320)], decide: decideParcel })
+    const at = new Date(T0.getTime() - 3_600_000).toISOString()
+    seedRow(w, first, { carrier: 'DTDC', tracking: { number: X0, addressKey: addressKey(first), courier: 'DTDC', ref: 'Qimati7300' } }, at)
+    seedRow(w, second, { carrier: 'DTDC', tracking: { number: X5, addressKey: addressKey(second), courier: 'DTDC', ref: 'Qimati7310' } }, at)
+    seedRow(w, rider, { carrier: 'DTDC', ridesOn: { order: 7310, number: X5, courier: 'DTDC' } }, at, 'CLUB')
+    await print(w)
+    expect(w.state.cancels.map(c => c.number)).toEqual([X5])
+    expect(w.row(7320).strip).toMatchObject({ ridesOn: { order: 7300, number: X0 }, heldWith: [],
+      words: 'Goes in 7300\'s parcel, under 7300\'s number. Also in it: 7310 (its own number is cancelled: move its parcel into this one), 7312 (its own number is cancelled: move its parcel into this one).' })
+    const { shown, sent } = await scan(w, X0, rows(w), true)
+    expect(shown).toEqual(['7300 fulfil', '7310 fulfil', '7312 fulfil', '7320 fulfil']); expect(sent).toEqual([7300, 7310, 7312, 7320])
+  })
+
   it('6. R0, R3.11: the same customer at another address: each order books and goes alone, no words', async () => {
     const a = order(7323), b = order(7324, { phone: a.phone }, { name: a.shippingAddress!.name, address1: '99 Other Lane' })
     const w = printWorld({ open: [a, b], decide: decideParcel }), old = new Map<number, Lists>()
@@ -193,9 +208,10 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     expect(words(w, 7325)).toBe(`${ON_HOLD} Stays out of 7319's parcel until its hold is lifted.`)
     w.advance(7_200_000); w.state.open.push(as(7327))
     await print(w, old)
-    expect(w.row(7327).strip).toMatchObject({ ridesOn: { order: 7319, number: X1 }, with: [{ number: 7319, status: 'In progress' }, { number: 7315, status: 'HOLD' }], heldWith: [7315],
-      words: 'Goes in 7319\'s parcel, under 7319\'s number. Also in it: 7315 (bring it from hold). Stays out: 7325 (on hold).' })
-    expect(paper(w.row(7327))).toBe('CLUB → 7319 In progress 7315 HOLD Goes in 7319\'s parcel, under 7319\'s number. Also in it: 7315 (bring it from hold). Stays out: 7325 (on hold).')
+    // 7315 went into 7319's parcel when 7319's slip printed, which told its packer: a fact here, never a second errand (flow-c).
+    expect(w.row(7327).strip).toMatchObject({ ridesOn: { order: 7319, number: X1 }, with: [{ number: 7319, status: 'In progress' }, { number: 7315, status: 'HOLD' }], heldWith: [],
+      words: 'Goes in 7319\'s parcel, under 7319\'s number. Also in it: 7315. Stays out: 7325 (on hold).' })
+    expect(paper(w.row(7327))).toBe('CLUB → 7319 In progress 7315 HOLD Goes in 7319\'s parcel, under 7319\'s number. Also in it: 7315. Stays out: 7325 (on hold).')
     for (const stored of [rows(w), before(w, old)]) {
       const { shown, sent } = await scan(w, X1, stored, true)
       expect(shown).toEqual(['7319 fulfil', '7315 release', '7327 fulfil']); expect(sent).toEqual([7315, 7319, 7327]) // never 7325

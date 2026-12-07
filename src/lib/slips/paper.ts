@@ -17,23 +17,28 @@ export type ParcelKind = 'booked' | 'hand'
  * asked whether it should (lead, 7 Dec); his answer changes this line only. */
 export const BRINGS_HELD: Readonly<Record<ParcelKind, boolean>> = { booked: true, hand: false }
 const LIFTED: Readonly<Record<ParcelKind, string>> = { booked: 'its hold is lifted', hand: 'staff lift its hold' }
-interface Member { number: number; held: boolean; status: string }
+/** `moved`: an order a ride moves into the parcel (R3.7: a cancelled carrier, and the orders riding on a cancelled number). */
+interface Member { number: number; held: boolean; status: string; moved?: boolean }
 /** `words` null: nothing to say (an order that goes alone with no held order of the person, a HOLD slip with no parcel). */
 export interface Paper { with: SlipStrip['with']; heldWith: number[]; words: string | null }
 
 /** The one wording function. `parcel`: every order of the parcel, its carrier and this order included, as C decided or F
- * reads it; `held`: the person's other held orders, fully paid; `reason`: this order's hold ('' when it is not held). */
+ * reads it; `held`: the person's other held orders, fully paid; `reason`: this order's hold ('' when it is not held). An
+ * action in brackets only for what this paper's decision moves (flow-c, 7 Dec): the carrier's slip brings its held older
+ * orders from hold (R3.4, R7.8); a rider's slip moves the parcels of numbers its ride cancelled (R3.7) and names the
+ * parcel's other orders as facts, since the carrier's slip already told its packer. */
 export function parcelPaper(kind: ParcelKind, self: number, reason: string, carrier: number | null, parcel: readonly Member[], held: readonly number[]): Paper {
   if (reason) return { with: [], heldWith: [], words: carrier === null ? null : `${reason[0].toUpperCase()}${reason.slice(1)}. Stays out of ${carrier}'s parcel until ${LIFTED[kind]}.` }
   const k = carrier ?? self
   const going = parcel.filter(m => m.number !== self && m.number !== k && (!m.held || (BRINGS_HELD[kind] && m.number < k))).sort((a, b) => a.number - b.number)
   const out = [...new Set([...held, ...parcel.filter(m => m.held).map(m => m.number)])].filter(n => n !== self && n !== k && !going.some(m => m.number === n)).sort((a, b) => a - b)
-  const also = going.length ? ` Also in ${k === self ? 'this parcel' : 'it'}: ${going.map(m => `${m.number}${m.held ? ' (bring it from hold)' : ''}`).join(', ')}.` : ''
+  const action = (m: Member) => (k === self ? (m.held ? ' (bring it from hold)' : '') : m.moved ? ' (its own number is cancelled: move its parcel into this one)' : '')
+  const also = going.length ? ` Also in ${k === self ? 'this parcel' : 'it'}: ${going.map(m => `${m.number}${action(m)}`).join(', ')}.` : ''
   const one = out.length === 1
   const stays = !out.length ? '' : kind === 'booked' ? ` ${one ? 'Stays' : 'Stay'} out: ${out.map(n => `${n} (on hold)`).join(', ')}.` : ` ${one ? 'Stays out until staff lift its hold' : 'Stay out until staff lift their holds'}: ${out.join(', ')}.`
   const head = k !== self ? `Goes in ${k}'s parcel${kind === 'booked' ? `, under ${k}'s number` : ''}.` : also || stays ? `Carries the ${kind === 'booked' ? 'number' : 'parcel'}.` : ''
   const carrying = k !== self ? parcel.filter(m => m.number === k) : []
-  return { with: [...carrying, ...going].map(m => ({ number: m.number, status: m.status })), heldWith: going.filter(m => m.held).map(m => m.number), words: head + also + stays || null }
+  return { with: [...carrying, ...going].map(m => ({ number: m.number, status: m.status })), heldWith: k === self ? going.filter(m => m.held).map(m => m.number) : [], words: head + also + stays || null }
 }
 
 type Read = Pick<Ctx, 'open' | 'rows' | 'strips'>
@@ -44,14 +49,15 @@ const heldOf = (ctx: Read, order: SlipOrder) => others(ctx, order).filter(o => h
 /** C decided `book`: this order carries the parcel, with `members` (its travellers that go and the orders joining it, R3.5). */
 export const carrierPaper = (ctx: Read, order: SlipOrder, members: readonly SlipOrder[]): Paper =>
   parcelPaper('booked', num(order.name), '', num(order.name), [order, ...members].map(member), heldOf(ctx, order))
-/** C decided `ride`: this order goes in `carrying`'s parcel. Its other orders as A's scan sends them: the orders riding on
- * it, and a held one only when the carrier's slip recorded it as held and it is older (R7.8); a held rider the slip did
- * not record is taken out at the scan (R7.9) and stays out here. Call it once the orders that move with this one ride. */
-export function riderPaper(ctx: Read, order: SlipOrder, carrying: SlipOrder): Paper {
+/** C decided `ride`: this order goes in `carrying`'s parcel, with `moved` (the travellers the ride moves there, R3.7). Its
+ * other orders as A's scan sends them: the orders riding on it, and a held one only when the carrier's slip recorded it as
+ * held and it is older (R7.8); a held rider the slip did not record is taken out at the scan (R7.9) and stays out here.
+ * Call it once the orders that move with this one ride. */
+export function riderPaper(ctx: Read, order: SlipOrder, carrying: SlipOrder, moved: readonly SlipOrder[]): Paper {
   const k = num(carrying.name), kept = ctx.strips.get(carrying.id)
   const recorded = (n: number) => n < k && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD'))
   const inParcel = others(ctx, order).filter(o => o.id !== carrying.id && (holdReason(o) ? recorded(num(o.name)) : ctx.strips.get(o.id)?.ridesOn?.order === k))
-  return parcelPaper('booked', num(order.name), '', k, [carrying, order, ...inParcel].map(member), heldOf(ctx, order))
+  return parcelPaper('booked', num(order.name), '', k, [carrying, order, ...inParcel].map(o => ({ ...member(o), moved: moved.includes(o) })), heldOf(ctx, order))
 }
 
 type Slip = { order_id: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip }

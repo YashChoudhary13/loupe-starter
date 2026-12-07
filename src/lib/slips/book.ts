@@ -219,7 +219,7 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
       if (decision.cancel.includes(num(other.name)) && ctx.strips.get(other.id)?.tracking?.number) await cancelOwn(ctx, other, 'club')
       await patch(ctx, other, { ridesOn: on })
     }
-    await patch(ctx, order, { ...riderPaper(ctx, order, carrying), ridesOn: on, roll: null })
+    await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named), ridesOn: on, roll: null })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
     return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null } }
