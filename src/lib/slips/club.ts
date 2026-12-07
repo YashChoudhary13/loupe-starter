@@ -46,6 +46,8 @@ export const decideParcel: DecideParcel = (self, group, now, answers) => {
     // R3.9: pieces join that the kept booking did not count: the cancelled orders', or this order's when it is newer than
     // a carrier printed before this request. A carrier first printing now was booked with its club (R3.5), and a carrier
     // newer than this order was booked with it inside (R3.4).
+    // ponytail: false positive when an earlier request's booking already counted this order (it went red before its own
+    // decision): one needless Delhivery cancel and re-book, never a wrong parcel. Exact fix: a `counted` list on `live`.
     const added = rest.length > 0 || (kept.number < self.number && kept.printedAt !== null)
     return { kind: 'ride', on: kept.number, cancel: rest.map(m => m.number), rebook: REBOOK_DELHIVERY && kept.live?.courier === 'Delhivery' && added }
   }
