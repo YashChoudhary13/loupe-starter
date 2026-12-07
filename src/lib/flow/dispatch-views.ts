@@ -125,7 +125,7 @@ export async function redLists(): Promise<RedRow[]> {
     openFacts(), openPages(),
     // A page being printed this moment is out in seconds; a stuck one comes from openPages.
     db().from('slip_pages').select(PAGE_FIELDS).eq('shop_domain', shop()).eq('kind', 'address').eq('state', 'queued').limit(300),
-    db().from('number_cancels').select('id,order_id,order_number,courier,number,reason,state,tries,next_try_at,last_error,lease_token,created_at')
+    db().from('number_cancels').select('id,order_id,order_number,courier,number,reason,state,tries,track_tries,next_try_at,last_error,lease_token,created_at,done_at')
       .eq('shop_domain', shop()).in('state', ['due', 'working']).not('last_error', 'is', null).limit(300),
     openAlerts(RED_ALERTS),
   ])

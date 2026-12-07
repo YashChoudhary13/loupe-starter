@@ -62,6 +62,11 @@ check of a missing list; By hand only on D-series rows (R6.5, lead's ruling), ev
 told to type its number. 72 tests in my files, 514 in the dispatch, flow and slips suites; each of the review's last
 missed breakages, and the new guard, is caught when broken on purpose.
 
+**Adapting round (after B, the scan fixes, D, E and G on `claude/order-flow` 21a6172):** merged; By hand adds a
+traveller's row through one function over the scan's insert-only `addScanRow`; `personOf` gone (B narrowed `personKey`);
+fixtures follow B's `SlipPage` and `NumberCancel`. tsc and eslint clean, `npm run build` passes, dispatch, flow, slips
+and couriers suites 810 passed (4 skipped).
+
 **Not finished / known broken:**
 - No screen (after the owner's word on the screen draft and B's pipeline). Nothing applied, pushed or called live.
 - `tsc` reports `tests/helpers/scan-world.ts:29` (`courier: 'dtdc'` against B's `CourierId`): it comes from merging B's contracts into A's helper, not from F; reported to the lead.

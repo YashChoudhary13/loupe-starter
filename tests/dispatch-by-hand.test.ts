@@ -22,7 +22,9 @@ function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
     fulfil: input => w.deps.fulfil(input as never),
     store: { ...w.deps.store, markHanded: async (parcelId, by) => { handed.push(`${parcelId} ${by}`); const parcel = w.parcels.find(p => p.id === parcelId)!; if (!parcel.pushed_at) Object.assign(parcel, { pushed_by: by, pushed_at: '2026-12-07T08:00:00Z' }) } },
     // The scan's parcel finder keyed on "no number" is exactly a By hand parcel.
-    openParcel: (order, by) => w.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order, by }),
+    openParcel: async (order, by) => (await w.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order, by })).parcelId,
+    // By hand's own dep: the order's row in this parcel, added when missing (the world's insert places it itself).
+    addRow: async (parcelId, order, by) => (await w.deps.addRow(parcelId, order, by, { position: 0, parcelOf: '', tracking: '' }))?.row ?? null,
   }
   return { ...w, deps, handed, pending }
 }

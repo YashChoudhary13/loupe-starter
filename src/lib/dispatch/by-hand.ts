@@ -1,9 +1,10 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, FIRST_PAGES, handCourier, handOverAllowed, numberCancelled, paperTravellers, personOf, WAITING_STATES } from '@/lib/flow/summary'
+import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, FIRST_PAGES, handCourier, handOverAllowed, numberCancelled, paperTravellers, WAITING_STATES } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
+import { personKey } from '@/lib/slips/club'
 import { holdReason, num, PAID } from '@/lib/slips/plan'
 import { loadRowsByNumbers } from '@/lib/slips/store'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -150,7 +151,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const travellers = paperTravellers(slip, [slip, ...stillOpen]).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
-  const going = travellers.filter(({ fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personOf(fresh) === personOf(order) && !heldNow(fresh)
+  const going = travellers.filter(({ fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)
     && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS') && !pageWaits.has(fresh.id))
   if ([...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
 
@@ -161,7 +162,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   for (const { row, fresh } of travellers) {
     const n = fresh.name, left = (say: string) => lines.push({ orderName: n, outcome: 'left', say })
     const hold = heldNow(fresh), other = numbered(fresh)
-    if (personOf(fresh) !== personOf(order)) left(`${n}'s name, address or phone differs from ${order.name}'s. Loupe leaves it unfulfilled; ask the owner.`)
+    if (personKey(fresh) !== personKey(order)) left(`${n}'s name, address or phone differs from ${order.name}'s. Loupe leaves it unfulfilled; ask the owner.`)
     else if (cancelledOrRefunded(fresh)) left(`${gone(fresh)}. Take its items out of the parcel.`)
     else if (handedOver(fresh)) lines.push({ orderName: n, outcome: 'already', say: `${n} was already fulfilled by hand.` })
     else if (other) lines.push({ orderName: n, outcome: 'already', say: `${n} is already fulfilled with ${[other.company, other.number].filter(Boolean).join(' ')}.` })
@@ -207,6 +208,21 @@ async function openParcel(order: { id: string; name: string }, by: string): Prom
   throw new Error(`${order.name} could not be started. Try again.`)
 }
 
+/** The order's row in this By hand parcel, added at the end when missing; null when it is open in another parcel. The one
+ * place By hand adds a row through the scan's store (`addScanRow` only inserts), so a change to how the store places rows
+ * follows here alone. */
+async function rowIn(parcelId: string, order: { id: string; name: string }, by: string): Promise<ParcelOrderRow | null> {
+  const rows = await parcelRowsOf([order.id]), mine = rows.filter(row => row.parcel_id === parcelId)
+  const here = mine.find(row => row.status !== 'fulfilled') ?? mine[0]
+  if (here) return here
+  if (rows.some(row => row.status !== 'fulfilled')) return null
+  const parcel = await supabasePushStore().loadParcel(parcelId)
+  if (!parcel) throw new Error(`${order.name} could not be added to the parcel. Try again.`)
+  const added = await addScanRow(parcelId, order, by, { position: Math.max(-1, ...parcel.orders.map(row => row.position)) + 1, parcelOf: parcel.orders[0]?.order_name ?? order.name, tracking: BY_HAND })
+  await added?.recorded
+  return added?.row ?? null
+}
+
 async function waitingPages(orderIds: readonly string[]): Promise<Set<string>> {
   if (!orderIds.length) return new Set()
   const { data, error } = await supabaseServer().from('slip_pages').select('order_id').eq('shop_domain', shop()).in('order_id', [...orderIds])
@@ -228,7 +244,7 @@ export function byHandDeps(): ByHandDeps {
         if (error) throw new Error('The hand-over time could not be saved.')
       },
     },
-    readOrder: id => readDispatchOrder(reader, id), slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openParcel, addRow: addScanRow, waitingPages,
+    readOrder: id => readDispatchOrder(reader, id), slipsByNumbers: loadRowsByNumbers, parcelRowsOf, openParcel, addRow: rowIn, waitingPages,
     fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID,
   }
 }

@@ -85,8 +85,6 @@ export const cancelledOrRefunded = (o: { cancelledAt: string | null; financialSt
  * printed: that paper must not leave (B's `flow_request_cancel` empties `tracking.number` and keeps the old one). */
 export const numberCancelled = (strip: SlipStrip): boolean => !strip.tracking?.number && !strip.dTracking && !strip.roll && !strip.ridesOn
   && (strip.tracking?.cancelled?.length ?? 0) > 0 && (strip.carrier === 'DTDC' || strip.carrier === 'Delhivery')
-/** R0's same person (`personKey`, package C) for any order shape: it reads only the delivery address and the phone. */
-export const personOf = (o: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string => personKey(o as SlipOrder)
 const byOrder = <T extends { order_id: string }>(rows: readonly T[]) => {
   const map = new Map<string, T[]>()
   for (const row of rows) map.set(row.order_id, [...(map.get(row.order_id) ?? []), row])
@@ -233,7 +231,7 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
     if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
     const going = paperTravellers(slip, slips).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
-      return fresh && personOf(fresh) === personOf(order) ? [fresh] : []
+      return fresh && personKey(fresh) === personKey(order) ? [fresh] : []
     })
     return [{ order, courier, going }]
   })
