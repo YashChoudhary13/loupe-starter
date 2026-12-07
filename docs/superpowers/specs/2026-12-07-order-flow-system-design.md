@@ -208,6 +208,24 @@ Weight: DTDC keeps the number and the desk weighs (R3.9). The joint pieces are b
 6. *Riders follow their carrying order.* Whenever a carrying order gets a new number, every row riding on it has
    `ridesOn.number` rewritten in the same step. A row never has `ridesOn` and a live number of its own, and an order never
    rides on one number while another live slip's `with` lists it (the scan's review, 31b5ddf).
+7. *One person, one claim.* A person's waiting pages (same `personKey`) are claimed and decided as one unit by one
+   request; a second request leaves that person alone until the first is done or its claim expires. Otherwise two
+   requests are each told "book" and one parcel gets two numbers (package C's risk 1).
+8. *Which pages decide.* `slip`, `released`, `address` and `club` pages go through `decideParcel`: each can book a number
+   for an order's own parcel, and a same-person partner may already carry one. `courier`, `box` and `resend` pages are the
+   owner's explicit actions and book without it. A page answered `wait` is decided again once its carrying order is
+   booked, in the same request if possible, otherwise at the next one; it is never left without a next step.
+9. *A cancelled carrying order.* When a carrying order is cancelled or refunded (R5.2) and other orders ride on its
+   number, the watcher queues a `club` page for the oldest rider that is not held. B decides it like any page (it books,
+   no live number being left) and points the other riders' `ridesOn` at the new carrying order (point 4). Held riders
+   wait for their release. A carrying order put on hold stays R3.8: the number is cancelled and the parcel waits.
+10. *Delhivery.* `SlipTracking.label` holds either courier's label (rows printed before this build read as DTDC); the
+    slip draws `delhiveryLabelBlock` for a Delhivery number and never prints one under the word DTDC. A booking answered
+    `REFERENCE_TAKEN` whose `findByReference` finds nothing (a half-saved shipment after a wallet failure) is booked
+    under the next reference (`-2`, `-3`), never the same one, and never treated as booked. A refusal that does not name
+    the destination is an `account` failure: red and an alert, never a silent move to another courier.
+11. *An edit that only removes pieces* also queues an `added` page (so a refunded piece is not packed); its top line
+    reads "Order edited, removed items" when nothing was added.
 
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
