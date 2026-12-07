@@ -28,11 +28,12 @@ const onHold = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'ON_HOLD
 const packing = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: fo(o, 'IN_PROGRESS') })
 const swap = (w: World, n: number, change: (o: SlipOrder) => SlipOrder) => { w.state.open = w.state.open.map(o => (num(o.name) === n ? change(o) : o)) }
 
-/** One print request (the button), remembering the lists a print before this change would have stored for each new slip,
- * and marking the printed orders In progress in the store, as Shopify would read them next. */
+/** One print request (the button), remembering the lists the code before this change stored for every page it printed
+ * (the packing-list lines of that moment), and marking the printed orders In progress, as Shopify would read them next. */
 async function print(w: World, old = new Map<number, Lists>()) {
-  for (const row of samePerson(plan(w.state.open, () => true), w.state.open)) if (!w.state.rows.has(row.order.id)) old.set(num(row.order.name), { with: row.strip.with, heldWith: row.strip.heldWith })
+  const planned = new Map(samePerson(plan(w.state.open, () => true), w.state.open).map(row => [num(row.order.name), { with: row.strip.with, heldWith: row.strip.heldWith }]))
   const outcome = await printSlips('staff', null, w.deps)
+  for (const row of outcome.rows) if (planned.has(row.order_number)) old.set(row.order_number, planned.get(row.order_number)!)
   for (const row of outcome.rows) if (!holdReason(w.state.open.find(o => o.id === row.order_id)!)) swap(w, row.order_number, packing)
   return outcome
 }
@@ -49,11 +50,12 @@ const cancelled = (w: World, n: number) => { const t = w.row(n).strip.tracking!;
 const paper = (row: SlipPrintRow) => paperStrip(row.mark, row.strip).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, '\'').replace(/\s+/g, ' ').trim()
 const words = (w: World, n: number) => w.row(n).strip.words
 
-/** A's scan of one number over Shopify as the store has it now; `tap` sends the confirm sheet back. */
-async function scan(w: World, number: string, stored: SlipPrintRow[], tap = false) {
-  const shop = scanWorld(w.state.open.map(o => shopOrder(num(o.name), o.fulfillmentStatus === 'ON_HOLD' ? 'ON_HOLD' : o.fulfillmentStatus === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN', {
-    phone: o.phone, financialStatus: o.financialStatus, shippingAddress: { ...o.shippingAddress!, address2: o.shippingAddress!.address2 ?? null, provinceCode: o.shippingAddress!.provinceCode ?? null },
-  })), stored)
+/** A's scan of one number over Shopify as the store has it now; `tap` sends the confirm sheet back; `left`: orders that
+ * left the office, fulfilled with a number. */
+async function scan(w: World, number: string, stored: SlipPrintRow[], tap = false, left: [SlipOrder, string][] = []) {
+  const detail = (o: SlipOrder) => ({ phone: o.phone, financialStatus: o.financialStatus, shippingAddress: { ...o.shippingAddress!, address2: o.shippingAddress!.address2 ?? null, provinceCode: o.shippingAddress!.provinceCode ?? null } })
+  const shop = scanWorld([...w.state.open.map(o => shopOrder(num(o.name), o.fulfillmentStatus === 'ON_HOLD' ? 'ON_HOLD' : o.fulfillmentStatus === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN', detail(o))),
+    ...left.map(([o, sent]) => shopOrder(num(o.name), 'CLOSED', { ...detail(o), fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: `f${o.name}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: sent }] }] }))], stored)
   let out = await scanParcel(number, 'desk', shop.deps)
   const shown = kinds(out)
   if (tap && out.confirm) out = await scanParcel(number, 'desk', shop.deps, out.confirm)
@@ -216,6 +218,18 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
       const { shown, sent } = await scan(w, X1, stored, true)
       expect(shown).toEqual(['7319 fulfil', '7315 release', '7327 fulfil']); expect(sent).toEqual([7315, 7319, 7327]) // never 7325
     }
+  })
+
+  it('(b) with the scan\'s claim fix: a newer held order an old slip named, released after that parcel left, scans on its own number', async () => {
+    const w = printWorld({ open: [as(7319), onHold(as(7328))], decide: decideParcel }), old = new Map<number, Lists>()
+    await print(w, old) // 7319 books X1; 7328 prints HOLD (the old code listed it on 7319's slip)
+    const carrier = w.state.open.find(o => num(o.name) === 7319)!
+    w.state.open = [as(7328)] // 7319 left; staff lifted 7328's hold
+    await w.store.queuePage({ orderId: gid(7328), orderNumber: 7328, kind: 'released', by: 'watcher' })
+    w.advance(86_400_000)
+    await print(w, old)
+    expect([w.row(7328).strip.tracking?.number, old.get(7319)?.with]).toEqual([X2, [{ number: 7328, status: 'HOLD' }]])
+    for (const stored of [rows(w), before(w, old)]) expect((await scan(w, X2, stored, true, [[carrier, X1]])).sent).toEqual([7328])
   })
 
   it('a carrier with an older held order that goes and a newer one that stays: the plan\'s exact words, on paper', async () => {
