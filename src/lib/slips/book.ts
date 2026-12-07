@@ -7,6 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
+import { carrierPaper, riderPaper, unbookedPaper } from './paper'
 import { contactPhones, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -62,8 +63,15 @@ export interface Ctx {
 type Kind = 'parcel' | 'box' | 'resend'
 const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kind === 'resend' ? 'resend' : 'parcel')
 
-/** One page, from the fresh read. Returns the page ready for paper, or null once it is settled red, as a question, or dropped. */
+/** One page, from the fresh read: ready for paper, or null once settled red, as a question, or dropped. A first page with
+ * no number Loupe booked keeps the packing-list lines and gets the words of its parcel (`paper.ts`); a booked one, C's. */
 export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
+  const ready = await workPage(page, ctx)
+  if (!ready || !FIRST.includes(page.kind) || ready.booked || ready.strip.ridesOn || !ctx.planned.has(ready.order.id)) return ready
+  const { strip: planned } = ctx.planned.get(ready.order.id)!, words = ready.strip.flags.includes(NEED_ADDRESS) ? null : unbookedPaper(ctx, ready.order, ready.mark, ready.strip)
+  return { ...ready, strip: await patch(ctx, ready.order, { with: planned.with, heldWith: planned.heldWith, words }) }
+}
+async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const order = page.kind === 'resend' ? ctx.byId.get(page.order_id) : ctx.open.get(page.order_id)
   const row = ctx.rows.get(page.order_id)
   if (!order || !row || (page.kind === 'resend' && order.cancelledAt)) return drop(ctx, page, gone(ctx, page))
@@ -79,7 +87,10 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
   let strip = ctx.strips.get(order.id) ?? row.strip
-  if (planned) strip = await patch(ctx, order, { detail: planned.strip.detail, flags: planned.strip.flags, how: planned.strip.how, heldWith: planned.strip.heldWith, with: planned.strip.with })
+  // The club lines are the parcel's (`paper.ts`): a first page carries plan()'s facts until C decides; a page that decides
+  // nothing keeps its row's lines, and so does a first slip a stopped request already booked (its decision wrote them).
+  const facts = FIRST.includes(page.kind) && !(page.kind === 'slip' && strip.tracking?.number)
+  if (planned) strip = await patch(ctx, order, { flags: planned.strip.flags, how: planned.strip.how, ...(facts ? { detail: planned.strip.detail, heldWith: planned.strip.heldWith, with: planned.strip.with, words: null } : {}) })
   const ready = (booked: string | null = null): Ready => ({ page, order, mark, strip: ctx.strips.get(order.id) ?? strip, booked })
   if (page.kind === 'added') {
     // Point 17: what was added and removed since the last print, read now; nothing either way, nothing prints. The
@@ -167,23 +178,31 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)
-  // An order not fully paid is held for the rules (RULES §0) but never travels: the owner's rule is that an older held
-  // order goes with the new parcel, never one with a balance due, and plan() leaves unpaid orders off every list, so the
-  // paper would never name it (flow-c's twin case 9). It gets no ridesOn, adds no pieces and is never cancelled for a ride.
+  // An order not fully paid is held (RULES §0) but never travels (owner: never one with a balance due; flow-c's twin case
+  // 9): no ridesOn, no pieces, never cancelled for a ride, never on the paper.
   const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o && paid(o))
-  return { self, orders, answers, decision, byNumber, named }
+  return { orders, answers, decision, byNumber, named }
 }
-/** The orders a booking found under a page's reference carries (review-b N4): its riders for a courier page, else the
- * travellers the club rules name for a parcel that books now; none when they would not book it. */
+/** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
+ * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
 async function carried(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<SlipOrder[]> {
   if (page.kind === 'courier') return ridersOn(ctx, order)
-  const plan = await club(ctx, page, order, courier)
-  return plan.decision.kind === 'book' ? plan.named() : []
+  const plan = await club(ctx, page, order, courier), named = plan.decision.kind === 'book' ? plan.named() : []
+  await carry(ctx, order, plan.orders, named)
+  return named
 }
 const ridersOn = (ctx: Ctx, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => ctx.strips.get(o.id)?.ridesOn?.order === num(order.name) && personKey(o) === personKey(order) && paid(o))
+/** Point 3: the parcel this order carries: its travellers but a held one newer than it (R7.9), and the newer not-held orders
+ * printing now, which ride on it once it is booked (R3.5). Writes its paper; returns the pieces to book. */
+async function carry(ctx: Ctx, order: SlipOrder, orders: readonly SlipOrder[], named: readonly SlipOrder[]): Promise<number> {
+  const n = num(order.name), going = named.filter(o => !(heldNow(o) && num(o.name) > n))
+  const members = [...going, ...orders.filter(o => num(o.name) > n && ctx.printing.has(o.id) && !heldNow(o) && !named.includes(o) && !ctx.strips.get(o.id)?.tracking?.number)]
+  await patch(ctx, order, { ...carrierPaper(ctx, order, members) })
+  return [order, ...members].reduce((sum, o) => sum + units(o), 0)
+}
 
 async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; travellers: SlipOrder[] }> {
-  const { self, orders, answers, decision, byNumber, named: travellersNamed } = await club(ctx, page, order, courier)
+  const { orders, answers, decision, byNumber, named: travellersNamed } = await club(ctx, page, order, courier)
   if (decision.kind === 'ask') {
     await settleAs(ctx, page, { state: 'question', detail: { ...page.detail, older: decision.older, answers } }, `asks whether Qimati${decision.older} is still in the office`)
     ctx.out.questions.push(`Is Qimati${decision.older} still in the office? (for ${order.name})`)
@@ -200,15 +219,12 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
       if (decision.cancel.includes(num(other.name)) && ctx.strips.get(other.id)?.tracking?.number) await cancelOwn(ctx, other, 'club')
       await patch(ctx, other, { ridesOn: on })
     }
-    await patch(ctx, order, { ridesOn: on, roll: null })
+    await patch(ctx, order, { ...riderPaper(ctx, order, carrying), ridesOn: on, roll: null })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
     return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null } }
   }
-  // Point 3: the travellers but a held one newer than this order (R7.9), and the newer not-held orders printing now (R3.5).
-  const going = named.filter(o => !(heldNow(o) && num(o.name) > self.number))
-  const joining = orders.filter(o => num(o.name) > self.number && ctx.printing.has(o.id) && !heldNow(o) && !named.includes(o) && !ctx.strips.get(o.id)?.tracking?.number)
-  return { kind: 'book', pieces: [order, ...going, ...joining].reduce((sum, o) => sum + units(o), 0), travellers: named }
+  return { kind: 'book', pieces: await carry(ctx, order, orders, named), travellers: named }
 }
 
 function member(ctx: Ctx, order: SlipOrder): ClubMember {

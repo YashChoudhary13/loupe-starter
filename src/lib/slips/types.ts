@@ -46,9 +46,13 @@ export interface SlipTracking {
  * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
  * With it the slip prints the label's content in place of its header and addresses. */
 export interface SlipLabel { org: string; dst: string; mode: string; service: string; weight: string; date: string }
+/** `with` / `heldWith`: on a slip of a parcel Loupe booked (`paper.ts`), the parcel's other orders and the held ones that go;
+ * on any other slip, and on every slip printed before that, the packing-list grouping: every open order of the same
+ * person, the held ones in `heldWith`. `detail`: the packing list's facts. `words`: the club words printed under the
+ * strip, written at print (none on a slip printed before them). */
 export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
-  dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true
+  dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
