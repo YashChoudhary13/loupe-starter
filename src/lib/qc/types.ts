@@ -10,6 +10,12 @@ export interface QcLine {
   image?: string | null
 }
 
+/**
+ * What Order QC says before a piece is packed (D201): held (R4.2, the one hold rule `holdReason`, and an order not fully
+ * paid) or cancelled (R5.2: cancelled or fully refunded). `why` holds fixed words only, never the note's text.
+ */
+export interface QcHold { state: 'clear' | 'held' | 'cancelled'; why: string[] }
+
 export interface QcOrder {
   id: string
   name: string
@@ -18,6 +24,9 @@ export interface QcOrder {
   fulfillmentStatus: string
   lines: QcLine[]
   blockedReason: string | null
+  /** Read fresh with the order; outside the fingerprint, so a hold placed or lifted never turns a passed checklist stale.
+   * Optional because older stored snapshots lack it; absent reads as "not checked", never as clear. */
+  hold?: QcHold
 }
 
 export interface QcSession {
@@ -97,6 +106,9 @@ export interface ClubView {
   customer: string
   members: QcView[]
   operatorId: string
+  /** Set by the screen, never by the server: orders shown earlier that the club read no longer holds (cancelled, refunded,
+   * left unpaid, or no longer the same customer). Each is read alone and kept on screen, out of this parcel (D201). */
+  left?: string[]
 }
 
 /** A passed checklist, read from the append-only audit; survives later fulfillment or order edits. */
