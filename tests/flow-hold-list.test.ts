@@ -4,6 +4,11 @@ import { renderHoldList } from '@/lib/flow/hold-list-render'
 import type { AlertInput } from '@/lib/flow/types'
 import { NEED_ADDRESS, type SlipOrder } from '@/lib/slips/types'
 
+// G's cases describe the list with parcels numbered by hand bringing held orders along ("packed in a parcel with no
+// number"), the owner's open question (lead, 7 Dec): they run with `BRINGS_HELD.hand` on. With it off, today's default, a
+// held order is never in such a parcel and is listed plainly: tests/slips-club-paper.test.ts.
+vi.mock('@/lib/slips/plan', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/plan')>()), BRINGS_HELD: { booked: true, hand: true } }))
+
 // Day 2026-12-07. Its window: placed 16:31 IST on 6 Dec (11:01Z) to 16:30:59 IST on 7 Dec (11:00:59Z). Invented orders only.
 const DAY = '2026-12-07'
 const WINDOW = '2026-12-07T05:00:00Z', OLDER = '2026-12-05T05:00:00Z'

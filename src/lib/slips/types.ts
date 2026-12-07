@@ -18,6 +18,8 @@ export interface SlipOrder {
   customer: { id: string | null; displayName: string | null; email: string | null; phone: string | null } | null
   shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
   fulfillmentOrders: SlipFulfillmentOrder[]; lines: SlipLine[]
+  /** S7: false when Shopify has more fulfilment orders than the read takes (10), so a hold may be unseen; absent on fixtures. */
+  fulfillmentOrdersComplete?: boolean
 }
 export const MARKS = ['PACK', 'HOLD', 'CLUB', 'CLUB + HOLD'] as const
 export type Mark = (typeof MARKS)[number]

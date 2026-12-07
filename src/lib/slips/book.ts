@@ -7,7 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
-import { carrierPaper, riderPaper, unbookedPaper } from './paper'
+import { afterPage, carrierPaper, riderPaper } from './paper'
 import { contactPhones, holdReason, isHeld, mayTravel, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -63,13 +63,14 @@ export interface Ctx {
 type Kind = 'parcel' | 'box' | 'resend'
 const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kind === 'resend' ? 'resend' : 'parcel')
 
-/** One page, from the fresh read: ready for paper, or null once settled red, as a question, or dropped. A first page with
- * no number Loupe booked keeps the packing-list lines and gets the words of its parcel (`paper.ts`); a booked one, C's. */
+/** One page, from the fresh read: ready for paper, or null once settled red, as a question, or dropped. What it writes on
+ * paper besides C's decision (a parcel numbered by hand, a courier change, what may no longer travel) is `afterPage`'s. */
 export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
-  const ready = await workPage(page, ctx)
-  if (!ready || !FIRST.includes(page.kind) || ready.booked || ready.strip.ridesOn || !ctx.planned.has(ready.order.id)) return ready
-  const { strip: planned } = ctx.planned.get(ready.order.id)!, words = ready.strip.flags.includes(NEED_ADDRESS) ? null : unbookedPaper(ctx, ready.order, ready.mark, ready.strip)
-  return { ...ready, strip: await patch(ctx, ready.order, { with: planned.with, heldWith: planned.heldWith, words }) }
+  const ready = await workPage(page, ctx), row = ready && ctx.rows.get(ready.order.id)
+  if (!ready) return null
+  if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
+  for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) await patch(ctx, o, fields)
+  return { ...ready, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
 }
 async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const order = page.kind === 'resend' ? ctx.byId.get(page.order_id) : ctx.open.get(page.order_id)
@@ -178,8 +179,7 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   const group = orders.map(o => member(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)
-  // Only an order A's scan would send travels (`mayTravel`): never one not fully paid (owner: never one with a balance due;
-  // flow-c's twin case 9), scheduled, or held for a reason the scan does not release (review-c). No ridesOn, no pieces.
+  // Only an order A's scan would send travels (`mayTravel`: paid, not scheduled, any hold Other). No ridesOn, no pieces.
   const named = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o && mayTravel(o))
   return { orders, answers, decision, byNumber, named }
 }

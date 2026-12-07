@@ -95,12 +95,20 @@ export function holdReason(o: HoldFacts): string {
   return why.join('; ')
 }
 
+/** The kind of parcel: one Loupe booked, whose number the scan fulfils, or one numbered by hand (D, roll sticker, Tirupati,
+ * India Post, International, a courier not booked). */
+export type ParcelKind = 'booked' | 'hand'
+/** R3.4, R7.8: an older held order goes in the parcel only where Loupe lifts its hold, at the scan of a booked number. A
+ * parcel numbered by hand never brings one: staff lift holds (R4.4, R7.12) and By hand takes its items out. The owner is
+ * asked whether it should (lead, 7 Dec); his answer changes this line only, for the paper (`paper.ts`) and the hold list. */
+export const BRINGS_HELD: Readonly<Record<ParcelKind, boolean>> = { booked: true, hand: false }
 /** Whether an order may travel in another order's parcel (R3.4 with R7.8, lead, 7 Dec): only when A's scan would send it.
  * Fully paid (R1.3); never scheduled in Shopify; and every Shopify hold on it with its reason read and that reason Other,
  * the one staff use and the only one the scan releases (`unreleasable` in dispatch/scan-plan.ts). A hold that is only a
- * note word or a tag travels: the scan needs no release for it. Anything else never travels and stays out. */
+ * note word or a tag travels: the scan needs no release for it. Anything else never travels and stays out, and so does an
+ * order with more fulfilment orders than the read takes (S7): a hold on the eleventh is never seen, and the scan refuses it. */
 export function mayTravel(o: SlipOrder): boolean {
-  if (!paid(o) || o.fulfillmentStatus === 'SCHEDULED' || o.fulfillmentOrders.some(fo => fo.status === 'SCHEDULED')) return false
+  if (!paid(o) || o.fulfillmentOrdersComplete === false || o.fulfillmentStatus === 'SCHEDULED' || o.fulfillmentOrders.some(fo => fo.status === 'SCHEDULED')) return false
   const held = o.fulfillmentOrders.filter(fo => fo.status === 'ON_HOLD')
   if (o.fulfillmentStatus === 'ON_HOLD' && !held.length) return false // held, its fulfilment orders not read
   return held.every(fo => !!fo.holdCodes?.length && fo.holdCodes.every(code => code === 'OTHER'))

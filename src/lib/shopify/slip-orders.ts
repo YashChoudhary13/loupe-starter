@@ -13,7 +13,7 @@ const ADDRESS = 'name phone address1 address2 city provinceCode zip country coun
 export const ORDER = `id name createdAt cancelledAt note tags email phone displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount } }
   customer { id displayName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
   shippingAddress { ${ADDRESS} } billingAddress { ${ADDRESS} }
-  fulfillmentOrders(first: 10) { nodes { id status fulfillmentHolds { reason reasonNotes } } }
+  fulfillmentOrders(first: 10) { pageInfo { hasNextPage } nodes { id status fulfillmentHolds { reason reasonNotes } } }
   lineItems(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${LINE} } }`
 
 export interface RawLine { title: string; variantTitle: string | null; sku: string | null; quantity: number; unfulfilledQuantity: number; requiresShipping: boolean; image: { url: string } | null }
@@ -25,7 +25,7 @@ export interface RawOrder {
   displayFinancialStatus: string; displayFulfillmentStatus: string; currentTotalPriceSet: { shopMoney: { amount: string } }
   customer: { id: string; displayName: string | null; defaultEmailAddress: { emailAddress: string | null } | null; defaultPhoneNumber: { phoneNumber: string | null } | null } | null
   shippingAddress: RawAddress | null; billingAddress: RawAddress | null
-  fulfillmentOrders: { nodes: { id: string; status: string; fulfillmentHolds: { reason: string; reasonNotes: string | null }[] | null }[] }
+  fulfillmentOrders: { pageInfo?: { hasNextPage: boolean }; nodes: { id: string; status: string; fulfillmentHolds: { reason: string; reasonNotes: string | null }[] | null }[] }
   lineItems: RawLines
 }
 
@@ -43,7 +43,7 @@ export function toOrder(raw: RawOrder, lines: RawLine[] = raw.lineItems.nodes): 
     financialStatus: raw.displayFinancialStatus, fulfillmentStatus: raw.displayFulfillmentStatus, total: Number(raw.currentTotalPriceSet?.shopMoney?.amount ?? 0),
     customer: raw.customer ? { id: raw.customer.id, displayName: raw.customer.displayName, email: raw.customer.defaultEmailAddress?.emailAddress ?? null, phone: raw.customer.defaultPhoneNumber?.phoneNumber ?? null } : null,
     shippingAddress: address(raw.shippingAddress), billingAddress: address(raw.billingAddress),
-    fulfillmentOrders: raw.fulfillmentOrders.nodes.map(fulfillmentOrder), lines: lines.map(line),
+    fulfillmentOrders: raw.fulfillmentOrders.nodes.map(fulfillmentOrder), fulfillmentOrdersComplete: !raw.fulfillmentOrders.pageInfo?.hasNextPage, lines: lines.map(line),
   }
 }
 /** A wholesale order can pass 100 lines. */

@@ -1,8 +1,9 @@
 import { CUTOFF_IST, istClock, istMinutes } from '@/lib/slips/auto'
 import { personKey } from '@/lib/slips/club'
-import { holdReason, num, paid } from '@/lib/slips/plan'
+import { BRINGS_HELD, holdReason, num, paid } from '@/lib/slips/plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
+import { handCourier } from './summary'
 import type { AlertInput } from './types'
 
 /** The 4:30 pm hold list (D197; R4.6 to R4.8). Every day after the dispatch cutoff Loupe makes one list of the held orders
@@ -67,7 +68,8 @@ const HELD_AT_MARGIN = 15 * 60_000
  * Left out (R3.4): a held order that travels in a newer parcel of the same person (R0) carrying a live number, not held,
  * whose slip names it as held; the scan stops that parcel until its hold is lifted (R7.8).
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
- * told the packer "bring from hold". The courier is then that parcel's. */
+ * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
+ * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
 export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
@@ -78,12 +80,13 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
     return !!carrier && carrier.id !== o.id && slip.orderNumber > num(o.name) && !!slip.strip.heldWith?.includes(num(o.name))
       && !!slip.strip.tracking?.number && paid(carrier) && !held(carrier) && personKey(carrier) === personKey(o)
   })
-  const broughtInto = (o: SlipOrder) => slips.find(other => {
+  const broughtInto = (o: SlipOrder) => !BRINGS_HELD.hand ? undefined : slips.find(other => {
     const newer = orderOf.get(other.orderId)
     return !!newer && newer.id !== o.id && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
       && windowDay(newer.createdAt) === day && paid(newer) && !held(newer) && NO_NUMBER.has(courierWord(other))
   })
-  const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name)))
+  const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
+    && (BRINGS_HELD.hand || !handCourier(other.strip)))
   const rows: HoldRow[] = []
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)

@@ -37,6 +37,13 @@ describe('listOpenOrders', () => {
     expect(orders.map(o => [o.name, o.fulfillmentOrders[0].holdReasons, o.fulfillmentOrders[0].holdCodes, mayTravel(o)])).toEqual([
       ['Qimati1', ['customer asked to wait'], ['OTHER'], true], ['Qimati2', ['incorrect address'], ['INCORRECT_ADDRESS'], false], ['Qimati3', [], [], false], ['Qimati4', [], [], true]])
   })
+  it('S7: a fulfilment list cut short at 10 is read as such, and such an order never travels', async () => {
+    const graphql = vi.fn().mockResolvedValueOnce(page([raw(1, { displayFulfillmentStatus: 'ON_HOLD', fulfillmentOrders: { pageInfo: { hasNextPage: true }, nodes: [{ id: 'fo1', status: 'ON_HOLD', fulfillmentHolds: [{ reason: 'OTHER', reasonNotes: null }] }] } }),
+      raw(2, { fulfillmentOrders: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'fo2', status: 'OPEN', fulfillmentHolds: [] }] } })]))
+    const { orders } = await listOpenOrders(client(graphql))
+    expect(orders.map(o => [o.name, o.fulfillmentOrdersComplete, mayTravel(o)])).toEqual([['Qimati1', false, false], ['Qimati2', true, true]])
+    expect(graphql.mock.calls[0][0]).toContain('fulfillmentOrders(first: 10) { pageInfo { hasNextPage }')
+  })
   it('says so when the page cap is hit', async () => {
     const graphql = vi.fn().mockResolvedValue(page([raw(1)], 'more'))
     expect((await listOpenOrders(client(graphql))).truncated).toBe(true)

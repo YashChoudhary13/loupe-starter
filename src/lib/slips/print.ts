@@ -303,6 +303,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
+    let booked = false
     for (const [at, page] of list.entries()) {
       // review-b round 2: the claim is renewed before each page, so a customer's pages worked past 5 minutes on a slow
       // courier day stay one unit; a claim lost meanwhile leaves the rest to the request that has it.
@@ -316,10 +317,27 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       try {
         if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
         const done = await work(page, ctx)
-        if (done) ready.push(done)
+        if (done) { ready.push(done); booked ||= !!done.booked }
       } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
     }
+    if (booked) await again(ctx, same, lock, ready)
   } finally { if (lock) await store.unlockPerson(lock, ctx.token).catch(cause => console.error('person claim not released', why(cause))) }
+}
+
+/** S6 (review-c, lead; design 2.4 point 8, "in the same request if possible"): a page that went red waiting on an order of
+ * the person that booked later in this request is decided once more, so it rides on that number, prints in this batch and
+ * is marked In progress with it. One more pass per person per request, never a loop; a pass that fails leaves the pages red
+ * as they were, to be tried again in 5 minutes. */
+async function again(ctx: Ctx, same: readonly string[], lock: string | null, ready: Ready[]): Promise<void> {
+  const { store } = ctx.deps
+  if (!same.length || (lock && !(await store.lockPerson(lock, ctx.token)))) return
+  let pages: SlipPage[]
+  try { pages = await store.claimWaiting(same, ctx.token) } catch (cause) { console.error('waiting pages not decided again', why(cause)); return }
+  for (const page of pages.sort((a, b) => a.order_number - b.order_number)) {
+    ctx.printing.add(page.order_id)
+    try { const done = await work(page, ctx); if (done) ready.push(done) }
+    catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') }
+  }
 }
 
 /** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
