@@ -251,3 +251,28 @@ describe('H3 (review-c\'s seeds 401 and 703; the lead): the papers of a parcel n
     expect([words(w, 7401), words(w, 7402), hand(w)]).toEqual(['Goes in 7402\'s parcel.', 'Carries the parcel. Also in this parcel: 7401.', [['Qimati7402', ['Qimati7401'], []]]])
   })
 })
+
+describe('HF (review-c, the lead): the fallback of a parcel numbered by hand never picks an order the slip recorded as HOLD', () => {
+  const gj = order(7400, {}, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }), mk = (n: number): SlipOrder => ({ ...order(n), phone: gj.phone, shippingAddress: gj.shippingAddress })
+  /** 7401 is no longer open (cancelled, or its parcel left); 7402's address moves to Mumbai, so its address page books DTDC. */
+  const away = async (w: World) => {
+    w.state.open = w.state.open.filter(o => num(o.name) !== 7401)
+    swap(w, 7402, o => ({ ...o, shippingAddress: { ...o.shippingAddress!, city: 'Mumbai', provinceCode: 'MH', zip: '400001' } }))
+    await w.store.queuePage({ orderId: gid(7402), orderNumber: 7402, kind: 'address', by: 'watcher' })
+    w.advance(60_000); expect((await print(w)).rows.map(row => row.order_number)).toEqual([7402])
+  }
+  it('HF: 7402 carried its own Tirupati parcel while 7401 stayed out on hold: no move-out sentence once 7401 is cancelled', async () => {
+    const w = printWorld({ open: [onHold(mk(7401))], decide: decideParcel })
+    await print(w); w.advance(60_000); w.state.open.push(mk(7402)); await print(w)
+    expect(words(w, 7402)).toBe('Carries the parcel. Stays out until staff lift its hold: 7401.')
+    await away(w)
+    expect([w.row(7402).strip.tracking?.number, words(w, 7402)]).toEqual([X1, undefined])
+  })
+  it('HF2: 7402 went in 7401\'s parcel and 7401 left: the conditional sentence', async () => {
+    const w = printWorld({ open: [mk(7401), mk(7402)], decide: decideParcel })
+    await print(w)
+    expect(words(w, 7402)).toBe('Goes in 7401\'s parcel.')
+    await away(w)
+    expect([w.row(7402).strip.tracking?.number, words(w, 7402)]).toEqual([X1, 'Carries the number. 7402 no longer travels with 7401. If its pieces are still in 7401\'s parcel, move them into this one.'])
+  })
+})

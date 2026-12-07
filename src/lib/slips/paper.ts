@@ -218,9 +218,10 @@ function handIn(ctx: Read, o: SlipOrder, now: boolean): number | undefined {
   const carrier = slips.find(c => c.order_id !== o.id && paperTravellers(c, slips).some(t => t.order_id === o.id))?.order_number, own = read(ctx, o)
   if (carrier || now || !own || own.ridesOn || own.tracking?.number || !handCourier(own)) return carrier
   // Its carrier no longer open (left, or cancelled): Loupe reads no closed order's slip, so the oldest older order its own
-  // slip names that is no longer open stands for it (item G's conditional sentence). ponytail: a guess from its own `with`;
+  // slip names as going that is no longer open stands for it (item G's conditional sentence). One it recorded as HOLD never
+  // does (HF, lead): a slip naming only held or newer orders carried its own parcel. ponytail: a guess from its own `with`;
   // read the closed order's row if a wrong "if its pieces are still in …" line is ever seen.
-  return (own.with ?? []).map(item => item.number).filter(n => n < num(o.name) && ![...ctx.open.values()].some(c => num(c.name) === n)).sort((a, b) => a - b)[0]
+  return (own.with ?? []).filter(item => item.status !== 'HOLD').map(item => item.number).filter(n => n < num(o.name) && ![...ctx.open.values()].some(c => num(c.name) === n)).sort((a, b) => a - b)[0]
 }
 /** R5.4 (the lead, 8 Dec): a courier change is an act on a parcel, never on one order inside it. A courier page of an order
  * that travels in another order's parcel at this moment (it rides on it, or F's rule puts it in a parcel by hand) is
