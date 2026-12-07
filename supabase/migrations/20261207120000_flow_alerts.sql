@@ -1,5 +1,5 @@
--- D198 (order flow, package H): every order-flow alert is a row first and a message second. The key makes a repeat a
--- no-op ("one alert per key, ever"); the row is what Dispatch's red lists read, so an alert whose channel is off or
+-- D198 (order flow, package H): every order-flow alert is a row first and a message second. Kind and key make a repeat
+-- a no-op ("one alert per key, ever"; one key under two kinds is two alerts); the row is what Dispatch's red lists read, so an alert whose channel is off or
 -- failed is still seen. Text carries order numbers, tracking numbers and couriers, never a customer's name, phone or
 -- address (Loupe also removes anything shaped like a phone number or an email before it stores the row).
 create table public.flow_alerts (
@@ -29,7 +29,7 @@ create table public.flow_alerts (
   resolved_by text,
   resolution  text check (resolution in ('resolved', 'not_resolved')),
   note        text,
-  unique (shop_domain, key),
+  unique (shop_domain, kind, key),
   check ((resolved_at is null) = (resolution is null))
 );
 create index flow_alerts_due_idx on public.flow_alerts (next_try_at) where next_try_at is not null and resolved_at is null;

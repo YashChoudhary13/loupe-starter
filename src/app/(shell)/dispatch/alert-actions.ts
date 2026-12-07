@@ -11,8 +11,8 @@ export async function resolveAlertAction(alertId: string, resolved: boolean, not
   try {
     const operator = await requireOperatorForAction()
     if (!UUID.test(String(alertId)) || typeof resolved !== 'boolean') throw new Error('Reload Dispatch and try again.')
-    const text = typeof note === 'string' ? note.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
-    const done = await resolveAlert({ id: alertId, resolved, by: actorFor(operator), note: text || null, admin: operator.role === 'admin' })
+    // resolveAlert makes the note one clean line (no phone number, no email, at most 300 characters).
+    const done = await resolveAlert({ id: alertId, resolved, by: actorFor(operator), note: typeof note === 'string' ? note : null, admin: operator.role === 'admin' })
     revalidatePath('/dispatch')
     return { ok: true, message: done === 'already' ? 'This was marked already.' : resolved ? 'Marked resolved.' : 'Marked not resolved.' }
   } catch (cause) {

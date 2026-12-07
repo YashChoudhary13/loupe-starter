@@ -9,9 +9,9 @@ const ID = '3f0c5a0e-6d0b-4a53-9d2e-0a4a3b1f7c11'
 beforeEach(() => { vi.clearAllMocks(); mocks.operator.mockResolvedValue({ id: 'u1', email: 'owner@example.test', name: 'Owner', role: 'admin' }); mocks.resolve.mockResolvedValue('resolved') })
 
 describe('resolveAlertAction', () => {
-  it('takes the actor and the role from the session; the note is one short line', async () => {
+  it('takes the actor and the role from the session; the note goes to resolveAlert, which cleans it', async () => {
     expect(await resolveAlertAction(ID, false, '  customer\ncollects  ')).toEqual({ ok: true, message: 'Marked not resolved.' })
-    expect(mocks.resolve).toHaveBeenCalledWith({ id: ID, resolved: false, by: 'owner@example.test', note: 'customer collects', admin: true })
+    expect(mocks.resolve).toHaveBeenCalledWith({ id: ID, resolved: false, by: 'owner@example.test', note: '  customer\ncollects  ', admin: true })
   })
   it('an operator is not the owner', async () => {
     mocks.operator.mockResolvedValue({ id: 'u2', email: 'staff@example.test', name: 'Staff', role: 'operator' })

@@ -1,3 +1,4 @@
+import 'server-only'
 import type { AlertInput } from './types'
 
 /**
@@ -12,7 +13,7 @@ export type Post = (url: string, init: RequestInit) => Promise<Response>
 type Env = Record<string, string | undefined>
 
 /** Hard rule 4: a timeout, 429 or 5xx is tried again; any other refusal is permanent. */
-export const retryable = (status: number): boolean => status === 408 || status === 429 || status >= 500
+const retryable = (status: number): boolean => status === 408 || status === 429 || status >= 500
 export const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const MAX = 3800 // Telegram takes 4096 characters; the rest is room for the "more" line
 

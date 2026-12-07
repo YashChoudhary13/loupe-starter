@@ -4242,7 +4242,8 @@ Package H of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flo
 for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is handed `raiseAlert` as `deps.alert`.
 
 1. **One module, one table.** `src/lib/flow/alerts.ts`: `raiseAlert(input: AlertInput)` inserts into `flow_alerts`
-   under `(shop_domain, key)` with `ignoreDuplicates` (a repeat is a no-op, answered `'already'`) and sends at once;
+   under `(shop_domain, kind, key)` with `ignoreDuplicates` (a repeat is a no-op, answered `'already'`; one key under
+   two kinds is two alerts, so `cancel_failed` and `picked_up_while_cancelling` on one number both go) and sends at once;
    `openAlerts(kinds)` and `resolveAlert` serve Dispatch's red lists. It never throws: `'failed'` means the row could not
    be stored (bad input or the database), and nothing was sent. Every attempt and every resolve writes `events`
    (`flow.alert_raised`, `flow.alert_attempt`, `flow.alert_resolved`, entity `flow_alert`).
@@ -4267,10 +4268,17 @@ for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is 
    go in the note) and 200 `held: true` (its limit of one message per list a minute; the next message names it) are
    delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 400 (its error in
    the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
-6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, anything shaped
-   like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces or dashes allowed) or an email
-   is replaced before the row is stored, so it reaches no channel, no row and no log. Delhivery's 14-digit waybills, X
-   numbers and order numbers are not touched (tested).
+   Beyond the contract: any gateway answer (504, Cloudflare's 52x) is resent like a timeout; a 500 (the door ran and
+   broke, perhaps after sending) and a 404 (the door is not there) fail for good and are shown, never a duplicate.
+6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, the text, the
+   key and a resolve note lose their control characters, then their whitespace runs (a non-breaking space too), then
+   anything shaped like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces, dots or dashes
+   allowed, not glued to a letter or digit) or an email, before the row is stored, so it reaches no channel, row, event
+   or log. A refused input is logged without its key. Kept (tested): X and D numbers even when their digits start 6 to 9
+   (`D9876543210`), Tirupati's 12 digits, Delhivery's 14, an order number then a pincode. Lost, by design: a bare
+   10-digit number from 6 to 9 cannot be told from a phone, a Delhivery waybill that short included. A cut never
+   leaves half an emoji, and the door's text cuts a long headline first so the numbers in the lines still fit.
+   A channel that is off or failed is also said in the server log (channel and fixed note, never a value).
 7. **Resolving (R6.6)**: `resolveAlertAction(alertId, resolved, note?)` in `src/app/(shell)/dispatch/alert-actions.ts`,
    actor from the session. A `still_in_office` alert is the owner's (admin) to mark, as R6.6 says; any operator marks
    the others. Resolved or not resolved both close it and stop its resends.

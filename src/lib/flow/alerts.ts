@@ -1,11 +1,11 @@
 import 'server-only'
 import { shopifyConfig } from '@/lib/shopify/config'
 import { supabaseServer } from '@/lib/supabase/server'
-import { sendTelegram, telegramHtml, retryable, type ChannelOutcome, type Post } from './telegram'
+import { sendTelegram, telegramHtml, type ChannelOutcome, type Post } from './telegram'
 import { ALERT_CHANNELS, type AlertChannel, type AlertInput, type AlertKind } from './types'
 
 /**
- * Order-flow alerts (D198, package H). `raiseAlert` stores the alert under its key (a repeat does nothing) and sends it
+ * Order-flow alerts (D198, package H). `raiseAlert` stores the alert under its kind and key (a repeat does nothing) and sends it
  * at once; `/api/cron/alerts` sends again what did not go, after 1, 2 and 5 minutes, then it is failed and shown;
  * `openAlerts` and `resolveAlert` serve Dispatch's red lists. A channel that is not set up is off and says so: the
  * alert is still stored and shown, and nothing fails because a channel is missing.
@@ -29,7 +29,7 @@ export interface AlertRow {
 export type NewAlert = Pick<AlertRow, 'kind' | 'key' | 'headline' | 'lines' | 'orders' | 'channels' | 'tries' | 'next_try_at'>
 type Settled = Pick<AlertRow, 'sent' | 'next_try_at' | 'sent_at'>
 export interface AlertStore {
-  /** The new row, or null when the key exists already. */
+  /** The new row, or null when this kind already has this key. */
   insert(alert: NewAlert): Promise<AlertRow | null>
   /** Takes the next attempt: tries moves from `tries` to `tries + 1` only if nobody else moved it. */
   claim(id: string, tries: number, now: string, leaseUntil: string): Promise<boolean>
@@ -46,25 +46,33 @@ const ACTOR = 'loupe-alerts'
 
 // --- text ------------------------------------------------------------------------------------------------------------
 
-const PHONE = /(?<!\d)(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?!\d)/g
+// A mobile number not glued to a letter or digit (so X7011864824 and D9876543210 stay), with +91, 91 or 0 in front and
+// spaces, dots or dashes inside. Ambiguous, so removed too: a bare 10-digit number from 6 to 9, e.g. a Delhivery waybill
+// that short; callers label numbers ("Delhivery: ...") but the label does not save it.
+const PHONE = /(?<![0-9A-Za-z])(?:\+?91|0)?[ .-]?[6-9](?:[ .-]?\d){9}(?!\d)/g
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g
-/** One line, no phone number, no email, at most `max` characters. */
+/** One line, no phone number, no email, at most `max` UTF-16 units (never half an emoji). */
 export const clean = (text: string, max: number): string => {
-  const flat = text.replace(/\p{Cc}/gu, ' ').replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').replace(/\s+/g, ' ').trim()
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+  const flat = text.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').replace(EMAIL, '[email removed]').replace(PHONE, '[phone removed]').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : flat
 }
-/** The door's `text`: one line (a template variable takes no line break), the headline then each line. */
-export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): string => clean([alert.headline, ...alert.lines].join('; '), 400)
+/** The door's `text`: one line (a template variable takes no line break). A long headline is cut first, so the lines
+ * with the numbers still fit. */
+export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): string => {
+  const lines = alert.lines.join('; ')
+  return clean([clean(alert.headline, Math.max(100, 400 - (lines ? lines.length + 2 : 0))), ...alert.lines].join('; '), 400)
+}
 
 function newAlert(input: AlertInput, now: Date): NewAlert | null {
-  const channels = ALERT_CHANNELS[input.kind]
-  const key = typeof input.key === 'string' ? input.key.trim() : ''
+  if (!Object.hasOwn(ALERT_CHANNELS, input.kind)) return null
+  // Cleaned like the text, so no phone or email reaches the row, the events or a log through the key either.
+  const key = typeof input.key === 'string' ? clean(input.key, 1000) : ''
   const headline = typeof input.headline === 'string' ? clean(input.headline, 300) : ''
-  if (!channels || !key || key.length > 200 || !headline) return null
+  if (!key || key.length > 200 || !headline) return null
   return {
-    kind: input.kind, key, headline, channels: [...channels], tries: 1,
-    lines: (input.lines ?? []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
-    orders: [...new Set((input.orders ?? []).filter(order => Number.isSafeInteger(order) && order > 0 && order < 2 ** 31))].slice(0, 50),
+    kind: input.kind, key, headline, channels: [...ALERT_CHANNELS[input.kind]], tries: 1,
+    lines: (Array.isArray(input.lines) ? input.lines : []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
+    orders: [...new Set((Array.isArray(input.orders) ? input.orders : []).filter(order => Number.isSafeInteger(order) && order > 0 && order < 2 ** 31))].slice(0, 50),
     // The first attempt's lease, and its resend time if it does not go.
     next_try_at: new Date(now.getTime() + RESEND_MINUTES[0] * 60_000).toISOString(),
   }
@@ -76,7 +84,9 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
  * The bot's loupe-alert door: BOT_ALERT_WEBHOOK_URL, or the missing-pieces door's address with `loupe-missing` →
  * `loupe-alert`. Its answers: 200 sent (n numbers, maybe `failed: k`) and 200 held by its one-a-minute limit are both
  * delivered and never resent (a resend would reach someone twice); 400 (with its error) and 403 (the secret) are refused
- * for good; 502, 503, no answer and a timeout are resent on the bounded schedule.
+ * for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
+ * (504, Cloudflare's 52x) means the door did not run or did not answer, so it is resent like a timeout; a 500 means the
+ * door ran and broke, perhaps after sending, and a 404 that the door is not there: both fail for good and are shown.
  */
 interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; failed?: unknown; error?: unknown }
 async function sendDoor(list: 'team' | 'wallet', text: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
@@ -94,7 +104,7 @@ async function sendDoor(list: 'team' | 'wallet', text: string, env: AlertDeps['e
       const failed = typeof answer?.failed === 'number' && answer.failed > 0 ? `; ${answer.failed} did not take it` : ''
       return typeof answer?.sent === 'number' ? { state: 'sent', note: `Sent to ${answer.sent} number${answer.sent === 1 ? '' : 's'}${failed}.` } : { state: 'sent' }
     }
-    return { state: retryable(response.status) ? 'waiting' : 'failed',
+    return { state: response.status >= 502 ? 'waiting' : 'failed',
       note: response.status === 403 ? 'The WhatsApp bot refused Loupe\'s secret (403).' : `The WhatsApp bot answered ${response.status}${error}.` }
   } catch {
     return { state: 'waiting', note: 'The WhatsApp bot did not answer.' }
@@ -129,8 +139,16 @@ const summary = (sent: ChannelStates) => Object.fromEntries(Object.entries(sent)
 async function quietly(work: () => Promise<void>, what: string): Promise<void> {
   try { await work() } catch (cause) { console.error(`flow alert: ${what}:`, cause instanceof Error ? cause.message : String(cause)) }
 }
+/** A channel that is off or failed is also said in the server log (channel and the fixed note, never a value), so a
+ * mis-set token is seen even before Dispatch shows it. */
+function warnUnsent(row: AlertRow, settled: Settled): void {
+  for (const [channel, state] of Object.entries(settled.sent)) {
+    if ((state.state === 'off' || state.state === 'failed') && row.sent[channel as AlertChannel]?.state !== state.state) console.warn(`flow alert ${row.key}: ${channel} ${state.state}: ${state.note ?? ''}`)
+  }
+}
 async function deliver(row: AlertRow, tries: number, deps: AlertDeps): Promise<Settled> {
   const settled = settle(await attempt(row, deps), tries, deps.now())
+  warnUnsent(row, settled)
   await quietly(() => deps.store.save(row.id, tries, settled), `${row.key} could not be saved`)
   await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries, channels: summary(settled.sent), next_try_at: settled.next_try_at }, ACTOR), `${row.key} attempt not recorded`)
   return settled
@@ -140,8 +158,9 @@ async function deliver(row: AlertRow, tries: number, deps: AlertDeps): Promise<S
 
 /** Stores and sends. Never throws: 'failed' means it could not be stored (bad input or the database). */
 export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised' | 'already' | 'failed'> {
-  const alert = newAlert(input, deps.now())
-  if (!alert) { console.error('flow alert refused: kind, key or headline missing', input?.kind, input?.key); return 'failed' }
+  let alert: NewAlert | null = null
+  try { alert = newAlert(input, deps.now()) } catch { /* not an AlertInput at all */ }
+  if (!alert) { console.error('flow alert refused: its kind, key or headline is missing or not allowed'); return 'failed' }
   let row: AlertRow | null
   try { row = await deps.store.insert(alert) } catch (cause) {
     console.error(`flow alert ${alert.key} could not be stored:`, cause instanceof Error ? cause.message : String(cause))
@@ -150,7 +169,7 @@ export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised
   if (!row) return 'already'
   const stored = row
   await quietly(() => deps.store.record(stored.id, 'flow.alert_raised', { kind: stored.kind, key: stored.key, orders: stored.orders, channels: stored.channels }, ACTOR), `${stored.key} raise not recorded`)
-  await deliver(stored, 1, deps)
+  try { await deliver(stored, 1, deps) } catch (cause) { console.error(`flow alert ${stored.key} not sent now, the cron will:`, cause instanceof Error ? cause.message : String(cause)) }
   return 'raised'
 }
 
@@ -165,6 +184,7 @@ export async function resendDue(deps: AlertDeps, limit = 10): Promise<{ due: num
       if (row.tries >= MAX_TRIES) { // the fourth attempt's sender died before it saved: no fifth
         const stopped: ChannelStates = Object.fromEntries(row.channels.map(channel => [channel, row.sent[channel] ?? { state: 'waiting', at: now.toISOString(), note: 'The sender stopped before it answered.' }]))
         settled = settle(stopped, row.tries, now)
+        warnUnsent(row, settled)
         await deps.store.save(row.id, row.tries, settled)
         await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries: row.tries, channels: summary(settled.sent), next_try_at: null }, ACTOR), `${row.key} not recorded`)
       } else {
@@ -190,7 +210,8 @@ export async function resolve(input: { id: string; resolved: boolean; by: string
   if (row.kind === 'still_in_office' && !input.admin) throw new Error('Only the owner marks this one.')
   if (row.resolved_at) return 'already'
   const resolution = input.resolved ? 'resolved' : 'not_resolved'
-  if (!(await sentence(deps.store.resolve(row.id, resolution, input.by, input.note, deps.now().toISOString())))) return 'already'
+  const note = typeof input.note === 'string' ? clean(input.note, 300) || null : null // staff will type a phone number here
+  if (!(await sentence(deps.store.resolve(row.id, resolution, input.by, note, deps.now().toISOString())))) return 'already'
   await quietly(() => deps.store.record(row.id, 'flow.alert_resolved', { kind: row.kind, key: row.key, resolution }, input.by), `${row.key} resolve not recorded`)
   return 'resolved'
 }
@@ -205,7 +226,7 @@ export function supabaseAlertStore(): AlertStore {
   const table = () => supabaseServer().from('flow_alerts')
   return {
     async insert(alert) {
-      const { data, error } = await table().upsert({ ...alert, shop_domain: shop() }, { onConflict: 'shop_domain,key', ignoreDuplicates: true }).select(COLUMNS)
+      const { data, error } = await table().upsert({ ...alert, shop_domain: shop() }, { onConflict: 'shop_domain,kind,key', ignoreDuplicates: true }).select(COLUMNS)
       fail('insert', error)
       return (data?.[0] as AlertRow | undefined) ?? null
     },

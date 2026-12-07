@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(db.answer).then(resolve)
   return builder
 } }) }))
-import { raise, resendDue, resolve, settle, supabaseAlertStore, whatsappText, type AlertDeps, type AlertRow, type AlertStore } from '@/lib/flow/alerts'
+import { clean, raise, resendDue, resolve, settle, supabaseAlertStore, whatsappText, type AlertDeps, type AlertRow, type AlertStore } from '@/lib/flow/alerts'
 import { telegramHtml } from '@/lib/flow/telegram'
 
 // --- fakes: an in-memory flow_alerts with the table's unique key and the claim's compare-and-set, a clock, the network ---
@@ -20,7 +20,7 @@ function memoryStore(): AlertStore & { rows: AlertRow[]; events: { id: string; e
   return {
     rows, events,
     async insert(alert) {
-      if (rows.some(row => row.key === alert.key)) return null
+      if (rows.some(row => row.kind === alert.kind && row.key === alert.key)) return null
       const row: AlertRow = { ...structuredClone(alert), id: `00000000-0000-4000-8000-${String(rows.length + 1).padStart(12, '0')}`, sent: {}, created_at: new Date().toISOString(), sent_at: null, resolved_at: null, resolved_by: null, resolution: null, note: null }
       rows.push(row)
       return copy(row)
@@ -211,6 +211,31 @@ describe('what leaves Loupe', () => {
     await raise({ ...walletLow, key: 'b' }, deps({ BOT_MISSING_WEBHOOK_URL: 'https://bot.example.test/webhook/other', BOT_WEBHOOK_SECRET: 's' }))
     expect(posts).toHaveLength(1); expect(store.rows[1].sent.wallet).toMatchObject({ state: 'off' })
   })
+  it('Telegram: the house note, HTML escaped, sent with parse_mode HTML to the owner\'s chat', async () => {
+    await raise({ kind: 'cancel_failed', key: 'cancel_failed:X10000001', headline: 'DTDC <refused> the cancel of X10000001 & more', lines: ['Order: Qimati9801 <b>', 'tried 24 times in 2 h'], orders: [9801] }, deps())
+    const [message] = telegramPosts()
+    expect(message.url).toBe(`https://api.telegram.org/bot${TOKEN}/sendMessage`)
+    expect(body(message)).toEqual({ chat_id: '4242', parse_mode: 'HTML', text: [
+      '<b>DTDC &lt;refused&gt; the cancel of X10000001 &amp; more</b>',
+      '• <b>Order</b>: Qimati9801 &lt;b&gt;',
+      '• tried 24 times in 2 h',
+      '• <b>Orders</b>: Qimati9801',
+    ].join('\n') })
+  })
+  it('Telegram: a long list is cut on a line, never inside a tag', () => {
+    const html = telegramHtml({ headline: 'Many', lines: Array.from({ length: 200 }, (_, i) => `Line ${i}: ${'x'.repeat(40)}`) })
+    expect(html.length).toBeLessThan(4096)
+    expect(html).toMatch(/\n• …and \d+ more$/)
+    expect(html.match(/<b>/g)?.length).toBe(html.match(/<\/b>/g)?.length)
+  })
+  it('the token never reaches a stored note, an event or a log', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    answers['api.telegram.org'] = () => { throw new TypeError(`fetch failed for https://api.telegram.org/bot${TOKEN}/sendMessage`) }
+    await raise(courierDown, deps())
+    expect(store.rows[0].sent.owner).toMatchObject({ state: 'waiting', note: 'Telegram did not answer.' })
+    expect(JSON.stringify([store.rows, store.events, logged.mock.calls])).not.toContain('AAFakeToken')
+    logged.mockRestore()
+  })
 })
 
 describe('the bot door\'s answers', () => {
@@ -252,31 +277,6 @@ describe('the bot door\'s answers', () => {
     await raise(walletLow, deps()); await after()
     expect(doorPosts()).toHaveLength(1); expect(store.rows[0].sent.wallet).toMatchObject({ state: 'failed', note: 'The WhatsApp bot refused it: no list.' })
   })
-  it('Telegram: the house note, HTML escaped, sent with parse_mode HTML to the owner\'s chat', async () => {
-    await raise({ kind: 'cancel_failed', key: 'cancel_failed:X10000001', headline: 'DTDC <refused> the cancel of X10000001 & more', lines: ['Order: Qimati9801 <b>', 'tried 24 times in 2 h'], orders: [9801] }, deps())
-    const [message] = telegramPosts()
-    expect(message.url).toBe(`https://api.telegram.org/bot${TOKEN}/sendMessage`)
-    expect(body(message)).toEqual({ chat_id: '4242', parse_mode: 'HTML', text: [
-      '<b>DTDC &lt;refused&gt; the cancel of X10000001 &amp; more</b>',
-      '• <b>Order</b>: Qimati9801 &lt;b&gt;',
-      '• tried 24 times in 2 h',
-      '• <b>Orders</b>: Qimati9801',
-    ].join('\n') })
-  })
-  it('Telegram: a long list is cut on a line, never inside a tag', () => {
-    const html = telegramHtml({ headline: 'Many', lines: Array.from({ length: 200 }, (_, i) => `Line ${i}: ${'x'.repeat(40)}`) })
-    expect(html.length).toBeLessThan(4096)
-    expect(html).toMatch(/\n• …and \d+ more$/)
-    expect(html.match(/<b>/g)?.length).toBe(html.match(/<\/b>/g)?.length)
-  })
-  it('the token never reaches a stored note, an event or a log', async () => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    answers['api.telegram.org'] = () => { throw new TypeError(`fetch failed for https://api.telegram.org/bot${TOKEN}/sendMessage`) }
-    await raise(courierDown, deps())
-    expect(store.rows[0].sent.owner).toMatchObject({ state: 'waiting', note: 'Telegram did not answer.' })
-    expect(JSON.stringify([store.rows, store.events, logged.mock.calls])).not.toContain('AAFakeToken')
-    logged.mockRestore()
-  })
 })
 
 describe('resolving (R6.6) and the red lists', () => {
@@ -311,7 +311,7 @@ describe('the Supabase store', () => {
   const did = (method: string) => db.calls.filter(call => call.method === method)
   it('insert is a no-op on an existing key of this shop', async () => {
     expect(await supabaseAlertStore().insert({ kind: 'mismatch', key: 'k', headline: 'h', lines: [], orders: [], channels: ['team'], tries: 1, next_try_at: null })).toBeNull()
-    expect(did('upsert')[0].args).toEqual([expect.objectContaining({ key: 'k', shop_domain: 'alerts-test.myshopify.com' }), { onConflict: 'shop_domain,key', ignoreDuplicates: true }])
+    expect(did('upsert')[0].args).toEqual([expect.objectContaining({ key: 'k', shop_domain: 'alerts-test.myshopify.com' }), { onConflict: 'shop_domain,kind,key', ignoreDuplicates: true }])
   })
   it('claim is a compare-and-set on tries, due and unresolved only', async () => {
     db.answer = { data: [{ id: 'a' }], error: null }
@@ -333,5 +333,73 @@ describe('the Supabase store', () => {
   it('a database error throws, with no row data in it', async () => {
     db.answer = { data: null, error: { message: 'relation "flow_alerts" does not exist' } }
     await expect(supabaseAlertStore().due('n', 10)).rejects.toThrow('flow_alerts due: relation "flow_alerts" does not exist')
+  })
+})
+
+describe('review round 1', () => {
+  it('one key under two kinds is two alerts', async () => {
+    expect(await raise({ kind: 'cancel_failed', key: 'X1011849386', headline: 'DTDC refused the cancel of X1011849386' }, deps())).toBe('raised')
+    expect(await raise({ kind: 'picked_up_while_cancelling', key: 'X1011849386', headline: 'DTDC shows X1011849386 picked up' }, deps())).toBe('raised')
+    expect(store.rows).toHaveLength(2); expect(telegramPosts()).toHaveLength(2)
+  })
+  it('a phone number is removed whatever the spacing: a non-breaking space, two spaces, dots, dashes', () => {
+    for (const phone of ['98765 43210', '98765  43210', '98765.43210', '98765-43210', '+91 98765 43210', '+91-98765-43210', '91 9876543210', '0 98765 43210'])
+      expect(clean(`Customer ${phone} called`, 300)).toBe('Customer [phone removed] called')
+  })
+  it('a courier number with a letter in front, or an order number then a pincode, is kept', () => {
+    const kept = 'DTDC: D9876543210; X7011864824; X1011825439; D1025854651; Tirupati 241600498120; Delhivery 22205865001257; Qimati9801 302012'
+    expect(clean(kept, 400)).toBe(kept)
+  })
+  it('the key is cleaned like the text, and a refused key is never logged', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await raise({ kind: 'still_in_office', key: 'still_in_office:9801:+91 98765 43210', headline: 'Qimati9801 still in the office' }, deps())
+    expect(store.rows[0].key).toBe('still_in_office:9801:[phone removed]')
+    expect(JSON.stringify(store.events)).not.toMatch(/98765/)
+    expect(await raise({ kind: 'still_in_office', key: `${'k'.repeat(200)} 98765 43210 a.b@example.test`, headline: 'h' }, deps())).toBe('failed')
+    expect(JSON.stringify(logged.mock.calls)).not.toMatch(/98765|example\.test|kkk/)
+    logged.mockRestore()
+  })
+  it('the resolve note is one clean line: no phone, no email, at most 300 characters', async () => {
+    await raise(mismatch, deps())
+    await resolve({ id: store.rows[0].id, resolved: true, by: 'staff@example.test', note: 'called customer on 98765 43210\nmail x@y.example.test ' + 'z'.repeat(400), admin: false }, deps())
+    expect(store.rows[0].note).toMatch(/^called customer on \[phone removed\] mail \[email removed\] z+…$/)
+    expect(store.rows[0].note?.length).toBe(300)
+  })
+  it('anything that is not an AlertInput answers failed and never throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await raise({ ...courierDown, kind: 'toString' as never }, deps())).toBe('failed')
+    expect(await raise(null as never, deps())).toBe('failed')
+    expect(await raise({ ...courierDown, lines: 'not a list' as never, orders: 'nor this' as never }, deps())).toBe('raised')
+    expect(store.rows[0]).toMatchObject({ lines: [], orders: [] })
+  })
+  it('a cut never leaves half an emoji', () => {
+    const cut = clean(`${'a'.repeat(298)}\u{1F600}b`, 300)
+    expect(cut).toBe(`${'a'.repeat(298)}…`)
+    expect(clean(`${'a'.repeat(297)}\u{1F600}bb`, 300)).toBe(`${'a'.repeat(297)}\u{1F600}…`)
+  })
+  it('a long headline is cut first, so the numbers in the lines still reach WhatsApp', () => {
+    const text = whatsappText({ headline: `Qimati9801 ${'left with a different number '.repeat(13)}`, lines: ['Assigned: X1011849386', 'Fulfilled with: X1011849387'] })
+    expect(text.length).toBeLessThanOrEqual(400)
+    expect(text).toMatch(/^Qimati9801 left/); expect(text).toMatch(/…; Assigned: X1011849386; Fulfilled with: X1011849387$/)
+  })
+  it('the door beyond its contract: 500 and 404 fail for good; 504 and Cloudflare 52x are resent like a timeout', async () => {
+    for (const [key, status] of [['a', 500], ['b', 404], ['c', 504], ['d', 524]] as const) {
+      answers['bot.example.test'] = () => new Response('', { status })
+      await raise({ ...walletLow, key }, deps())
+    }
+    expect(store.rows.map(row => row.sent.wallet?.state)).toEqual(['failed', 'failed', 'waiting', 'waiting'])
+    expect(store.rows[0].sent.wallet?.note).toBe('The WhatsApp bot answered 500.')
+  })
+  it('a channel off or failed is said in the server log, by channel, never with the token', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await raise(walletLow, deps({ ...ON, BOT_WEBHOOK_SECRET: '' }))
+    answers['api.telegram.org'] = () => new Response('{"ok":false,"description":"Unauthorized"}', { status: 401 })
+    await raise({ ...walletLow, key: 'b' }, deps())
+    expect(warned.mock.calls.map(call => String(call[0]))).toEqual([
+      expect.stringMatching(/^flow alert wallet_low:2026-12-07: wallet off: WhatsApp is not set up/),
+      'flow alert b: owner failed: Telegram answered 401: Unauthorized',
+    ])
+    expect(JSON.stringify(warned.mock.calls)).not.toContain('AAFakeToken')
+    warned.mockRestore()
   })
 })
