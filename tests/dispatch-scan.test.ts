@@ -167,6 +167,12 @@ describe('another slip claims an order only while its own parcel can still leave
     const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
     expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 })
   })
+  it('the same for a rider: listed on a slip whose order Shopify no longer returns, it goes with the parcel', async () => {
+    const w = world([shopOrder(1), shopOrder(3)], [slip(1, { number: X }), rider(3, 1, X), slip(4, { number: X2 }, [[3, 'HOLD']])])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati3', tone: 'plain', say: 'Qimati3 will be fulfilled with this number.' })
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 2 })
+  })
   it('a failed read of it (Shopify down) still fails the scan with nothing written', async () => {
     const w = world([shopOrder(8)], [slip(8, { number: X }), slip(7, { number: X2 }, [[8, 'HOLD']])])
     const read = w.deps.readOrder
