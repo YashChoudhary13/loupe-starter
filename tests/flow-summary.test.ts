@@ -89,6 +89,9 @@ describe('the day summary (R8.1, R8.3)', () => {
     // A page queued after a release prints soon: waiting. A working page whose request died 5 minutes ago is red.
     expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [page(1, 'slip', 'working', ist('2026-12-07T14:57:00'))], false, NOW)).toEqual({ place: 'waiting' })
     expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [page(1, 'slip', 'working', ist('2026-12-07T14:54:00'))], false, NOW)).toEqual({ place: 'redBooking' })
+    // Red booking comes before red address: a red address page is a booking that failed.
+    expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [printed(1), page(1, 'address', 'red')], false, NOW)).toEqual({ place: 'redBooking' })
+    expect(placeOf(order(1), slip(1, { carrier: 'DTDC' }), [printed(1), page(1, 'address', 'working', ist('2026-12-07T14:59:00'))], false, NOW)).toEqual({ place: 'redAddress' })
     // An 'added' page alone does not make an old row (printed before the queue) unprinted.
     expect(placeOf(order(1), slip(1, x('X1')), [page(1, 'added', 'queued')], false, NOW)).toMatchObject({ place: 'dtdc', booked: true })
   })
@@ -135,9 +138,27 @@ describe('the hand list (R6.4)', () => {
       slip(302, { carrier: 'DTDC', dTracking: true }, 'CLUB + HOLD'),
     ]
     const rows = handRows([order(300), order(301), order(302, undefined, held)], club, [printed(300), printed(301), printed(302)], NOW)
-    expect(rows).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301'], held: ['Qimati302'] })])
-    // Staff lifted 302's hold: it goes with the parcel too.
-    expect(handRows([order(300), order(301), order(302)], club, [printed(300), printed(301), printed(302)], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301', 'Qimati302'], held: [] })])
+    expect(rows).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301'], waiting: [], held: ['Qimati302'] })])
+    // Staff lifted 302's hold: until its "Hold -> In progress" page prints it is not In progress, so it waits (R7.12);
+    // the row goes without it.
+    const lifted = order(302, undefined, { fulfillmentOrders: [{ id: 'fo302', status: 'OPEN', holdReasons: [] }] })
+    expect(handRows([order(300), order(301), lifted], club, [printed(300), printed(301), printed(302)], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301'], waiting: ['Qimati302'], held: [] })])
+    // Its page printed and marked it In progress: it goes with the parcel.
+    expect(handRows([order(300), order(301), order(302)], club, [printed(300), printed(301), printed(302), page(302, 'released', 'printed')], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301', 'Qimati302'], waiting: [], held: [] })])
+  })
+  it('no order vanishes: when the carrying order is no longer a row, its travellers are rows of their own', () => {
+    const club = [slip(300, { carrier: 'DTDC', dTracking: true, with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'DTDC', dTracking: true, with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
+    // 300 was put on hold after print: 301 is nobody's traveller now.
+    expect(handRows([order(300, undefined, held), order(301)], club, [printed(300), printed(301)], NOW).map(row => row.orderName)).toEqual(['Qimati301'])
+    // 300 was fulfilled (gone from the open orders): 301 is its own row.
+    expect(handRows([order(301)], club, [printed(300), printed(301)], NOW).map(row => row.orderName)).toEqual(['Qimati301'])
+  })
+  it('same person is R0\'s key: a different second address line or city does not split them; a different name does', () => {
+    const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
+    const flat = order(301, undefined, { shippingAddress: { ...HOME, address2: 'Flat 2', city: 'Jaipur City' } })
+    expect(handRows([order(300), flat], club, [printed(300), printed(301)], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: ['Qimati301'] })])
+    const other = order(301, undefined, { shippingAddress: { ...HOME, name: 'Another Buyer' } })
+    expect(handRows([order(300), other], club, [printed(300), printed(301)], NOW).map(row => row.orderName)).toEqual(['Qimati300', 'Qimati301'])
   })
   it('an order whose slip names an older parcel that never named it stays its own row; another address never travels', () => {
     const later = [slip(400, { carrier: 'DTDC', dTracking: true }), slip(401, { carrier: 'DTDC', dTracking: true, with: [{ number: 400, status: 'In progress' }] }, 'CLUB')]

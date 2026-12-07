@@ -1,4 +1,3 @@
-import { addressKey } from '@/lib/slips/dtdc'
 import { personKey } from '@/lib/slips/club'
 import { customers, holdReason, isHeld, num, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
@@ -23,10 +22,11 @@ export const WATCH_STALE_MS = 10 * 60_000
 const STALE_CLAIM_MS = 5 * 60_000
 
 /**
- * R8.1 for one window day. Every order placed in the window is in exactly one place, and the places add up to `orders`:
- * `cancelled`, `byHand`, `held` (a hold, or not fully paid: R1.3), `needAddress`, `red.booking`, `red.address`, `waiting`
- * (not printed yet), its courier (`dtdc.x + dtdc.d + dtdc.roll`, `delhivery.booked + delhivery.notBooked`, `indiaPost`,
- * `tirupati`, `international`) or `noCourier` (its slip names none). Within DTDC, `booked + notBooked` and
+ * R8.1 for one window day (design 2.10, amended for F). Every order placed in the window is in exactly one place, and the
+ * places add up to `orders`, first match wins: `cancelled`, `byHand`, `held` (a hold, or not fully paid: R1.3),
+ * `needAddress`, `red.booking`, `red.address`, `waiting` (not printed yet), its courier (`dtdc.x + dtdc.d + dtdc.roll`,
+ * `delhivery.booked + delhivery.notBooked`, `indiaPost`, `tirupati`, `international`) or `noCourier`. A fulfilled order
+ * goes straight to its courier (never under held, red or waiting). Within DTDC, `booked + notBooked` and
  * `fulfilled + notFulfilled` count the same orders again. `red.mark` (R5.7) and `resent` (R5.6) are not places:
  * `red.mark` orders are also counted under their courier; `resent` counts the re-sends printed in the window.
  * `complete` false: the window holds more than Shopify's three pages of 50, so the counts are short.
@@ -42,10 +42,12 @@ export interface DaySummary {
 }
 export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'International' | 'Roll sticker' | 'Delhivery' | 'DTDC'
 /** R6.4: one parcel that left (or leaves) without a number Loupe booked; staff type its number or mark it By hand. The
- * row is its carrying order; `travelsWith` are the orders that go with it (fulfilled with it), `held` the ones its slip
- * brought along that are held now (never fulfilled until staff lift the hold). `inProgress` false: the hand list refuses
- * it until it is In progress (R7.12). `DTDC` is a DTDC slip printed without a number before the print queue (D184). */
-export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; held: string[]; inProgress: boolean }
+ * row is its carrying order. Of the orders its slip put in the parcel: `travelsWith` are In progress and go with it;
+ * `waiting` are not held but not In progress yet (a lifted hold before its "Hold -> In progress" page printed): the row
+ * goes without them and they get the same number later, as rows of their own; `held` are held now and never go until
+ * staff lift the hold. `inProgress` false: the hand list refuses the row until it is In progress (R7.12). `DTDC` is a
+ * DTDC slip printed without a number before the print queue (D184). */
+export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; waiting: string[]; held: string[]; inProgress: boolean }
 export type RedRowKind = 'booking' | 'check' | 'answer_lost' | 'question' | 'mark' | 'cancel' | 'address' | 'different_address' | AlertKind
 export interface ChannelView { channel: AlertChannel; state: 'waiting' | 'sent' | 'held' | 'off' | 'failed'; note: string | null }
 /** Every red source in one list. `channels`: for an alert, whether each channel reached its people (off and failed say why). */
@@ -65,6 +67,9 @@ const FIRST: ReadonlySet<PageKind> = new Set(['slip', 'released', 'address', 'cl
 const WAITING: readonly string[] = ['queued', 'working', 'red', 'question']
 const stale = (page: Pick<DayPage, 'state' | 'claimed_at'>, now: Date) => page.state === 'working' && now.getTime() - Date.parse(page.claimed_at ?? '') > STALE_CLAIM_MS
 const held = (o: HoldFacts & { financialStatus: string }) => !!holdReason(o) || !PAID.has(o.financialStatus)
+const inProgress = (o: Pick<HoldFacts, 'fulfillmentOrders'>) => o.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
+/** R0's same person (`personKey`, package C) for any order shape: it reads only the delivery address and the phone. */
+export const personOf = (o: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string => personKey(o as SlipOrder)
 const byOrder = <T extends { order_id: string }>(rows: readonly T[]) => {
   const map = new Map<string, T[]>()
   for (const row of rows) map.set(row.order_id, [...(map.get(row.order_id) ?? []), row])
@@ -124,9 +129,9 @@ export function placeOf(o: DayOrder, slip: DaySlip | undefined, pages: readonly 
   if (!o.shippingAddress?.address1) return { place: 'needAddress' }
   const first = pages.filter(page => FIRST.has(page.kind))
   const waiting = first.filter(page => WAITING.includes(page.state))
-  // R5.1: until the new page is out the order shows red, whatever state its page is in.
-  if (waiting.some(page => page.kind === 'address')) return { place: 'redAddress' }
   if (waiting.some(page => page.state === 'red' || page.state === 'question' || stale(page, now))) return { place: 'redBooking' }
+  // R5.1: until the new page is out the order shows red.
+  if (waiting.some(page => page.kind === 'address')) return { place: 'redAddress' }
   if (waiting.length || !printed || !packable(printed, first)) return { place: 'waiting' }
   return { ...(slipCourier(printed.strip) ?? { place: 'noCourier' }), fulfilled: false, markFailed: printed.progress === 'failed' }
 }
@@ -182,8 +187,9 @@ const family = (courier: HandCourier | null) => (courier === 'D tracking' || cou
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip
  * names is newer; it then carries the orders its own slip named (`with`, held ones too), that have no number of their own
- * and ride on nothing, on the same courier. An order printed later whose slip names this one is not carried: this parcel
- * may have left the day before (a D parcel stays unfulfilled until its number is typed). */
+ * and ride on nothing, on the same courier. This decides only whose travellers an order is: an order printed later whose
+ * slip names this one, while this slip never named it, is nobody's traveller and stays a row of its own (this parcel may
+ * have left the day before: a D parcel stays unfulfilled until its number is typed). */
 export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[]): T[] {
   const named = carrying.strip.with ?? []
   if (isHeld(carrying.mark) || named.some(item => item.status !== 'HOLD' && item.number < carrying.order_number)) return []
@@ -193,7 +199,8 @@ export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_numb
 }
 
 /** R6.4 from the open orders read fresh, their slip rows and pages: every printed parcel, not held, not fulfilled, whose
- * number Loupe did not book (or the scan does not take), oldest window first. */
+ * number Loupe did not book (or the scan does not take), oldest window first. Every such order is a row of its own unless
+ * it travels in another row (design 2.10, amended for F), so no order can vanish from the list. */
 export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[], pages: readonly DayPage[], now: Date): HandRow[] {
   const orderOf = new Map(open.map(order => [order.id, order])), pagesOf = byOrder(pages)
   const rows = slips.flatMap(slip => {
@@ -202,16 +209,17 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
     if (!order || !courier || held(order) || first.some(page => WAITING.includes(page.state)) || !packable(slip, first)) return []
     const going = paperTravellers(slip, slips).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
-      return fresh && addressKey(fresh) === addressKey(order) ? [fresh] : []
+      return fresh && personOf(fresh) === personOf(order) ? [fresh] : []
     })
-    return [{ order, courier, travelsWith: going.filter(o => !held(o)), held: going.filter(held) }]
+    const free = going.filter(o => !held(o))
+    return [{ order, courier, travelsWith: free.filter(inProgress), waiting: free.filter(o => !inProgress(o)), held: going.filter(held) }]
   })
-  const carried = new Set(rows.flatMap(row => row.travelsWith.map(o => o.id)))
-  const today = Date.parse(istDay(now))
-  return rows.filter(row => !carried.has(row.order.id)).map(({ order, courier, travelsWith, held: kept }): HandRow => {
+  const carried = new Set(rows.flatMap(row => [...row.travelsWith, ...row.waiting].map(o => o.id)))
+  const today = Date.parse(istDay(now)), names = (list: readonly SlipOrder[]) => list.map(o => o.name)
+  return rows.filter(row => !carried.has(row.order.id)).map(({ order, courier, travelsWith, waiting, held: kept }): HandRow => {
     const day = windowDay(order.createdAt)
     return { orderId: order.id, orderName: order.name, courier, windowDay: day, ageDays: Math.round((today - Date.parse(day)) / 86_400_000),
-      travelsWith: travelsWith.map(o => o.name), held: kept.map(o => o.name), inProgress: order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS') }
+      travelsWith: names(travelsWith), waiting: names(waiting), held: names(kept), inProgress: inProgress(order) }
   }).sort((a, b) => a.windowDay.localeCompare(b.windowDay) || HAND_RANK.indexOf(a.courier) - HAND_RANK.indexOf(b.courier) || num(a.orderName) - num(b.orderName))
 }
 
@@ -242,7 +250,7 @@ function markRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
   const orderOf = new Map(open.map(order => [order.id, order]))
   return slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id)
-    if (slip.progress !== 'failed' || !order || held(order) || order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) return []
+    if (slip.progress !== 'failed' || !order || held(order) || inProgress(order)) return []
     return [{ kind: 'mark' as const, orderName: order.name, since: slip.printed_at ?? order.createdAt, actions: [],
       reason: `Shopify did not take its In progress mark${slip.progress_error ? ` (${slip.progress_error})` : ''}. Retry the mark on Print slips.` }]
   })

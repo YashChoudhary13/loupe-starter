@@ -42,13 +42,13 @@ lists, and fulfilling an order by hand (R6.5); no screen yet.
 - `supabase/migrations/20261207170000_dispatch_by_hand.sql` → the carrier check with Delhivery and By hand; a By hand parcel has no number. Not applied.
 
 **Verified:** `npx vitest run tests/flow-summary.test.ts tests/dispatch-by-hand.test.ts tests/dispatch-by-hand-action.test.ts tests/flow-dispatch-views.test.ts`
-→ 45 passed: 32 orders placed around one window (X booked and fulfilled, D, Tirupati, India Post, International, roll,
+→ 48 passed: 32 orders placed around one window (X booked and fulfilled, D, Tirupati, India Post, International, roll,
 rider, held, unpaid, red, question, stuck page, re-sent, two boxes, By hand twice, cancelled, Need Address, address
 changed, Delhivery booked and not, failed mark, baseline, 16:29, 16:31 and 16:30:59 the day before) gives every R8.1
 figure and the places add up to the day's 30 orders; a stale watch shows red; the hand list's order, age, couriers and
-travellers; every red source; By hand refused in each case (R7.12 first), a club with a held and a lifted traveller,
+travellers (held, waiting for its In progress page, In progress; no order vanishes); every red source; By hand refused in each case (R7.12 first), a club with a held and a lifted traveller,
 two clicks at once fulfil once, a lost answer, a second click. `npx vitest run tests/dispatch-*.test.ts tests/flow-*.test.ts tests/slips-*.test.ts`
-→ 29 files, 460 passed. `npx tsc --noEmit` clean on these files; eslint clean on them.
+→ 29 files, 490 passed. `npx tsc --noEmit` clean on these files; eslint clean on them.
 
 **Not finished / known broken:**
 - No screen (after the owner's word on the screen draft and B's pipeline). Nothing applied, pushed or called live.

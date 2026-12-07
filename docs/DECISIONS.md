@@ -4356,13 +4356,14 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
    Supabase and Shopify wiring); `src/app/(shell)/dispatch/by-hand-actions.ts` (`fulfilByHandAction`); migration
    `20261207170000_dispatch_by_hand.sql`; in A's `shopify/dispatch-orders.ts` only `createFulfillment`'s input, which
    may now be `{ company: 'By hand', number: null }`.
-2. **Every order of a window day is in exactly one place** (the owner's aim: nothing leaves unaccounted). First match
-   wins: cancelled → fulfilled (By hand is its own place, by Loupe's own By hand row or Shopify's company "By hand";
-   otherwise under the slip's courier, or the fulfilment's company when there is no slip) → held (a hold, or not fully
-   paid: R1.3 counts unpaid as held, so there is no separate unpaid count) → Need Address (no address now) → red address
-   (an `address` page waiting, R5.1 "red until the new page is out") → red booking (a first page red, a question, or a
-   claim older than 5 minutes) → waiting (nothing printed to pack from yet, a HOLD slip not counting) → the slip's
-   courier → `noCourier`. `DaySummary` gains what the places need: `orders` (the total the places add up to, tested),
+2. **Every order of a window day is in exactly one place** (the owner's aim: nothing leaves unaccounted; design 2.10,
+   amended for F). First match wins: cancelled → By hand (Loupe's own By hand row, or Shopify's company "By hand") →
+   held (a hold, or not fully paid: R1.3 counts unpaid as held, so there is no separate unpaid count) → Need Address (no
+   address now) → red booking (a first page red, a question, or a claim older than 5 minutes) → red address (an
+   `address` page waiting, R5.1 "red until the new page is out") → waiting (nothing printed to pack from yet, a HOLD slip
+   not counting) → the slip's courier → `noCourier`. Fulfilled is a split inside each courier's place, not a place: a
+   fulfilled order goes straight to its courier (never under held, red or waiting), the slip's, or its fulfilment's
+   tracking company when the slip names none. `DaySummary` gains what the places need: `orders` (the total the places add up to, tested),
    `waiting`, `cancelled`, `noCourier`, `red.address`, `delhivery.notBooked` (a Delhivery slip printed with no booking
    while the switch is off, design 2.4 points 19 and 31), `watchStale`, `complete`. Within DTDC `x + d + roll` is the
    place; `booked + notBooked` and `fulfilled + notFulfilled` count the same orders again.
@@ -4387,9 +4388,12 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
    so the paper is the truth): an order carries a parcel when its slip is not a hold and every other not-held order its
    slip names is newer; it carries the orders its own slip names (held ones too) that have no number of their own, ride
    on nothing, are on the same courier (DTDC D, a roll sticker and an old unbooked DTDC slip are one), and are the same
-   person now (the address key the scan compares, stricter than `personKey`). Held now → `HandRow.held`, never fulfilled
-   by hand; otherwise `travelsWith`, and not a row of its own. An order printed later whose slip says "put in 100 parcel"
-   while 100's slip never named it stays its own row: 100 may have left the day before (a D parcel stays unfulfilled).
+   person now (R0's `personKey`, package C). That decides only whose traveller an order is: every hand-list order is a
+   row of its own unless it travels in another row, so none can vanish. Held now → `HandRow.held`, never fulfilled by
+   hand; In progress → `travelsWith`; not held and not In progress yet (a lifted hold before its "Hold -> In progress"
+   page printed) → `HandRow.waiting`: the row goes without it and it gets the same number later as a row of its own
+   (R7.12 strictly; R7.8's exception is the scan's alone). An order printed later whose slip says "put in 100 parcel"
+   while 100's slip never named it is nobody's traveller and stays its own row: 100 may have left the day before.
 8. **The red lists** gather: red, question and stuck pages (`openPages`) and `address` pages queued (R5.1); cancels the
    courier refused that are still tried (state due or working with an error; a cancel that gave up or found the parcel
    picked up is carried by its own alert, so it is not shown twice); every open alert but `hold_list_none` (good news),
@@ -4399,8 +4403,9 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
 9. **By hand (R6.5).** Refused, with what to do next, when the order is cancelled, already fulfilled with a number,
    archived, held, not fully paid, has no slip from Loupe, rides on another order's number or has its own live X or
    Delhivery number (scan it), has a number typed in the Dispatch list, or is not In progress (R7.12). A legacy D number
-   is not a reason: the order is a hand-list order. Its travellers (point 7) go after it: in progress, or open when held
-   at print and lifted since (R7.8); held ones stay (R4.4, Loupe never lifts a hold); another address never goes. The
+   is not a reason: the order is a hand-list order. Its travellers (point 7) go after it only when In progress (R7.12);
+   held ones stay (R4.4, Loupe never lifts a hold); a lifted one waits for its page and is fulfilled by hand later on its
+   own row; another person (`personKey`) never goes. The
    screen may pass the `travelsWith` it showed; if the parcel changed, nothing is sent. Recorded as a Dispatch parcel
    with carrier "By hand" and no number (`pushed_by`, `pushed_at` = who and when) and a `dispatch.by_hand` event on every
    click, refusals too. One fulfilment per order: the row claim, one single-attempt mutation, a re-read decides; a second

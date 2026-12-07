@@ -106,19 +106,31 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect(w.shop.get(gid(302))!.fulfillmentOrders[0].status).toBe('ON_HOLD')
       expect(w.calls).toEqual(['fulfil fo300', 'fulfil fo301'])
     })
-    it('a held-at-print order whose hold staff lifted goes too, although it is not In progress (R7.8)', async () => {
+    it('a held-at-print order whose hold staff lifted waits for its In progress page; the parcel goes without it (R7.12, strictly)', async () => {
       const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'OPEN')], club())
-      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301', 'Qimati302'])
-      expect(outcome).toMatchObject({ ok: true, fulfilled: 3 })
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
+      expect(outcome).toMatchObject({ ok: true, fulfilled: 2 })
+      expect(outcome.lines[2]).toEqual({ orderName: 'Qimati302', outcome: 'left', say: 'Qimati302 is waiting for its "Hold -> In progress" page. Once it prints, Qimati302 is in the hand list: fulfil it there.' })
+      expect(w.calls).toEqual(['fulfil fo300', 'fulfil fo301'])
+      // Its page printed and marked it In progress: it is fulfilled by hand on its own, with the same company.
+      Object.assign(w.shop.get(gid(302))!.fulfillmentOrders[0], { status: 'IN_PROGRESS' })
+      expect(await fulfilByHand(gid(302), 'desk', w.deps)).toMatchObject({ ok: true, fulfilled: 1 })
+      expect(w.fulfil).toHaveBeenLastCalledWith({ fulfillmentOrderIds: ['fo302'], company: 'By hand', number: null })
+    })
+    it('a lifted one already In progress goes with it', async () => {
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302)], club())
+      expect(await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301', 'Qimati302'])).toMatchObject({ ok: true, fulfilled: 3 })
     })
     it('a traveller that is only open, never held, is not fulfilled: it must be In progress', async () => {
       const w = setup([shopOrder(300), shopOrder(301, 'OPEN'), shopOrder(302, 'ON_HOLD')], club())
       const outcome = await fulfilByHand(gid(300), 'desk', w.deps)
       expect(outcome.lines[1]).toEqual({ orderName: 'Qimati301', outcome: 'left', say: 'Qimati301 is not In progress in Shopify. Loupe leaves it unfulfilled; ask the owner.' })
     })
-    it('another address never goes; nothing goes when the carrying order is not fulfilled first', async () => {
+    it('another person never goes (R0\'s key); nothing goes when the carrying order is not fulfilled first', async () => {
       const away = setup([shopOrder(300), shopOrder(301, 'IN_PROGRESS', { shippingAddress: { ...shopOrder(301).shippingAddress!, address1: '9 Other Road' } }), shopOrder(302, 'ON_HOLD')], club())
       expect((await fulfilByHand(gid(300), 'desk', away.deps)).lines[1]).toMatchObject({ orderName: 'Qimati301', outcome: 'left' })
+      const flat = setup([shopOrder(300), shopOrder(301, 'IN_PROGRESS', { shippingAddress: { ...shopOrder(301).shippingAddress!, address2: 'Flat 2' } }), shopOrder(302, 'ON_HOLD')], club())
+      expect((await fulfilByHand(gid(300), 'desk', flat.deps)).lines[1]).toMatchObject({ orderName: 'Qimati301', outcome: 'fulfilled' })
       const failing = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())
       failing.behaviour.fulfil = 'fails'
       const outcome = await fulfilByHand(gid(300), 'desk', failing.deps)
@@ -126,7 +138,7 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect(failing.fulfil).toHaveBeenCalledTimes(1)
     })
     it('nothing is sent when the parcel changed since the list showed it', async () => {
-      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'OPEN')], club())
+      const w = setup([shopOrder(300), shopOrder(301), shopOrder(302)], club())
       const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
       expect(outcome).toMatchObject({ ok: false, say: 'This parcel changed since the list was read. Reload Dispatch and check it again.' })
       expect(w.fulfil).not.toHaveBeenCalled()
