@@ -74,12 +74,14 @@ async function onePage(pageId: string): Promise<SlipPage | null> {
   if (error) throw new Error('The page could not be read. Reload and try again.')
   return (data as unknown as SlipPage | null) ?? null
 }
-/** Retry (R2.3, hard rule 4): a red page or one stuck in a dead request goes back to the queue now. The booking whose
- * answer was lost is forgotten here: the person has checked the courier, and the next booking takes a new reference. */
+/** Retry (R2.3, hard rule 4): a red page or one stuck in a dead request goes back to the queue now. Only an "answer lost"
+ * page forgets its booking reference: the person has checked the courier, and the next booking takes a new reference. Any
+ * other page keeps it, so a booking its dead request may have made is settled before anything is booked again. */
 export async function retryPage(pageId: string, by: string): Promise<SlipPage> {
   const page = await onePage(pageId)
   if (!page || !['red', 'working'].includes(page.state)) throw new Error('This page is not waiting any more. Reload Print slips.')
-  const { error } = await db().from('slip_pages').update({ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, booking_ref: null, claim_token: null })
+  const lost = page.state === 'red' && page.red_kind === 'answer_lost'
+  const { error } = await db().from('slip_pages').update({ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, claim_token: null, ...(lost ? { booking_ref: null } : {}) })
     .eq('id', pageId).eq('state', page.state)
   if (error) throw new Error('The page could not be put back. Try again.')
   await recordPage(pageId, 'page.retry', { order: page.order_number, kind: page.kind, was: page.state, red: page.red_kind, reason: page.red_reason, lostRef: page.booking_ref }, by)

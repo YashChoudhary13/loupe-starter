@@ -46,11 +46,15 @@ describe('queuePage and dropPages, what other packages call (D192)', () => {
 })
 
 describe('the actions on a waiting page', () => {
-  it('Retry puts a red page back in the queue and forgets a lost booking; a page no longer waiting is refused', async () => {
+  it('Retry puts a red page back in the queue; only an "answer lost" page forgets its booking reference; a page no longer waiting is refused', async () => {
     db.queue.push({ data: page('red') }, { error: null }, {})
     expect((await retryPage('p1', 'staff')).order_number).toBe(9)
-    expect(did('slip_pages', 'update')[0]).toEqual([{ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, booking_ref: null, claim_token: null }])
+    expect(did('slip_pages', 'update')[0]).toEqual([{ state: 'queued', red_kind: null, red_reason: null, red_code: null, next_try_at: null, red_since: null, claim_token: null, booking_ref: null }])
     expect(did('events', 'insert')[0]![0]).toMatchObject({ event: 'page.retry', detail: { lostRef: 'Qimati9' }, actor: 'staff' })
+    db.calls.length = 0
+    db.queue.push({ data: page('red', { red_kind: 'check' }) }, { error: null }, {}) // a request died mid-booking: the reference stays for recover()
+    await retryPage('p1', 'staff')
+    expect(did('slip_pages', 'update')[0]![0]).not.toHaveProperty('booking_ref')
     db.queue.push({ data: page('printed') })
     await expect(retryPage('p1', 'staff')).rejects.toThrow('not waiting any more')
   })
