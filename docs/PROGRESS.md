@@ -52,7 +52,13 @@ Delhivery behind the `Courier` contract, draw Delhivery's label on the slip, and
 
 **Surprises:** the wallet crash answer says "Package might have been partially saved": after a top-up the same reference may come back "Duplicate order id" with nothing findable, so B must move to the next reference (`-2`) when `findByReference` is null.
 
-**Next session should start with:** the second half once B and A are on `claude/order-flow` and the lead says go.
+**Second half (same day, lead's word):** merged B at 3ff40f0 and `claude/order-flow` at 8237285; Delhivery in `couriers(env)`,
+Dispatch's `CARRIERS`, `detectCarrier` (14 digits) and the scan (`scanCarrier`, the fulfilled line names the courier);
+`DELHIVERY_API_KEY` in `.env.local.example`; the scan world's rider courier id `DTDC` (B's type). Evidence: 23 dispatch,
+slips, flow and courier test files, 325 tests pass, including a Delhivery waybill scanned and fulfilled with company
+Delhivery; removing the scan mapping fails 2 of them. `tsc` and eslint clean.
+
+**Next session should start with:** H's `raiseAlert` in the wallet route once H is merged (one marked line).
 
 ---
 

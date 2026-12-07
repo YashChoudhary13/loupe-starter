@@ -4274,6 +4274,14 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    branch the route's alert is a server-log stand-in.
 6. `dispatch_parcels.carrier` accepts `Delhivery` (`20261207160000_dispatch_delhivery.sql`, the check replaced, not
    dropped). `pickupToday()` answers null until a read of Delhivery's pickups is found (design risk 4).
+7. **Wired (second half, on B's contracts at 3ff40f0 and A at 72c7dd4):** `couriers(env)` holds Delhivery whenever
+   `DELHIVERY_API_KEY` is set (the key the pin check already uses), with the wallet read when the D1 settings are there.
+   Dispatch's `CARRIERS` gains `Delhivery` (sent to Shopify as company "Delhivery", as `fulfil_one.py` does);
+   `detectCarrier` reads exactly 14 digits as Delhivery (`DELHIVERY_WAYBILL`: all 130 of Qimati's waybills; Tirupati's
+   are 12), so a typed waybill is no longer filed under Tirupati (design risk 16); `scanCarrier` fulfils a live
+   Delhivery waybill like an X number (R7.1) and the scan's card names the courier. **Consequence:** the key is already
+   on the server, so Delhivery booking starts with the first print after D's deploy; that first Delhivery slip is the
+   live proof and should be watched.
 
 Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), `state` sent
 as the province code, the wallet answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
