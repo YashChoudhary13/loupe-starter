@@ -4318,6 +4318,9 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
    holds it, with that event's generation, so the RPC replays it. The lookup used to cover only the current club, so a lost
    answer followed by the order leaving the club (cancelled, refunded, part paid, address changed) counted the piece a
    second time in another member; in an order that left for an address change, the doubled piece would hide a missing one.
+   Every club scan makes this lookup, so `qc_events` gains an index on `request_id`
+   (`20261207180000_qc_events_request_id.sql`); until the owner runs `npm run db:push`, the lookup reads the whole table
+   on every club scan and grows slower as scans pile up.
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).
