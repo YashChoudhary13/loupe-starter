@@ -102,14 +102,19 @@ const shipments = (json: unknown): Shipment[] | null => {
   const data = (json as { ShipmentData?: { Shipment?: Shipment }[] } | null)?.ShipmentData
   return Array.isArray(data) ? data.flatMap(item => item?.Shipment ? [item.Shipment] : []) : null
 }
-/** Delhivery's status words to what Loupe shows (R6.7 only shows and alerts; nothing acts on it). */
+/** Delhivery's status words to what Loupe shows and alerts on (R4.3, R6.7; nothing is fulfilled or cancelled from it).
+ * Seen in Qimati's own reads: Manifested/UD ("Manifest uploaded"), Not Picked (a cancelled booking, at once and weeks
+ * later, vault 7234, 6652), In Transit/UD ("Added to Bag", "Bag Received at Facility", "Vehicle Departed"; also a parcel
+ * cancelled in transit, vault 7327), Delivered/DL ("Delivered to consignee"). From Delhivery's lifecycle page only:
+ * Pending, Scheduled and Dispatched (on the move; "Out for delivery" seen as an instruction, vault 4207), Cancelled, RTO,
+ * DTO, Collected, and the types RT (a return leg, even when the status says In Transit), PU and CN (reverse pickups). */
 export function trackedState(status: string, type: string): Tracked['state'] {
   const s = status.trim().toLowerCase(), t = type.trim().toUpperCase()
   if (s.includes('cancel') || t === 'CN') return 'cancelled'
   if (/^(rto|dto|returned)/.test(s) || t === 'RT') return 'returned'
-  if (s === 'delivered' || t === 'DL') return 'delivered'
+  if (s === 'delivered' || s === 'collected' || t === 'DL') return 'delivered'
   if (s === 'manifested' || s === 'not picked') return 'booked'
-  if (s === 'in transit' || s === 'pending' || s === 'dispatched' || t === 'PU') return 'picked_up'
+  if (s === 'in transit' || s === 'pending' || s === 'scheduled' || s === 'dispatched' || t === 'PU') return 'picked_up'
   return 'unknown'
 }
 /** One answer of the track call. An answer without shipments ("No such waybill or Order Id found") is nothing found for
@@ -117,15 +122,12 @@ export function trackedState(status: string, type: string): Tracked['state'] {
 export function readTrack(json: unknown): Map<string, Tracked> {
   return new Map((shipments(json) ?? []).map(s => [String(s.AWB), { state: trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? ''), raw: [s.Status?.Status, s.Status?.Instructions].filter(Boolean).join(': '), at: s.Status?.StatusDateTime || null }]))
 }
-/** A waybill booked under this reference and still only Manifested, or null. Tracking cannot tell a cancelled booking
- * from a live one: a cancelled booking keeps its reference taken (vault 8405) and reads "Not Picked" at once and weeks
- * later (vault 7234, 6652), so only "Manifested" is taken; a parcel in transit, delivered or returned is never the
- * answer just lost. Contract for the caller (B): adopt a found waybill only after Loupe's own attempt with this
- * reference got no answer (`unknown`, its attempt recorded). REFERENCE_TAKEN after a definite failure (the wallet crash
- * "might have been partially saved") or on a reference Loupe never sent (the Mac, the panel) is not adopted: the next
- * reference, or red for a person. */
+/** A waybill booked under this reference that Delhivery reports as booked and not yet picked up (Manifested or Not
+ * Picked), or null; a parcel in transit, delivered or returned is never the answer just lost. It makes no claim about
+ * cancellation: a cancelled booking keeps its reference (vault 8405) and reads "Not Picked" like a live one not yet
+ * picked up (vault 7234). Which waybill to adopt is the caller's decision, on Loupe's own references (design 2.4 point 22). */
 export function liveByReference(json: unknown, reference: string): string | null {
-  const live = (shipments(json) ?? []).find(s => String(s.ReferenceNo) === reference && (s.Status?.Status ?? '').trim().toLowerCase() === 'manifested' && WAYBILL.test(String(s.AWB)))
+  const live = (shipments(json) ?? []).find(s => String(s.ReferenceNo) === reference && trackedState(s.Status?.Status ?? '', s.Status?.StatusType ?? '') === 'booked' && WAYBILL.test(String(s.AWB)))
   return live ? String(live.AWB) : null
 }
 /** The text of a Delhivery One tool's answer, sent as server-sent events or as plain JSON-RPC (as `d1-mcp-mint` reads it). */

@@ -129,13 +129,15 @@ describe('Delhivery booking failures (R2.1, design 2.2): account waits in red, o
 })
 
 describe('Delhivery: find by reference, label, cancel, track', () => {
-  it('finds a waybill under a reference only while it is Manifested, the state of an answer just lost', async () => {
+  it('finds a waybill under a reference only while Delhivery reports it booked and not picked up', async () => {
     const list = (...items: unknown[]) => ({ ShipmentData: items })
-    expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001')).toBe(WAYBILL)
-    // A cancelled booking reads "Not Picked" (vault 7234, 6652), like 9739's on the Mac (vault 8405): never adopted.
-    expect(liveByReference(list(shipmentOf('90000000000024', 'Qimati9001', 'Not Picked', 'UD'), shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001')).toBe(WAYBILL)
-    for (const [status, type] of [['Not Picked', 'UD'], ['In Transit', 'UD'], ['Delivered', 'DL'], ['Returned', 'RT'], ['Cancelled', 'CN']])
-      expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', status!, type!)), 'Qimati9001')).toBeNull()
+    expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001-L', 'Manifested', 'UD')), 'Qimati9001-L')).toBe(WAYBILL)
+    // "Not Picked" is booked as far as tracking can tell: a cancelled booking reads the same (vault 7234), so the caller
+    // decides what to adopt on its own references (design 2.4 point 22).
+    expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001-L', 'Not Picked', 'UD')), 'Qimati9001-L')).toBe(WAYBILL)
+    for (const [status, type] of [['In Transit', 'UD'], ['Dispatched', 'UD'], ['Delivered', 'DL'], ['Returned', 'RT'], ['In Transit', 'RT'], ['Cancelled', 'CN'], ['Lost', 'LT']])
+      expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001-L', status!, type!)), 'Qimati9001-L')).toBeNull()
+    expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD')), 'Qimati9001-L')).toBeNull()
     expect(liveByReference(list(shipmentOf(WAYBILL, 'Qimati9001-2', 'Manifested', 'UD')), 'Qimati9001')).toBeNull()
     expect(liveByReference({ Error: 'No such reference' }, 'Qimati9001')).toBeNull()
     const { seen, send } = network(() => json(list(shipmentOf(WAYBILL, 'Qimati9001', 'Manifested', 'UD'))))
@@ -174,8 +176,11 @@ describe('Delhivery: find by reference, label, cancel, track', () => {
     expect(JSON.parse(seen[0].body)).toEqual({ waybill: WAYBILL, cancellation: 'true' })
   })
   it('reads Delhivery status words as Loupe shows them', () => {
-    expect([['Manifested', 'UD'], ['Not Picked', 'UD'], ['In Transit', 'UD'], ['Pending', 'UD'], ['Dispatched', 'UD'], ['Delivered', 'DL'], ['RTO', 'RT'], ['Cancelled', 'CN'], ['Lost', 'LT']].map(([s, t]) => trackedState(s!, t!)))
-      .toEqual(['booked', 'booked', 'picked_up', 'picked_up', 'picked_up', 'delivered', 'returned', 'cancelled', 'unknown'])
+    // Seen in Qimati's reads: Manifested, Not Picked, In Transit, Delivered. The rest from Delhivery's lifecycle page.
+    const words = [['Manifested', 'UD'], ['Not Picked', 'UD'], ['In Transit', 'UD'], ['Pending', 'UD'], ['Scheduled', 'UD'], ['Dispatched', 'UD'], ['Delivered', 'DL'], ['Collected', 'DL'],
+      ['RTO', 'RT'], ['In Transit', 'RT'], ['DTO', 'RT'], ['Returned', 'RT'], ['Cancelled', 'CN'], ['Lost', 'LT'], ['', '']]
+    expect(words.map(([s, t]) => trackedState(s!, t!))).toEqual(['booked', 'booked', 'picked_up', 'picked_up', 'picked_up', 'picked_up', 'delivered', 'delivered',
+      'returned', 'returned', 'returned', 'returned', 'cancelled', 'unknown', 'unknown'])
     const tracked = readTrack({ ShipmentData: [shipmentOf(WAYBILL, 'Qimati9001', 'In Transit', 'UD')] })
     expect(tracked.get(WAYBILL)).toEqual({ state: 'picked_up', raw: 'In Transit: In Transit note', at: '2026-12-07T12:00:00' })
     expect(readTrack({ Error: 'No such waybill or Order Id found' }).size).toBe(0)

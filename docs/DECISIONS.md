@@ -4259,11 +4259,14 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
    id" (`REFERENCE_TAKEN`), which may be our own lost booking. **Default (confirmed by the lead, design 2.4 point 10):** any
    other package refusal is `account`, so an unknown reason waits in red with an alert instead of moving the parcel to India Post by itself.
 3. **Delhivery refuses a second booking under one reference**, so an `unknown` can never become two parcels: the caller
-   asks `findByReference`. Tracking cannot tell a cancelled booking from a live one (a cancelled booking keeps its
-   reference, vault 8405, and reads "Not Picked" at once and weeks later, vault 7234, 6652), so only a waybill still
-   "Manifested" is returned; a failed look-up throws rather than answering "not found". The caller adopts it only after
-   its own attempt with that reference got no answer; a taken reference after a definite failure, or one Loupe never
-   sent, goes to the next reference or red (review round 1).
+   asks `findByReference`, which returns a waybill only while Delhivery reports it booked and not picked up (Manifested
+   or Not Picked); a failed look-up throws rather than answering "not found". It makes no claim about cancellation:
+   a cancelled booking keeps its reference (vault 8405) and reads "Not Picked" like a live one (vault 7234). Loupe books
+   under its own references (`Qimati9801-L`, `-L2`, `-LB2`, `-LR1`), apart from the Mac's bare order names, and B
+   decides what to adopt (lead, design 2.4 point 22). Delhivery's order id takes letters, digits and hyphens (Qimati's
+   `-B`, `-C`, `-E` bookings; its documented samples run to 30 characters) and refuses only `& # % ; \`.
+   Track words: seen in Qimati's reads Manifested, Not Picked, In Transit, Delivered; from Delhivery's lifecycle page
+   Pending, Scheduled, Dispatched, Cancelled, RTO, DTO, Collected and the types RT, PU, CN (`trackedState`).
 4. **The label** keeps only `sort_code`, `pt`, `weight` and `cd` from the packing slip; nothing about the customer is
    stored, the slip reads that from the order. `delhiveryLabelBlock` draws it in D190's boxes: receiver and big
    pincode, the waybill as Code 128 and in type, SORT, Pre-paid / Don't collect money (only when the label says prepaid),
