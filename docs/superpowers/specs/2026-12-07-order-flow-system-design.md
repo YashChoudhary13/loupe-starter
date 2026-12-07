@@ -369,6 +369,19 @@ switched off by `REBOOK_DELHIVERY`, so `rebook` is always false and no `club` re
     reference is tried again on the bounded schedule, then a person decides. The next reference is never booked by
     itself while the current one is taken; it is taken only after a deliberate cancel (point 22's last sentence, the
     owner's parcel actions).
+39. *R7.8 corrected by the owner* (7 Dec evening, after his first live scans: "we decided old orders would've fulfilled
+    on their own right, if the new order is not on hold"). An older partner recorded as held when the slip printed is
+    sent with the parcel: the confirm sheet shows it as an order that will be sent, and at the confirm tap, once the
+    carrying order is fulfilled, the scan releases its Shopify hold where it has one and fulfils it with the carrying
+    number. This reverses rows R4.4 and R7.8 of the table in section 1 and open point 9 ("A drops the hold release"):
+    the release belongs in A, for this case alone. Unchanged: a carrying order held or partly held stops the parcel; a
+    partner no longer fully paid, at another address or cancelled is never fulfilled; a partner put on hold after the
+    slip printed is red; a held partner newer than the carrying order is not fulfilled; By hand and the hand list stay
+    strict (R7.12). For B: `heldWith` is recorded as now; the "Hold -> In progress" page still prints when staff lift a
+    traveller's hold by hand before the scan, never for an order the scan has already fulfilled; no slip tells staff
+    to lift the hold of a held older order that travels with a new one. B also marks an order's open part In progress
+    when its "Order edited, added items" page prints (review-f: the scan and By hand fulfil only the In progress
+    part).
 
 **Ownership, amended 7 Dec:** in `slips/store.ts` (B's file) the lookups `liveSlips`, `cancelledSlips` and `slipsListing`
 belong to A and stay as they are; A's rider lookup is `src/lib/dispatch/scan-slips.ts`. `addressHash`, `slipLines` and
@@ -520,6 +533,7 @@ Counts come from slip rows, pages, cancels and alerts, plus one fresh Shopify re
 50); Delhivery picked up through `track` on the day's numbers. A past day is read the same way (R8.2).
 
 **Amended 7 Dec, for package F** (the architect's readings where the design was silent; the lead agrees):
+By hand is offered and accepted only on D-series rows (R6.5, the owner: hand-over happens only for nearby orders, which are D-series); every other row answers "By hand is only for nearby D parcels. Type its number instead." (lead, 7 Dec, after review-f).
 1. *The hand list's travellers (R6.4).* Same person is `personKey` (R0). The hand list follows R7.12 strictly: only an
    In progress order is fulfilled there; R7.8's exception belongs to the scan alone. A traveller that was held at print
    and whose hold staff have lifted becomes In progress when its "Hold -> In progress" page prints (R4.5) and is shown as
@@ -528,7 +542,7 @@ Counts come from slip rows, pages, cancels and alerts, plus one fresh Shopify re
    later that says "put in 100 parcel" but is not on 100's slip stays its own row. A Delhivery order printed with no
    booking (2.4 points 19 and 31) is a hand-list row too.
 2. *The day summary (R8.1).* Each order of the window is counted in exactly one place, in this order of precedence:
-   cancelled, By hand, held (not fully paid included), Need Address, red booking, red address, waiting, then the slip's
+   cancelled, By hand, fulfilled (under its courier: the parcel has left, lead 7 Dec after review-f), held (not fully paid included), Need Address, red booking, red address, waiting, then the slip's
    courier, then no courier known. "Fulfilled" is a split inside each courier's place, not a place of its own; a
    fulfilled order whose slip names no courier goes under its fulfilment's tracking company. Riders are counted under
    their parcel's courier, as booked. A failed In progress mark is a highlight inside its courier. Counts are of orders,
