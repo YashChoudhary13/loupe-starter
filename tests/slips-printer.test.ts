@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { autoWork, noteFor, printer, ROUNDS, type PrinterIO } from '@/components/slips/printer'
+import { autoWork, BATCH_TRIES, noteFor, printer, ROUNDS, STOP_AFTER, type PrinterIO } from '@/components/slips/printer'
 
 /** The Print slips page's own printing (design 2.4 points 36 and 37, the lead's single-flight rule after review-g), run
  * with a pretend server and print. */
@@ -87,6 +87,25 @@ describe('a refused print never loops (flow-g on the twin: 515 posts in 97 s)', 
     const recovered = page({ '/api/slips/b0': [doc('b0')] }) // a batch not on paper printed, nothing new: read again once
     await recovered.run.autoRun({ batches: ['b0'], fresh: false }, '')
     expect(recovered.refreshes()).toBe(1)
+  })
+  it('after a failure in a read the page prints nothing more until the next scheduled read; a batch failing again and again is left to a person', async () => {
+    const p = page({ '/api/slips/b0': Array.from({ length: BATCH_TRIES }, () => ({ status: 400, body: 'Shopify could not return Qimati7.' })), '/api/slips/b9': [doc('b9')], '/api/slips': [doc('b1')] })
+    const work = { batches: ['b0', 'b9'], fresh: true }
+    for (let read = 0; read < BATCH_TRIES; read++) await p.run.autoRun(work, '') // three scheduled reads: b0 fails, nothing after it is tried
+    expect(p.posts).toEqual(Array.from({ length: BATCH_TRIES }, () => 'GET /api/slips/b0'))
+    await p.run.autoRun(work, '') // the fourth: b0 waits for Print now; the other batch and the new work print
+    expect(p.posts.slice(BATCH_TRIES)).toEqual(['GET /api/slips/b9', 'POST /api/slips/b9/ack', 'POST /api/slips', 'POST /api/slips/b1/ack']); expect(p.notes.at(-1)).toBeNull()
+  })
+  it('after STOP_AFTER failing reads in a row the page stops and says so with the last answer; a click starts it again', async () => {
+    const refusal = { status: 403, body: 'Open Print slips in Loupe before printing.' }
+    const p = page({ '/api/slips': [...Array.from({ length: STOP_AFTER }, () => refusal), doc('b1'), doc('b2')] })
+    const work = { batches: [], fresh: true }
+    for (let read = 0; read < STOP_AFTER + 2; read++) await p.run.autoRun(work, '')
+    expect(p.posts).toHaveLength(STOP_AFTER)
+    expect(p.notes.at(-1)).toBe(`Automatic printing has stopped: ${STOP_AFTER} reads in a row printed nothing. The last answer: Open Print slips in Loupe before printing. Press Print to start it again.`)
+    await p.run.printAll('') // a person's click
+    await p.run.autoRun(work, '')
+    expect(p.prints).toEqual(['<html>b1</html>', '<html>b2</html>'])
   })
   it('a click reads the list again whatever came back, so its notes and red pages show', async () => {
     const p = page({ '/api/slips': [{ status: 409, body: 'Nothing printed. Waiting red, tried again in 5 minutes: Qimati1 (DTDC is down).' }] })
