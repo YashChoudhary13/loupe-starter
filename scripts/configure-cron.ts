@@ -60,6 +60,14 @@ const JOBS: readonly CronJob[] = [
     timeoutMilliseconds: 120_000,
   },
   {
+    // D198: order-flow alerts that did not go are sent again (after 1, 2 and 5 minutes, then failed and shown).
+    name: 'loupe-alerts',
+    schedule: '*/5 * * * *',
+    path: '/api/cron/alerts',
+    // A run is at most 10 alerts × (8 + 20) s; the alerts' lease (5 min) is longer than that.
+    timeoutMilliseconds: 285_000,
+  },
+  {
     // D194, R2.5: the Delhivery wallet every half hour, 08:30 to 17:00 Asia/Kolkata; below Rs 1,000 one alert a day.
     name: 'loupe-delhivery-wallet',
     schedule: '*/30 3-11 * * *',

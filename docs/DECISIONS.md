@@ -4295,3 +4295,64 @@ only: the adapter, the label block, the wallet route and the migration; wiring i
 
 Not proven without a live call: the packing slip JSON for this account (its fields and the weight unit), the wallet
 answer's field, the token flow from the server, and whether `DELHIVERY_API_KEY` books.
+
+### D198 — Order-flow alerts: a row first, then the owner's Telegram and the WhatsApp bot's door (2026-12-07)
+
+Package H of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.8): the channels
+for R2.1, R2.3, R2.5, R4.3, R4.8, R6.3 and R6.6 to R6.8. Every other package is handed `raiseAlert` as `deps.alert`.
+
+1. **One module, one table.** `src/lib/flow/alerts.ts`: `raiseAlert(input: AlertInput)` inserts into `flow_alerts`
+   under `(shop_domain, kind, key)` with `ignoreDuplicates` (a repeat is a no-op, answered `'already'`; one key under
+   two kinds is two alerts, so `cancel_failed` and `picked_up_while_cancelling` on one number both go) and sends at once;
+   `openAlerts(kinds)` and `resolveAlert` serve Dispatch's red lists. It never throws: `'failed'` means the row could not
+   be stored (bad input or the database), and nothing was sent. Every attempt and every resolve writes `events`
+   (`flow.alert_raised`, `flow.alert_attempt`, `flow.alert_resolved`, entity `flow_alert`).
+2. **Bounded resends (hard rule 4).** The first try at once, then after 1, 2 and 5 minutes (`/api/cron/alerts`, pg_cron
+   `loupe-alerts` every 5 minutes, so in practice at the next tick); after the fourth try what still waits is `failed`
+   and shown. 408, 429, 5xx and no answer are tried again; any other refusal fails at once. Only the channels still
+   waiting are tried again. `next_try_at` is also the lease of the attempt in flight; the cron's claim is a
+   compare-and-set on `tries`, so two cron calls try an alert once, a sender that died is taken over when its lease
+   passes, and a fourth try that died is failed without a fifth. Waits: 8 s for Telegram, 20 s for the door (lead). The
+   lease is 5 minutes from each alert's own claim (the clock is read per alert), longer than a whole run at full waits (10 alerts × (8 + 20) s = 280 s), so a slow door never lets
+   a second run take the same alert; the first try's lease is its 1-minute resend time.
+3. **A channel not set up is off and says so** (`sent.<channel> = { state: 'off', note }`), the row is stored and shown,
+   and an off channel is not tried later for that alert (turning a channel on does not send old alerts).
+4. **Telegram (owner)**: `sendMessage` with `ALERT_TELEGRAM_BOT_TOKEN` to `ALERT_TELEGRAM_CHAT_ID`, `parse_mode: HTML`,
+   the house note of `ceo-bot/fmt.mjs` (bold headline, `•` bullets, a bold label before "Label: rest", a bold Orders
+   bullet), every piece of data escaped, cut on a line under Telegram's 4,096 characters. The token is only in the
+   request URL: stored notes and logs use fixed sentences and Telegram's own description.
+5. **WhatsApp (team, wallet)**: only `POST` to the bot's `loupe-alert` door (`BOT_ALERT_WEBHOOK_URL`, or beside
+   `BOT_MISSING_WEBHOOK_URL` as `tracking-report` is), `Authorization: Bearer BOT_WEBHOOK_SECRET`, body exactly
+   `{ list, text, key }`: the key is `<kind>:<the alert's key as stored>` (cleaned; at most 200 characters together,
+   refused at raise rather than cut). The door remembers (list, key) and answers a repeat 200 `duplicate: true` without
+   sending; the kind in it keeps two kinds on one list with the same key two messages, since Loupe's row is unique on
+   (kind, key). `text` is the
+   headline and lines joined with `; `, one line with no control character and no run of
+   spaces, at most 400 characters (the door takes 500). Loupe never calls WhatsApp; the bot keeps the numbers and sends
+   the approved template. The door's address is `BOT_ALERT_WEBHOOK_URL`, or the missing-pieces door's with
+   `loupe-missing` replaced by `loupe-alert`. Its answers, as the lead fixed them: 200 sent (the count, and `failed: k`,
+   go in the note) and 200 `held: true` (its limit of one message per list a minute; the next message names it) are
+   delivered and never resent, held recorded as its own state so Dispatch shows it apart from sent; 200 `duplicate`
+   is delivered too (an earlier try went, its answer was lost), state sent with a "Duplicate" note; 400 (its error in
+   the note) and 403 (the secret) fail for good; 502, 503, no answer and a timeout are resent on the schedule above.
+   Beyond the contract: any gateway answer (504, Cloudflare's 52x) and a 408 or 429 (the tunnel's, before the door) are
+   resent like a timeout; a 500 (the door ran and
+   broke, perhaps after sending) and a 404 (the door is not there) fail for good and are shown, never a duplicate.
+6. **No customer data.** Callers write order numbers, tracking numbers and couriers only. As a backstop, the text, the
+   key and a resolve note lose their control characters, then their whitespace runs (a non-breaking space too), then
+   anything shaped like an Indian mobile number (10 digits from 6 to 9, with `+91`, `91` or `0`, spaces, dots or dashes
+   allowed, not glued to a letter or digit) or an email, before the row is stored, so it reaches no channel, row, event
+   or log. A refused input is logged without its key. Kept (tested): X and D numbers even when their digits start 6 to 9
+   (`D9876543210`), Tirupati's 12 digits, Delhivery's 14, an order number then a pincode. Lost, by design: a bare
+   10-digit number from 6 to 9 cannot be told from a phone, a Delhivery waybill that short included. A lone surrogate
+   in the input is dropped and a cut never leaves half an emoji (the door refuses one with a 400); a headline with no
+   letter or digit (only invisible characters) is refused, as the door would refuse it; and the door's text cuts a long headline first so the numbers in the lines still fit.
+   A channel that is off or failed is also said in the server log (channel and fixed note, never a value).
+7. **Resolving (R6.6)**: `resolveAlertAction(alertId, resolved, note?)` in `src/app/(shell)/dispatch/alert-actions.ts`,
+   actor from the session. A `still_in_office` alert is the owner's (admin) to mark, as R6.6 says; any operator marks
+   the others. Resolved or not resolved both close it and stop its resends.
+
+Rejected: a send left running after `raiseAlert` returns (an un-awaited promise loses its errors; the 8-second timeout
+per channel bounds the wait); sending an off channel later; a kind-by-kind WhatsApp sentence (the contract carries a
+headline and lines, not structured numbers). Not built: the twin's `fakeworld/alerts.mjs` (the twin was not handed over;
+fakes in the tests stand in).
