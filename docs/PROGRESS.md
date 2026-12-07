@@ -235,6 +235,94 @@ clean. Mutations caught: REBOOK_DELHIVERY false (3 fail), `>=` 3 days (1), no pe
 **Surprises:** R3.6 and R4.5 cross: a released order can ride on a NEWER carrier, so the ask and the ride look both ways.
 
 **Next session should start with:** read B's caller against the five points under D193 item 5.
+## 2026-12-07 — D195: order watcher, proofs on the local twin (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** prove on the twin's Postgres and PostgREST what fakes cannot: the lease, the jsonb-path and
+`window_day` filters, the last print time, the sweep's reads, the one pass over old HOLD rows, state and events.
+
+**Built:** a `describe.skipIf(LOUPE_ENV !== 'twin')` block in `tests/flow-watch.test.ts` (4 tests), run inside the twin's
+sandbox with its `app.env` (`./up.sh loupe-flow-e --dev`, then vitest under `sandbox-exec`), on invented orders 99801+.
+
+**Verified:** 4 passed on the twin (dda82e3 plus these tests): the lease (one of two at once wins, a non-holder cannot
+free it, an expired lease is taken); riders by `strip->ridesOn->>order` (settled ones included) and a rider's
+`parcelCancelled`; the sweep returning exactly the live-number, today's-window, ridden and recently-printed rows (not an
+older window, settled or baseline row); `oldHoldRows` returning 1,005 rows past PostgREST's 1,000-row cap (red when
+paging is removed: "got 1000"); `lastPrintAt`; `held_at` written and one `order_flow.watched` event; a whole tick on the
+real tables cancelling through B's `flow_request_cancel` (number moved to `cancelled`, `number_cancels` due), queuing
+the rider's `club` page, stamping the cursor, freeing the lease, and a second tick changing nothing. `./down.sh` after.
+
+**Not finished / known broken:** the hold and release paper test ("Hold -> In progress" from the auto page) waits for a
+finished B pipeline; the Shopify reads against the fake store and their query cost are not proven here.
+
+**Surprises:** none; every filter worked as written on the first run.
+
+**Next session should start with:** the paper test once B's pipeline is merged.
+
+## 2026-12-07 — D195: order watcher, review round 1 and the lead's decisions (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** answer review-e's ten findings and the lead's decisions on them.
+
+**Built:**
+- `react.ts`: `held_at` stays until the released page prints; R4.8 window by `officeClosed` and window day; "left" counts
+  from print and from a rider's fulfilment; riders judged by their fresh order; a carrying order settles only when no
+  rider still going rides on it; an address change hands riders a `club` page; a rider's carrying slip's cancelled numbers are dead.
+- `watch.ts`: a lease (one tick at a time), batches of 25 read and acted on at once, the sweep stamped only when it all
+  went through, rows with riders and of the last two window days swept, the sweep run even when the changed read
+  fails, a tick that throws recorded, the one pass over old HOLD rows, `raiseAlert` 'already' is no change.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 38 passed (react 17, watch 18,
+Shopify reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean.
+
+**Not finished / known broken:** the twin; the PostgREST filters of `supabaseWatchDeps` (lease, riders, ridden rows) are unproven until it.
+
+**Surprises:** none.
+
+**Next session should start with:** review-e's rerun of its probes (they need the new signatures), then the twin.
+
+## 2026-12-07 — D195: order watcher, second half: wired on B's contracts (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher on B's real queue, cancels and numbers, with its Shopify reads and cron route.
+
+**Built:**
+- merge of `claude/flow-b` at 3ff40f0 (B's contracts and migration).
+- `src/lib/flow/react.ts` → reads strips with B's `liveNumbers` / `assignedNumber`; `react(row, fresh, now, compareFrom)`.
+- `src/lib/flow/watch.ts` → `supabaseWatchDeps` (rows with riders, `held_at` / `settled_at`, events, `order_flow_state` stamps) and `runWatch`.
+- `src/lib/shopify/flow-orders.ts` → `updatedOrderIds`, `readFlowOrders`.
+- `src/app/api/cron/order-watch/route.ts`; `loupe-order-watch` (`*/3 * * * *`) in `scripts/configure-cron.ts`.
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 25 passed (react 14, watch 8, Shopify
+reads 3); `npx tsc --noEmit` clean; eslint on the changed files clean. The full suite fails the same 23 files as
+`claude/order-flow` (database and webhook-secret tests, no `.env` here).
+
+**Not finished / known broken:**
+- `supabaseWatchDeps`' PostgREST filters (jsonb paths for riders and the sweep) are unproven until the twin.
+- Shopify's query cost of `readFlowOrders` (25 orders with lines and fulfilments a call) is unproven until the first live tick.
+- The twin test (a hold and its release printing "Hold -> In progress") waits for the twin.
+
+**Surprises:** none.
+
+**Next session should start with:** the twin, once the lead hands it over.
+
+## 2026-12-07 — D195: order watcher, first half (branch `claude/flow-e`, not pushed)
+
+**Goal this session:** the watcher's rules as a pure function and its loop, with every outside call injected, proven with fakes.
+
+**Built:**
+- `src/lib/flow/react.ts` → `react`, `heldReason`, `addressHash`, `slipLines`, `lineChanges` (D195).
+- `src/lib/flow/watch.ts` → one tick: cursor with 10 minutes' overlap, the 30-minute sweep, actions applied in order, events per order.
+- `tests/flow-react.test.ts` (14), `tests/flow-watch.test.ts` (8).
+
+**Verified:** `npx vitest run tests/flow-react.test.ts tests/flow-watch.test.ts` → 22 passed; `npx tsc --noEmit` and
+eslint on the four files clean. Each row of the design's table has a test; a missed tick, a failed tick, a failed action
+and two ticks at once each end in the same state as one clean tick; a first tick over rows printed before B goes live queues nothing.
+
+**Not finished / known broken:**
+- B's `liveNumbers`, `assignedNumber`, `queuePage`, `dropPages`, `requestCancel` and H's `raiseAlert` are stand-ins in the tests.
+- Second half not started: `src/lib/shopify/flow-orders.ts`, `src/app/api/cron/order-watch/route.ts`, its pg_cron job, the twin.
+
+**Surprises:** none in the code; old rows (before B's migration) have no `held_at`, `address_key` or `lines`, handled in `react`.
+
+**Next session should start with:** B's commit: swap the stand-ins for B's functions and write the Shopify reads.
 
 ---
 

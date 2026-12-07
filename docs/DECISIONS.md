@@ -4556,3 +4556,58 @@ ten or more digits in courier text are hidden before anything is stored. The pag
 `components/slips/printer.ts`: one print at a time across every caller (a ref, not the rendered stage), the
 acknowledgement awaited with three tries, never sent for a frame replaced before it printed, and Cloudflare's 524 page
 said in one sentence.
+### D195 — The order watcher: what Loupe does when an order changes after its slip printed (2026-12-07)
+
+Package E of the order-flow design (`docs/superpowers/specs/2026-12-07-order-flow-system-design.md` §2.5), for R4.1,
+R4.3 (through B's cancel queue), R4.5, R4.8, R5.1 to R5.3, R6.3 and R3.8. Built on B's contracts at 3ff40f0, proven with
+fakes; the twin and the live proofs are still to come.
+
+1. **State, not events.** `react(row, fresh, now, ctx)` (`src/lib/flow/react.ts`) reads the slip row as stored (with its
+   riders and their orders as Shopify has them now) and the order as Shopify has it now, and answers actions: cancel a
+   number, drop pages, queue a `released`, `address`, `added` or a rider's `club` page, raise an alert, write `held_at`
+   or `settled_at`. Run again on the state its own answer leaves, it answers nothing new, so a missed, failed or doubled
+   tick heals. Numbers come from B's `liveNumbers` and `assignedNumber`. The order inside an answer is fixed: numbers are
+   cancelled first, the row's own mark last, and the loop stops a row at the first action that fails.
+2. **First match wins.**
+   - *Left:* fulfilled, or a fulfilment made since the slip printed (a part fulfilment from before print is not this
+     parcel), or a rider fulfilled with this parcel's number: never cancel. Compare the numbers used since print and since
+     the first tick with the one Loupe assigned (R6.3: another number, one cancelled on this slip or on the slip it rides
+     on, or none when one was assigned alerts the team, keyed per fulfilment); settle when fully fulfilled. A cancelled
+     order whose parcel left with a rider drops its pages and settles, with no cancel.
+   - *Cancelled, refunded or voided* (R5.2): cancel, drop, and hand the parcel to the oldest rider still going (not
+     cancelled, held or sent in Shopify) with a `club` page; settle once no such rider rides on it, so a rider cancelled
+     before its page printed passes it on (lead's rule).
+   - *Held:* cancel its own numbers, a carrying order's too (R3.8); the first time, `held_at`, and the owner's alert while
+     the office is closed (R4.8, below). A row held at print has `held_at` already (B, or the one pass below), so a null
+     one here is a hold placed since, a released D-series slip without a number included.
+   - *`held_at` set, not held* (R4.5): queue `released`, nothing else; `held_at` stays until that page prints and B clears
+     it with `address_key` and `lines` (lead). A hold, an address edit and a release print one first page.
+   - *Otherwise:* an address hash different from the printed one cancels, queues `address` and hands riders a `club` page
+     (another address is another person, lead); lines changed while In progress queue `added`, which B works out at print.
+3. **Held is one definition**: `heldReason` = `holdReason` (`slips/plan.ts`) or not fully paid (RULES §0, R1.3).
+4. **One function each for what B stores at print**: `addressHash` (sha256 of D184's `addressKey`), `slipLines` and
+   `lineChanges`, for B's `flow/numbers.ts` (lead's decision; in `react.ts` until B places them). A null `address_key` or
+   `lines` (a row printed before B went live) is not comparable: no `address` or `added` page ever comes from a null.
+5. **R4.8's window** is from 4:30 pm until the office PC prints by itself again (`officeClosed`: no print before 4:30 pm
+   IST since the last cutoff; an evening print by the button does not end it), keyed by order and window day, so a hold
+   seen after midnight or an alert retried then goes once.
+6. **The loop** (`src/lib/flow/watch.ts`): one tick at a time (a 10-minute lease in `order_flow_state`, freed at the end;
+   a tick stops taking batches 2 minutes before it runs out, so ticks never overlap and the next goes on from state);
+   orders updated since the cursor minus 10 minutes, and every 30 minutes the rows with a live number, an unsettled rider
+   a window day of the last two, or a page printed in the last two days (a hold on a parcel without a number, R4.8:
+   a released or new-address page of an older window too); the sweep runs even when the read of
+   changed orders failed. Each batch of 25 is read fresh with its riders and acted on at once. The cursor moves only when every order of
+   the tick went through, the sweep's stamp only when every swept row did; `watch:cursor` is what Dispatch shows as the
+   watcher's last run. Fulfilments older than the first tick (`watch:since`) are not compared. Once (`watch:holds`), rows
+   printed as HOLD before B went live that are still held get their print time as `held_at`, with no cancel and no alert,
+   so their release prints; ones already released are left alone (lead).
+7. **Wiring.** `src/lib/shopify/flow-orders.ts` finds changed orders by id alone (`updated_at:>=`, all statuses, 250 a
+   page, at most 25,000, more than Shopify's 60 days of orders, else the tick is recorded as failed) and reads only the ones with an unsettled slip row whole, with B's `ORDER`
+   plus `closed` and `fulfillments(first: 10)`. The writes are B's `queuePage`, `dropPages` and `requestCancel`; alerts go
+   to B's `noAlert` until H's `raiseAlert` merges (an answer of 'already' is no change). `/api/cron/order-watch` runs it
+   every 3 minutes (`loupe-order-watch`); each order's changes are one `order_flow.watched` event on its slip row, a tick
+   with a failed order, or one that failed outright, writes `order_flow.watch_failed` with the error.
+
+Defaults where the rules are silent: an order edit that only removes pieces also queues the edited-items page (B prints
+"Order edited, removed items"); baseline rows are left alone. Not handled: a settled row is never read again, so a
+fulfilment cancelled later in Shopify is not seen.
