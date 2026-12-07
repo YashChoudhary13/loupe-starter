@@ -56,6 +56,11 @@ other no longer vanish (the review's random model of the paper is now `tests/flo
 counts as cancelled; `travelsWith` is required; a failed mark counts only while still not In progress; the day read is
 slim; a truncated open list refuses. Tests after: 61 in my five files, 503 in the dispatch, flow and slips suites; the
 review's missed mutations (unpaid traveller, red order, waiting page) and eight more on the new guards are caught.
+Round 2: By hand reads the travellers from the still-open named orders only (a carrier that had left made the list and
+By hand disagree for good); fixed cases for two slips naming one order, a truncated open list, and the action's own
+check of a missing list; By hand only on D-series rows (R6.5, lead's ruling), every other row and a non-D traveller
+told to type its number. 72 tests in my files, 514 in the dispatch, flow and slips suites; each of the review's last
+missed breakages, and the new guard, is caught when broken on purpose.
 
 **Not finished / known broken:**
 - No screen (after the owner's word on the screen draft and B's pipeline). Nothing applied, pushed or called live.

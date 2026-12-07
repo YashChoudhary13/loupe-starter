@@ -10,6 +10,7 @@ const d = (n: number, withOrders: [number, string][] = [], mark?: SlipPrintRow['
   const row = slip(n, null, withOrders)
   return { ...row, mark: mark ?? row.mark, strip: { ...row.strip, dTracking: true } as SlipStrip }
 }
+const roll = (n: number): SlipPrintRow => ({ ...slip(n, null), strip: { ...slip(n, null).strip, roll: true } as SlipStrip })
 function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
   const w = world(orders, slips)
   const handed: string[] = []
@@ -100,6 +101,15 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('Qimati9801 has D1239801 typed in the list below. Push or clear it there instead.')
       expect(w.fulfil).not.toHaveBeenCalled()
     })
+    it.each([
+      ['a roll sticker', roll(9801)], ['Tirupati', slip(9801, null, [], 'Tirupati')], ['India Post', slip(9801, null, [], 'Speed Post')],
+      ['International', slip(9801, null, [], 'International')], ['Delhivery printed with no booking', slip(9801, null, [], 'Delhivery')],
+      ['a DTDC slip printed without a number', slip(9801, { number: '' })],
+    ] as const)('only nearby D parcels go by hand (R6.5): %s types its number instead', async (_, row) => {
+      const w = setup([shopOrder(9801)], [row])
+      expect(await fulfilByHand(gid(9801), 'desk', w.deps, [])).toMatchObject({ ok: false, say: 'By hand is only for nearby D parcels. Type its number instead.' })
+      expect(w.fulfil).not.toHaveBeenCalled()
+    })
     it('a new page waiting to print (an address change, a released hold)', async () => {
       const w = setup([shopOrder(9801)], [d(9801)])
       w.pending.add(gid(9801))
@@ -167,6 +177,22 @@ describe('fulfilling an order by hand (R6.5)', () => {
       paging.pending.add(gid(301))
       expect((await fulfilByHand(gid(300), 'desk', paging.deps, [])).lines[1]).toMatchObject({ orderName: 'Qimati301', outcome: 'left' })
       expect(paging.calls).toEqual(['fulfil fo300'])
+    })
+    it('a carrier that already left does not decide the parcel: By hand sees what the hand list sees', async () => {
+      // 101 and 102 both printed naming "100 HOLD"; 100 was released and its paper names them; 101 then left alone.
+      const slips = [d(100, [[101, 'In progress'], [102, 'In progress']], 'CLUB'), d(101, [[100, 'HOLD']], 'CLUB'), d(102, [[100, 'HOLD'], [101, 'In progress']], 'CLUB')]
+      const gone = shopOrder(101, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f101', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'D1000101' }] }] })
+      Object.assign(gone.fulfillmentOrders[0], { remaining: 0, canFulfil: false })
+      const w = setup([shopOrder(100), gone, shopOrder(102)], slips)
+      const outcome = await fulfilByHand(gid(100), 'desk', w.deps, ['Qimati102'])
+      expect(outcome.lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati100', 'fulfilled'], ['Qimati102', 'fulfilled']])
+    })
+    it('a traveller that is not a D parcel (a roll sticker) stays: the screen\'s list still agrees', async () => {
+      const w = setup([shopOrder(300), shopOrder(301)], [d(300, [[301, 'Unfulfilled']], 'CLUB'), { ...roll(301), mark: 'CLUB', strip: { ...roll(301).strip, with: [{ number: 300, status: 'Unfulfilled' }] } }])
+      const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
+      expect(outcome.lines).toEqual([expect.objectContaining({ orderName: 'Qimati300', outcome: 'fulfilled' }),
+        { orderName: 'Qimati301', outcome: 'left', say: 'Qimati301 is not a D parcel. By hand is only for nearby D parcels. Type its number instead.' }])
+      expect(w.calls).toEqual(['fulfil fo300'])
     })
     it('an order that is not the oldest of its slip takes no one with it', async () => {
       const w = setup([shopOrder(300), shopOrder(301), shopOrder(302, 'ON_HOLD')], club())

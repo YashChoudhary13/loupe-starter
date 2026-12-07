@@ -131,6 +131,8 @@ describe('the hand list (R6.4)', () => {
     // Left out: 208 (X, the scan), 209 (rides on X), 210 (held), 211 (its new slip waits). 213 is listed but not In progress (R7.12).
     expect(rows.find(row => row.orderName === 'Qimati213')?.inProgress).toBe(false)
     expect(rows.find(row => row.orderName === 'Qimati201')?.inProgress).toBe(true)
+    // R6.5: By hand is offered on D rows only (201 a D slip, 212 a D number booked before D186); every other row types its number.
+    expect(rows.filter(row => row.byHand).map(row => row.orderName)).toEqual(['Qimati201', 'Qimati212'])
   })
   it('a HOLD slip is not paper to pack from; neither is an order with nothing printed yet, or a new page still to print', () => {
     expect(handRows([order(1)], [slip(1, { carrier: 'Tirupati' }, 'HOLD')], [printed(1)], NOW)).toEqual([])
@@ -157,6 +159,13 @@ describe('the hand list (R6.4)', () => {
     const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]
     const notMarked = order(301, undefined, { fulfillmentOrders: [{ id: 'fo301', status: 'OPEN', holdReasons: [] }] })
     expect(handRows([order(300), notMarked], club, [printed(300), printed(301)], NOW)).toEqual([expect.objectContaining({ orderName: 'Qimati300', travelsWith: [], waiting: ['Qimati301'] })])
+  })
+  it('two carrying slips naming one order: the older row takes it, the other never does', () => {
+    const d = { carrier: 'DTDC' as const, dTracking: true }
+    const club = [slip(300, { ...d, with: [{ number: 302, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { ...d, with: [{ number: 302, status: 'Unfulfilled' }] }, 'CLUB'),
+      slip(302, { ...d, with: [{ number: 300, status: 'In progress' }, { number: 301, status: 'In progress' }] }, 'CLUB')]
+    expect(handRows([order(300), order(301), order(302)], club, [printed(300), printed(301), printed(302)], NOW).map(row => [row.orderName, row.travelsWith]))
+      .toEqual([['Qimati300', ['Qimati302']], ['Qimati301', []]])
   })
   it('a traveller with a new page still to print waits', () => {
     const club = [slip(300, { carrier: 'Tirupati', with: [{ number: 301, status: 'Unfulfilled' }] }, 'CLUB'), slip(301, { carrier: 'Tirupati', with: [{ number: 300, status: 'Unfulfilled' }] }, 'CLUB')]

@@ -45,9 +45,13 @@ export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'Internatio
  * row is its carrying order. Of the orders its slip put in the parcel: `travelsWith` are In progress and go with it;
  * `waiting` are not held but not In progress yet (a lifted hold before its "Hold -> In progress" page printed): the row
  * goes without them and they get the same number later, as rows of their own; `held` are held now and never go until
- * staff lift the hold. `inProgress` false: the hand list refuses the row until it is In progress (R7.12). `DTDC` is a
+ * staff lift the hold. `inProgress` false: the hand list refuses the row until it is In progress (R7.12). `byHand`: the
+ * row offers By hand (D-series only, R6.5). `DTDC` is a
  * DTDC slip printed without a number before the print queue (D184). */
-export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; waiting: string[]; held: string[]; inProgress: boolean }
+export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; waiting: string[]; held: string[]; inProgress: boolean; byHand: boolean }
+/** R6.5, the owner: a hand-over happens only for nearby orders, which are D-series. Every other row types its number. */
+export const BY_HAND_ONLY_D = 'By hand is only for nearby D parcels. Type its number instead.'
+export const handOverAllowed = (strip: SlipStrip): boolean => handCourier(strip) === 'D tracking'
 export type RedRowKind = 'booking' | 'check' | 'answer_lost' | 'question' | 'mark' | 'cancel' | 'address' | 'different_address' | AlertKind
 export interface ChannelView { channel: AlertChannel; state: 'waiting' | 'sent' | 'held' | 'off' | 'failed'; note: string | null }
 /** Every red source in one list. `channels`: for an alert, whether each channel reached its people (off and failed say why). */
@@ -247,7 +251,7 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   return kept.map(({ order, courier, going }): HandRow => {
     const day = windowDay(order.createdAt), free = going.filter(o => !held(o))
     return { orderId: order.id, orderName: order.name, courier, windowDay: day, ageDays: Math.max(0, Math.round((today - Date.parse(day)) / 86_400_000)),
-      travelsWith: names(free.filter(ready)), waiting: names(free.filter(o => !ready(o))), held: names(going.filter(held)), inProgress: inProgress(order) }
+      travelsWith: names(free.filter(ready)), waiting: names(free.filter(o => !ready(o))), held: names(going.filter(held)), inProgress: inProgress(order), byHand: courier === 'D tracking' }
   }).sort((a, b) => a.windowDay.localeCompare(b.windowDay) || HAND_RANK.indexOf(a.courier) - HAND_RANK.indexOf(b.courier) || num(a.orderName) - num(b.orderName))
 }
 

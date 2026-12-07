@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { BY_HAND, cancelledOrRefunded, FIRST_PAGES, handCourier, numberCancelled, paperTravellers, personOf, WAITING_STATES } from '@/lib/flow/summary'
+import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, FIRST_PAGES, handCourier, handOverAllowed, numberCancelled, paperTravellers, personOf, WAITING_STATES } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { holdReason, num, PAID } from '@/lib/slips/plan'
@@ -18,7 +18,8 @@ import type { DispatchOrderDetail, ParcelOrderRow } from './types'
  * fulfilled with company "By hand" and no number, and Shopify sends the usual shipped message (it carries the GST bill).
  * Only an order that is In progress (R7.12, strictly: R7.8's exception is the scan's alone), paid, not held, not cancelled,
  * with no number the scan fulfils. The orders its slip put in its parcel go with it when they are In progress (design 2.4
- * point 24, 2.10 amended for F): a held one stays until staff lift its hold in Shopify (Loupe never lifts a hold, R4.4); a
+ * point 24, 2.10 amended for F): a held one stays until staff lift its hold in Shopify (By hand never lifts a hold; only
+ * the scan does, for an older order held at print, design 2.4 point 39); a
  * lifted one waits for its "Hold -> In progress" page and is fulfilled later, by hand too, as a row of its own. One fulfilment per order: a row claim, one mutation, and only a re-read decides (as the scan).
  * Loupe records it as a Dispatch parcel with carrier "By hand" and no number: who and when, and an `events` row.
  */
@@ -75,6 +76,7 @@ export function refuseByHand(o: DispatchOrderDetail, slip: SlipPrintRow | undefi
   if (rides) return `${n} travels in ${nameOf(rides.order)}'s parcel (${rides.number}). Scan that parcel; it fulfils ${n} too.`
   if (numberCancelled(slip.strip)) return `${n}'s number was cancelled and its new slip has not printed. Do not send this parcel with this slip.`
   if (!handCourier(slip.strip)) return live ? `${n} has its own ${live.courier} number ${live.number}. Scan its parcel; a booked number is never fulfilled by hand.` : `${n}'s slip names no courier. Ask the owner.`
+  if (!handOverAllowed(slip.strip)) return BY_HAND_ONLY_D
   return null
 }
 
@@ -140,8 +142,12 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   // The orders this slip put in its parcel, read fresh. Same person only (R0, `personKey`).
   const named = slip.strip.with ?? []
   const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...named.filter(item => item.status === 'HOLD').map(item => item.number)])
-  const travellerSlips = named.length ? paperTravellers(slip, await deps.slipsByNumbers(named.map(item => item.number))) : []
-  const travellers = await Promise.all(travellerSlips.map(async row => ({ row, fresh: await deps.readOrder(row.order_id) })))
+  // The slips of the named orders that are still open, as the hand list reads them (Print slips' open orders: not
+  // cancelled, not archived, not fully fulfilled): a carrier that already left must not decide this parcel.
+  const namedSlips = named.length ? (await deps.slipsByNumbers(named.map(item => item.number))).filter(row => row.order_id !== order.id) : []
+  const freshOf = new Map((await Promise.all(namedSlips.map(row => deps.readOrder(row.order_id)))).map(fresh => [fresh.id, fresh]))
+  const stillOpen = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && !fresh.cancelledAt && !fresh.closed && fresh.fulfillmentStatus !== 'FULFILLED' })
+  const travellers = paperTravellers(slip, [slip, ...stillOpen]).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
   const going = travellers.filter(({ fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personOf(fresh) === personOf(order) && !heldNow(fresh)
@@ -161,6 +167,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
     else if (other) lines.push({ orderName: n, outcome: 'already', say: `${n} is already fulfilled with ${[other.company, other.number].filter(Boolean).join(' ')}.` })
     else if (fresh.closed) left(`${n} is archived in Shopify. Loupe leaves it unfulfilled; ask the owner.`)
     else if (hold) left(`${n} is on hold (${hold}). Take its items out; it stays until staff lift its hold in Shopify.`)
+    else if (!handOverAllowed(row.strip)) left(`${n} is not a D parcel. ${BY_HAND_ONLY_D}`)
     else if (!carried) left(`Not sent: ${order.name} was not fulfilled first.`)
     else {
       const waitForPage = `${n} is waiting for its "Hold -> In progress" page. Once it prints, ${n} is in the hand list: fulfil it there.`

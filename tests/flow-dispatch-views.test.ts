@@ -63,6 +63,11 @@ describe('daySummary', () => {
 })
 
 describe('the hand list and the red lists', () => {
+  it('refuse in words when the open orders are more than Print slips\' read can hold, instead of dropping some', async () => {
+    m.graphql.mockResolvedValue(page([], 'more'))
+    await expect(handList()).rejects.toThrow('More than 1,000 orders are open, so Loupe cannot list them all here. Ask the owner.')
+    await expect(redLists()).rejects.toThrow('More than 1,000 orders are open')
+  })
   it('read every open order once per request, refused cancels still tried, waiting address pages, and every alert but the good news', async () => {
     m.graphql.mockResolvedValue(page([], null))
     m.tables.number_cancels = { data: [{ id: 'c1', order_id: 'gid://shopify/Order/3', order_number: 3, courier: 'DTDC', number: 'X1000003', reason: 'hold', state: 'due', tries: 1, next_try_at: '2026-12-07T08:00:00Z', last_error: 'refused', lease_token: null, created_at: '2026-12-07T07:00:00Z' }] }

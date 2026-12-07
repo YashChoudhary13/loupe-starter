@@ -4407,15 +4407,22 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
    each with every channel's state and note, so an alert that never reached the owner is seen; failed In progress marks
    still open, not held and not In progress now; and the same customer by the packing list's rule split by a different
    address (R0) or, for one person, different couriers (design 2.4 points 13, 27). Longest waiting first.
-9. **By hand (R6.5).** Refused, with what to do next, when the order is cancelled or refunded, already fulfilled with a
+9. **By hand (R6.5).** Only on D-series rows (the owner: a hand-over happens only for nearby orders, which are
+   D-series; lead 7 Dec): `HandRow.byHand` offers it on those alone, and every other row (roll sticker, Tirupati, India
+   Post, International, Delhivery or DTDC printed without a number) is refused "By hand is only for nearby D parcels.
+   Type its number instead."; a traveller that is not a D parcel stays with the same words and, once its carrying row is
+   fulfilled, is a row of its own whose number is typed. Refused too, with what to do next, when the order is cancelled or refunded, already fulfilled with a
    number, partly fulfilled without one, archived, held, not fully paid, has no slip from Loupe, rides on another order's
    number or has its own live X or Delhivery number (scan it), had its number cancelled before its new slip printed,
    has a new page waiting to print, has a number typed in the Dispatch list, is not In progress (R7.12), or has items
    outside its In progress part (an edit after print). A legacy D number
    is not a reason: the order is a hand-list order. Its travellers (point 7) go after it only when In progress (R7.12);
    held ones stay (R4.4, Loupe never lifts a hold); a lifted one waits for its page and is fulfilled by hand later on its
-   own row; another person (`personKey`) never goes. The
-   screen must pass the `travelsWith` it showed ([] for none); if the parcel changed, nothing is sent. Recorded as a Dispatch parcel
+   own row; another person (`personKey`) never goes. By hand never lifts a hold (since design 2.4 point 39 the scan
+   releases an older order held at print at a club's confirm tap; By hand and the hand list stay strict, R7.12). The
+   screen must pass the `travelsWith` it showed ([] for none); if the parcel changed, nothing is sent. By hand decides the
+   travellers from the slips of the named orders still open, as the hand list does, so an older carrier that already
+   left never makes the two disagree (review round 2: such a parcel could never be fulfilled by hand). Recorded as a Dispatch parcel
    with carrier "By hand" and no number (`pushed_by`, `pushed_at` = who and when) and a `dispatch.by_hand` event on every
    click, refusals too. One fulfilment per order: the row claim, one single-attempt mutation, a re-read decides; a second
    click is "already fulfilled without a tracking number (By hand), nothing changed" and settles a row a lost answer
