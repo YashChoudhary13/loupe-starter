@@ -40,6 +40,8 @@ export interface ParcelView {
   choices: { id: SlipCarrier; name: string }[]
   /** The numbers Change courier cancels, and the re-send's number not used yet that Send again cancels. */
   live: string[]; unused: string | null
+  /** A number cancelled with no new slip behind it (lead, 8 Dec): never silent, the owner is told what to press. */
+  stranded: string | null
 }
 
 export const COURIER_NAME: Readonly<Record<SlipCarrier, string>> = { DTDC: 'DTDC', Delhivery: 'Delhivery', 'Speed Post': 'India Post', Tirupati: 'Tirupati', International: 'International' }
@@ -120,9 +122,17 @@ export function parcelView(f: ParcelFacts): ParcelView {
     left: hasLeft(f) ? how(f.order) : null,
     why: { courier: whyNot('courier', f), box: whyNot('box', f), resend: whyNot('resend', f) },
     choices: courierChoices(strip).map(id => ({ id, name: COURIER_NAME[id] })),
-    live: liveNumbers(strip).map(live => live.number), unused: unusedResend(strip, f.order),
+    live: liveNumbers(strip).map(live => live.number), unused: unusedResend(strip, f.order), stranded: stranded(f),
   }
 }
+function stranded(f: ParcelFacts): string | null {
+  const { order, row: { strip } } = f
+  if (!numberCancelled(strip) || hasLeft(f) || cancelledOrRefunded(order) || holdReason(order) || !PAID.has(order.financialStatus) || f.row.held_at || f.waiting.some(kind => FIRST_PAGES.includes(kind))) return null
+  return `${strip.tracking?.cancelled?.at(-1)} is cancelled and no new slip is waiting. Press Change courier to print one.`
+}
+/** R5.6 (lead): the other orders that left in this order's parcel, named on the confirm step before Send again books. */
+export const leftInParcel = (strip: SlipStrip, others: readonly Pick<FlowOrder, 'name' | 'fulfillments'>[]): string[] =>
+  others.filter(o => leftWith(o.fulfillments, bookedNumbers(strip)).length).map(o => o.name)
 
 /** R5.6 at the scan: one order of a parcel that left with `went` and goes again with `number`. Its fulfilment stands; the
  * number on it is replaced. null: a partner that did not leave in this parcel. The address: only an entry that kept the

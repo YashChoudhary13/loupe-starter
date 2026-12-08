@@ -1,0 +1,144 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FlowOrder } from '@/lib/flow/react'
+import type { StoredRow } from '@/lib/slips/print'
+import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
+import { order } from './helpers/print-world'
+
+/** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
+const m = vi.hoisted(() => ({
+  operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
+  orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
+}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: m.operator, actorFor: (operator: { email: string }) => operator.email }))
+vi.mock('@/lib/couriers', () => ({ canBook: () => true, couriers: () => ({ DTDC: {}, Delhivery: {} }) }))
+vi.mock('@/lib/env', () => ({ serverEnv: {} }))
+vi.mock('@/lib/flow/cancels', () => ({ requestCancel: m.cancel }))
+vi.mock('@/lib/flow/pages', () => ({ queuePage: m.queue }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test.myshopify.com' } } }))
+vi.mock('@/lib/shopify/flow-orders', () => ({ readFlowOrders: async (_: unknown, ids: string[]) => ids.map(id => m.orders.get(id)).filter(Boolean) }))
+vi.mock('@/lib/shopify/slip-orders', () => ({ listOpenOrders: async () => ({ orders: m.open, truncated: false }), slipShopifyError: (e: unknown) => (e instanceof Error ? e.message : 'Shopify did not answer.') }))
+vi.mock('@/lib/slips/store', () => {
+  const all = () => [...m.rows.values()] as StoredRow[]
+  return {
+    loadRowByNumber: async (n: number) => m.rows.get(n) ?? null,
+    loadRowsByNumbers: async (ns: number[]) => all().filter(row => ns.includes(row.order_number)),
+    rowsOf: async (ids: string[]) => all().filter(row => ids.includes(row.order_id)),
+  }
+})
+vi.mock('@/lib/supabase/server', () => ({
+  supabaseServer: () => ({
+    from: (table: string) => {
+      const chain: Record<string, unknown> = {}
+      for (const name of ['select', 'eq', 'in', 'limit']) chain[name] = () => chain
+      chain.then = (done: (value: unknown) => void) => done({ data: table === 'slip_pages' ? m.pages : m.riders, error: null })
+      return chain
+    },
+  }),
+}))
+import { addBoxAction, changeCourierAction, lookUpParcelAction, sendAgainAction } from '@/app/(shell)/dispatch/parcel-actions'
+
+const X1 = 'X1000000001', B2 = 'X1000000002', R1 = 'X1000000003'
+const OWNER = { id: 'u1', email: 'owner@example.test', name: 'Owner', role: 'admin' }
+const flow = (o: SlipOrder, changes: Partial<FlowOrder> = {}): FlowOrder => ({ ...o, cancelledAt: null, closed: false, fulfillments: [], ...changes })
+const inProgress = (n: number) => order(n, { fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', holdReasons: [] }] })
+const left = (n: number, numbers: string[]) => flow({ ...inProgress(n), fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [] }, { fulfillments: [{ id: `f${n}`, status: 'SUCCESS', createdAt: '2026-12-07T10:00:00Z', tracking: numbers.map(number => ({ company: 'DTDC', number })) }] })
+function put(o: FlowOrder, strip: Partial<SlipStrip>) {
+  m.orders.set(o.id, o)
+  const n = Number(o.name.replace('Qimati', ''))
+  m.rows.set(n, { id: `r${n}`, batch_id: 'b', order_id: o.id, order_name: o.name, order_number: n, mark: 'PACK', progress: 'marked', progress_error: null, printed_at: '2026-12-07T05:00:00Z', firstPrinted: '2026-12-07T05:00:00Z', held_at: null, lines: null, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...strip } } satisfies StoredRow)
+}
+beforeEach(() => {
+  vi.clearAllMocks()
+  m.orders.clear(); m.rows.clear(); m.open = []; m.pages = []; m.riders = []; m.calls.length = 0
+  m.operator.mockResolvedValue(OWNER)
+  m.cancel.mockImplementation(async (input: { number: string }) => { m.calls.push(`cancel ${input.number}`); return 'requested' })
+  m.queue.mockImplementation(async (input: { kind: string }) => { m.calls.push(`queue ${input.kind}`); return 'queued' })
+})
+
+describe('owner only', () => {
+  it('an operator who is not the owner is refused before anything is read or written', async () => {
+    m.operator.mockResolvedValue({ ...OWNER, role: 'operator' })
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    for (const answer of [await lookUpParcelAction(9801), await changeCourierAction(9801, 'Delhivery'), await addBoxAction(9801), await sendAgainAction(9801, [])]) expect(answer).toEqual({ ok: false, message: 'Only the owner can change a parcel.' })
+    expect(m.calls).toEqual([])
+  })
+  it('a bad order number or courier is refused', async () => {
+    expect((await changeCourierAction(0, 'Delhivery')).message).toBe('Type the order number, for example 9801.')
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    expect((await changeCourierAction(9801, 'Blue Dart' as never)).message).toBe('Pick a courier.')
+    expect((await lookUpParcelAction(9809)).message).toBe('Qimati9809 has no slip from Loupe.')
+  })
+})
+
+describe('Change courier (R5.4)', () => {
+  it('cancels every live number of the parcel at the click, then queues the courier page with the owner', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k', boxes: [{ number: B2 }] } })
+    expect(await changeCourierAction(9801, 'Speed Post')).toEqual({ ok: true, message: `${X1} and ${B2} are cancelled. Qimati9801's new slip with India Post prints with the next print.` })
+    expect(m.calls).toEqual([`cancel ${X1}`, `cancel ${B2}`, 'queue courier'])
+    expect(m.cancel).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, courier: 'DTDC', number: X1, reason: 'courier', by: OWNER.email })
+    expect(m.queue).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, kind: 'courier', detail: { courier: 'Speed Post' }, by: OWNER.email })
+  })
+  it('a queue that fails after the cancel is never silent, and the second press queues it', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    m.queue.mockRejectedValueOnce(new Error('The page could not be queued. Try again.'))
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: false, message: `${X1} is cancelled, but the new slip could not be queued. Press Change courier again.` })
+    put(flow(inProgress(9801)), { tracking: { number: '', addressKey: 'k', cancelled: [X1] } }) // what flow_request_cancel left
+    expect((await lookUpParcelAction(9801)).view).toMatchObject({ stranded: `${X1} is cancelled and no new slip is waiting. Press Change courier to print one.`, why: { courier: null } })
+    m.calls.length = 0
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: true, message: "Qimati9801's new slip with Delhivery prints with the next print." })
+    expect(m.calls).toEqual(['queue courier'])
+  })
+  it('a second press while its page waits is "already waiting", and nothing is cancelled', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: '', addressKey: 'k', cancelled: [X1] } })
+    m.pages = [{ kind: 'courier' }]
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: false, message: 'A new slip for Qimati9801 is already waiting to print.' })
+    m.pages = []
+    m.queue.mockResolvedValueOnce('already') // the page went in between the read and the insert
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: true, message: 'A new slip for Qimati9801 is already waiting to print.' })
+    expect(m.cancel).not.toHaveBeenCalled()
+  })
+  it('a rider is told its carrier; a parcel that left is refused; nothing is cancelled', async () => {
+    put(flow(inProgress(9802)), { ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })
+    expect((await changeCourierAction(9802, 'Delhivery')).message).toBe("Qimati9802 travels in Qimati9801's parcel. Change the courier on Qimati9801: the whole parcel changes courier.")
+    put(left(9803, [X1]), { tracking: { number: X1, addressKey: 'k' } })
+    expect((await changeCourierAction(9803, 'Delhivery')).message).toBe(`Qimati9803 has left the office with DTDC ${X1}. Its courier cannot change now.`)
+    expect(m.calls).toEqual([])
+  })
+})
+
+describe('Add box (R5.5)', () => {
+  it('queues a box page for a parcel with a live number in the office; again is "already waiting"', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    expect(await addBoxAction(9801)).toEqual({ ok: true, message: "Qimati9801's second box is booked and printed with the next print." })
+    expect(m.queue).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, kind: 'box', by: OWNER.email })
+    m.pages = [{ kind: 'box' }]
+    expect((await addBoxAction(9801)).message).toBe('A second box for Qimati9801 is already waiting to print.')
+    expect(m.calls).toEqual(['queue box'])
+  })
+})
+
+describe('Send again (R5.6)', () => {
+  it('names the other orders of the parcel; a changed parcel queues nothing; the confirmed one queues the re-send', async () => {
+    put(left(9801, [X1]), { tracking: { number: X1, addressKey: 'k' }, with: [{ number: 9800, status: 'PACK' }] })
+    put(left(9800, [X1]), { ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })
+    put(left(9802, [X1]), { ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })
+    m.riders = [{ order_number: 9802 }]
+    expect((await lookUpParcelAction(9801)).view).toMatchObject({ why: { resend: null }, alsoGoes: ['Qimati9800', 'Qimati9802'] })
+    expect(await sendAgainAction(9801, ['Qimati9800'])).toEqual({ ok: false, message: 'The parcel changed since you looked: it carried Qimati9800, Qimati9802. Look it up again.' })
+    expect(m.calls).toEqual([])
+    expect(await sendAgainAction(9801, ['Qimati9802', 'Qimati9800'])).toEqual({ ok: true, message: "Qimati9801's new number is booked and printed with the next print. Scan it at the table to send the parcel." })
+    expect(m.queue).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, kind: 'resend', by: OWNER.email })
+  })
+  it('a re-send never scanned is cancelled first, at its own courier', async () => {
+    put(left(9801, [X1]), { tracking: { number: X1, addressKey: 'k', resent: [{ number: R1, at: '2026-12-08T05:00:00Z', courier: 'DTDC' }] } })
+    expect(await sendAgainAction(9801, [])).toEqual({ ok: true, message: `${R1} is cancelled. Qimati9801's new number is booked and printed with the next print. Scan it at the table to send the parcel.` })
+    expect(m.calls).toEqual([`cancel ${R1}`, 'queue resend'])
+    expect(m.cancel).toHaveBeenCalledWith(expect.objectContaining({ number: R1, courier: 'DTDC', reason: 'rebook' }))
+  })
+  it('an order still in the office is refused', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    expect((await sendAgainAction(9801, [])).message).toBe('Qimati9801 has not left yet. Send again is for a parcel that came back.')
+    expect(m.calls).toEqual([])
+  })
+})

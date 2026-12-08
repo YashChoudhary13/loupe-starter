@@ -35,6 +35,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Progress, one line per commit:**
 - Pure checks `src/lib/flow/parcel-actions.ts` + `tests/flow-parcel-actions.test.ts` (22 tests) committed. Next: merge b220e03.
+- b220e03 merged (B's box and re-send fixes). Next: the server actions.
+- Server actions `src/app/(shell)/dispatch/parcel-actions.ts` (owner only; Change courier cancels every live number then queues;
+  a failed queue after a cancel says so and the card shows the cancelled number until a page waits; Send again names the
+  parcel's other orders and cancels an unscanned re-send first) + `tests/flow-parcel-actions-server.test.ts`. Next: two numbers at the scan.
 
 ---
 

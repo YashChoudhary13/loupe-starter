@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { againLine, courierChoices, parcelView, whyNot, type ParcelFacts } from '@/lib/flow/parcel-actions'
+import { againLine, courierChoices, leftInParcel, parcelView, whyNot, type ParcelFacts } from '@/lib/flow/parcel-actions'
 import type { FlowOrder } from '@/lib/flow/react'
 import type { PageKind } from '@/lib/flow/types'
 import { decideParcel } from '@/lib/slips/club'
@@ -142,6 +142,28 @@ describe('what the card shows', () => {
     expect(parcelView(facts(gone(base(), sent([X1])), strip()))).toMatchObject({ numbers: [X1, `${R1} (sent again)`], unused: R1, why: { resend: null } })
     expect(parcelView(facts(gone(base(), sent([R1])), strip()))).toMatchObject({ unused: null, left: `with DTDC ${R1}` })
     expect(parcelView(facts(gone(base(), sent([X1])), strip([R1])))).toMatchObject({ numbers: [X1], unused: null })
+  })
+})
+
+describe('a cancelled number with no new slip behind it is never silent (lead, 8 Dec)', () => {
+  const cut = { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: [X1] } } satisfies Partial<SlipStrip>
+  it('the card says the number is cancelled and what to press; Change courier stays open, to the same courier too', () => {
+    expect(parcelView(facts(open, cut))).toMatchObject({ stranded: `${X1} is cancelled and no new slip is waiting. Press Change courier to print one.`, why: { courier: null }, live: [] })
+    expect(courierChoices(rowOf(open, cut).strip)).toContain('DTDC')
+  })
+  it('not while its new slip waits, while it is held, or after it left', () => {
+    expect(parcelView(facts(open, cut, { waiting: ['courier'] })).stranded).toBeNull()
+    expect(parcelView(facts(open, cut, { waiting: ['address'] })).stranded).toBeNull()
+    expect(parcelView(facts({ ...open, tags: ['hold'] }, cut)).stranded).toBeNull()
+    expect(parcelView(facts(gone(base(), sent([X1])), cut)).stranded).toBeNull()
+    expect(parcelView(facts(open)).stranded).toBeNull()
+  })
+})
+
+describe('Send again names the other orders that left in the parcel', () => {
+  it('those whose fulfilment carries one of its numbers, and no other', () => {
+    const strip = rowOf(open, { ...X, tracking: { ...X.tracking, boxes: [{ number: B2 }] } }).strip
+    expect(leftInParcel(strip, [gone(base(9802), sent([X1])), gone(base(9803), sent([B2])), gone(base(9804), sent(['X1099999999'])), flow(base(9805))])).toEqual(['Qimati9802', 'Qimati9803'])
   })
 })
 
