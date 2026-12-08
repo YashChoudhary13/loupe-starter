@@ -38,7 +38,12 @@ const shortHash = (text: string) => createHash('sha256').update(text).digest('he
 type Choice = { carrier: SlipCarrier; dTracking: boolean } | { carrier: undefined } | { carrier: null; reason: string }
 const bookable = (choice: Choice): choice is { carrier: CourierId; dTracking: false } => (choice.carrier === 'DTDC' && !(choice as { dTracking: boolean }).dTracking) || choice.carrier === 'Delhivery'
 
-export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: SlipStrip; booked: string | null }
+/** `quiet` (R4.5, owner 8 Dec): a released hold that rides on a number already booked prints no page when the carrying slip already names
+ * it as coming from hold, unless its words ask the desk to take out, put back or move pieces (then the page is the only paper that says so). Everything else a
+ * printed release does still happens: it rides, its hold mark is cleared, it is marked In progress. */
+/** A riding slip's words that ask nothing of the desk: no piece to take out, put back or move from another parcel. */
+const PLAIN_RIDE = /^Goes in \d+'s parcel, under \d+'s number\.( Also in it: [\d, ]+\.)?$/
+export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: SlipStrip; booked: string | null; quiet?: true }
 export interface Ctx {
   deps: PrintDeps; by: string; token: string; now: Date
   open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
@@ -59,6 +64,7 @@ export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const ready = await workPage(page, ctx), row = ready && ctx.rows.get(ready.order.id)
   if (!ready) return forget(ctx, page) // B3: a page that does not print takes nothing out
   if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
+  if (ready.quiet) forget(ctx, page) // B3: no paper, so it takes nothing out
   for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
   return { ...ready, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
 }
@@ -216,10 +222,14 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
       if (decision.cancel.includes(num(other.name)) && ctx.strips.get(other.id)?.tracking?.number) await cancelOwn(ctx, other, 'club')
       await patch(ctx, other, { ridesOn: on })
     }
+    // R4.5 (owner, 8 Dec): no page only where paper already says it: the carrying slip, printed while this older order was held,
+    // names it as coming from hold (review: a slip that said "Stays out" never does), and no paper took it out of a parcel.
+    const kept = ctx.strips.get(carrying.id), n = num(order.name)
+    const named0 = n < decision.on && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD')) && !ctx.strips.get(order.id)?.takenOut
     await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
-    return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null } }
+    return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null, ...(page.kind === 'released' && named0 && PLAIN_RIDE.test(ctx.strips.get(order.id)!.words ?? '') ? { quiet: true as const } : {}) } }
   }
   return { kind: 'book', pieces: await carry(ctx, order, orders, named, boxed), travellers: [...named, ...boxed] }
 }

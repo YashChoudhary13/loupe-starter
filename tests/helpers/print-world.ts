@@ -93,7 +93,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       await tick()
       return ids.flatMap(id => {
         const r = row(id); if (!r) return []
-        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
+        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true) } as StoredRow]
       })
     },
     rowsByNumbers: async numbers => { await tick(); return [...state.rows.values()].filter(r => numbers.includes(r.order_number)).map(r => ({ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === r.order_id)) }) as StoredRow) },

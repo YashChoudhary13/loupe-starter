@@ -28,13 +28,16 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
 /** A stored slip row with the order-flow columns the pipeline reads. `firstPrinted` (design 2.4 point 2): when the first
  * page that could leave printed (never a HOLD slip); null while there is none; a row from before D192 counts from its own
  * printed_at unless it printed HOLD. */
-export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; held_at: string | null; lines: StoredLine[] | null }
+/** `firstPaper` (D202): the same, on paper only (a quiet release is in no batch): the date a later page's "more lines on the
+ * slip printed ..." names; null prints the full list. */
+export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
  * before D192 (no pages at all) its own printed_at, unless it printed HOLD. */
-export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null }[]): string | null {
-  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark)).map(page => page.printed_at!).sort()
+export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null }[], paper = false): string | null {
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && page.batch_id === null)).map(page => page.printed_at!).sort()
   return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
 }
+export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | undefined): string | null => (row?.firstPaper !== undefined ? row.firstPaper : row?.firstPrinted) ?? null
 /** Hard rule 6 (`flow_book`): a booking recorded only while the page's claim is this request's, with the page's number and
  * the travellers pointed at the parcel in the same statement; null when the claim was gone (the number then waits in the
  * row's cancelled list with its cancel queued, so it never stays live). */
@@ -44,7 +47,8 @@ export interface BookInput {
 }
 export type PageOutcome =
   /** `mark`: what the page printed with (R3.6 counts from the first page that is not a HOLD slip); `detail`: recomputed at print (an `added` page). */
-  | { state: 'printed'; batchId: string; by: string; mark: Mark; detail?: PageDetail }
+  /** `batchId` null: a quiet release (R4.5, owner 8 Dec): it counts as printed everywhere, on no paper and in no batch; `detail.quiet` says so. */
+  | { state: 'printed'; batchId: string | null; by: string; mark: Mark; detail?: PageDetail }
   | { state: 'red'; kind: RedKind; reason: string; code: string | null; nextTryAt: string | null; redSince: string; bookingRef: string | null }
   | { state: 'question'; detail: PageDetail }
   | { state: 'dropped'; reason: string }
@@ -247,13 +251,22 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   // 5. Paper: every ready page, by order number, marked printed first; a page another hand dropped meanwhile stays off it.
   // ED-L (lead): an order's Order edited page prints after its other pages (its released page first).
   ready.sort((a, b) => a.page.order_number - b.page.order_number || Number(a.page.kind === 'added') - Number(b.page.kind === 'added') || a.page.created_at.localeCompare(b.page.created_at))
-  if (ready.length && !batchId) batchId = await store.createBatch({ by, fromNumber })
-  const printed: Ready[] = []
-  for (const done of ready) if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' ? { detail: done.page.detail } : {}) })) printed.push(done)
+  if (ready.some(done => !done.quiet) && !batchId) batchId = await store.createBatch({ by, fromNumber })
+  // R4.5 (owner, 8 Dec): a released hold that rides on a booked number prints nothing; its page closes as printed
+  // in no batch, and its row is written and its order marked In progress as if it had printed.
+  const printed: Ready[] = [], quiet: Ready[] = []
+  for (const done of ready) {
+    if (done.quiet) {
+      const on = done.strip.ridesOn, reason = `released: rides on Qimati${on?.order} (${on?.number}), no new page`
+      // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
+      if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
+    } else if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' ? { detail: done.page.detail } : {}) })) printed.push(done)
+  }
+  const written = ready.filter(done => printed.includes(done) || quiet.includes(done)) // in the order they were worked
   const printedAt = deps.now().toISOString(), note = `Packing slip printed from Loupe by ${by}`
   const progress = new Map<string, { progress: Progress; error: string | null }>(), marking = new Set<string>()
-  for (let start = 0; start < printed.length; start += MARK_AT_ONCE) {
-    await Promise.all(printed.slice(start, start + MARK_AT_ONCE).map(async done => {
+  for (let start = 0; start < written.length; start += MARK_AT_ONCE) {
+    await Promise.all(written.slice(start, start + MARK_AT_ONCE).map(async done => {
       const order = done.order, kind = done.page.kind, row = ctx.rows.get(order.id)
       // E's write rules (design 2.4): lines at every print; the address hash when a first slip, a release or an address
       // page prints (a Need Address row too); held_at set with a HOLD mark when not set yet, cleared by a printed release (point 15).
@@ -282,14 +295,14 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       await store.setProgress(order.id, result.progress, result.error)
     }))
   }
-  const failed = printed.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
+  const failed = written.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
   const outcome: PrintOutcome = {
     batchId, printed: printed.length, baseline, marks: countMarks(printed.filter(done => done.page.kind === 'slip').map(done => done.mark)),
     booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped, failed, left: unstarted.length, leftOut: selection.leftOut, printedAt,
     rows: printed.map(done => ({
       order_id: done.order.id, order_name: done.order.name, order_number: num(done.order.name), mark: done.mark, strip: ctx.strips.get(done.order.id) ?? done.strip,
       progress: progress.get(done.order.id)?.progress ?? ctx.rows.get(done.order.id)?.progress ?? 'not_needed',
-      page: { kind: done.page.kind, detail: done.page.detail, firstPrinted: ctx.rows.get(done.order.id)?.firstPrinted ?? null, number: done.booked },
+      page: { kind: done.page.kind, detail: done.page.detail, firstPrinted: paperDate(ctx.rows.get(done.order.id)), number: done.booked },
     })),
     orders: printed.map(done => done.order),
   }
@@ -299,7 +312,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   for (const done of printed) { const key = done.strip.ridesOn ? 'rides' : done.strip.roll ? 'roll sticker' : done.strip.dTracking ? 'D tracking' : done.strip.carrier ?? 'no courier'; couriers[key] = (couriers[key] ?? 0) + 1 }
   await store.record(batchId, 'slips.printed', {
     printed: outcome.printed, baseline, marks: outcome.marks, couriers, booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped,
-    failed: failed.map(item => item.name), marked: printed.filter(done => progress.get(done.order.id)?.progress === 'marked').map(done => `${done.order.name} (${done.page.kind})`), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
+    failed: failed.map(item => item.name), marked: written.filter(done => progress.get(done.order.id)?.progress === 'marked').map(done => `${done.order.name} (${done.page.kind})`), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
     ms: { read: read - started, book: booking - read, mark: Date.now() - booking },
   }, by)
   return outcome

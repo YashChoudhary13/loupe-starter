@@ -110,11 +110,11 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
   for (const part of chunks([...new Set(orderIds)])) {
     const [rows, pages] = await Promise.all([
       db().from('slip_prints').select(`${ROW_FIELDS},held_at,lines`).eq('shop_domain', shop()).in('order_id', part),
-      db().from('slip_pages').select('order_id,state,printed_at,printed_mark').eq('shop_domain', shop()).in('order_id', part),
+      db().from('slip_pages').select('order_id,state,printed_at,printed_mark,batch_id').eq('shop_domain', shop()).in('order_id', part),
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
-    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null }[]
-    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)) })
+    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null; batch_id: string | null }[]
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)), firstPaper: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id), true) })
   }
   return out
 }

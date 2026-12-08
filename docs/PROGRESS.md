@@ -29,6 +29,29 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D202 a released hold that rides prints no page (branch `claude/release-ride`, not pushed)
+
+**Goal this session:** the owner's change to R4.5: a released order that rides on an already booked order prints nothing.
+
+**Built:**
+- `src/lib/slips/book.ts` → `Ready.quiet` on the `ride` decision of a `released` page, only where the carrying slip already
+  names the order as coming from hold and its words ask nothing of the desk.
+- `src/lib/slips/print.ts` → a quiet page is settled as printed with no batch, left off the document; row writes and
+  In progress as before.
+- `tests/slips-release-ride.test.ts`, `tests/flow-edited.test.ts` → the plain case and the review's two scenarios.
+
+**Verified:** `npx vitest run`: 2,196 pass, 2 fail (`shopify-webhooks`, no `SHOPIFY_CLIENT_SECRET` in the worktree; the same
+two fail on main 08b0791). `npm run build` passes. One independent review (Opus, xhigh) found two serious defects in the
+first version (a quiet page where the carrying slip said "Stays out"; `firstPrinted` left null); both fixed and tested.
+
+The re-check passed; its one new point (a later page naming the quiet day as a slip date) is fixed with `firstPaper`.
+
+**Not finished / known broken:**
+- A release whose words also carry a plain fact ("Stays out: 7316 (on hold)") still prints: one page more than needed, the safe side.
+- Not on the twin, not live. Go-live is the owner's push of `claude/release-ride` to main.
+
+**Next session should start with:** the first released order that rides after go-live: no page, In progress in Shopify.
+
 ## 2026-12-08 — D200 courier status checks, package J (branch `claude/flow-j`, not pushed)
 
 **Goal this session:** R6.6 (the alert), R6.7, R6.8 and R1.10: the 09:00 morning check, the 12:00 Delhivery pickup check,

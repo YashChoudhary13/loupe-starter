@@ -4,7 +4,7 @@ import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
-import { markRecovered, notReprinted } from '@/lib/slips/print'
+import { markRecovered, notReprinted, paperDate } from '@/lib/slips/print'
 import { ackBatch, loadBatch, record, rowsOf, setProgress, waitingOrders } from '@/lib/slips/store'
 import type { SlipDocumentRow } from '@/lib/slips/types'
 
@@ -28,7 +28,7 @@ export async function GET(_request: Request, context: Context) {
     let rows: SlipDocumentRow[] = batch.rows.filter(row => row.mark !== 'BASELINE')
     if (batch.pages?.length) {
       const stored = new Map((await rowsOf(batch.pages.map(page => page.order_id))).map(row => [row.order_id, row]))
-      rows = batch.pages.flatMap(page => { const row = stored.get(page.order_id); return row ? [{ ...row, page: { kind: page.kind, detail: page.detail, firstPrinted: row.firstPrinted, number: page.booked_number } }] : [] })
+      rows = batch.pages.flatMap(page => { const row = stored.get(page.order_id); return row ? [{ ...row, page: { kind: page.kind, detail: page.detail, firstPrinted: paperDate(row), number: page.booked_number } }] : [] })
     }
     const waiting = await waitingOrders(rows.map(row => row.order_id)), live = couriers(serverEnv)
     const why = new Map(rows.map(row => [row, notReprinted(row, waiting, id => canBook(id, serverEnv) && !!live[id])]))

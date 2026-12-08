@@ -348,7 +348,7 @@ describe('ED-L (lead): only a first slip or an Order edited page stores the line
     await e.tick()
     expect(waiting(w, 7402)).toEqual([])
   })
-  it('R7.8: printed HOLD only, packed from that slip into the new order\'s parcel, edited while held, lifted: one request prints its released page, then its Order edited page; only the second stores the lines and removes the flag; the scan stops until both have printed', async () => {
+  it('R7.8: printed HOLD only, packed from that slip into the new order\'s parcel, edited while held, lifted: its release rides and prints no page, its Order edited page prints; only that one stores the lines and removes the flag; the scan stops until both have printed', async () => {
     const w = printWorld({ open: [onHold(as(7315))], decide: decideParcel }), e = watcher(w)
     await print(w) // 7315: HOLD slip, the only paper with its items
     w.advance(3_600_000); w.state.open.push(as(7319))
@@ -359,7 +359,10 @@ describe('ED-L (lead): only a first slip or an Order edited page stores the line
     const stop = 'Qimati7315 was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again. If nothing prints, wait 3 minutes and press Print again.'
     expect(await scan(w, X1, rows(w), true)).toMatchObject({ out: { tone: 'red', say: stop }, shown: ['7319 plain'], sent: [] })
     const calls = spy(w, 7315), out = await print(w), fresh = w.state.open.find(o => num(o.name) === 7315)!
-    expect(out.rows.filter(r => r.order_number === 7315).map(r => [r.page?.kind, r.page?.detail.added ?? null])).toEqual([['released', null], ['added', [{ title: 'Earrings', sku: 'ER7', quantity: 1 }]]])
+    // R4.5 (owner, 8 Dec): it rides on 7319's booked number, so its release prints no page; it is still written and marked In progress
+    expect(out.rows.filter(r => r.order_number === 7315).map(r => [r.page?.kind, r.page?.detail.added ?? null])).toEqual([['added', [{ title: 'Earrings', sku: 'ER7', quantity: 1 }]]])
+    expect(out.dropped).toEqual([{ name: 'Qimati7315', reason: `released: rides on Qimati7319 (${X1}), no new page` }])
+    expect([w.row(7315).held_at, w.row(7315).strip.ridesOn?.order, w.state.reported.includes('fo7315')]).toEqual([null, 7319, true])
     expect([calls, flag(w, 7315), w.row(7315).lines]).toEqual([['settle released', 'settle added', 'no lines', 'lines', 'edited null'], undefined, slipLines(fresh)])
     expect((await scan(w, X1, rows(w), true)).sent).toEqual([7315, 7319])
     await e.tick()

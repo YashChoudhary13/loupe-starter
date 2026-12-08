@@ -9,7 +9,9 @@ export interface PageLine { title: string; sku: string | null; quantity: number 
 export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>>; roll?: true
   /** A `courier` page of an order in the parcel of this order number, whose courier changed: it decides nothing and prints that
    * order's slip again with its parcel's new paper (the lead, 8 Dec: every slip of the parcel prints again). */
-  follows?: number }
+  follows?: number
+  /** A release that rode on a booked number and printed no paper (R4.5, owner 8 Dec). */
+  quiet?: true }
 /** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'

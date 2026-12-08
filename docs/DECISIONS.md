@@ -4993,3 +4993,16 @@ one page (`courier`, `box`, `resend`) with the owner as `by`; the page books and
 4. **Known limit:** a box or a re-send whose booking answer is lost is booked under the same reference after Retry (B's
    `recover`); the owner sees a red "answer lost" page on Print slips naming the reference to look up first. Two phones
    scanning one re-send at the same second both send the update: the customer may get the new number twice.
+
+### D202 — A released hold that rides on a booked number prints no page (2026-12-08)
+
+R4.5, changed by the owner on 8 Dec 2026 ("no need to print it again since it was already printed before ... the new booked
+order shows CLUB on top"); it replaces the lead's line that such an order prints one page. In `book.ts` the `ride` decision
+of a `released` page returns `quiet` when the carrying slip, printed while this older order was held, names it as coming
+from hold, no paper took it out of a parcel, and its words ask nothing of the desk (`PLAIN_RIDE`). Any other release still
+prints: a carrying slip that said "Stays out", or words that take out, put back or move pieces, have no other paper
+(review, same day). `print.ts` settles a quiet page as `printed` with no batch and `detail.quiet`, off the document, so the
+club rules (`firstPrinted`), the scan and the watcher's sweep read it as the order's page; the row is written and the order
+marked In progress as for a printed release. A dropped page would have left `firstPrinted` null and the parcel waiting red
+once its carrier was held (review).
+
