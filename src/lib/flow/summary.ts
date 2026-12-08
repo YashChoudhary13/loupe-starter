@@ -211,10 +211,13 @@ export function handCourier(strip: SlipStrip): HandCourier | null {
 /** DTDC D, a DTDC roll sticker and a DTDC slip without a number are one courier; a held order joins only its own (2.4 p13). */
 export const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
 /** ASK 2 (lead): the orders GAP3 reads, the only ones that can be a cancelled carrier: on each slip numbered by hand, the
- * orders it names that are older and that it did not record as held (a carrier is always older than an order whose slip
- * names it; one recorded held is point 24's traveller), and that are not open. None: no read at all. */
+ * carrier it states (HM) when that is not itself; on a slip printed before the key (SHAPE), the orders it names that are
+ * older and that it did not record as held. Only those not open. None: no read at all. */
 export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 'strip'>[], open: ReadonlySet<number>): number[] =>
-  [...new Set(slips.filter(slip => handCourier(slip.strip)).flatMap(slip => (slip.strip.with ?? []).filter(item => item.number < slip.order_number && item.status !== 'HOLD').map(item => item.number)))].filter(n => !open.has(n))
+  [...new Set(slips.filter(slip => handCourier(slip.strip)).flatMap(slip => {
+    const k = slip.strip.parcelOf ?? undefined
+    return k !== undefined ? (k === slip.order_number ? [] : [k]) : (slip.strip.with ?? []).filter(item => item.number < slip.order_number && item.status !== 'HOLD').map(item => item.number)
+  }))].filter(n => !open.has(n))
 
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip
@@ -229,15 +232,21 @@ export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 's
  * the new carrier's own slip is older than part of it. Among orders that may travel the paper decides as before. */
 export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[], travels: (slip: T) => boolean): T[] {
   const all = [carrying, ...slips.filter(slip => slip.order_id !== carrying.order_id)], stays = new Set(all.filter(slip => !travels(slip)).map(slip => slip.order_number))
-  const onPaper = (slip: T) => !isHeld(slip.mark) && (slip.strip.with ?? []).every(item => item.status === 'HOLD' || item.number > slip.order_number)
+  // HM (lead): a slip by hand states its parcel (`parcelOf`); F reads that. SHAPE: a slip printed before the key has none and
+  // is read by the shape of its list, as before; this branch goes once no open slip lacks the key.
+  const stated = (slip: T) => slip.strip.parcelOf ?? undefined
+  const shape = { carries: (slip: T) => (slip.strip.with ?? []).every(item => item.status === 'HOLD' || item.number > slip.order_number), lists: (slip: T, other: T) => (slip.strip.with ?? []).some(item => item.number === other.order_number) }
+  const onPaper = (slip: T) => !isHeld(slip.mark) && (stated(slip) !== undefined ? stated(slip) === slip.order_number : shape.carries(slip))
   const courier = family(handCourier(carrying.strip)), same = (slip: T) => family(handCourier(slip.strip)) === courier
-  // Point 24: an order another slip of its courier told the desk to bring along while it was held travels in that parcel.
-  // The paper printed for it once its hold was lifted names that order as newer, but it carries no one.
-  const brought = (one: T) => all.some(slip => slip !== one && !stays.has(slip.order_number) && onPaper(slip) && same(slip)
+  // Point 24 (SHAPE): an order another slip of its courier told the desk to bring along while it was held travels in that
+  // parcel. The paper printed for it once its hold was lifted names that order as newer, but it carries no one. Only for an
+  // order with no statement: a stated one is where its page put it (a carrier's page states its held members, HM).
+  const brought = (one: T) => stated(one) === undefined && all.some(slip => slip !== one && !stays.has(slip.order_number) && onPaper(slip) && same(slip)
     && (slip.strip.with ?? []).some(item => item.number === one.order_number && item.status === 'HOLD'))
   if (stays.has(carrying.order_number) || !courier || brought(carrying)) return []
   // The paper decides who is named; what a marked order (B3, `takenOut`) does is the hand list's and By hand's call.
-  const named = (slip: T) => { const numbers = new Set((slip.strip.with ?? []).map(item => item.number)); return all.filter(other => other !== slip && numbers.has(other.order_number) && !assignedNumber(other.strip) && !numberCancelled(other.strip) && (!handCourier(other.strip) || same(other))) }
+  // A stated order is a member of the parcel it states, and of no other; one with no statement, of the slips that list it (SHAPE).
+  const named = (slip: T) => all.filter(other => other !== slip && (stated(other) !== undefined ? stated(other) === slip.order_number : shape.lists(slip, other)) && !assignedNumber(other.strip) && !numberCancelled(other.strip) && (!handCourier(other.strip) || same(other)))
   const inherited = all.filter(old => stays.has(old.order_number) && onPaper(old) && same(old) && !brought(old)).flatMap(old => {
     const its = named(old), heir = its.filter(t => !stays.has(t.order_number)).sort((a, b) => a.order_number - b.order_number)[0]
     return heir === carrying ? [old, ...its] : []

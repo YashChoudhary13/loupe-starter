@@ -215,7 +215,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), answers: new Map(),
+    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), deciding: new Set(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -336,6 +336,8 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).
     const decides = (d: Ready) => DECIDES.has(d.page.kind), mine = ready.filter(d => personKey(d.order) === key)
     const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) } }
+    // HM (lead): an order whose page that decides its parcel prints now is read without its old statement: that page decides
+    for (const done of mine) if (DECIDES.has(done.page.kind)) ctx.deciding.add(done.order.id)
     for (const done of mine.filter(d => FIRST.includes(d.page.kind))) await write(handPaper(ctx, done))
     for (const done of mine.filter(d => !decides(d) && !mine.some(e => e.order.id === d.order.id && decides(e)))) await write(restate(ctx, done.order))
     // The lead: the parcels these pages changed (where an order is now, and where it was) keep their other slips' stored words

@@ -51,16 +51,22 @@ export interface SlipTracking {
  * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
  * With it the slip prints the label's content in place of its header and addresses. */
 export interface SlipLabel { org: string; dst: string; mode: string; service: string; weight: string; date: string }
-/** `with` / `heldWith`: on a slip of a parcel Loupe booked (`paper.ts`), the parcel's other orders and the held ones that go;
- * on any other slip, and on every slip printed before that, the packing-list grouping: every open order of the same
- * person, the held ones in `heldWith`. `detail`: the packing list's facts. `words`: the club words printed under the
- * strip, written at print (none on a slip printed before them). */
+/** `with` / `heldWith`: who this page says is in its parcel. On a slip of a parcel Loupe booked (`paper.ts`), the parcel's
+ * other orders and the held ones that go. On a page by hand (HM, lead): that parcel as its words name it, the carrier on a
+ * rider's page, the members, the parcel's own held members (`heldWith` too) and the orders leaving it; the person's held
+ * orders of other boxes stay in the words only. On a slip printed before either, the packing-list grouping: every open
+ * order of the same person, the held ones in `heldWith`. The slip's header prints `with`. `detail`: the packing list's
+ * facts. `words`: the club words printed under the strip, written at print (none on a slip printed before them). */
 export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
   dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
   takenOut?: { order: number; number: string | null } | null
   /** F1 (lead): its words say it waits in a held or unpaid carrier's parcel (`restate`), so its header names no number. */
   waits?: true | null
+  /** HM (lead): by hand, which parcel this order is in by its latest page: the carrier's number, its own when it carries;
+   * on a HOLD slip the parcel it stays out of, absent when it names none. F reads this and never the shape of `with`;
+   * only a slip printed before the key is read by its list. */
+  parcelOf?: number | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'
