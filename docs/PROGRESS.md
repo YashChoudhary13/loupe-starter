@@ -48,6 +48,9 @@ Hand list, Hold list, Day) on one page, wired to the read side of F's first half
   number field, Fulfil (`fulfilTypedAction`), By hand on D rows (`fulfilByHandAction`), International's courier choice,
   "Done today" (this screen's presses only), the old list closed at the foot. Test: `dispatch-hand-list-render`.
   Next: the Hold list tab.
+- 5. Hold list tab `HoldList.tsx`: state banner (before 4:30 pm, to print, due by 5:00 pm, late, checked, none), G's
+  sections as on the paper, Print (POST `/api/slips/hold-list`), one button "All N set aside · Hold list checked"
+  (`markHoldListCheckedAction`, no undo), red "!" badge until checked. Test: `dispatch-hold-tab-render`. Next: the Day tab.
 
 ---
 
