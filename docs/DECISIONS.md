@@ -4593,6 +4593,36 @@ R6.5, R6.6 (the list), R7.12, R8.1 to R8.3.
 Not proven: what Shopify stores for a fulfilment with a company and no number (the re-read looks for a fulfilment with
 no number, and the summary counts Loupe's own By hand row first, so neither depends on it); the `created_at` range
 search; both on the twin or one dummy order on the owner's word.
+### D196 (second half) — The Dispatch tabs: Scan, Hand list, Hold list, Day on one page (2026-12-08)
+
+Package F's screens, built from the screen draft the owner approved on 8 Dec (`Qimati SHIPPING/order-flow-2026-12-07/
+fulfilment-ux/`, notes sections 1 and 3 to 5), on the read side above (D196), G's hold list (D197) and H's alerts (D198).
+
+1. **One page, four tabs** (`DispatchTabs.tsx`): a bottom bar on a phone, a segmented control on a laptop, same order.
+   Every tab is mounted once, so the camera never reopens; Scan (D191, unchanged) only stops reading while another tab
+   shows (`ScanPanel`'s new `active`), and a scanner's keys are not routed into its hidden field. A phone opens on Scan,
+   a laptop (860 px and wider, Scan's own breakpoint) on Day; before the browser answers, CSS shows the right one.
+2. **One read route**, `GET /api/dispatch/view?part=hand|hold|day[&day=]`, one tab per request: the scan route's sign-in
+   check, `no-store`, and the owner's buttons decided on the server (`forRole`: role admin keeps `resolve`, staff get
+   none). Each tab reads when opened; the hand list and the hold list also at page open, for their badges.
+3. **Typed number in one press** (`typed.ts`, lead ruling 1): the order's own slip, the number's checks, then the
+   existing `stageTracking`, `groupOrder` per traveller the screen showed, `pushParcel`. The staged number is taken back
+   only when nothing was claimed for Shopify; after a fulfilment, a timeout, a lost answer or a busy row it stays, so it is
+   never typed and sent twice. A traveller the screen showed that is no longer of the parcel refuses the press; an order
+   that became In progress since is not grouped (it gets the same number later, on its own row).
+4. **Number shapes warn, never block** (`hand-number.ts`, ruling 5): D is D and 10 digits, Tirupati 12 digits, India Post
+   2 letters 9 digits IN, Delhivery 14 digits. Stops: an X number on a parcel that has none, the order barcode, a number
+   on another parcel (named), characters no number has. A scanner's Enter in the field presses nothing.
+5. **International** is typed like Tirupati with a carrier chosen from `CARRIERS`, preset India Post (ruling 3). A
+   default the owner can change; no new carrier, no migration.
+6. **Hold list checked** has no undo; who pressed comes from the session (ruling 6). The tab mirrors the paper's sections
+   and repeats no tick; Print posts to G's `/api/slips/hold-list`.
+7. **Day** reads package J's `order_flow_state` rows (ruling 7): `pickup:delhivery:<day>` (booked / not booked) and
+   `morning:<day>` (`pickedOf`: picked and waiting orders per courier; a dash until it ran, "checked tomorrow at 9:00" for
+   today). The day picker stops at today's IST date; red items show for today only.
+8. **The old list** (D135) stays unchanged, closed under "All In progress orders" at the foot of the Hand list
+   (`DispatchScreen`'s new `foot` drops only its heading and its Scan).
+
 ### D186 — Delhi, NCR and Rajasthan parcels are not booked; the slip says D tracking - DTDC (2026-12-03; carried into D192 on 2026-12-07)
 
 Owner, 3 Dec 2026, after the first day of D-series bookings: "all the D tracking bookings do not book them and just print them and on top write D tracking - DTDC". The five D numbers booked that day were cancelled at DTDC. Built on `claude/slips-d-no-booking` (`c20c3dc`), never merged; D192 rebuilds it in the print queue rather than cherry-picking it, because the code it changed (`bookTracking`, the reprint's booking) is gone.
