@@ -17,6 +17,7 @@ function order(n: number, placed = '2026-12-07T10:00:00', changes: Partial<Order
     customer: null, shippingAddress: HOME, billingAddress: null, fulfillmentOrders: [{ id: `fo${n}`, status: 'IN_PROGRESS', holdReasons: [] }], lines: [], cancelledAt: null, fulfillments: [], ...changes }
 }
 const sent = (company: string, number: string | null) => ({ fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo', status: 'CLOSED', holdReasons: [] }], fulfillments: [{ status: 'SUCCESS', tracking: [{ company, number }] }] })
+const sentBy = (company: string) => sent(company, 'Q1')
 const held = { note: 'hold till Friday' }
 function slip(n: number, strip: Partial<SlipStrip> = {}, mark: Mark | 'BASELINE' = 'PACK', progress: DaySlip['progress'] = 'marked'): DaySlip {
   return { order_id: gid(n), order_number: n, order_name: `Qimati${n}`, mark, progress, printed_at: ist('2026-12-07T10:05:00'), strip: { detail: '', flags: [], how: [], heldWith: [], with: [], ...strip } }
@@ -62,11 +63,28 @@ describe('the day summary (R8.1, R8.3)', () => {
       day: '2026-12-07', watchLastRun: ist('2026-12-07T14:55:00'), watchStale: false, orders: 30, complete: true,
       // x: 101, 102, 108 (rider), 112 (re-sent), 122 (mark failed), 123 (two boxes), 127 (before the print queue) · d: 103, 131 (fulfilled after typing) · roll: 107
       // held: 109, 110 (unpaid), 125 (held, in 101's parcel) · waiting: 116 (16:29), 128 (released, page queued), 130 (baseline) · red: 111, 124 (question), 129 (stuck page)
-      dtdc: { booked: 7, notBooked: 3, x: 7, d: 2, roll: 1, fulfilled: 3, notFulfilled: 7 },
+      dtdc: { booked: 7, notBooked: 3, x: 7, d: 2, roll: 1, fulfilled: 3, notFulfilled: 7, pickedUp: null },
       delhivery: { booked: 1, notBooked: 1, pickedUp: null, fulfilled: 0, notFulfilled: 2, pickupToday: null },
       indiaPost: 2, tirupati: 1, international: 1, byHand: 2, noCourier: 0,
       held: 3, needAddress: 1, waiting: 3, cancelled: 1, red: { booking: 3, address: 1, mark: 1 }, resent: 1,
+      // the Day screen's splits · sent: x 102, 112 · d 131 · India Post 126, and By hand 113, 114 · left to scan: 101, 108, 122, 123, 127 and Delhivery 120
+      // left to type: 103 (D), 107 (roll), 121 (Delhivery, not booked), 104, 105, 106
+      fulfilled: 6, sent: { x: 2, d: 1, roll: 0, delhivery: 0, indiaPost: 1, tirupati: 0, international: 0, noCourier: 0 }, left: { scan: 6, type: 6 },
+      needAddressOrders: ['Qimati118'], names: orders.filter(o => o.id !== gid(117) && o.id !== gid(100)).map(o => o.name),
     })
+  })
+  it('the Day screen\'s splits add up: what left is the couriers\' sent orders and By hand, what is left is the rest at a courier', () => {
+    const s = daySummaryOf(facts), { x, d, roll, ...sent } = s.sent
+    expect([x + d + roll, sent.delhivery]).toEqual([s.dtdc.fulfilled, s.delhivery.fulfilled])
+    expect(Object.values(s.sent).reduce((a, b) => a + b) + s.byHand).toBe(s.fulfilled)
+    const atCourier = s.dtdc.x + s.dtdc.d + s.dtdc.roll + s.delhivery.booked + s.delhivery.notBooked + s.indiaPost + s.tirupati + s.international
+    expect(s.left.scan + s.left.type).toBe(atCourier - (s.fulfilled - s.byHand - s.sent.noCourier))
+    expect(daySummaryOf({ ...facts, orders: [order(1, undefined, sentBy('Somebody'))], slips: [], pages: [] })).toMatchObject({ fulfilled: 1, noCourier: 1, sent: { noCourier: 1 }, left: { scan: 0, type: 0 } })
+  })
+  it('passes the courier checks\' answers through, and says nothing when there are none', () => {
+    const at = ist('2026-12-08T09:02:00')
+    const s = daySummaryOf({ ...facts, picked: { dtdc: { picked: 58, waiting: 12, at }, delhivery: null }, pickupToday: false })
+    expect([s.dtdc.pickedUp, s.delhivery.pickedUp, s.delhivery.pickupToday]).toEqual([{ picked: 58, waiting: 12, at }, null, false])
   })
   it('puts every order of the window in exactly one place, and the places add up to the day\'s orders', () => {
     const s = daySummaryOf(facts)
