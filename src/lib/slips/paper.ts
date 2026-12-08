@@ -1,3 +1,4 @@
+import type { SlipPage } from '@/lib/flow/pages'
 import { handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
 import { personKey } from './club'
@@ -337,4 +338,20 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
   if (strip.ridesOn) return carrying && ctx.strips.get(carrying.id)?.tracking?.number === strip.ridesOn.number ? [[order, { words: riderPaper(ctx, order, carrying, []).words }], ...marks(ctx, order)] : []
   const riders = [...ctx.open.values()].filter(o => mine(o) && ctx.strips.get(o.id)?.ridesOn?.order === num(order.name)), going = riders.filter(o => goesIn(ctx, o, order) && !takenOut(ctx, o))
   return [[order, { words: carrierPaper(ctx, order, going, riders.filter(o => why(o) && !going.includes(o))).words }], ...marks(ctx, order)]
+}
+
+/** Point 18 for a parcel by hand (lead, 8 Dec: review-c's seed 154). The watcher queues a club page once, for the order F
+ * names as the box's new carrier; when that order is held again before the page prints, the page passes to the oldest
+ * order stated in the same box that may travel, but only while the box's stated carrier may not (cancelled and unsent,
+ * held, or owing a balance). A carrier that left or still carries keeps its box. */
+export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): Promise<void> {
+  const k = strip.parcelOf
+  if (!handCourier(strip) || k == null || k === page.order_number) return
+  const rows = [...ctx.rows.values()], carrier = rows.find(row => row.order_number === k), on = carrier && ctx.open.get(carrier.order_id)
+  if (!carrier || !(ctx.gone.has(carrier.order_id) || (on && (heldNow(on) || !paid(on))))) return
+  const next = rows.filter(row => row.order_id !== page.order_id && row.order_number !== k && (ctx.strips.get(row.order_id) ?? row.strip).parcelOf === k)
+    .map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o) && paid(o)).sort((a, b) => num(a.name) - num(b.name))[0]
+  if (!next) return // every order of the box waits for its release (R4.5)
+  const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
+  ctx.out.pages.push({ page: page.id, order: page.order_number, club: 'passed on', to: next.name, queued })
 }

@@ -222,6 +222,22 @@ export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 's
     return k !== undefined ? (k === slip.order_number ? going.map(item => item.number) : [k]) : going.filter(item => item.number < slip.order_number).map(item => item.number)
   }))].filter(n => !open.has(n))
 
+/** H4c (lead, 8 Dec): the cancelled slips to read, level by level. A cancelled carrier's slip names its own travellers, and
+ * one of them may be cancelled too: its items are still in the box (7403 cancelled, then its carrier 7401: the heir's page
+ * must name both). `read` answers the slips of those numbers whose orders are cancelled and unsent; each number is read
+ * once, so the chain ends. None named: no read. */
+export async function goneSlips<T extends Pick<DaySlip, 'order_number' | 'strip'>>(slips: readonly T[], open: ReadonlySet<number>, read: (numbers: number[]) => Promise<T[]>): Promise<T[]> {
+  const known = new Set(open), out: T[] = []
+  let named = carrierNumbers(slips, known)
+  while (named.length) {
+    for (const n of named) known.add(n)
+    const got = await read(named)
+    out.push(...got)
+    named = carrierNumbers(got, known)
+  }
+  return out
+}
+
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip
  * names is newer; it then carries the orders its own slip named (`with`, held ones too), that have no number of their own
@@ -276,8 +292,12 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
       return fresh && personKey(fresh) === personKey(order) && (!marked.has(fresh.id) || held(fresh)) ? [fresh] : []
     })
-    // H4c (lead): the loader hands F only open slips and cancelled ones whose parcel has not left: one not open is cancelled
-    return [{ order, courier, going, cancelled: of.filter(other => !orderOf.has(other.order_id)).map(other => other.order_name) }]
+    // H4c (lead): the loader hands F only open slips and cancelled ones whose parcel has not left: one not open is cancelled.
+    // Also one whose slip states the box this row's orders are stated in: while the heir's own page waits it has no row, and
+    // a traveller of the box shows alone (lead, 8 Dec: review-c's seed 154).
+    const boxes = new Set([order, ...going].map(o => slips.find(s => s.order_id === o.id)?.strip.parcelOf).filter(k => k != null))
+    const inBox = slips.filter(s => !orderOf.has(s.order_id) && s.strip.parcelOf != null && boxes.has(s.strip.parcelOf))
+    return [{ order, courier, going, cancelled: [...new Set([...of.filter(other => !orderOf.has(other.order_id)), ...inBox].map(other => other.order_name))] }]
   })
   // Each order in one place: carrying rows first, oldest first, take their travellers; an order taken by a kept row is not
   // a row of its own and no other row takes it; nothing is dropped that a kept row did not take.

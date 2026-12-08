@@ -7,7 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
 import { addressKey, near } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, forget, goesIn, riderPaper, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, forget, goesIn, passHandClub, riderPaper, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -482,8 +482,8 @@ export async function drop(ctx: Ctx, page: SlipPage, reason: string): Promise<nu
   return null
 }
 async function passClub(ctx: Ctx, page: SlipPage): Promise<void> {
-  const was = (ctx.strips.get(page.order_id) ?? ctx.rows.get(page.order_id)?.strip)?.ridesOn
-  if (!was) return
+  const strip = ctx.strips.get(page.order_id) ?? ctx.rows.get(page.order_id)?.strip, was = strip?.ridesOn
+  if (!was) return strip ? passHandClub(ctx, page, strip) : undefined
   const riders = (await ctx.deps.store.ridersOf(was.number, was.order)).filter(row => row.order_id !== page.order_id && row.strip.ridesOn?.number === was.number)
   const next = riders.map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o)).sort((a, b) => num(a.name) - num(b.name))[0]
   if (!next) return // every rider waits for its release (R4.5)
