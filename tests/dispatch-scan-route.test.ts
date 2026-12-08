@@ -9,7 +9,7 @@ vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), cr
 vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
 vi.mock('@/lib/slips/store', () => ({ cancelledSlips: vi.fn(), slipsListing: vi.fn() }))
 vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
-vi.mock('@/lib/dispatch/scan-slips', () => ({ ridersOf: vi.fn(), scanLiveSlips: vi.fn(), scanRowsByNumbers: vi.fn() }))
+vi.mock('@/lib/dispatch/scan-slips', () => ({ extraSlips: vi.fn(), ridersOf: vi.fn(), scanLiveSlips: vi.fn(), scanRowsByNumbers: vi.fn() }))
 import { POST } from '@/app/api/dispatch/scan/route'
 import { scanLiveSlips, scanRowsByNumbers } from '@/lib/dispatch/scan-slips'
 

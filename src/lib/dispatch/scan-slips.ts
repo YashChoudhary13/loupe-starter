@@ -27,6 +27,19 @@ export async function scanRowsByNumbers(orderNumbers: readonly number[]): Promis
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as LinedSlipRow[]
 }
+/** Slip rows holding this number as a further box or a re-send (D199), with their stored lines: two jsonb containments,
+ * the form `cancelledSlips` uses. */
+export async function extraSlips(number: string): Promise<LinedSlipRow[]> {
+  if (!number) return []
+  const db = supabaseServer(), shop = new ShopifyClient().config.storeDomain
+  const [boxes, resent] = await Promise.all([
+    db.from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop).contains('strip', { tracking: { boxes: [{ number }] } }).limit(5),
+    db.from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop).contains('strip', { tracking: { resent: [{ number }] } }).limit(5),
+  ])
+  if (boxes.error || resent.error) throw new Error(READ_FAILED)
+  const rows = [...(boxes.data ?? []), ...(resent.data ?? [])] as unknown as LinedSlipRow[]
+  return rows.filter((row, i) => rows.findIndex(other => other.id === row.id) === i)
+}
 /** Slip rows riding on this number, or on this carrying order with any number (an older one after a re-booking), as the
  * database matched them: the scan shows a rider whose record does not read cleanly instead of dropping it. Two plain
  * filters on the jsonb paths, proven on the twin's PostgREST. */

@@ -102,12 +102,14 @@ export async function releaseHolds(client: ShopifyClient, holds: readonly { fulf
   }
 }
 
-/** A courier and its number, or (D196, R6.5) a hand-over: company "By hand" and no number. */
-export type FulfilmentInput = { fulfillmentOrderIds: readonly string[] } & ({ company: Carrier; number: string } | { company: 'By hand'; number: null })
+/** A courier and its number, or (D196, R6.5) a hand-over: company "By hand" and no number. `numbers` (D199, R5.5): every
+ * number of a parcel that went in more than one box, `number` first; Shopify takes `number` or `numbers`, never both
+ * (FulfillmentTrackingInput, Admin API 2026-07). */
+export type FulfilmentInput = { fulfillmentOrderIds: readonly string[] } & ({ company: Carrier; number: string; numbers?: readonly string[] } | { company: 'By hand'; number: null })
 /** Fulfils every remaining item of the given fulfilment orders. Call only with a single-attempt client. The customer is
  * notified either way: the shipped message carries the GST bill (R6.5). */
 export async function createFulfillment(client: ShopifyClient, input: FulfilmentInput): Promise<{ id: string }> {
-  const trackingInfo = input.number === null ? { company: input.company } : { company: input.company, number: input.number }
+  const trackingInfo = input.number === null ? { company: input.company } : input.numbers?.length ? { company: input.company, numbers: input.numbers } : { company: input.company, number: input.number }
   const data = await client.graphql<{ fulfillmentCreate: { fulfillment: { id: string } | null; userErrors: { message: string }[] } }>(`
     mutation LoupeDispatchFulfil($fulfillment: FulfillmentInput!) {
       fulfillmentCreate(fulfillment: $fulfillment) { fulfillment { id } userErrors { field message } }

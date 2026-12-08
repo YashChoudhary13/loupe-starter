@@ -64,12 +64,12 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. A hold release the same. */
   const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails', release: 'lands' as 'lands' | 'lostResponse' | 'fails' }
-  const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string }) => {
+  const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string; numbers?: readonly string[] }) => {
     calls.push(`fulfil ${input.fulfillmentOrderIds.join(',')}`)
     await tick()
     if (behaviour.fulfil === 'fails') throw new Error('Shopify timed out.')
     const order = [...shop.values()].find(item => item.fulfillmentOrders.some(fo => input.fulfillmentOrderIds.includes(fo.id)))!
-    order.fulfillments.push({ id: `f-${order.name}-${order.fulfillments.length}`, status: 'SUCCESS', tracking: [{ company: input.company, number: input.number }] })
+    order.fulfillments.push({ id: `f-${order.name}-${order.fulfillments.length}`, status: 'SUCCESS', tracking: (input.numbers ?? [input.number]).map(number => ({ company: input.company, number })) })
     for (const fo of order.fulfillmentOrders) if (input.fulfillmentOrderIds.includes(fo.id)) Object.assign(fo, { status: 'CLOSED', remaining: 0, canFulfil: false })
     if (behaviour.fulfil === 'lostResponse') throw new Error('The connection was reset.')
     return { id: 'f-new' }
@@ -99,6 +99,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
+    extraSlips: async number => { await tick(); return slips.filter(row => [...(row.strip.tracking?.boxes ?? []), ...(row.strip.tracking?.resent ?? [])].some(item => item.number === number)) },
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
     slipsByNumbers: async numbers => { await tick(); return slips.filter(row => numbers.includes(row.order_number)) },
     ridersOf: async (number, carryingOrder) => { await tick(); return slips.filter(row => { const rides = (row.strip as { ridesOn?: { number?: unknown; order?: unknown } }).ridesOn; return !!rides && (String(rides.number) === number || String(rides.order) === String(carryingOrder)) }) },

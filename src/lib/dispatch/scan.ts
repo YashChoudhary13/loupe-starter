@@ -39,6 +39,9 @@ export interface ScanDeps extends PushDeps {
   liveSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows that list this number as cancelled. */
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
+  /** Slip rows holding this number as a further box or a re-send (D199, R5.5, R5.6), with their stored lines. Asked only
+   * when the number is no slip's own and not cancelled, so a parcel of one box never asks it. */
+  extraSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows holding a live number whose `with` lists this order number. */
   slipsListing(orderNumber: number): Promise<SlipPrintRow[]>
   /** With their stored lines (ED2). */
@@ -65,7 +68,9 @@ export interface ScanDeps extends PushDeps {
 /** `orders`: every order read for the classification, reused to send it (no second read; the row claim and Shopify's own
  * refusal guard the moment in between). `rows`: each order's row in the anchor parcel, so a scan of a known parcel writes
  * nothing before its claim. */
-interface Resolved { number: string; carrier: Carrier; anchorId: string | null; lines: ScanLine[]; orders: Map<string, DispatchOrderDetail>; rows: Map<string, ScanParcelRow> }
+interface Resolved { number: string; carrier: Carrier; anchorId: string | null; lines: ScanLine[]; orders: Map<string, DispatchOrderDetail>; rows: Map<string, ScanParcelRow>
+  /** The parcel's further boxes (R5.5): their numbers go on every fulfilment beside `number`. */
+  boxes: readonly string[] }
 interface Early { outcome: ScanOutcome; code: string; parcelId?: string | null; detail?: Record<string, unknown> }
 const card = (tone: ScanTone, title: string, say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []): ScanOutcome => ({ tone, title, say, number, order, lines, fulfilled: 0 })
 const stop = (say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []) => card('red', 'Stop', say, number, order, lines)
@@ -138,6 +143,12 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const live = await deps.liveSlips(number)
   if (!live.length) {
     const [gone] = await cancelledP
+    // R5.5: a further box's number is its parcel's: the scan goes on as the scan of the parcel's own number.
+    const extra = gone ? [] : await deps.extraSlips(number)
+    if (extra.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${extra.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
+    const boxOf = extra.find(row => row.strip.tracking?.boxes?.some(box => box.number === number))
+    if (boxOf?.strip.tracking?.number) return resolve(boxOf.strip.tracking.number, deps)
+    if (boxOf) return { code: 'box_alone', outcome: stop(`This is a box of ${boxOf.order_name}, whose own number is cancelled. Do not send this parcel; ask the owner.`, number, boxOf.order_name) }
     if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number against the order in the list below.`, number) }
     // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
     const rides = ridesOnOf(gone)
@@ -252,7 +263,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)
-  return { number, carrier, anchorId, lines: editedStop(lines, edited), orders: fresh, rows: here }
+  return { number, carrier, anchorId, lines: editedStop(lines, edited), orders: fresh, rows: here, boxes: (tracking.boxes ?? []).map(box => box.number).filter(Boolean) }
 }
 
 /** The carrying order first; partners only once it is fulfilled, now or earlier with this number, then side by side, each
@@ -375,5 +386,5 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
     ? { ...outcome, message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
-  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside))
+  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside, p.boxes))
 }

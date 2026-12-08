@@ -39,6 +39,9 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - Server actions `src/app/(shell)/dispatch/parcel-actions.ts` (owner only; Change courier cancels every live number then queues;
   a failed queue after a cancel says so and the card shows the cancelled number until a page waits; Send again names the
   parcel's other orders and cancels an unscanned re-send first) + `tests/flow-parcel-actions-server.test.ts`. Next: two numbers at the scan.
+- Two boxes at the scan (R5.5): a box number finds its parcel (`extraSlips`, asked only for a number that is no slip's own and
+  not cancelled); every order of the parcel is fulfilled once with `trackingInfo.numbers`; a one-box parcel makes the same
+  calls as before (`tests/dispatch-scan-boxes.test.ts` counts them). Next: Send again at the scan.
 
 ---
 

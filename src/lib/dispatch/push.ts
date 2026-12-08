@@ -20,8 +20,8 @@ export interface PushDeps {
   store: PushStore
   /** A fresh read with payment, note, tags and status (`readDispatchOrder`): the hand list refuses a held order on them. */
   readOrder(orderId: string): Promise<DispatchOrderDetail>
-  /** Must be a single-attempt call: a blind retry is never sent. */
-  fulfil(input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string }): Promise<{ id: string }>
+  /** Must be a single-attempt call: a blind retry is never sent. `numbers`: a parcel of more than one box (D199). */
+  fulfil(input: { fulfillmentOrderIds: readonly string[]; company: Carrier; number: string; numbers?: readonly string[] }): Promise<{ id: string }>
   now(): Date
   newId(): string
 }
@@ -103,7 +103,7 @@ export type SendPlan = Exclude<PushPlan, { kind: 'refuse' }>
 /** One order of a parcel, already checked: claim its row, send the fulfilment at most once, and let only a re-read
  * decide the outcome. Never throws. Shared by the push and the scan (D191). `beside`: the caller's own writes that depend
  * only on the outcome, sent together with the row's result (the scan's parcel mark and history row). */
-export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP, beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>): Promise<PushResult> {
+export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP, beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>, boxes: readonly string[] = []): Promise<PushResult> {
   const requestId = deps.newId()
   // A claim that throws is the one store call before anything is sent, so saying nothing went out is true —
   // and skipping to the next order keeps an earlier order's fulfilment, markPushed and audit event.
@@ -114,15 +114,16 @@ export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Car
   let fulfillmentId = plan.kind === 'done' ? plan.fulfillmentId : null
   let failure: string | null = null
   if (plan.kind === 'fulfil') {
-    try { await deps.fulfil({ fulfillmentOrderIds: plan.fulfillmentOrderIds, company: carrier, number }) }
+    try { await deps.fulfil({ fulfillmentOrderIds: plan.fulfillmentOrderIds, company: carrier, number, ...(boxes.length ? { numbers: [number, ...boxes] } : {}) }) }
     catch (cause) { failure = cause instanceof Error ? cause.message : 'Shopify did not answer.' }
-    try { fulfillmentId = confirmsPush(await deps.readOrder(item.order_id), carrier, number) }
+    try { fulfillmentId = confirmsPush(await deps.readOrder(item.order_id), carrier, number, boxes) }
     catch { failure ??= 'Shopify could not be re-read after the push.' }
   }
   if (fulfillmentId) {
     const id = fulfillmentId
     const [saved] = await Promise.all([guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { fulfillmentId: id }, deps.now())), beside?.('fulfilled')])
-    return { orderId: item.order_id, orderName: item.order_name, status: 'fulfilled', message: saved ? `Fulfilled with ${carrier} ${number}.` : `Fulfilled with ${carrier} ${number}, but Loupe could not save the result. ${step.unsaved}` }
+    const sent = [number, ...boxes].join(' and ')
+    return { orderId: item.order_id, orderName: item.order_name, status: 'fulfilled', message: saved ? `Fulfilled with ${carrier} ${sent}.` : `Fulfilled with ${carrier} ${sent}, but Loupe could not save the result. ${step.unsaved}` }
   }
   const message = failure ? `${failure} ${step.check}` : `Shopify did not confirm the fulfilment. ${step.check}`
   await Promise.all([guard('dispatch finish write failed', () => deps.store.finish(item.id, requestId, { error: message }, deps.now())), beside?.('failed')])
