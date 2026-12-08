@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoredRow } from '@/lib/slips/print'
 import type { SlipBatchRow } from '@/lib/slips/types'
 import { gid, order } from './helpers/print-world'
+import { addressKey } from '@/lib/slips/dtdc'
 
 /** Design 2.4 point 37: paper follows every batch. The store functions run against a pretend database that records each
  * call; the routes run with the sign-in, Shopify and the batch read pretended. */
@@ -12,7 +13,7 @@ vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { store
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: string, args: unknown) => { db.calls.push({ table: 'rpc', method: fn, args: [args] }); return Promise.resolve(db.queue.shift() ?? { data: null, error: null }) }, from: (table: string) => {
   const next = () => Promise.resolve(db.queue.shift() ?? { data: null, error: null })
   const builder: Record<string, unknown> = {}
-  for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'in', 'is', 'or', 'gt', 'gte', 'lt', 'lte', 'order', 'limit']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
+  for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'in', 'is', 'or', 'gt', 'gte', 'lt', 'lte', 'order', 'limit', 'contains']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
   builder.maybeSingle = next; builder.single = next
   builder.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => next().then(resolve, reject)
   return builder
@@ -27,6 +28,7 @@ vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal
 import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
+import { GET as reprintOneRoute } from '@/app/api/slips/order/[number]/route'
 import { supabaseCancelDeps } from '@/lib/flow/cancels'
 import { ackBatch, createBatch, listBatches, liveSlips, loadRowsByNumbers, supabasePrintStore, unackedBatches, waitingOrders } from '@/lib/slips/store'
 
@@ -163,5 +165,64 @@ describe('a print request\'s answer (points 36 and 37)', () => {
     mocks.printSlips.mockResolvedValueOnce({ ...outcome, printed: 1, left: 1, batchId: BATCH, rows: [{ ...stored(1), page: { kind: 'slip', detail: {}, firstPrinted: null, number: 'X9000000001' } }], orders: [order(1)] })
     const some = await post()
     expect(some.status).toBe(200); expect(some.headers.get('x-loupe-left')).toBe('1'); expect(some.headers.get('x-loupe-batch')).toBe(BATCH)
+  })
+})
+
+describe('one exact order through the HTTP route', () => {
+  const post = (body: string) => printRoute(new Request('https://ship.qimati-eng.site/api/slips', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'content-type': 'application/x-www-form-urlencoded' }, body }))
+  const empty = { printed: 0, baseline: 0, marks: {}, booked: {}, red: [], questions: [], dropped: [], failed: [], left: 0, leftOut: [], printedAt: '2026-12-07T05:00:00Z', rows: [], orders: [], batchId: null }
+  it.each(['one=', 'one=20abc', 'one=20&one=30', 'one=20&from=10'])('rejects invalid or ambiguous input %s before any store or print call', async body => {
+    expect((await post(body)).status).toBe(400)
+    expect(db.calls).toEqual([]); expect(mocks.printSlips).not.toHaveBeenCalled()
+  })
+  it('passes one exact order and no baseline boundary for a new first slip', async () => {
+    db.queue.push({ data: null }); mocks.printSlips.mockResolvedValueOnce(empty)
+    expect((await post('one=Qimati20')).status).toBe(409)
+    expect(mocks.printSlips).toHaveBeenCalledWith('op@example.test', null, expect.any(Object), 20)
+  })
+  it('retries a pending first slip through the same exact-order path', async () => {
+    db.queue.push({ data: stored(20) }, { data: [{ kind: 'slip', state: 'red' }] }); mocks.printSlips.mockResolvedValueOnce(empty)
+    expect((await post('one=20')).status).toBe(409)
+    expect(mocks.printSlips).toHaveBeenCalledWith('op@example.test', null, expect.any(Object), 20)
+  })
+  it('refuses a dropped-only first slip instead of reprinting an unbooked stored row', async () => {
+    db.queue.push({ data: stored(20) }, { data: [{ kind: 'slip', state: 'dropped' }] })
+    const response = await post('one=20')
+    expect(response.status).toBe(409); expect(await response.text()).toMatch(/no printable first slip/)
+    expect(response.headers.get('location')).toBeNull(); expect(mocks.printSlips).not.toHaveBeenCalled()
+  })
+  it('redirects a printed target to the existing one-order reprint, never a new booking or whole-batch reprint', async () => {
+    db.queue.push({ data: stored(20) }, { data: [{ kind: 'slip', state: 'printed' }] })
+    const response = await post('one=20')
+    expect(response.status).toBe(303); expect(response.headers.get('location')).toBe('/api/slips/order/20')
+    expect(mocks.printSlips).not.toHaveBeenCalled()
+    // The target's original batch contains other orders; the existing route still reads/renders this order only.
+    mocks.loadBatch.mockResolvedValueOnce(batchOf(10, 20, 30))
+    const row = stored(20); row.strip.tracking!.addressKey = addressKey(order(20))
+    db.queue.push({ data: row }, { data: [] })
+    const single = await reprintOneRoute(new Request('https://ship.qimati-eng.site/api/slips/order/20'), { params: Promise.resolve({ number: '20' }) })
+    expect(single.status).toBe(200)
+    const html = await single.text()
+    expect(html).toContain('Qimati20'); expect(html).not.toMatch(/Qimati10|Qimati30/)
+    expect(mocks.readOrders).toHaveBeenCalledWith(expect.any(Object), [gid(20)])
+    expect(mocks.loadBatch).not.toHaveBeenCalled(); expect(mocks.printSlips).not.toHaveBeenCalled()
+    expect(single.headers.get('x-loupe-batch')).toBeNull() // never acknowledges the target's shared old batch
+  })
+  it('uses only the exact-order SQL RPC and propagates a failed claim', async () => {
+    const store = supabasePrintStore()
+    db.queue.push({ data: [] })
+    await expect(store.claimOne('token', gid(20))).resolves.toEqual([])
+    expect(did('rpc', 'slip_claim_one')).toEqual([{ table: 'rpc', method: 'slip_claim_one', args: [{ p_shop: 'slips-test.myshopify.com', p_token: 'token', p_order_id: gid(20) }] }])
+    expect(did('rpc', 'slip_claim_due')).toEqual([])
+    db.queue.push({ error: new Error('unavailable') })
+    await expect(store.claimOne('token', gid(20))).rejects.toThrow(/could not be claimed/)
+  })
+  it('finds historical reverse links and refuses a failed relationship read', async () => {
+    const store = supabasePrintStore()
+    db.queue.push({ data: [{ order_number: 10 }] }, { data: [] }, { data: [] }, { data: [] }, { data: [] })
+    await expect(store.linkedOrders(20)).resolves.toEqual([10])
+    expect(did('slip_prints', 'neq').map(call => call.args)).toEqual(Array.from({ length: 5 }, () => ['order_number', 20]))
+    db.queue.push({ error: new Error('unavailable') }, { data: [] }, { data: [] }, { data: [] }, { data: [] })
+    await expect(store.linkedOrders(20)).rejects.toThrow()
   })
 })

@@ -130,6 +130,12 @@ export function printer(io: PrinterIO) {
   }
   /** A click: the list is read again whatever came back, so its red pages and notes show. */
   const printAll = (from: string) => exclusive(async () => { await postAll(from); io.refresh() }, false)
+  /** One exact order, including a redirect to its stored reprint. Never follow the bulk left-page loop or start bulk
+   * work from the refresh this click causes on an auto-print page. Its next scheduled read still runs normally. */
+  const printOne = (one: string) => exclusive(async () => {
+    await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ one }) })
+    ownRead = true; io.refresh()
+  }, false)
   const printBatch = (id: string) => exclusive(async () => { await once(`/api/slips/${id}`); io.refresh() }, false)
   /** The office PC's scheduled read (the lead's final rule): the batches not on paper first, then the new work, each item
    * tried once, a failure never stopping the rest, nothing tried twice. A batch whose paper came out here gets only its
@@ -152,5 +158,5 @@ export function printer(io: PrinterIO) {
     if (ownRead) { ownRead = false; return } // the read this page's own refresh brought: shown, never printed from
     if (work) await exclusive(() => autoRun(work, from), true)
   }
-  return { printFrom, printAll, printBatch, autoRun, read }
+  return { printFrom, printAll, printOne, printBatch, autoRun, read }
 }

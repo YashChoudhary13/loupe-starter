@@ -29,6 +29,38 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D204: permanent Print one order candidate
+
+**Goal this session:** add a permanent exact-order first-print/reprint option alongside bulk printing.
+
+**Built:** isolated branch `codex/loupe-single-print`, based on release `795699c6847090182934c792db7027b29bbcdf38`.
+- Print screen/printer/API accept one order number; printed targets use the existing one-order reprint route.
+- Core keeps full context, refuses linked first slips, creates no baseline rows, and scopes claims, booking and writes to the target.
+- `20261208190000_single_order_print.sql` adds a service-role-only exact first-page claim, without changing bulk SQL.
+- Extracted the unchanged reprint implementation into `slips/reprint.ts` to keep the print module below 500 lines.
+
+**Verified:**
+```text
+Test Files  8 passed (8)
+     Tests  161 passed (161)
+TypeScript: passed
+Changed-file ESLint: passed (no warnings)
+git diff --check: passed
+PostgreSQL 17: PASS 20 actual SQL checks (integration owner, disposable local socket)
+```
+Tests cover unrelated fresh/queued orders staying untouched, due target retry, full-context/historical links,
+invalid input, no baseline creation, dropped-only refusal, shared-batch target reprint, target-bounded writes
+and courier requests, browser one-request/ACK behavior, plus existing bulk/club/queue behavior. Independent
+review findings (dropped-only classification, parcelOf links, parcel piece guard) are incorporated.
+
+**Not finished / known broken:** production release and the new migration are not applied by this worker.
+Integration ran `/private/tmp/loupe-single-print-pg/verify.mjs`: all 20 real PostgreSQL 17 checks passed,
+including exact order/shop, retry limits, printed/follow-page blocks, concurrent exact/bulk locks, and service-only
+execute grants. Integration owns shutdown of the disposable cluster. No production data or credentials were used.
+
+**Next session should start with:** integration-owner review of the candidate manifest, SQL proof, then the
+separately authorized migration/release. No live order was printed for this feature.
+
 ## 2026-12-08 — D203 migration changes integrated onto the current live release; authorized release candidate
 
 **Goal this session:** prepare an isolated release candidate that combines the database migration work with live release `ed35172c0bc4a28087c121871a1d2313dc19fa91`, preserving the completed D202 slip behavior.

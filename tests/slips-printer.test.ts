@@ -36,6 +36,28 @@ function page(answers: Record<string, Answer[]>, options: { handed?: boolean } =
 }
 const doc = (batch: string, left = 0): Answer => ({ body: `<html>${batch}</html>`, batch, left })
 
+describe('Print one never expands into bulk printing', () => {
+  it('sends the exact target once and acknowledges only that response, even if a response incorrectly reports other pages left', async () => {
+    const p = page({ '/api/slips': [doc('one', 5), doc('other')] })
+    const original = p.io.fetch, bodies: string[] = []
+    p.io.fetch = async (path, init) => { if (init?.body) bodies.push(String(init.body)); return original(path, init) }
+    await p.run.printOne('20')
+    expect(bodies).toEqual(['one=20'])
+    expect(p.posts).toEqual(['POST /api/slips', 'POST /api/slips/one/ack'])
+    expect(p.prints).toEqual(['<html>one</html>']); expect(p.refreshes()).toBe(1)
+    await p.run.read({ batches: [], fresh: true }, '') // its own refresh must not turn one click into Print all
+    expect(p.prints).toEqual(['<html>one</html>'])
+    await p.run.read({ batches: [], fresh: true }, '') // the next independent scheduled read retains normal auto behavior
+    expect(p.prints).toEqual(['<html>one</html>', '<html>other</html>'])
+  })
+  it('shows a refusal and does not print or acknowledge another order', async () => {
+    const p = page({ '/api/slips': [{ status: 409, body: 'Qimati20 is linked to another order. Use Print all.' }] })
+    await p.run.printOne('20')
+    expect(p.posts).toEqual(['POST /api/slips']); expect(p.prints).toEqual([])
+    expect(p.notes.at(-1)).toMatch(/linked to another order/)
+  })
+})
+
 describe('one print at a time', () => {
   it('two prints started in the same tick make one document and one acknowledgement; the second claims nothing and says so', async () => {
     const p = page({ '/api/slips': [doc('b1')], '/api/slips/b1/ack': [{ status: 204 }] })

@@ -11,6 +11,12 @@ const props = (changes: Partial<PrintScreenProps> = {}): PrintScreenProps => ({ 
 const render = (p: PrintScreenProps) => renderToString(createElement(PrintScreen, p)).replace(/<!-- -->/g, '')
 
 describe('Print slips screen', () => {
+  it('offers an exact-order form alongside bulk and explains linked first slips', () => {
+    const html = render(props())
+    expect(html).toContain('Print one order'); expect(html).toContain('aria-label="One order number to print"')
+    expect(html).toContain('name="one"'); expect(html).toContain('>Print one</button>')
+    expect(html).toContain('Linked first slips need Print all.'); expect(html).toContain('Print 3 slips')
+  })
   it('lists the unprinted orders with marks, a form that posts to /api/slips, and the batches with a Reprint button (no link away) and Retry', () => {
     const html = render(props())
     expect(html).toContain('action="/api/slips"'); expect(html).toContain('Print 3 slips')

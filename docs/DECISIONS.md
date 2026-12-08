@@ -5042,3 +5042,33 @@ PostgREST, door, backups) lives outside the repo in `Qimati/loupe-move-2026-12-0
 Why: the smallest change that keeps every route handler, job and migration as it is; the app keeps talking PostgREST
 through supabase-js (a small Node door on server 3 strips `/rest/v1`). Rollback: unset `LOUPE_DB_URL` and put the
 Supabase `NEXT_PUBLIC_SUPABASE_URL` / service key back, then `cron-install.sh --remove`.
+
+
+### D204 — Print one order alongside bulk printing (2026-12-08)
+
+The owner wants a permanent exact-order button, not a one-off print script. The Print slips page now has a
+separate order-number field and **Print one** button. The existing bulk form and reprint controls remain.
+
+1. **First print.** POST `/api/slips` accepts `one` as one complete positive order number (plain, `Qimati`, or `#`
+   prefix), never together with a nonempty `from`. The normal full open-order read and packing/courier rules still
+   run. Only the target becomes a new slip row; no older order becomes a baseline. A pending first slip can be
+   retried when due. Missing, unpaid, incomplete-read and linked first-print cases stop before new rows or claims.
+2. **Scope.** New `slip_claim_one(shop, token, order_id)` filters the exact shop, order and first-page kind before
+   row locks and UPDATE. It uses the existing retry/takeover limits and skips a printed order or an order with a
+   waiting follow-up page. It never calls the global due claim. The pipeline also bounds order/page writes,
+   booking parcel membership/piece count and Shopify progress to this target; it cannot pull waiting riders or
+   create following pages. Reads retain full context. The old bulk SQL function is unchanged.
+3. **Linked orders.** A first print with another customer/person-group member or stored club/hand-parcel link
+   asks for Print all. This includes links in the target strip and historical reverse links. The existing club
+   rules can move tracking, cancel numbers or make another order's slip; an exact request must not do that.
+4. **Already printed.** The POST redirects to the existing one-order reprint GET. A target from a shared batch
+   renders only that target, never acknowledges the shared batch and never books again. Existing address-change
+   refusal/queue rules still apply. A dropped-only first page is not treated as printed; legacy rows without
+   queue history retain existing reprint behavior.
+5. **Browser.** One click sends one request, then uses the normal document/acknowledgement path. It never follows
+   the bulk pages-left loop. Its own refresh cannot trigger bulk auto-printing; later scheduled auto reads
+   continue their existing behavior.
+
+Release gate: apply `20261208190000_single_order_print.sql` before exposing the feature, and refresh the
+PostgREST schema cache through the normal migration tool. The function is executable only by service_role.
+This change does not itself print any live order, apply a production migration, or authorize deployment.

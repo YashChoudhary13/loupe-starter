@@ -65,6 +65,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
+  const [single, setSingle] = useState('')
   const [messages, setMessages] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const [stage, setStage] = useState<Stage>('idle')
@@ -152,6 +153,18 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
       {needAddress.length > 0 && <p><span className="font-medium">Need Address:</span> {needAddress.join(', ')}. Their slips printed without an address; a new slip prints once the address is in Shopify.</p>}
       {pairs.length > 0 && <p className={needAddress.length ? 'mt-2' : ''}><span className="font-medium">Same customer, different address:</span> {pairs.map(pair => pair.join(' + ')).join('; ')}. Loupe does not club these into one parcel; check them yourself.</p>}
     </section>}
+
+    <form method="post" action="/api/slips" onSubmit={event => { event.preventDefault(); void run.printOne(single) }} className="mt-6 rounded-card bg-surface p-4 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-[15px] font-medium">Print one order</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-[13px] text-ink-soft">Qimati
+            <input name="one" inputMode="numeric" value={single} onChange={event => setSingle(event.target.value)} placeholder="Order number" aria-label="One order number to print" className="w-32 rounded-pill bg-chip px-3 py-2 text-[13px] text-ink focus:outline-2 focus:outline-ink" /></label>
+          <button type="submit" className={`${pill} bg-ink text-white`} disabled={!single.trim() || stage !== 'idle'}>Print one</button>
+        </div>
+      </div>
+      <p className="mt-2 text-[13px] text-ink-soft">First slip, or a reprint if it already printed. Other orders stay waiting. Linked first slips need Print all.</p>
+    </form>
 
     <form method="post" action="/api/slips" onSubmit={print} className="mt-6 rounded-card bg-surface p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">

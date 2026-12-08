@@ -94,6 +94,14 @@ export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow
   if (error) throw new Error(READ_FAILED)
   return (data as unknown as SlipPrintRow | null) ?? null
 }
+
+/** Only a page that printed (or a legacy row with no queue history) is a reprint. A dropped-only first slip is not. */
+export async function firstSlipState(orderId: string): Promise<'pending' | 'printed' | 'blocked'> {
+  const { data, error } = await db().from('slip_pages').select('kind,state').eq('shop_domain', shop()).eq('order_id', orderId)
+  if (error) throw new Error(READ_FAILED)
+  if (!data?.length || data.some(p => p.state === 'printed')) return 'printed'
+  return data.some(p => p.kind === 'slip' && ['queued', 'red', 'working', 'question'].includes(p.state)) ? 'pending' : 'blocked'
+}
 /** The stored slip rows of these order numbers (D184): what numbers a customer's older orders carry; with their stored
  * lines (ED2), as By hand and the scan compare them. */
 export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promise<LinedSlipRow[]> {
@@ -159,6 +167,23 @@ export function supabasePrintStore(): PrintStore {
       const { data, error } = await db().rpc('slip_claim_due', { p_shop: shop(), p_token: token })
       if (error) throw new Error('The pages waiting to print could not be read. Try again.')
       return (data ?? []) as SlipPage[]
+    },
+    claimOne: async (token, orderId) => {
+      const { data, error } = await db().rpc('slip_claim_one', { p_shop: shop(), p_token: token, p_order_id: orderId })
+      if (error) throw new Error('This order\'s first slip could not be claimed. Nothing else was printed.')
+      return (data ?? []) as SlipPage[]
+    },
+    linkedOrders: async number => {
+      const queries = [
+        db().from('slip_prints').select('order_number').eq('shop_domain', shop()).neq('order_number', number).contains('strip', { with: [{ number }] }).limit(1),
+        db().from('slip_prints').select('order_number').eq('shop_domain', shop()).neq('order_number', number).contains('strip', { heldWith: [number] }).limit(1),
+        db().from('slip_prints').select('order_number').eq('shop_domain', shop()).neq('order_number', number).eq('strip->ridesOn->>order', String(number)).limit(1),
+        db().from('slip_prints').select('order_number').eq('shop_domain', shop()).neq('order_number', number).eq('strip->takenOut->>order', String(number)).limit(1),
+        db().from('slip_prints').select('order_number').eq('shop_domain', shop()).neq('order_number', number).eq('strip->>parcelOf', String(number)).limit(1),
+      ]
+      const results = await Promise.all(queries)
+      if (results.some(result => result.error)) throw new Error(READ_FAILED)
+      return results.flatMap(result => (result.data ?? []).map(row => row.order_number as number))
     },
     lockPerson: async (key, token) => {
       const { data, error } = await db().rpc('flow_lock', { p_shop: shop(), p_key: key, p_token: token, p_seconds: 300 })

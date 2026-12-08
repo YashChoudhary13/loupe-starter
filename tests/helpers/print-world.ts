@@ -80,6 +80,16 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       for (const p of due) Object.assign(p, { state: 'working', claim_token: token, claimed_at: state.now.toISOString(), tries: p.tries + 1, takeovers: (p.takeovers ?? 0) + (p.state === 'working' ? 1 : 0) })
       return due.map(p => structuredClone(p))
     },
+    claimOne: async (token, orderId) => {
+      await tick()
+      const own = [...state.pages.values()].filter(p => p.order_id === orderId)
+      if (own.some(p => p.state === 'printed' || (p.kind !== 'slip' && waiting(p)))) return []
+      const now = state.now.getTime()
+      const due = own.filter(p => p.kind === 'slip' && (p.state === 'queued' || (p.state === 'red' && p.next_try_at !== null && Date.parse(p.next_try_at) <= now && Date.parse(p.red_since!) > now - 2 * 86_400_000) || (p.state === 'working' && Date.parse(p.claimed_at!) < now - 5 * 60_000 && (p.takeovers ?? 0) < 20))).slice(0, 1)
+      for (const p of due) Object.assign(p, { state: 'working', claim_token: token, claimed_at: state.now.toISOString(), tries: p.tries + 1, takeovers: (p.takeovers ?? 0) + (p.state === 'working' ? 1 : 0) })
+      return due.map(p => structuredClone(p))
+    },
+    linkedOrders: async number => [...state.rows.values()].filter(r => r.strip.with.some(o => o.number === number) || r.strip.heldWith.includes(number) || r.strip.ridesOn?.order === number || r.strip.takenOut?.order === number || r.strip.parcelOf === number).map(r => r.order_number),
     lockPerson: async (key, token) => { await tick(); state.lockSeen.push(key); const holder = state.locks.get(key); if (holder && holder !== token) return false; state.locks.set(key, token); return true },
     unlockPerson: async (key, token) => { if (state.locks.get(key) === token) state.locks.delete(key) },
     unclaim: async (ids, token) => { for (const id of ids) { const p = state.pages.get(id); if (p && p.claim_token === token && p.state === 'working') Object.assign(p, { state: p.red_kind ? 'red' : 'queued', claim_token: null, claimed_at: null, tries: Math.max(p.tries - 1, 0) }) } },

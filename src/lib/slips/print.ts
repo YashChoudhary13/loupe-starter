@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
-import { addressHash, liveNumbers, slipLines, type StoredLine } from '@/lib/flow/numbers'
+import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
@@ -12,7 +12,8 @@ import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
 import { boxWas, handPaper, restate, taken, unbookedPaper } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
-import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
+import { parseSingleOrder, singleDeps, singleSelection, SinglePrintError } from './single'
+import { type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
 export { HEALTHY, RED_RETRY_MS, RETRY_AFTER_MS, type CourierHealth } from './book'
 /**
@@ -63,6 +64,9 @@ export interface PrintStore {
   claimNew(batchId: string, rows: readonly NewPrintRow[], by: string): Promise<Set<string>>
   /** `slip_claim_due`: every page due now, claimed with this token. */
   claimDue(token: string): Promise<SlipPage[]>
+  /** Exact-order first pages only; never the shop-wide due queue. */
+  claimOne(token: string, orderId: string): Promise<SlipPage[]>
+  linkedOrders(orderNumber: number): Promise<number[]>
   /** Point 7: one person's pages are worked by one request at a time (`flow_lock`, five minutes). */
   lockPerson(key: string, token: string): Promise<boolean>
   unlockPerson(key: string, token: string): Promise<void>
@@ -198,10 +202,14 @@ export async function markInProgress(order: SlipOrder, mark: Mark | 'BASELINE', 
   return { progress: 'marked', error: null }
 }
 
-export async function printSlips(by: string, fromNumber: number | null, deps: PrintDeps): Promise<PrintOutcome> {
-  const started = Date.now(), now = deps.now(), token = deps.newToken(), store = deps.store
-  const selection = await select(deps, fromNumber)
+export async function printSlips(by: string, fromNumber: number | null, deps: PrintDeps, onlyNumber: number | null = null): Promise<PrintOutcome> {
+  const started = Date.now(), now = deps.now(), token = deps.newToken()
+  if (onlyNumber !== null) { parseSingleOrder(String(onlyNumber)); if (fromNumber !== null) throw new SinglePrintError('Use Print one or Print from, not both.') }
+  let selection = await select(deps, fromNumber)
   if (selection.truncated) throw new Error('Shopify has more open orders than Loupe read in one go, so the list is incomplete and nothing was printed. Archive old fulfilled orders in Shopify and try again.')
+  const one = onlyNumber === null ? null : await singleSelection(selection, onlyNumber, deps.store)
+  if (one) { selection = one.selection; deps = singleDeps(deps, selection.orders.find(o => o.id === one.orderId)!) }
+  const store = deps.store
   // 1. New orders become slip rows with a queued first page, in one call; orders below "from" become baseline rows.
   const wanted: NewPrintRow[] = [
     ...selection.rows.map(row => ({ orderId: row.order.id, orderName: row.order.name, orderNumber: num(row.order.name), mark: row.mark, strip: row.strip, windowDay: windowDay(row.order.createdAt) })),
@@ -211,7 +219,8 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   if (wanted.length) { batchId = await store.createBatch({ by, fromNumber }); inserted = await store.claimNew(batchId, wanted, by) }
   const baseline = selection.baseline.filter(o => inserted.has(o.id)).length
   // 2. Every page due now, the ones just queued among them.
-  const pages = (await store.claimDue(token)).sort((a, b) => a.order_number - b.order_number || a.created_at.localeCompare(b.created_at))
+  const pages = (one ? await store.claimOne(token, one.orderId) : await store.claimDue(token)).sort((a, b) => a.order_number - b.order_number || a.created_at.localeCompare(b.created_at))
+  if (one && !pages.length) throw new SinglePrintError(`Qimati${onlyNumber}'s first slip is not ready. Check its waiting page; a print already in progress will appear under Not on paper.`)
   if (!pages.length && !baseline) throw new NothingToPrint(selection.leftOut.length ? `Nothing new to print. Left out, payment not received: ${selection.leftOut.join(', ')}.` : undefined)
   const read = Date.now()
 
@@ -483,30 +492,4 @@ export function notReprinted(row: Pick<SlipDocumentRow, 'order_id' | 'mark' | 's
   return courier && booking(courier) && !tracking.number ? 'it has no live tracking number now' : null
 }
 
-export class NoSuchSlip extends Error { constructor(message: string) { super(message); this.name = 'NoSuchSlip' } }
-/** The slip of one order needs a new page instead of a reprint; the message says what happens next. */
-export class NewPageQueued extends Error { constructor(message: string) { super(message); this.name = 'NewPageQueued' } }
-export interface ReprintDeps {
-  readOrders: PrintDeps['readOrders']
-  loadRow(orderNumber: number): Promise<SlipPrintRow | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
-  queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
-}
-/** One order's slip again (D181), as stored: Reprint never books (D192). A slip whose order got its address since it printed
- * as Need Address, or whose live number was booked for another address, is not reprinted: an `address` page is queued (the
- * old number cancelled first) and prints with the next print, with "Address changed, new slip" on top (R5.1). */
-export async function reprintOne(orderNumber: number, by: string, deps: ReprintDeps): Promise<{ row: SlipPrintRow; order: SlipOrder }> {
-  const stored = await deps.loadRow(orderNumber)
-  if (!stored || stored.mark === 'BASELINE') throw new NoSuchSlip(`Qimati${orderNumber} has no slip printed from Loupe.`)
-  const [order] = await deps.readOrders([stored.order_id])
-  if (!order) throw new NoSuchSlip(`Qimati${orderNumber} could not be read from Shopify.`)
-  const open = order.fulfillmentStatus !== 'FULFILLED'
-  const gotAddress = stored.strip.flags.includes(NEED_ADDRESS) && !!order.shippingAddress?.address1
-  const live = stored.strip.tracking?.number, moved = !!live && stored.strip.tracking!.addressKey !== addressKey(order)
-  if (open && (gotAddress || moved)) {
-    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) // its further boxes too (R5.5)
-    const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })
-    throw new NewPageQueued(`${order.name}'s address ${gotAddress ? 'arrived' : 'changed'} after its slip printed${moved ? `, so its number ${live} is cancelled` : ''}. ${queued === 'already' ? 'Its new slip is already waiting' : 'A new slip is queued'}: it prints with the next print (press Print, or the office PC within 3 minutes).`)
-  }
-  return { row: stored, order }
-}
+export { NoSuchSlip, NewPageQueued, reprintOne, type ReprintDeps } from './reprint'

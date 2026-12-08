@@ -11,7 +11,8 @@ import { decideParcel } from '@/lib/slips/club'
 import { phoneDigits } from '@/lib/slips/plan'
 import { NothingToPrint, printSlips, type PrintOutcome } from '@/lib/slips/print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
-import { supabasePrintStore } from '@/lib/slips/store'
+import { parseSingleOrder, SinglePrintError } from '@/lib/slips/single'
+import { firstSlipState, loadRowByNumber, supabasePrintStore } from '@/lib/slips/store'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -41,6 +42,17 @@ export async function POST(request: Request) {
     if (!isOwnOrigin(request.headers.get('origin'))) return new Response('Open Print slips in Loupe before printing.', { status: 403 })
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded') return new Response('Use the Print slips page.', { status: 415 })
     const form = new URLSearchParams(await request.text())
+    let onlyNumber: number | null = null
+    if (form.has('one')) {
+      if (form.getAll('one').length !== 1 || form.get('from')?.trim()) return text('Use Print one or Print from, not both.', 400)
+      try { onlyNumber = parseSingleOrder(form.get('one')!) } catch (error) { return text((error as Error).message, 400) }
+      const existing = await loadRowByNumber(onlyNumber)
+      if (existing) {
+        const state = await firstSlipState(existing.order_id)
+        if (state === 'printed') return new Response(null, { status: 303, headers: { Location: `/api/slips/order/${onlyNumber}`, 'Cache-Control': 'no-store' } })
+        if (state === 'blocked') return text(`Qimati${onlyNumber} has no printable first slip. Check its order status and waiting pages.`, 409)
+      }
+    }
     const raw = (form.get('from') ?? '').replace(/\D/g, '')
     if ((form.get('from') ?? '').trim() && !raw) return text('Give the first order number to print, for example 6098, or leave the box empty.', 400)
     const fromNumber = raw ? Number(raw) : null
@@ -54,7 +66,7 @@ export async function POST(request: Request) {
       couriers: couriers(serverEnv), canBook: id => canBook(id, serverEnv), decide: decideParcel,
       alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
       now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
-    })
+    }, onlyNumber)
     if (!outcome.printed) return text(nothingPrinted(outcome), 409, outcome.left)
     const html = renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: `Qimati packing slips ${outcome.printedAt.slice(0, 10)}`, printedBy: by, printedAt: outcome.printedAt, backHref: '/dispatch/print' })
     // Point 37: the page acknowledges the batch once it has handed this document to the browser's print.
@@ -62,6 +74,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof NotAuthorisedError) return new Response(error.message, { status: 401 })
     if (error instanceof NothingToPrint) return text(error.message, 409)
+    if (error instanceof SinglePrintError) return text(error.message, 409)
     return text(slipShopifyError(error), 400)
   }
 }
