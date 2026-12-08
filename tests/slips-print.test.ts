@@ -264,6 +264,13 @@ describe('what prints without a booking (R1.2, R1.4, R1.7, R1.8)', () => {
     expect(w.dtdc!.calls.book).toHaveLength(1) // order 3 only: X
     expect(doc(outcome)).toContain('<div class=c>D tracking - DTDC</div>')
   })
+  it('owner, 8 Dec: the same customer\'s older small order books X and never names a newer order of many bags in its parcel', async () => {
+    const totes = [{ title: 'Jaipur Bags 001 (Tote Bag)', variantTitle: null, sku: 'JBG001', quantity: 2, unfulfilledQuantity: 2, requiresShipping: true, imageUrl: null }]
+    const w = printWorld({ open: [sameAs(7401, 7401), sameAs(7401, 7402, { lines: totes })] })
+    await print(w)
+    expect([7401, 7402].map(n => [w.row(n).strip.carrier, !!w.row(n).strip.dTracking, w.row(n).strip.with.map(i => i.number), w.row(n).strip.ridesOn ?? null])).toEqual([['DTDC', false, [], null], ['DTDC', true, [], null]])
+    expect(w.dtdc!.calls.book).toHaveLength(1)
+  })
   it('the india-post tag, an address abroad and Gujarat name their courier and are not booked', async () => {
     const w = printWorld({ open: [order(1, { tags: ['India Post'] }), order(2, {}, { country: 'New Zealand', countryCode: 'NZ', zip: '1010', provinceCode: null }), order(3, {}, { provinceCode: 'GJ', zip: '395003' })] })
     const html = doc(await print(w))

@@ -241,7 +241,7 @@ async function sameCourier(ctx: Ctx, order: SlipOrder, courier: CourierId): Prom
     return bookable(own) && own.carrier === courier
   }
   const strip = ctx.strips.get(order.id)
-  if (!strip?.carrier) return true // no courier yet: printing now, red, or Need Address
+  if (!strip?.carrier) return !(courier === 'DTDC' && dParcel(order)) // no courier yet (printing now, red, Need Address); many bags never join X (owner, 8 Dec)
   return strip.carrier === courier && !(strip.carrier === 'DTDC' && strip.dTracking)
 }
 
