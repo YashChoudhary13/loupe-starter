@@ -93,7 +93,7 @@ async function send(parcelId: string, parcelOf: string, o: DispatchOrderDetail, 
   const line = (outcome: ByHandLine['outcome'], say: string): ByHandLine => ({ orderName: o.name, outcome, say })
   let row: ParcelOrderRow | null
   try { row = await deps.addRow(parcelId, { id: o.id, name: o.name }, by, parcelOf) } catch { return line('failed', `Loupe could not start ${o.name}, so nothing was sent for it. Try again.`) }
-  if (!row) return line('failed', `${o.name} is in another parcel in the list below, so nothing was sent for it. Check it there.`)
+  if (!row) return line('failed', `${o.name} is in another parcel under All In progress orders at the foot of the Hand list, so nothing was sent for it. Check it there.`)
   if (row.status === 'fulfilled') return line('already', `${o.name} was already fulfilled by hand.`)
   const requestId = deps.newId()
   let claimed: boolean
@@ -147,7 +147,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const ids = fulfillable(order, `${order.name} is not In progress in Shopify, so Loupe will not fulfil it. Retry its In progress mark on Print slips, or ask the owner.`)
   if (typeof ids === 'string') return refused(ids)
   const typed = (await deps.parcelRowsOf([order.id])).find(row => row.status !== 'fulfilled' && (row.carrier !== BY_HAND || row.tracking_number))
-  if (typed) return refused(`${order.name} has ${typed.tracking_number ? `${typed.tracking_number} typed` : 'a parcel'} in the list below. Push or clear it there instead.`)
+  if (typed) return refused(`${order.name} has ${typed.tracking_number ? `${typed.tracking_number} typed` : 'a parcel'} under All In progress orders at the foot of the Hand list. Push or clear it there instead.`)
 
   // The orders this slip put in its parcel, read fresh. Same person only (R0, `personKey`).
   const named = slip.strip.with ?? []
@@ -176,7 +176,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   if ([...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
 
   const parcelId = await deps.openParcel({ id: order.id, name: order.name }, by)
-  if (!parcelId) return refused(`${order.name} is in another parcel in the list below. Push or clear it there instead.`)
+  if (!parcelId) return refused(`${order.name} is in another parcel under All In progress orders at the foot of the Hand list. Push or clear it there instead.`)
   const lines: ByHandLine[] = [await send(parcelId, order.name, order, ids, by, deps)]
   const carried = lines[0].outcome === 'fulfilled' || lines[0].outcome === 'already'
   for (const { row, fresh } of travellers) {

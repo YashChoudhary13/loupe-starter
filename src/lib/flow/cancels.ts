@@ -78,7 +78,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       }
     } catch (cause) { error = why(cause); await refused(cancel, error); return }
     // Point 23: cancelled at the courier; one read says whether the parcel had already left.
-    const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number]).then(found => found.get(cancel.number) ?? { state: 'unknown' as const, raw: 'not in the answer', at: null }, (cause: unknown) => why(cause))
+    const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number]).then(found => { const one = found.get(cancel.number); return one && one.state !== 'unknown' ? one : `no status (${one?.raw ?? 'not in the answer'})` }, (cause: unknown) => why(cause)) // an unknown read is not read (flow-j, 8 Dec): never "picked up"
     if (typeof read === 'string') {
       const last = reads >= TRACK_READS
       if (await deps.settle(cancel.id, token, { state: last ? 'done' : 'tracking', done_at: cancel.done_at ?? at, track_tries: reads, last_error: `tracking not read: ${read}`, ...(last ? {} : { next_try_at: new Date(now.getTime() + RETRY_MS).toISOString() }) })) { if (last) run.done++; else run.retried++ }

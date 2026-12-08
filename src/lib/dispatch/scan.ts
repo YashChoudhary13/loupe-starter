@@ -155,7 +155,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     if (boxOf?.strip.tracking?.number) return resolve(boxOf.strip.tracking.number, deps)
     if (boxOf) return { code: 'box_alone', outcome: stop(`This is a box of ${boxOf.order_name}, whose own number is cancelled. Do not send this parcel; ask the owner.`, number, boxOf.order_name) }
     if (extra.length) return resent(extra[0], number, deps)
-    if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number against the order in the list below.`, number) }
+    if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number on the Hand list.`, number) }
     // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
     const rides = ridesOnOf(gone)
     const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)
@@ -222,13 +222,13 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const anchorId = open && open.tracking_number === number && open.carrier === carrier ? open.parcel_id : open ? null : mine.find(row => row.tracking_number === number)?.parcel_id ?? null
   // A row without a number has one way out that always works: the card's "Remove this row" link (F3, 8 Dec).
   const clear = (orderName: string, row: ScanParcelRow) => row.tracking_number
-    ? `${orderName} has ${row.tracking_number} typed in the list below. Clear it there first, then scan again.`
-    : `${orderName} has a row without a number in the list below. Press "Remove this row" on it there, then scan again.`
+    ? `${orderName} has ${row.tracking_number} typed under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.`
+    : `${orderName} has a row without a number under All In progress orders at the foot of the Hand list. Press "Remove this row" on it there, then scan again.`
   if (open && !anchorId) return { code: 'typed_elsewhere', outcome: stop(clear(name, open), number, name) }
   // The scanned number typed against any other order, in any open parcel: once this parcel leaves, that row would push the
   // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
   const foreign = (await foreignP).filter(row => !ids.includes(row.order_id))
-  if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} in the list below. Clear it there first, then scan again.`, number, name) }
+  if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.`, number, name) }
   const fresh = new Map([await carryingReadP, ...await partnerReadsP].map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
@@ -346,7 +346,7 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
       let added: WrittenRow | null
       try { added = await deps.addRow(parcelId, { id: line.orderId, name: line.orderName }, by, { parcelOf: carrying.orderName, tracking: p.number }) }
       catch { results.set(line.orderId, { orderId: line.orderId, orderName: line.orderName, status: 'failed', message: `Loupe could not add ${line.orderName} to this parcel, so nothing was sent for it. Scan again.` }); return }
-      if (!added) { results.set(line.orderId, { orderId: line.orderId, orderName: line.orderName, status: 'failed', message: `${line.orderName} has another number typed in the list below, so nothing was sent for it. Clear it there first.` }); return }
+      if (!added) { results.set(line.orderId, { orderId: line.orderId, orderName: line.orderName, status: 'failed', message: `${line.orderName} has another number typed under All In progress orders at the foot of the Hand list, so nothing was sent for it. Clear it there first.` }); return }
       row = added.row
       if (added.recorded) recorded.push(added.recorded)
     }

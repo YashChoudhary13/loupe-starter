@@ -112,7 +112,7 @@ describe('fulfilling an order by hand (R6.5)', () => {
     it('a number typed against it in the list', async () => {
       const w = setup([shopOrder(9801)], [d(9801)])
       w.stage('D1239801', [9801])
-      expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('Qimati9801 has D1239801 typed in the list below. Push or clear it there instead.')
+      expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('Qimati9801 has D1239801 typed under All In progress orders at the foot of the Hand list. Push or clear it there instead.')
       expect(w.fulfil).not.toHaveBeenCalled()
     })
     it.each([
@@ -234,7 +234,7 @@ describe('fulfilling an order by hand (R6.5)', () => {
       w.stage('D1230301', [301])
       const outcome = await fulfilByHand(gid(300), 'desk', w.deps, ['Qimati301'])
       expect(outcome.lines.slice(0, 2)).toEqual([expect.objectContaining({ orderName: 'Qimati300', outcome: 'fulfilled' }),
-        { orderName: 'Qimati301', outcome: 'failed', say: 'Qimati301 is in another parcel in the list below, so nothing was sent for it. Check it there.' }])
+        { orderName: 'Qimati301', outcome: 'failed', say: 'Qimati301 is in another parcel under All In progress orders at the foot of the Hand list, so nothing was sent for it. Check it there.' }])
       expect(w.calls).toEqual(['fulfil fo300'])
     })
     it('an order that is not the oldest of its slip takes no one with it', async () => {

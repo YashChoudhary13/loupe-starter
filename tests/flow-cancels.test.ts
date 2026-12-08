@@ -43,14 +43,21 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'done', done_at: NOW.toISOString(), track_tries: 1, last_error: null } }])
     expect(w.events).toEqual([{ id: 'c-X1', event: 'cancel.done' }]); expect(w.alerts).toEqual([])
   })
-  it('point 23: a cancel the courier accepted for a parcel that has left (any state but booked or cancelled) alerts the owner once', async () => {
-    for (const state of ['picked_up', 'returned', 'unknown'] as const) {
+  it('point 23: a cancel the courier accepted for a parcel that has left (picked up or later) alerts the owner once', async () => {
+    for (const state of ['picked_up', 'returned'] as const) {
       const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery', { track: { '53190000000001': state } }))
       expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, pickedUp: 1 })
       expect(w.alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:Delhivery:53190000000001' }])
     }
     const booked = deps([cancel('X1')]) // a cancel before pickup keeps reading booked
     expect(await runDueCancels(NOW, booked.d)).toMatchObject({ done: 1, pickedUp: 0 }); expect(booked.alerts).toEqual([])
+  })
+  it('point 23 (flow-j, 8 Dec): a read that says nothing (unknown: a refused call, a number the courier does not list) is not read: tried again, never "picked up"', async () => {
+    const w = deps([cancel('X1')], fakeCourier('DTDC', { track: { X1: 'unknown' } }))
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 0, retried: 1, pickedUp: 0 })
+    expect([w.settled[0]!.fields.state, w.alerts]).toEqual(['tracking', []])
+    const last = deps([cancel('X1', { track_tries: 2, done_at: NOW.toISOString() })], fakeCourier('DTDC', { track: { X1: 'unknown' } }))
+    expect(await runDueCancels(NOW, last.d)).toMatchObject({ done: 1, pickedUp: 0 }); expect(last.alerts).toEqual([])
   })
   it('point 23: a tracking read that fails is tried on the next runs, three reads in all, never cancelling twice', async () => {
     const courier = fakeCourier('DTDC')

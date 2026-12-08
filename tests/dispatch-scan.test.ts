@@ -78,7 +78,7 @@ describe('refusals before anything is sent', () => {
   it('a number Loupe did not assign points to the hand list', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X })])
     const outcome = await scanParcel('X12345678', by, w.deps)
-    expect(outcome).toMatchObject({ tone: 'amber', title: 'Not a Loupe number' }); expect(outcome.say).toMatch(/type the number against the order in the list below/i)
+    expect(outcome).toMatchObject({ tone: 'amber', title: 'Not a Loupe number' }); expect(outcome.say).toMatch(/type the number on the Hand list/i)
     expect(w.fulfil).not.toHaveBeenCalled(); expect(w.events).toMatchObject([{ event: 'dispatch.scanned', detail: { outcome: 'unknown' } }])
   })
   it('a D-series number on a slip is not fulfilled here, and is not a stop: the parcel goes as usual (R7.1)', async () => {
@@ -114,24 +114,24 @@ describe('refusals before anything is sent', () => {
     expect((await scanParcel(X, by, moved.deps)).say).toMatch(/address changed after the slip printed/)
     expect(moved.fulfil).not.toHaveBeenCalled()
   })
-  it('a different number typed against the carrying order in the list below', async () => {
+  it('a different number typed against the carrying order under All In progress orders at the foot of the Hand list', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X })])
     w.stage('X9999999', [1])
-    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed in the list below. Clear it there first, then scan again.' })
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.' })
     expect(w.fulfil).not.toHaveBeenCalled(); expect(w.parcels).toHaveLength(1)
   })
-  it('a different number typed against a partner in the list below stops the parcel', async () => {
+  it('a different number typed against a partner under All In progress orders at the foot of the Hand list stops the parcel', async () => {
     const w = world([shopOrder(2), shopOrder(1)], [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)])
     w.stage('X9999999', [1])
-    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed in the list below. Clear it there first, then scan again.' })
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'Qimati1 has X9999999 typed under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.' })
     expect(w.fulfil).not.toHaveBeenCalled()
   })
-  describe('F3: a row without a number in the list below', () => {
+  describe('F3: a row without a number under All In progress orders at the foot of the Hand list', () => {
     const numberless = (w: ReturnType<typeof world>, n: number, status: 'staged' | 'failed') => {
       w.stage('X0000000', [n]); Object.assign(w.parcels.at(-1)!, { tracking_number: null, carrier: 'DTDC', carrier_source: 'manual' })
       w.rows.find(row => row.order_id === `gid://shopify/Order/${n}`)!.status = status
     }
-    const SAY = (n: number) => `Qimati${n} has a row without a number in the list below. Press "Remove this row" on it there, then scan again.`
+    const SAY = (n: number) => `Qimati${n} has a row without a number under All In progress orders at the foot of the Hand list. Press "Remove this row" on it there, then scan again.`
     it('a courier picked with no number on the carrying order: the stop names the one way out', async () => {
       const w = world([shopOrder(1)], [slip(1, { number: X })]); numberless(w, 1, 'staged')
       expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: SAY(1) })
@@ -152,7 +152,7 @@ describe('refusals before anything is sent', () => {
   it('the scanned number typed by hand against a third order stops the scan, so that row can never push it later', async () => {
     const w = world([shopOrder(1), shopOrder(9)], [slip(1, { number: X })])
     w.stage(X, [9])
-    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'This number is also typed for Qimati9 in the list below. Clear it there first, then scan again.' })
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: 'This number is also typed for Qimati9 under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.' })
     expect(w.fulfil).not.toHaveBeenCalled(); expect(w.parcels).toHaveLength(1)
   })
   it('an order on another slip that carries its own live number', async () => {

@@ -48,7 +48,7 @@ describe('case A: an edited order that is not held stops the whole parcel, the l
   it('last of the stops: a typed row, or the carrier\'s own stop, keeps its words', async () => {
     const typed = world([shopOrder(7400), shopOrder(7401)], [slip(7400, { number: X }, [[7401, 'In progress']]), edited(slip(7401, null))])
     typed.stage('X9999999', [7401])
-    expect((await scanParcel(X, by, typed.deps)).say).toBe('Qimati7401 has X9999999 typed in the list below. Clear it there first, then scan again.')
+    expect((await scanParcel(X, by, typed.deps)).say).toBe('Qimati7401 has X9999999 typed under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.')
     const archived = world([shopOrder(7401, 'IN_PROGRESS', { closed: true })], [edited(slip(7401, { number: X }))])
     expect((await scanParcel(X, by, archived.deps)).say).toBe('Qimati7401 is archived in Shopify. Do not send this parcel; ask the owner.')
   })
