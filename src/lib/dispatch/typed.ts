@@ -2,6 +2,8 @@ import 'server-only'
 import { assignedNumber } from '@/lib/flow/numbers'
 import { handCourier, numberCancelled } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
+import { personKey } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { cancelledSlips, liveSlips, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -31,6 +33,8 @@ export interface TypedDeps {
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
   /** Every order in a Dispatch parcel with this number, sent or not. */
   ordersWith(number: string): Promise<{ order_id: string; order_name: string }[]>
+  /** Which of `others` are the same customer as `orderId` (name, address, phone: R0), read fresh. */
+  samePerson(orderId: string, others: readonly string[]): Promise<string[]>
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
   loadParcel(parcelId: string): Promise<ParcelRow | null>
   stage(input: Parameters<typeof stageTracking>[0]): Promise<void>
@@ -78,7 +82,10 @@ export async function fulfilTyped(input: { orderId: string; number: string; trav
   // The same number on another order is right only when the two were one parcel (a hold lifted after the parcel left).
   const elsewhere = users.filter(user => !mine.has(user.order_id))
   const kin = new Set((elsewhere.length ? await deps.slipsOf(elsewhere.map(user => user.order_id)) : []).filter(other => sameBox(slip, other)).map(other => other.order_id))
-  const foreign = elsewhere.filter(user => !kin.has(user.order_id))
+  // The owner, 8 Dec: one customer's parcels by hand leave under one sticker when the desk clubs them (two D parcels of one
+  // customer end with one D number), so the same number on another order of the same customer is right too.
+  const apart = elsewhere.filter(user => !kin.has(user.order_id)), same = new Set(apart.length ? await deps.samePerson(slip.order_id, apart.map(user => user.order_id)) : [])
+  const foreign = apart.filter(user => !same.has(user.order_id))
   if (foreign.length) return refused(`${number} is already on ${names(foreign)}. Check the number on this receipt.`)
 
   const rows = await deps.parcelRowsOf([slip.order_id]), open = rows.find(row => row.status !== 'fulfilled')
@@ -139,5 +146,6 @@ async function ordersWith(number: string): Promise<{ order_id: string; order_nam
 /** `push` is `pushParcel` with its Shopify wiring, from the action. */
 export const typedDeps = (push: TypedDeps['push']): TypedDeps => ({
   slipsOf: rowsOf, slipsByNumbers: loadRowsByNumbers, liveSlips, cancelledSlips, ordersWith, parcelRowsOf,
+  samePerson: async (orderId, others) => { const client = new ShopifyClient(), [me, ...rest] = await Promise.all([orderId, ...others].map(id => readDispatchOrder(client, id))); return rest.filter(o => personKey(o) === personKey(me)).map(o => o.id) },
   loadParcel: id => supabasePushStore().loadParcel(id), stage: stageTracking, group: groupOrder, discard: discardParcel, push,
 })

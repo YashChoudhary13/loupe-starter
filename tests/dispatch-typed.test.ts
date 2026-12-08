@@ -11,7 +11,7 @@ import { gid, slip } from './helpers/scan-world'
 const d = (n: number, withOrders: [number, string][] = []): SlipPrintRow => { const row = slip(n, null, withOrders); return { ...row, strip: { ...row.strip, dTracking: true } as SlipStrip } }
 const of = (n: number, carrier: SlipStrip['carrier']): SlipPrintRow => slip(n, null, [], carrier)
 
-function setup(slips: SlipPrintRow[], answer: (parcel: ParcelRow) => PushResult['status'] | 'throws' | 'started' = () => 'fulfilled') {
+function setup(slips: SlipPrintRow[], answer: (parcel: ParcelRow) => PushResult['status'] | 'throws' | 'started' = () => 'fulfilled', customer: (orderId: string) => string = id => id) {
   const parcels: ParcelRow[] = []
   let next = 0
   const row = (parcelId: string, orderId: string, orderName: string, position: number): ParcelOrderRow =>
@@ -32,6 +32,7 @@ function setup(slips: SlipPrintRow[], answer: (parcel: ParcelRow) => PushResult[
     slipsByNumbers: async ns => slips.filter(s => ns.includes(s.order_number)),
     liveSlips: async () => [], cancelledSlips: async () => [],
     ordersWith: async number => parcels.filter(p => p.tracking_number === number).flatMap(p => p.orders),
+    samePerson: async (orderId, others) => others.filter(id => customer(id) === customer(orderId)),
     parcelRowsOf: async ids => parcels.flatMap(p => p.orders.filter(o => ids.includes(o.order_id)).map(o => ({ ...o, tracking_number: p.tracking_number, carrier: p.carrier }))),
     loadParcel: async id => parcels.find(p => p.id === id) ?? null,
     stage: vi.fn(async input => {
@@ -101,6 +102,12 @@ describe('a number typed on the hand list and fulfilled in one press (R6.4)', ()
     // Pressed again: nothing is sent twice.
     expect(await fulfilTyped({ orderId: gid(9742), number: 'D1234567890', travelsWith: [] }, 'desk', done.deps)).toMatchObject({ ok: true, fulfilled: 0, say: 'Qimati9742 was already fulfilled with DTDC D1234567890. Nothing changed.' })
     expect(done.push).toHaveBeenCalledTimes(1)
+  })
+  it('the owner, 8 Dec: two parcels by hand of ONE customer clubbed at the desk take one number; another customer\'s number is still refused', async () => {
+    const w = setup([d(9751), d(9752), d(9753)], () => 'fulfilled', id => (id === gid(9753) ? 'other' : 'one'))
+    await fulfilTyped({ orderId: gid(9751), number: 'D1234567890', travelsWith: [] }, 'desk', w.deps)
+    expect(await fulfilTyped({ orderId: gid(9752), number: 'D1234567890', travelsWith: [] }, 'desk', w.deps)).toMatchObject({ ok: true, fulfilled: 1 })
+    expect(await fulfilTyped({ orderId: gid(9753), number: 'D1234567890', travelsWith: [] }, 'desk', w.deps)).toMatchObject({ ok: false, say: 'D1234567890 is already on Qimati9751 and Qimati9752. Check the number on this receipt. Nothing was sent.' })
   })
   it('refuses a number already on another order\'s parcel, by name, and an X number on a D parcel', async () => {
     const w = setup([d(9751), d(9752)])
