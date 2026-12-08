@@ -7,9 +7,11 @@ vi.mock('@/lib/dispatch/store', () => ({ parcelRowsOf: m.parcels }))
 vi.mock('@/lib/flow/alerts', () => ({ openAlerts: vi.fn(async () => []) }))
 vi.mock('@/lib/flow/pages', () => ({ openPages: vi.fn(async () => []), PAGE_FIELDS: 'id' }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
-  const builder: Record<string, unknown> = {}
-  for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'not', 'limit']) builder[method] = (...args: unknown[]) => { m.calls.push({ table, method, args }); return builder }
-  const answer = () => ({ data: m.tables[table]?.data ?? [], count: m.tables[table]?.count ?? 0, error: null })
+  const builder: Record<string, unknown> = {}, within: [string, unknown[]][] = []
+  for (const method of ['select', 'eq', 'in', 'gte', 'lt', 'not', 'limit']) builder[method] = (...args: unknown[]) => { m.calls.push({ table, method, args }); if (method === 'in') within.push(args as [string, unknown[]]); return builder }
+  // `in` filters a list as Postgres would; every other filter is the test's to arrange.
+  const rows = (data: unknown) => (Array.isArray(data) ? data.filter(row => within.every(([column, values]) => values.includes((row as Record<string, unknown>)[column]))) : data)
+  const answer = () => ({ data: rows(m.tables[table]?.data ?? []), count: m.tables[table]?.count ?? 0, error: null })
   builder.maybeSingle = () => Promise.resolve(answer())
   builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve(answer()).then(resolve)
   return builder
@@ -17,6 +19,9 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
 import { windowDay } from '@/lib/flow/day'
 import { openAlerts } from '@/lib/flow/alerts'
 import { daySummary, handList, redLists, windowBounds } from '@/lib/flow/dispatch-views'
+import { decideParcel } from '@/lib/slips/club'
+import { print, rows } from './helpers/club-world'
+import { order, printWorld } from './helpers/print-world'
 
 const raw = (n: number, createdAt: string, changes: Record<string, unknown> = {}) => ({
   id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, createdAt, cancelledAt: null, note: null, tags: [], email: null, phone: null, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'FULFILLED',
@@ -81,5 +86,24 @@ describe('the hand list and the red lists', () => {
     expect(kinds).toContain('mismatch')
     expect(kinds).toContain('still_in_office')
     expect(kinds).not.toContain('hold_list_none')
+  })
+  it('GAP3: read the slips of cancelled orders the open slips name, so a cancelled carrier\'s parcel is one row under the oldest that may travel', async () => {
+    const place = order(7400, {}, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }) // Tirupati: a parcel numbered by hand
+    const w = printWorld({ open: [7401, 7402, 7403].map(n => ({ ...order(n), phone: place.phone, shippingAddress: place.shippingAddress })), decide: decideParcel })
+    await print(w) // 7401 carries 7402 and 7403; then 7401 is cancelled
+    m.tables.slip_prints = { data: rows(w) }
+    const open = (n: number) => raw(n, `2026-12-07T0${n - 7400}:00:00Z`, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [], fulfillmentOrders: { nodes: [{ id: `fo${n}`, status: 'IN_PROGRESS', fulfillmentHolds: [] }] } })
+    const shopify = { cancelled: { cancelledAt: '2026-12-07T09:00:00Z', displayFulfillmentStatus: 'UNFULFILLED', fulfillments: [] }, fulfilled: {}, unknown: null }
+    const seen: Record<string, unknown> = {}
+    for (const [state, changes] of Object.entries(shopify)) {
+      m.calls = []; m.graphql.mockReset()
+      m.graphql.mockResolvedValueOnce(page([open(7402), open(7403)], null)).mockResolvedValueOnce({ nodes: [changes && { ...raw(7401, '2026-12-07T01:00:00Z', changes), closed: false }] })
+      seen[state] = (await handList(new Date('2026-12-07T09:30:00Z'))).map(row => [row.orderName, row.travelsWith, row.waiting, row.held])
+      expect(m.calls).toContainEqual({ table: 'slip_prints', method: 'in', args: ['order_number', [7401]] })
+      expect(m.graphql.mock.calls[1][1]).toEqual({ ids: ['gid://shopify/Order/7401'] })
+    }
+    expect(seen.cancelled).toEqual([['Qimati7402', ['Qimati7403'], [], []]])
+    expect(seen.fulfilled).toEqual(seen.unknown) // a carrier whose parcel left is not read as one that may not travel
+    expect(seen.fulfilled).not.toEqual(seen.cancelled)
   })
 })
