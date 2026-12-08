@@ -87,13 +87,16 @@ describe('the hand list and the red lists', () => {
     expect(kinds).toContain('still_in_office')
     expect(kinds).not.toContain('hold_list_none')
   })
-  it('GAP3: read the slips of cancelled orders the open slips name, so a cancelled carrier\'s parcel is one row under the oldest that may travel', async () => {
+  it('GAP3: read the slips of cancelled orders the open slips name, so a cancelled carrier\'s parcel is one row under the oldest that may travel; none whose parcel left (ASK 1)', async () => {
     const place = order(7400, {}, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }) // Tirupati: a parcel numbered by hand
     const w = printWorld({ open: [7401, 7402, 7403].map(n => ({ ...order(n), phone: place.phone, shippingAddress: place.shippingAddress })), decide: decideParcel })
     await print(w) // 7401 carries 7402 and 7403; then 7401 is cancelled
     m.tables.slip_prints = { data: rows(w) }
     const open = (n: number) => raw(n, `2026-12-07T0${n - 7400}:00:00Z`, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [], fulfillmentOrders: { nodes: [{ id: `fo${n}`, status: 'IN_PROGRESS', fulfillmentHolds: [] }] } })
-    const shopify = { cancelled: { cancelledAt: '2026-12-07T09:00:00Z', displayFulfillmentStatus: 'UNFULFILLED', fulfillments: [] }, fulfilled: {}, unknown: null }
+    // raw() is fulfilled, its fulfilment standing; ASK 1: only a cancel whose parcel has not left is read as one
+    const cancel = { cancelledAt: '2026-12-07T09:00:00Z', displayFulfillmentStatus: 'UNFULFILLED' }
+    const shopify = { cancelled: { ...cancel, fulfillments: [] }, fulfilmentCancelled: { ...cancel, fulfillments: [{ status: 'CANCELLED', trackingInfo: [] }, { status: 'FAILURE', trackingInfo: [] }] }, fulfilled: {}, unknown: null,
+      refunded: { displayFinancialStatus: 'REFUNDED' }, partlySent: { ...cancel, displayFulfillmentStatus: 'PARTIALLY_FULFILLED' }, standing: cancel }
     const seen: Record<string, unknown> = {}
     for (const [state, changes] of Object.entries(shopify)) {
       m.calls = []; m.graphql.mockReset()
@@ -102,8 +105,9 @@ describe('the hand list and the red lists', () => {
       expect(m.calls).toContainEqual({ table: 'slip_prints', method: 'in', args: ['order_number', [7401]] })
       expect(m.graphql.mock.calls[1][1]).toEqual({ ids: ['gid://shopify/Order/7401'] })
     }
-    expect(seen.cancelled).toEqual([['Qimati7402', ['Qimati7403'], [], []]])
-    expect(seen.fulfilled).toEqual(seen.unknown) // a carrier whose parcel left is not read as one that may not travel
-    expect(seen.fulfilled).not.toEqual(seen.cancelled)
+    expect([seen.cancelled, seen.fulfilmentCancelled]).toEqual([[['Qimati7402', ['Qimati7403'], [], []]], [['Qimati7402', ['Qimati7403'], [], []]]])
+    // a carrier whose parcel left, in whole or in part, hands nothing over (ASK 1): as if Shopify did not return it
+    for (const left of ['fulfilled', 'refunded', 'partlySent', 'standing']) expect([left, seen[left]]).toEqual([left, seen.unknown])
+    expect(seen.unknown).toEqual([['Qimati7402', [], [], []], ['Qimati7403', [], [], []]])
   })
 })

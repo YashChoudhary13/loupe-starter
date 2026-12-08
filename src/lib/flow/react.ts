@@ -6,7 +6,7 @@ import { holdReason, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { assignedNumber, liveNumbers } from './numbers'
-import { handCourier, paperTravellers } from './summary'
+import { cancelledUnsent, handCourier, openOrder, paperTravellers } from './summary'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
 /**
@@ -113,7 +113,9 @@ function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
  * (a page already waiting is not queued twice). B prints that page as the parcel's carrier. */
 function handOver(row: WatchRow): Action[] {
   if (!handCourier(row.strip) || row.strip.ridesOn) return []
-  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }, slips = [self, ...(row.travellers ?? [])]
+  // ASK 1 (lead): F reads what the hand list reads: the open orders, and the cancelled ones whose parcel has not left.
+  const read = (row.travellers ?? []).filter(t => !!t.order && (openOrder(t.order) || cancelledUnsent(t.order)))
+  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }, slips = [self, ...read]
   const may = (t: Traveller) => t !== self && !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
   // The parcel's carrier: the oldest slip whose parcel holds this order, or this order's own when it carries one.
   const carrier = (travels: (t: Traveller) => boolean) => slips.filter(s => (s === self ? paperTravellers(s, slips, travels).length > 0 : paperTravellers(s, slips, travels).includes(self)))
@@ -144,7 +146,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     .sort((a, b) => a.order_number - b.order_number)[0]
   const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
-  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...handOver(row), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
+  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     const out = cancel('hold')
     if (row.held_at) return out

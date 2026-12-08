@@ -83,7 +83,15 @@ const stale = (page: Pick<DayPage, 'state' | 'claimed_at'>, now: Date) => page.s
 const held = (o: HoldFacts & { financialStatus: string }) => !!holdReason(o) || !PAID.has(o.financialStatus)
 const inProgress = (o: Pick<HoldFacts, 'fulfillmentOrders'>) => o.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
 /** R5.2 treats a refund like a cancel: "Cancelled, do not send". */
-export const cancelledOrRefunded = (o: { cancelledAt: string | null; financialStatus: string }) => !!o.cancelledAt || o.financialStatus === 'REFUNDED' || o.financialStatus === 'VOIDED'
+export const cancelledOrRefunded = (o: { cancelledAt?: string | null; financialStatus: string }) => !!o.cancelledAt || o.financialStatus === 'REFUNDED' || o.financialStatus === 'VOIDED'
+/** ASK 1 (lead), one rule at every reader (the hand list, By hand, B's paper, the watcher): a cancelled, refunded or voided
+ * order is read as one that may not travel only while its parcel has not left: not fulfilled in whole or in part, and no
+ * fulfilment standing (B's read carries no fulfilments; its fulfilment status says it). One whose parcel left hands
+ * nothing over: the orders of it still open stay rows of their own. */
+export const cancelledUnsent = (o: { cancelledAt?: string | null; financialStatus: string; fulfillmentStatus: string; fulfillments?: readonly { status: string }[] }) =>
+  cancelledOrRefunded(o) && !['FULFILLED', 'PARTIALLY_FULFILLED'].includes(o.fulfillmentStatus) && !(o.fulfillments ?? []).some(f => !['CANCELLED', 'ERROR', 'FAILURE'].includes(f.status))
+/** Print slips' open orders (`OPEN_QUERY`): not cancelled, not archived, not fulfilled. */
+export const openOrder = (o: { cancelledAt?: string | null; closed?: boolean; fulfillmentStatus: string }) => !o.cancelledAt && !o.closed && o.fulfillmentStatus !== 'FULFILLED'
 /** A DTDC X or Delhivery slip whose number was cancelled (an address or courier change, a hold) before its new slip
  * printed: that paper must not leave (B's `flow_request_cancel` empties `tracking.number` and keeps the old one). */
 export const numberCancelled = (strip: SlipStrip): boolean => !strip.tracking?.number && !strip.dTracking && !strip.roll && !strip.ridesOn

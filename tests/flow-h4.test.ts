@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
+import type { DispatchOrderDetail } from '@/lib/dispatch/types'
 import { react, type Action, type FlowOrder, type Traveller, type WatchRow } from '@/lib/flow/react'
-import { cancelledOrRefunded, HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
+import { cancelledUnsent, HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
@@ -24,8 +25,9 @@ const person = (c: Courier) => { const base = order(7400, {}, c.place); return (
 const lifted = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: `fo${num(o.name)}`, status: 'IN_PROGRESS', holdReasons: [] }] })
 const unpaid = (o: SlipOrder): SlipOrder => ({ ...o, financialStatus: 'PARTIALLY_PAID' })
 const mark = (w: World, n: number) => [w.row(n).strip.takenOut ?? null, !!w.row(n).held_at]
-/** The hand list as Dispatch loads it: the open orders' slips, and the slips of cancelled orders they name (GAP3). */
-const hand = (w: World) => handRows(w.state.open, rows(w).filter(r => w.state.open.some(o => o.id === r.order_id) || w.state.other.some(o => o.id === r.order_id && cancelledOrRefunded({ cancelledAt: o.cancelledAt ?? null, financialStatus: o.financialStatus }))) as never, [...w.state.pages.values()] as never, w.state.now)
+/** The hand list as Dispatch loads it: the open orders' slips, and the slips of cancelled orders they name whose parcel has
+ * not left (GAP3, ASK 1). */
+const hand = (w: World) => handRows(w.state.open, rows(w).filter(r => w.state.open.some(o => o.id === r.order_id) || w.state.other.some(o => o.id === r.order_id && cancelledUnsent(o))) as never, [...w.state.pages.values()] as never, w.state.now)
   .map(h => [h.orderName, [...h.travelsWith, ...h.waiting], h.held])
 const world = (c: Courier, open: SlipOrder[]) => printWorld({ open, decide: decideParcel, carriers: c.carriers })
 /** 7401 carries 7402 and 7403, printed together. */
@@ -56,8 +58,8 @@ async function tick(w: World, n: number, now: FlowOrder = fresh(w, n)): Promise<
   return actions.map(a => (a.do === 'queue' ? `${a.kind} ${a.order?.number ?? n}` : a.do))
 }
 /** By hand (R6.5) over the slips as printed, the orders as Shopify has them and the pages waiting in Print slips. */
-function byHand(print: World, held: number[], cancelled: number[] = []) {
-  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(n) ? { cancelledAt: T0.toISOString() } : {})), rows(print))
+function byHand(print: World, held: number[], cancelled: number[] = [], changes: Record<number, Partial<DispatchOrderDetail>> = {}) {
+  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS', { ...(cancelled.includes(n) ? { cancelledAt: T0.toISOString() } : {}), ...changes[n] })), rows(print))
   const waiting = [...print.state.pages.values()].filter(page => HAND_WAITS.includes(page.kind) && WAITING_STATES.includes(page.state)).map(page => page.order_id)
   const deps: ByHandDeps = {
     ...w.deps, waitingPages: async ids => new Set(ids.filter(id => waiting.includes(id))), fulfil: input => w.deps.fulfil(input as never),
@@ -382,5 +384,34 @@ describe('GAP3 (lead): a cancelled carrier counts like one that may not travel, 
     await w.store.queuePage({ orderId: gid(7403), orderNumber: 7403, kind: 'added', by: 'order-watch' })
     w.advance(60_000); await print(w)
     expect(words(w, 7403)).toBe('Goes in 7402\'s parcel.')
+  })
+  it('ASK 1: a carrier fulfilled and then refunded hands nothing over: two rows, no page, the same paper as a carrier only fulfilled', async () => {
+    const left = async (refunded: boolean) => {
+      const { w } = await parcel()
+      const sent = { ...w.state.open.find(o => num(o.name) === 7401)!, fulfillmentStatus: 'FULFILLED', ...(refunded ? { financialStatus: 'REFUNDED' } : {}) }
+      const now: FlowOrder = { ...sent, cancelledAt: null, closed: false, fulfillments: [{ id: 'f7401', status: 'SUCCESS', createdAt: w.state.now.toISOString(), tracking: [] }] }
+      w.state.open = w.state.open.filter(o => num(o.name) !== 7401); w.state.other.push(sent) // its parcel left; Shopify still returns it
+      const settled = await tick(w, 7401, now)
+      swap(w, 7403, o => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] }))
+      await w.store.queuePage({ orderId: gid(7403), orderNumber: 7403, kind: 'added', by: 'order-watch' })
+      w.advance(60_000); await print(w)
+      const listed = hand(w)
+      swap(w, 7402, onHold) // the watcher, reading 7401 as Shopify has it, picks no new carrier
+      const held = react(watchRow(w, 7402, { 7401: now }), fresh(w, 7402), w.state.now, { compareFrom: T0.toISOString(), officeClosed: false }).map(a => a.do)
+      return [settled, listed, words(w, 7403), held]
+    }
+    const refunded = await left(true)
+    expect(refunded).toEqual(await left(false))
+    expect([refunded[0], refunded[1], refunded[3]]).toEqual([['settle'], [['Qimati7402', [], []], ['Qimati7403', [], []]], ['held']])
+  })
+  it('ASK 1: By hand does not read a cancelled carrier part of which left: 7402 goes alone, as the hand list shows it (D tracking)', async () => {
+    const { w } = await parcel(couriers[2])
+    const partly = { ...w.state.open.find(o => num(o.name) === 7401)!, cancelledAt: w.state.now.toISOString(), fulfillmentStatus: 'PARTIALLY_FULFILLED' }
+    w.state.open = w.state.open.filter(o => num(o.name) !== 7401); w.state.other.push(partly)
+    expect(hand(w)).toEqual([['Qimati7402', [], []], ['Qimati7403', [], []]])
+    const before: FlowOrder = { ...partly, closed: false, fulfillments: [{ id: 'f7401', status: 'SUCCESS', createdAt: '2026-12-06T05:00:00Z', tracking: [] }] } // part sent before its slip
+    expect(await tick(w, 7401, before)).toEqual(['drop', 'settle']) // the watcher hands nothing over either
+    const door = byHand(w, [], [7401], { 7401: { fulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: [{ id: 'f7401', status: 'SUCCESS', tracking: [] }] } })
+    expect((await fulfilByHand(gid(7402), 'desk', door.deps, [])).lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati7402', 'fulfilled']])
   })
 })

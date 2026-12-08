@@ -3,6 +3,7 @@ import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
+import { cancelledUnsent } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
 import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
@@ -304,7 +305,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // GAP3 (lead): an order the person's slips name that is cancelled is read too, as one that may not travel (`paper.ts`)
     const opened = new Set([...ctx.open.values()].map(o => num(o.name))), named = [...new Set(same.flatMap(id => ctx.rows.get(id)?.strip.with.map(item => item.number) ?? []))].filter(n => !opened.has(n))
     const closed = named.length ? await store.rowsByNumbers(named) : [], gone = closed.length ? await ctx.deps.readOrders(closed.map(row => row.order_id)) : []
-    for (const o of gone.filter(o => !!o.cancelledAt || ['REFUNDED', 'VOIDED'].includes(o.financialStatus))) { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip) }
+    for (const o of gone.filter(cancelledUnsent)) { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip) }
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
     list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))

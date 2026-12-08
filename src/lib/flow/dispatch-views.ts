@@ -9,7 +9,7 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts } from './alerts'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
-import { BY_HAND, cancelledOrRefunded, daySummaryOf, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, type HandRow, type RedRow } from './summary'
+import { BY_HAND, cancelledUnsent, daySummaryOf, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, type HandRow, type RedRow } from './summary'
 import { ALERT_CHANNELS, type AlertKind } from './types'
 
 /**
@@ -124,7 +124,7 @@ export async function handList(now = new Date()): Promise<HandRow[]> {
     if (error) throw new Error(READ_FAILED)
     closed.push(...((data ?? []) as unknown as DaySlip[]))
   }
-  const gone = new Set((closed.length ? await readFlowOrders(new ShopifyClient(), closed.map(slip => slip.order_id)) : []).filter(cancelledOrRefunded).map(o => o.id))
+  const gone = new Set((closed.length ? await readFlowOrders(new ShopifyClient(), closed.map(slip => slip.order_id)) : []).filter(cancelledUnsent).map(o => o.id))
   return handRows(orders, [...slips, ...closed.filter(slip => gone.has(slip.order_id))], pages, now)
 }
 

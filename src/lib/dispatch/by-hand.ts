@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, HAND_WAITS, handCourier, handOverAllowed, numberCancelled, paperTravellers, WAITING_STATES } from '@/lib/flow/summary'
+import { BY_HAND, BY_HAND_ONLY_D, cancelledOrRefunded, cancelledUnsent, HAND_WAITS, handCourier, handOverAllowed, numberCancelled, openOrder, paperTravellers, WAITING_STATES } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { personKey } from '@/lib/slips/club'
@@ -154,9 +154,10 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const more = [...new Set(first.flatMap(row => (row.strip.with ?? []).map(item => item.number)))].filter(n => n !== slip.order_number && !first.some(row => row.order_number === n))
   const namedSlips = [...first, ...(more.length ? (await deps.slipsByNumbers(more)).filter(row => row.order_id !== order.id) : [])]
   const freshOf = new Map((await Promise.all(namedSlips.map(row => deps.readOrder(row.order_id)))).map(fresh => [fresh.id, fresh]))
-  const stillOpen = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && !fresh.cancelledAt && !fresh.closed && fresh.fulfillmentStatus !== 'FULFILLED' })
-  // GAP3 (lead): a cancelled order named here is read as one that may not travel, so a cancelled carrier's parcel passes on.
-  const cancelled = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && cancelledOrRefunded(fresh) && fresh.fulfillmentStatus !== 'FULFILLED' && !stillOpen.includes(row) })
+  const stillOpen = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && openOrder(fresh) })
+  // GAP3 (lead): a cancelled order named here is read as one that may not travel, so a cancelled carrier's parcel passes on
+  // (ASK 1: only while its parcel has not left).
+  const cancelled = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && cancelledUnsent(fresh) && !stillOpen.includes(row) })
   // H4 (lead): of the parcel's orders, only one that may travel now carries it (F's rule, as the hand list reads it).
   const travellers = paperTravellers(slip, [slip, ...stillOpen, ...cancelled], row => row === slip || (stillOpen.includes(row) && !heldNow(freshOf.get(row.order_id)!))).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
