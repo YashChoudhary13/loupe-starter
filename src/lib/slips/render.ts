@@ -56,8 +56,8 @@ export interface PrintedNumber { number: string; courier: CourierId; label: Slip
 export function printedNumber(strip: SlipStrip, page?: DocumentPage): PrintedNumber | null {
   const tracking = strip.tracking, courier = tracking?.courier ?? 'DTDC'
   if (page?.kind === 'box' || page?.kind === 'resend') {
-    const own = page.kind === 'box' ? tracking?.boxes?.find(box => box.number === page.number) : tracking?.resent?.find(sent => sent.number === page.number)
-    return own ? { number: own.number, courier, label: own.label, rides: null } : null
+    const sent = page.kind === 'resend' ? tracking?.resent?.find(item => item.number === page.number) : undefined, own = sent ?? tracking?.boxes?.find(box => box.number === page.number)
+    return own ? { number: own.number, courier: sent?.courier ?? courier, label: own.label, rides: null } : null
   }
   if (tracking?.number) return { number: tracking.number, courier, label: tracking.label, rides: null }
   return strip.ridesOn && !strip.waits ? { number: strip.ridesOn.number, courier: strip.ridesOn.courier, label: undefined, rides: strip.ridesOn.order } : null

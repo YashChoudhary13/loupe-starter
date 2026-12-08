@@ -20,7 +20,7 @@ export function liveNumbers(strip: SlipStrip): HeldNumber[] {
  * a held or red slip). */
 export function assignedNumber(strip: SlipStrip): HeldNumber | null {
   const courier = strip.tracking?.courier ?? 'DTDC', resent = strip.tracking?.resent?.at(-1)
-  if (resent) return { courier, number: resent.number }
+  if (resent) return { courier: resent.courier ?? courier, number: resent.number }
   if (strip.tracking?.number) return { courier, number: strip.tracking.number }
   return strip.ridesOn ? { courier: strip.ridesOn.courier, number: strip.ridesOn.number } : null
 }
@@ -52,7 +52,8 @@ export function nextReference(orderName: string, strip: SlipStrip, lost: string 
   return count === 0 ? (space ? `${orderName}-${space}` : orderName) : `${orderName}-${space}${count + 1}`
 }
 /** R5.5 and R5.6 (package I): a further box is -B2, -B3 … (Delhivery -LB2); a re-send -R1, -R2 … (Delhivery -LR1). */
-export const boxReference = (orderName: string, strip: SlipStrip, courier: CourierId = 'DTDC'): string => `${orderName}-${SPACE[courier]}B${(strip.tracking?.boxes?.length ?? 0) + 2}`
+/** A cancelled box leaves `boxes` and its reference stays taken, so the cancelled numbers of this courier count too. */
+export const boxReference = (orderName: string, strip: SlipStrip, courier: CourierId = 'DTDC'): string => `${orderName}-${SPACE[courier]}B${(strip.tracking?.boxes?.length ?? 0) + (strip.tracking?.cancelled ?? []).filter(number => ofCourier(number, courier)).length + 2}`
 export const resendReference = (orderName: string, strip: SlipStrip, courier: CourierId = 'DTDC'): string => `${orderName}-${SPACE[courier]}R${(strip.tracking?.resent?.length ?? 0) + 1}`
 
 /** One line as the slip printed it; `key` finds the same line again after an order edit. */

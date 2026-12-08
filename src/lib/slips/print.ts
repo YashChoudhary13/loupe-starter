@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
-import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
+import { addressHash, liveNumbers, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
@@ -462,7 +462,7 @@ export async function reprintOne(orderNumber: number, by: string, deps: ReprintD
   const gotAddress = stored.strip.flags.includes(NEED_ADDRESS) && !!order.shippingAddress?.address1
   const live = stored.strip.tracking?.number, moved = !!live && stored.strip.tracking!.addressKey !== addressKey(order)
   if (open && (gotAddress || moved)) {
-    if (moved) await deps.requestCancel({ orderId: order.id, orderNumber, courier: stored.strip.tracking!.courier ?? 'DTDC', number: live!, reason: 'address', by })
+    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) // its further boxes too (R5.5)
     const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })
     throw new NewPageQueued(`${order.name}'s address ${gotAddress ? 'arrived' : 'changed'} after its slip printed${moved ? `, so its number ${live} is cancelled` : ''}. ${queued === 'already' ? 'Its new slip is already waiting' : 'A new slip is queued'}: it prints with the next print (press Print, or the office PC within 3 minutes).`)
   }
