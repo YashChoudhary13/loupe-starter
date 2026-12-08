@@ -29,6 +29,17 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D196: the Dispatch tabs, package F second half (branch `claude/flow-f2`, not pushed)
+
+**Goal this session:** build the approved screen draft (`fulfilment-ux/`, owner 8 Dec) into Dispatch: four tabs (Scan,
+Hand list, Hold list, Day) on one page, wired to the read side of F's first half, G's hold list and H's alerts.
+
+**State, one line per commit (newest last):**
+- 1. Typed number fulfilled in one press (`typed.ts`, `hand-number.ts`, `typed-actions.ts`): International takes a
+  carrier from `CARRIERS`, preset India Post (lead's ruling 3). Tests: `dispatch-typed`, `dispatch-hand-number`. Next: the view route.
+
+---
+
 ## 2026-12-07 — D192 follow-up after review-b's last round, and the twin proofs on 9bed252 (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** the two fixes the lead required after review-b passed B (a stale answer never cancels an adopted
