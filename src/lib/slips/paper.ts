@@ -1,5 +1,6 @@
 import type { SlipPage } from '@/lib/flow/pages'
-import { handCourier, paperTravellers } from '@/lib/flow/summary'
+import { assignedNumber } from '@/lib/flow/numbers'
+import { family, handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
 import { personKey, type ClubMember } from './club'
 import { BRINGS_HELD, heldNow, holdReason, isHeld, mayTravel, num, paid, pay, status, type ParcelKind } from './plan'
@@ -221,7 +222,7 @@ function courierChange(ctx: Read & Pick<Ctx, 'ahead'>, order: SlipOrder, strip: 
     return o === carrier ? { with: listed, heldWith: listed.filter(item => item.status === 'HOLD').map(item => item.number), words } : { with: list, heldWith: [], words }
   }
   const courier = { ridesOn: null, carrier: strip.carrier ?? null, dTracking: strip.dTracking ?? null, roll: strip.roll ?? null }
-  return [...box.filter(o => o !== order), order].map((o): Patch => [o, { ...(o === order ? {} : courier), ...paper(o) }])
+  return [...box.filter(o => o !== order), order].map((o): Patch => [o, { ...(o === order ? {} : courier), ...paper(o), parcelOf: k }])
 }
 /** S5 (lead): the may-travel rule applies whenever paper is written, a page that decides nothing included, for an order
  * of this build's booked paper that may no longer travel (unpaid, held for a reason the scan does not release). This paper
@@ -349,11 +350,15 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
  * order stated in the same box that may travel, but only while the box's stated carrier may not (cancelled and unsent,
  * held, or owing a balance). A carrier that left or still carries keeps its box. */
 export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): Promise<void> {
-  const k = strip.parcelOf
-  if (!handCourier(strip) || k == null || k === page.order_number) return
+  const k = strip.parcelOf, self = ctx.open.get(page.order_id)
+  // only the heir's own hold or balance passes the page on: one that may travel prints its own first page (point 16), and
+  // one gone is the watcher's (a cancel) or has left with its box (fulfilled)
+  if (!handCourier(strip) || k == null || k === page.order_number || !self || !heldNow(self)) return
   const rows = [...ctx.rows.values()], carrier = rows.find(row => row.order_number === k), on = carrier && ctx.open.get(carrier.order_id)
   if (!carrier || !(ctx.gone.has(carrier.order_id) || (on && (heldNow(on) || !paid(on))))) return
-  const next = rows.filter(row => row.order_id !== page.order_id && row.order_number !== k && (ctx.strips.get(row.order_id) ?? row.strip).parcelOf === k)
+  // F's membership (`paperTravellers`' `named`): stated in the box, no number of its own, the box's courier family
+  const inBox = (s: SlipStrip) => s.parcelOf === k && !assignedNumber(s) && family(handCourier(s)) === family(handCourier(strip))
+  const next = rows.filter(row => row.order_id !== page.order_id && row.order_number !== k && inBox(ctx.strips.get(row.order_id) ?? row.strip))
     .map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o) && paid(o)).sort((a, b) => num(a.name) - num(b.name))[0]
   if (!next) return // every order of the box waits for its release (R4.5)
   const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
