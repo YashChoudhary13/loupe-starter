@@ -127,7 +127,7 @@ describe('fulfilling an order by hand (R6.5)', () => {
     it('a new page waiting to print (an address change, a released hold)', async () => {
       const w = setup([shopOrder(9801)], [d(9801)])
       w.pending.add(gid(9801))
-      expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('A new page for Qimati9801 has not printed yet. Do not send the parcel until it is out.')
+      expect((await fulfilByHand(gid(9801), 'desk', w.deps, [])).say).toBe('A new page for Qimati9801 has not printed yet. Open Print slips and press Print, then try again.')
       expect(w.fulfil).not.toHaveBeenCalled()
     })
     it('the mark cleared by its new slip: fulfilled by hand as today (B3)', async () => {

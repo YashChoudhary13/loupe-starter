@@ -138,7 +138,7 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   }
   const refusal = refuseByHand(order, slip)
   if (refusal || !slip) return refused(refusal ?? '')
-  if ((await deps.waitingPages([order.id])).has(order.id)) return refused(`A new page for ${order.name} has not printed yet. Do not send the parcel until it is out.`)
+  if ((await deps.waitingPages([order.id])).has(order.id)) return refused(`A new page for ${order.name} has not printed yet. Open Print slips and press Print, then try again.`)
   const ids = fulfillable(order, `${order.name} is not In progress in Shopify, so Loupe will not fulfil it. Retry its In progress mark on Print slips, or ask the owner.`)
   if (typeof ids === 'string') return refused(ids)
   const typed = (await deps.parcelRowsOf([order.id])).find(row => row.status !== 'fulfilled' && (row.carrier !== BY_HAND || row.tracking_number))
