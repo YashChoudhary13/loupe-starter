@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FlowOrder } from '@/lib/flow/react'
 import type { StoredRow } from '@/lib/slips/print'
 import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
-import { order } from './helpers/print-world'
+import { order, sameAs } from './helpers/print-world'
 
 /** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
 const m = vi.hoisted(() => ({
@@ -97,6 +97,16 @@ describe('Change courier (R5.4)', () => {
     m.queue.mockResolvedValueOnce('already') // the page went in between the read and the insert
     expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: true, message: 'A new slip for Qimati9801 is already waiting to print.' })
     expect(m.cancel).not.toHaveBeenCalled()
+  })
+  it('review I: a parcel numbered by hand that holds another order is refused for a courier Loupe books; nothing is cancelled or queued', async () => {
+    const o = flow(inProgress(9801)), rider = { ...sameAs(9801, 9802), fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: 'fo9802', status: 'IN_PROGRESS', holdReasons: [] }] }
+    put(o, { carrier: 'Tirupati', parcelOf: 9801, with: [{ number: 9802, status: 'In progress' }] })
+    put(flow(rider), { carrier: 'Tirupati', parcelOf: 9801 })
+    m.open = [rider]
+    expect(await changeCourierAction(9801, 'DTDC')).toEqual({ ok: false, message: 'Qimati9801 carries Qimati9802 in a parcel numbered by hand. Loupe cannot move that whole parcel to DTDC: send it as it is.' })
+    expect(m.calls).toEqual([])
+    expect(await changeCourierAction(9801, 'Speed Post')).toMatchObject({ ok: true })
+    expect(m.calls).toEqual(['queue courier'])
   })
   it('a rider is told its carrier; a parcel that left is refused; nothing is cancelled', async () => {
     put(flow(inProgress(9802)), { ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })

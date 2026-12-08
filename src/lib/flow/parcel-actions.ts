@@ -3,8 +3,8 @@ import { normalizeTracking } from '@/lib/dispatch/carrier'
 import { sameNumber, type ScanLine } from '@/lib/dispatch/scan-plan'
 import type { DispatchOrderDetail } from '@/lib/dispatch/types'
 import { addressKey, dParcel } from '@/lib/slips/dtdc'
-import { courierRefused } from '@/lib/slips/paper'
-import { holdReason, PAID } from '@/lib/slips/plan'
+import { courierRefused, handTravellers } from '@/lib/slips/paper'
+import { heldNow, holdReason, PAID } from '@/lib/slips/plan'
 import type { StoredRow } from '@/lib/slips/print'
 import { SLIP_CARRIERS, type SlipCarrier, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { assignedNumber, liveNumbers } from './numbers'
@@ -76,8 +76,8 @@ export const resendCourier = (strip: SlipStrip): CourierId => assignedNumber(str
 /** Every courier but the one the slip names. A roll sticker, or a number cancelled with no new slip yet, can be booked again. */
 export const courierChoices = (strip: SlipStrip): SlipCarrier[] => SLIP_CARRIERS.filter(courier => courier !== strip.carrier || !!strip.roll || numberCancelled(strip))
 
-/** Why the owner cannot do this now; null when they can. */
-export function whyNot(action: ParcelAction, f: ParcelFacts): string | null {
+/** Why the owner cannot do this now; null when they can. `to`: the courier Change courier would move the parcel to. */
+export function whyNot(action: ParcelAction, f: ParcelFacts, to?: SlipCarrier): string | null {
   const { order, waiting } = f, n = order.name, strip = f.row.strip
   if (cancelledOrRefunded(order)) return `${n} is ${order.cancelledAt ? 'cancelled' : 'refunded'}.`
   if (action === 'resend') return whyNotAgain(f)
@@ -86,18 +86,27 @@ export function whyNot(action: ParcelAction, f: ParcelFacts): string | null {
   if (box && strip.ridesOn) return `${n} travels in Qimati${strip.ridesOn.order}'s parcel. Add the box on Qimati${strip.ridesOn.order}.`
   // The carrier's to change (lead, 8 Dec): the print queue's own question, so the card and the print give one answer.
   const all = [{ order: order as SlipOrder, row: f.row }, ...f.person.filter(other => other.order.id !== order.id)]
-  const travels = box ? null : courierRefused({ open: new Map(all.map(o => [o.order.id, o.order])), rows: new Map(all.map(o => [o.order.id, o.row])), strips: new Map(all.map(o => [o.order.id, o.row.strip])), marks: new Map() }, order)
+  const ctx = { open: new Map(all.map(o => [o.order.id, o.order])), rows: new Map(all.map(o => [o.order.id, o.row])), strips: new Map(all.map(o => [o.order.id, o.row.strip])), marks: new Map() }
+  const travels = box ? null : courierRefused(ctx, order)
   if (travels) return travels
   const hold = holdReason(order) || (PAID.has(order.financialStatus) ? '' : 'not fully paid')
   if (hold) return `${n} is held (${hold}). Once it is released and its new slip has printed, ${then}.`
   if (waiting.includes(action)) return box ? `A second box for ${n} is already waiting to print.` : `A new slip for ${n} is already waiting to print.`
   // `held_at`: its release has not printed, whether or not the watcher has queued the page yet.
   if (waiting.some(kind => FIRST_PAGES.includes(kind)) || f.row.held_at) return `${n} has a slip still to print. Print it first, then ${then}.`
-  if (!box) return waiting.includes('box') ? `${n} has a second box still to print. Print it first, then ${then}.` : !order.shippingAddress?.address1 ? `${n} has no address yet.` : null
+  if (!box) return waiting.includes('box') ? `${n} has a second box still to print. Print it first, then ${then}.` : !order.shippingAddress?.address1 ? `${n} has no address yet.` : to ? handParcel(f, ctx, to) : null
   if (!strip.tracking?.number || handCourier(strip)) return `${n} has no DTDC X or Delhivery number from Loupe. A second box needs one.`
   return notBooking(f, strip.tracking.courier ?? 'DTDC')
 }
 const notBooking = (f: ParcelFacts, courier: CourierId): string | null => (f.books(courier) ? null : `Loupe is not booking ${courier} now.`)
+/** The print queue drops a courier page that would book a parcel numbered by hand that holds other orders (book.ts, seed
+ * 806): said before a number is cancelled or a page queued. DTDC books unless the parcel goes D (R1.11).
+ * ponytail: the parcel weighed is the order and the person's orders not held, as `customerParcel` mostly reads it. */
+function handParcel(f: ParcelFacts, ctx: Parameters<typeof handTravellers>[0], to: SlipCarrier): string | null {
+  const books = to === 'Delhivery' || (to === 'DTDC' && !dParcel(f.order, [f.order, ...f.person.map(p => p.order).filter(o => o.id !== f.order.id && !heldNow(o))]))
+  const inBox = books ? handTravellers(ctx, f.order) : []
+  return inBox.length ? `${f.order.name} carries ${inBox.map(o => o.name).join(', ')} in a parcel numbered by hand. Loupe cannot move that whole parcel to ${COURIER_NAME[to]}: send it as it is.` : null
+}
 function whyNotAgain(f: ParcelFacts): string | null {
   const { order } = f, n = order.name, strip = f.row.strip, rides = strip.ridesOn?.order, byHand = 'Send it by hand and change its number in Shopify.'
   if (order.fulfillmentStatus !== 'FULFILLED') return order.fulfillments.some(active) ? `${n} still has items to send. Send again is for an order that left whole.` : `${n} has not left yet. Send again is for a parcel that came back.`
@@ -137,12 +146,14 @@ export const leftInParcel = (strip: SlipStrip, others: readonly Pick<FlowOrder, 
 /** R5.6 at the scan: one order of a parcel that left with `went` and goes again with `number`. Its fulfilment stands; the
  * number on it is replaced. null: a partner that did not leave in this parcel. The address: only an entry that kept the
  * one it was booked for can say it changed since. */
-export function againLine(order: DispatchOrderDetail, number: string, went: readonly string[], carrying: { bookedFor: string | undefined } | null): ScanLine | null {
+export function againLine(order: DispatchOrderDetail, number: string, went: readonly string[], carrying: { bookedFor: string | undefined } | null, heldAtPrint = false): ScanLine | null {
   const n = order.name, line = (kind: ScanLine['kind'], say: string): ScanLine => ({ orderId: order.id, orderName: n, carrying: !!carrying, kind, say })
   if (sameNumber(order, number)) return line('already', `${n} is already sent with this number.`)
   const parcels = leftWith(order.fulfillments, went)
   if (!carrying && !parcels.length) return null
-  const hold = holdReason(order)
+  // `heldAtPrint`: a partner the carrying slip recorded as held left on the hold word R7.8 lets go (a fulfilled order has
+  // no Shopify hold); that word is no reason to take it out now.
+  const hold = heldAtPrint ? '' : holdReason(order)
   const stays = cancelledOrRefunded(order) ? `is ${order.cancelledAt ? 'cancelled' : 'refunded'}` : hold ? `is on hold (${hold})` : !PAID.has(order.financialStatus) ? `is not paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()})` : ''
   if (stays) return carrying ? line('stop', `${n} ${stays}. Do not send this parcel.`) : line('out', `${n} ${stays}. Take its items out of the parcel.`)
   if (parcels.length !== 1) return line(carrying ? 'stop' : 'skip', `${parcels.length ? `Shopify shows ${n} sent in ${parcels.length} parcels` : `Shopify does not show ${n} sent with this parcel's old number`}. ${carrying ? 'Do not send this parcel; ask the owner.' : 'Loupe leaves it as it is; ask the owner.'}`)

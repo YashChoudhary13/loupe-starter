@@ -5,7 +5,7 @@ import type { PageKind } from '@/lib/flow/types'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import type { StoredRow } from '@/lib/slips/print'
-import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
+import type { SlipCarrier, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { print } from './helpers/club-world'
 import { order, printWorld, sameAs } from './helpers/print-world'
 import { KEY, shopOrder } from './helpers/scan-world'
@@ -56,6 +56,17 @@ describe('Change courier (R5.4)', () => {
     expect(w.row(7301).strip.carrier).toBe('Tirupati')
     expect(ask(7301)).toBeNull()
     expect(ask(7302)).toBe("Qimati7302 travels in Qimati7301's parcel. Change the courier on Qimati7301: the whole parcel changes courier.")
+  })
+  it('review I: the carrier of a parcel numbered by hand that holds another order is not moved to a courier Loupe books (the print would drop the page)', async () => {
+    const w = printWorld({ open: [order(7301), sameAs(7301, 7302)].map(o => ({ ...o, shippingAddress: { ...o.shippingAddress!, provinceCode: 'GJ', zip: '380001' } })), decide: decideParcel })
+    await print(w)
+    const person = w.state.open.map(o => ({ order: o, row: { ...w.row(num(o.name)), firstPrinted: PRINTED } }))
+    const self = person.find(p => num(p.order.name) === 7301)!, ask = (to?: SlipCarrier) => whyNot('courier', { order: flow(self.order), row: self.row, waiting: [], person, books: () => true }, to)
+    expect(w.row(7302).strip.parcelOf).toBe(7301)
+    for (const to of ['DTDC', 'Delhivery'] as const) expect(ask(to)).toBe(`Qimati7301 carries Qimati7302 in a parcel numbered by hand. Loupe cannot move that whole parcel to ${to}: send it as it is.`)
+    for (const to of [undefined, 'Speed Post', 'International'] as const) expect(ask(to)).toBeNull()
+    // alone in its parcel, it moves as before
+    expect(whyNot('courier', facts(flow(base(7303)), { carrier: 'Tirupati' }), 'DTDC')).toBeNull()
   })
   it('never after the parcel left; a part fulfilled before the slip printed is not this parcel leaving', () => {
     expect(whyNot('courier', facts(gone(base(), sent([X1]))))).toBe('Qimati9801 has left the office with DTDC X1000000001. Its courier cannot change now.')

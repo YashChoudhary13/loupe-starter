@@ -69,6 +69,14 @@ describe('a parcel in two boxes (R5.5)', () => {
     expect(await scanParcel(B2, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: "This is a box of Qimati1, whose own number is cancelled. Do not send this parcel; ask the owner." })
     expect(w.fulfil).not.toHaveBeenCalled()
   })
+  it('review I: a box number typed for another order in the list stops the scan of either number, as the parcel number does', async () => {
+    for (const first of [X, B2]) {
+      const w = world([shopOrder(1), shopOrder(5)], [slip(1, { number: X, boxes: [{ number: B2 }] })])
+      w.stage(B2, [5])
+      expect(await scanParcel(first, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: `${B2}, this parcel's other box, is also typed for Qimati5 under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.` })
+      expect(w.fulfil).not.toHaveBeenCalled()
+    }
+  })
   it('a cancelled box is a cancelled number', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X, cancelled: [B2] })])
     expect(await scanParcel(B2, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: 'This number was cancelled. Do not send this parcel with this slip.' })

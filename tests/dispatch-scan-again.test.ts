@@ -42,6 +42,31 @@ describe('Send again at the scan (R5.6)', () => {
       expect(w.updateTracking).not.toHaveBeenCalled()
     }
   })
+  it('review I: the old label of a parcel sent again stops, its old box too, before and after the new number is scanned', async () => {
+    const B2 = 'X2000000002'
+    for (const [orders, row, code] of [
+      [[went(1)], resentSlip(), X],
+      [[shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', closed: true, fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }, { company: 'DTDC', number: B2 }] }] })], resentSlip(undefined, { boxes: [{ number: B2 }] }), B2],
+    ] as const) {
+      const w = world([...orders], [row])
+      expect(await scanParcel(code, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop', say: `This parcel was sent again with ${R1}. Put its new label on it and scan that.` })
+      await scanParcel(R1, by, w.deps)
+      expect(await scanParcel(code, by, w.deps)).toMatchObject({ tone: 'red', title: 'Stop' })
+      expect([w.fulfil.mock.calls.length, w.updateTracking.mock.calls.length]).toEqual([0, 1])
+    }
+    // its new number cancelled with no other behind it: never green either
+    expect(await scanParcel(X, by, world([went(1)], [resentSlip(undefined, { cancelled: [R1] })]).deps)).toMatchObject({ tone: 'red', say: 'This parcel came back and its new number is cancelled. Do not send it; ask the owner.' })
+  })
+  it('review I: an older order that left in the parcel under R7.8 (a hold word the scan let go) goes again with it; a hold word on any other is still a take-out', async () => {
+    const note = 'hold, wait for 2', carrying = slip(2, { number: X, resent: [{ number: R1, at: '2026-12-08T05:00:00Z', courier: 'DTDC' as const, addressKey: KEY }] }, [[1, 'HOLD']])
+    const w = world([went(1, X), went(2)].map((o, i) => (i ? o : { ...o, note })), [carrying, slip(1, null)].map(row => ({ ...row, strip: { ...row.strip } })))
+    w.shop.get(gid(1))!.fulfillments[0].id = 'f1'
+    const asked = await scanParcel(R1, by, w.deps)
+    expect(asked).toMatchObject({ title: 'Confirm', sends: 2 })
+    expect(await scanParcel(R1, by, w.deps, asked.confirm)).toMatchObject({ tone: 'green', title: 'Sent again', fulfilled: 2 })
+    const v = world([{ ...went(3), note }, went(1)], [resentSlip(), rider(3, 1, X)])
+    expect((await scanParcel(R1, by, v.deps)).lines).toMatchObject([{ orderName: 'Qimati1' }, { orderName: 'Qimati3', tone: 'red', say: 'Qimati3 is on hold (note says "hold, wait for 2"). Take its items out of the parcel.' }])
+  })
   it('a lost answer is settled by the re-read; a refusal says so and changes nothing else', async () => {
     const w = world([went(1)], [resentSlip()])
     w.updateTracking.mockImplementationOnce(async input => { w.shop.get(gid(1))!.fulfillments[0].tracking = [{ company: input.company, number: input.number }]; throw new Error('The connection was reset.') })

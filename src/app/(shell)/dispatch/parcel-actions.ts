@@ -75,7 +75,7 @@ async function cardOf(f: ParcelFacts): Promise<ParcelCard> {
   const orders = rows.length ? await readFlowOrders(new ShopifyClient(), rows.map(r => r.order_id)) : []
   return { ...view, alsoGoes: leftInParcel(f.row.strip, orders) }
 }
-const refused = (action: ParcelAction, f: ParcelFacts): Answer | null => { const why = whyNot(action, f); return why ? { ok: false, message: why } : null }
+const refused = (action: ParcelAction, f: ParcelFacts, to?: SlipCarrier): Answer | null => { const why = whyNot(action, f, to); return why ? { ok: false, message: why } : null }
 async function page(f: ParcelFacts, kind: 'courier' | 'box' | 'resend', by: string, detail?: { courier: SlipCarrier }) {
   const queued = await queuePage({ orderId: f.order.id, orderNumber: num(f.order.name), kind, ...(detail ? { detail } : {}), by })
   revalidatePath('/dispatch/print')
@@ -99,7 +99,7 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
     const by = await owner(), n = orderNumberOf(orderNumber)
     if (!SLIP_CARRIERS.includes(courier)) throw new Error('Pick a courier.')
     const f = await factsOf(n)
-    const no = refused('courier', f)
+    const no = refused('courier', f, courier)
     if (no) return no
     if (!courierChoices(f.row.strip).includes(courier)) return { ok: false, message: `Qimati${n} already goes with ${COURIER_NAME[courier]}.` }
     const cancelled: string[] = []

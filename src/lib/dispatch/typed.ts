@@ -10,6 +10,7 @@ import type { SlipPrintRow } from '@/lib/slips/types'
 import { supabaseServer } from '@/lib/supabase/server'
 import { normalizeTracking, parseCarrier } from './carrier'
 import { HAND_RULES, wrongNumber } from './hand-number'
+import { extraSlips } from './scan-slips'
 import type { PushExpectation, PushResult } from './push'
 import type { ScanParcelRow } from './scan'
 import { discardParcel, groupOrder, parcelRowsOf, stageTracking, supabasePushStore } from './store'
@@ -145,7 +146,8 @@ async function ordersWith(number: string): Promise<{ order_id: string; order_nam
 }
 /** `push` is `pushParcel` with its Shopify wiring, from the action. */
 export const typedDeps = (push: TypedDeps['push']): TypedDeps => ({
-  slipsOf: rowsOf, slipsByNumbers: loadRowsByNumbers, liveSlips, cancelledSlips, ordersWith, parcelRowsOf,
+  // A further box's number and a re-send's are numbers Loupe booked too (D199): never typed for another parcel.
+  slipsOf: rowsOf, slipsByNumbers: loadRowsByNumbers, liveSlips: async number => (await Promise.all([liveSlips(number), extraSlips(number)])).flat(), cancelledSlips, ordersWith, parcelRowsOf,
   samePerson: async (orderId, others) => { const client = new ShopifyClient(), [me, ...rest] = await Promise.all([orderId, ...others].map(id => readDispatchOrder(client, id))); return rest.filter(o => personKey(o) === personKey(me)).map(o => o.id) },
   loadParcel: id => supabasePushStore().loadParcel(id), stage: stageTracking, group: groupOrder, discard: discardParcel, push,
 })

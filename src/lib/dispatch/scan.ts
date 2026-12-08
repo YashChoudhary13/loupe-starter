@@ -165,6 +165,11 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   }
   if (live.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${live.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
   const slip = live[0], tracking = slip.strip.tracking!, name = slip.order_name
+  // R5.6: a parcel that came back leaves only on its re-send's number; its old label never reads "already fulfilled".
+  if (tracking.resent?.length) {
+    const again = tracking.resent.filter(item => !tracking.cancelled?.includes(item.number)).at(-1)
+    return { code: 'resent_replaced', outcome: stop(again ? `This parcel was sent again with ${again.number}. Put its new label on it and scan that.` : 'This parcel came back and its new number is cancelled. Do not send it; ask the owner.', number, name) }
+  }
   const carrier = scanCarrier(number, tracking.courier)
   if (carrier === 'mismatch') return { code: 'courier_mismatch', detail: { recorded: tracking.courier ?? 'DTDC' }, outcome: stop(`This number does not match the courier on ${name}'s slip. Do not send this parcel; ask the owner.`, number, name) }
   // R7.1: a D-series parcel is meant to leave and is numbered by hand later. Not fulfilled here, and not a stop.
@@ -180,6 +185,9 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const ridersP = early(deps.ridersOf(number, slip.order_number))
   const carryingRowsP = early(deps.parcelRowsOf([slip.order_id]))
   const carryingReadP = early(deps.readOrder(slip.order_id))
+  // R5.5: a further box's number goes on the fulfilment too, so it is checked as the scanned number is (none: no call).
+  const boxes = (tracking.boxes ?? []).map(box => box.number).filter(Boolean)
+  const boxRowsP = early(Promise.all(boxes.map(box => deps.openRowsWithNumber(box).then(found => found.map(row => ({ ...row, box }))))))
   // Partners: the orders this slip recorded, and the riders that joined it after it printed (R3.3); nothing else. Each
   // order in `with` got a slip or a baseline row in the same print; a rider is its own slip row. Wave 3 (their rows and
   // Shopify reads, each rider's other slips) starts as soon as their slip rows are in.
@@ -229,6 +237,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   // same number to another customer, and with no open twin left the list's duplicate flag would never fire.
   const foreign = (await foreignP).filter(row => !ids.includes(row.order_id))
   if (foreign.length) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`This number is also typed for ${[...new Set(foreign.map(row => row.order_name))].join(', ')} under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.`, number, name) }
+  const [boxTyped] = (await boxRowsP).flat().filter(row => !ids.includes(row.order_id))
+  if (boxTyped) return { code: 'typed_elsewhere', parcelId: anchorId, outcome: stop(`${boxTyped.box}, this parcel's other box, is also typed for ${boxTyped.order_name} under All In progress orders at the foot of the Hand list. Clear it there first, then scan again.`, number, name) }
   const fresh = new Map([await carryingReadP, ...await partnerReadsP].map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
@@ -269,7 +279,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)
-  return { number, carrier, anchorId, lines: editedStop(lines, edited), orders: fresh, rows: here, boxes: (tracking.boxes ?? []).map(box => box.number).filter(Boolean) }
+  return { number, carrier, anchorId, lines: editedStop(lines, edited), orders: fresh, rows: here, boxes }
 }
 
 /** R5.6: a parcel that came back goes again on its latest re-send's number. The orders that left with one of its earlier
@@ -285,7 +295,9 @@ async function resent(slip: LinedSlipRow, number: string, deps: ScanDeps): Promi
   const partners = [...listedRows, ...riderRows].filter((row, i, all) => row.order_id !== slip.order_id && all.findIndex(other => other.order_id === row.order_id) === i)
   const reads = await Promise.all(partners.map(row => deps.readOrder(row.order_id).catch(cause => { if (cause instanceof OrderUnavailableError) return null; throw cause })))
   const others = reads.filter((order): order is DispatchOrderDetail => !!order)
-  const lines = [againLine(carryingOrder, number, went, { bookedFor: latest.addressKey })!, ...others.map(order => againLine(order, number, went, null)).filter((line): line is ScanLine => !!line)]
+  // R7.8: an older order the slip recorded as held left with the parcel on the hold word the scan let go; it goes again.
+  const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...(slip.strip.with ?? []).filter(item => item.status === 'HOLD').map(item => item.number)])
+  const lines = [againLine(carryingOrder, number, went, { bookedFor: latest.addressKey })!, ...reads.map((order, i) => order && againLine(order, number, went, null, heldAtPrint.has(partners[i].order_number))).filter((line): line is ScanLine => !!line)]
   return { number, carrier, anchorId: null, lines, orders: new Map([carryingOrder, ...others].map(order => [order.id, order])), rows: new Map(), boxes: [], again: went }
 }
 /** Each order of a re-sent parcel: the fulfilment it left with takes the new number (one call, the customer told), and a
