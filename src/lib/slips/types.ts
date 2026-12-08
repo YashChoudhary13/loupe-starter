@@ -45,7 +45,7 @@ export interface SlipTracking {
   /** R5.5, package I: further boxes of the same parcel. */
   boxes?: { number: string; label?: CourierLabel }[]
   /** R5.6, package I: numbers booked to send a returned parcel again. */
-  resent?: { number: string; at: string; label?: CourierLabel }[]
+  resent?: { number: string; at: string; label?: CourierLabel; /** its own courier (a refused re-send moves on) and the address it was booked for */ courier?: CourierId; addressKey?: string }[]
 }
 /** What only DTDC's own label knows about a booked parcel (D190): the sorting codes of the origin and destination
  * branches, the mode, the service, the weights and the ship date, read from the label DTDC returns for the number.
