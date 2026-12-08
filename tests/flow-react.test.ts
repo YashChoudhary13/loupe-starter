@@ -70,6 +70,12 @@ describe('react: one test per row of the design table (§2.5)', () => {
     // The oldest rider is cancelled in the same gap, or held in Shopify before the watcher saw it: the next one gets the page.
     expect(react(row(9801, { riders: [rider(9802, cancelled(9802)), ...riders] }), cancelled(9801), BEFORE_CUTOFF, OPEN)).toContainEqual(club(9803))
     expect(react(row(9801, { riders: [rider(9803, onHold(9803)), riders[2]] }), cancelled(9801), BEFORE_CUTOFF, OPEN)).toContainEqual(club(9804))
+    // Twin, 8 Dec (R3.12): a rider partly shipped before this slip printed still has pieces in the parcel and takes it
+    // over; a rider with a shipment since the slip printed is not chosen.
+    const partBefore = order(9803, { fulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: [sentWith(9803, ['T555'], '2026-12-06T10:00:00Z')] })
+    const partSince = order(9803, { fulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: [sentWith(9803, ['T555'])] })
+    expect(react(row(9801, { riders: [rider(9803, partBefore), riders[2]] }), cancelled(9801), BEFORE_CUTOFF, OPEN)).toContainEqual(club(9803))
+    expect(react(row(9801, { riders: [rider(9803, partSince), riders[2]] }), cancelled(9801), BEFORE_CUTOFF, OPEN)).toContainEqual(club(9804))
     // A rider Shopify did not return is judged by what the watcher saw last.
     expect(react(row(9801, { riders: [rider(9803, null)] }), cancelled(9801), BEFORE_CUTOFF, OPEN)).toContainEqual(club(9803))
     // Run again on the state it leaves: the number is cancelled; once B books 9803 the others ride on it, so this order

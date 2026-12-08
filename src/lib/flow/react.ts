@@ -99,7 +99,8 @@ function handOver(row: WatchRow): Action[] {
   // ASK 1 (lead): F reads what the hand list reads: the open orders, and the cancelled ones whose parcel has not left.
   const read = (row.travellers ?? []).filter(t => !!t.order && (openOrder(t.order) || cancelledUnsent(t.order)))
   const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }, slips = [self, ...read]
-  const may = (t: Traveller) => t !== self && !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
+  // Twin, 8 Dec (R3.12): a part shipped before this slip printed does not take an order out of the parcel; one since does.
+  const may = (t: Traveller) => t !== self && !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !sentSince(t.order, Date.parse(row.printed_at)).length
   // The parcel's carrier: the oldest slip whose parcel holds this order, or this order's own when it carries one.
   const carrier = (travels: (t: Traveller) => boolean) => slips.filter(s => (s === self ? paperTravellers(s, slips, travels).length > 0 : paperTravellers(s, slips, travels).includes(self)))
     .sort((a, b) => a.order_number - b.order_number)[0]
@@ -134,7 +135,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   const cancel = (reason: CancelReason): Action[] => live.map(({ courier, number }) => ({ do: 'cancel', courier, number, reason }))
   // Its riders must not wait on a number that goes (lead, D195): the oldest one still going gets a `club` page, which B
   // decides at print (it books, or rides again) and moves the other riders onto. Held riders wait for their release.
-  const next = riders.filter(r => (r.order ? !gone(r.order) && !heldReason(r.order) && r.order.fulfillmentStatus !== 'FULFILLED' && !r.order.fulfillments.some(active) : !r.held_at))
+  const next = riders.filter(r => (r.order ? !gone(r.order) && !heldReason(r.order) && r.order.fulfillmentStatus !== 'FULFILLED' && !sentSince(r.order, printed).length : !r.held_at))
     .sort((a, b) => a.order_number - b.order_number)[0]
   const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
