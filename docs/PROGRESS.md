@@ -29,6 +29,15 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D199 the owner's parcel actions: Change courier, Add box, Send again (branch `claude/flow-i`, not pushed)
+
+**Goal this session:** package I of the order flow (R5.4, R5.5, R5.6), taken over from a builder stopped by a usage limit.
+
+**Progress, one line per commit:**
+- Pure checks `src/lib/flow/parcel-actions.ts` + `tests/flow-parcel-actions.test.ts` (22 tests) committed. Next: merge b220e03.
+
+---
+
 ## 2026-12-07 — D192 follow-up after review-b's last round, and the twin proofs on 9bed252 (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** the two fixes the lead required after review-b passed B (a stale answer never cancels an adopted
