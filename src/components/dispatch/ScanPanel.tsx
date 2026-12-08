@@ -112,7 +112,7 @@ const Compact = memo(function Compact({ row, outcome }: { row: ScanRow; outcome:
 
 /** `active` false (D196): another Dispatch tab shows. The camera stays open and stops reading, and a scanner's keys are
  * left where they land. */
-export function ScanPanel({ active = true }: { active?: boolean } = {}) {
+export function ScanPanel({ active = true, onWake }: { active?: boolean; onWake?: () => void } = {}) {
   const router = useRouter()
   const field = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState('')
@@ -137,9 +137,13 @@ export function ScanPanel({ active = true }: { active?: boolean } = {}) {
   useEffect(() => { typingRef.current = typing; if (typing) field.current?.focus() }, [typing])
   const tap = (action: () => void) => () => { action(); setTimeout(refocus, 0) }
   // A scanner's keys typed while a button has focus land in the scan field, whole; its Enter submits the scan.
-  useEffect(() => active ? routeScannerKeys(document,
-    character => { setValue(current => current + character); if (field.current?.offsetParent === null) setTyping(true); field.current?.focus() },
-    () => field.current?.form?.requestSubmit()) : undefined, [active])
+  // On another tab a scanner's burst still lands here (never on a focused button there) and brings Scan forward.
+  // Read through refs so a tab change mid-burst never re-attaches the listener (and never loses the burst's Enter).
+  const shown = useRef({ active, onWake })
+  useEffect(() => { shown.current = { active, onWake } }, [active, onWake])
+  useEffect(() => routeScannerKeys(document,
+    character => { const { active: on, onWake: wake } = shown.current; if (!on) wake?.(); setValue(current => current + character); if (on && field.current?.offsetParent === null) setTyping(true); field.current?.focus() },
+    () => field.current?.form?.requestSubmit()), [])
 
   // The newest parcel is the big plate; a club waiting for its tap stays pinned above it; the rest are rows.
   const [newest, ...older] = rows

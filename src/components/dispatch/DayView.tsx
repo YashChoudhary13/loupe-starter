@@ -87,8 +87,8 @@ export function DayBody({ data, today, onMarked }: { data: DayData; today: strin
         {delhivery > 0 && <section className="border-t border-line py-3">
           <Line label={<b className="text-[16px]">Delhivery</b>} value={<>{delhivery} <span className="text-[13px] font-normal text-ink-soft">orders</span></>} />
           <Line label="Fulfilled" value={`${s.delhivery.fulfilled} of ${delhivery} sent`} /><Meter part={s.delhivery.fulfilled} whole={delhivery} />
-          <Line label="Picked up" value={picked(s.delhivery.pickedUp, isToday)} />
-          <Line label="Pickup" value={s.delhivery.pickupToday ? 'booked' : 'not booked'} tone={s.delhivery.pickupToday ? 'text-[#25613f]' : 'text-[#9a1f18]'} />
+          {s.delhivery.booked > 0 && <><Line label="Picked up" value={picked(s.delhivery.pickedUp, isToday)} />
+          <Line label="Pickup" value={s.delhivery.pickupToday ? 'booked' : 'not booked'} tone={s.delhivery.pickupToday ? 'text-[#25613f]' : 'text-[#9a1f18]'} /></>}
         </section>}
         {typed('Tirupati', s.tirupati, s.sent.tirupati)}{typed('India Post', s.indiaPost, s.sent.indiaPost)}{typed('International', s.international, s.sent.international)}
         {dtdc + delhivery + s.tirupati + s.indiaPost + s.international === 0 && <p className="mt-2 text-[15px] text-ink-soft">{s.day > today ? 'Nothing printed for this day yet.' : 'No order of this day is at a courier yet.'}</p>}

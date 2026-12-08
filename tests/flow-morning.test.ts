@@ -180,7 +180,7 @@ describe('R6.8 and R1.10: the Delhivery pickup (D200)', () => {
     expect(alerts).toEqual([expect.objectContaining({ kind: 'no_pickup', key: 'no_pickup:2026-12-08', orders: [9801, 9802] })])
   })
   it('no alert when the pickup is marked, nothing was booked, Delhivery booking is off, or before 12:00 IST', async () => {
-    for (const [now, over] of [[NOON, { state: async () => ({ by: 'staff@x', at: NOON.toISOString() }) }], [NOON, { booked: async () => [] }], [NOON, { booking: false }], [new Date('2026-12-08T06:29:00Z'), {}]] as const) {
+    for (const [now, over] of [[NOON, { state: async () => ({ by: 'staff@x', at: NOON.toISOString() }) }], [NOON, { booked: async () => [] }], [NOON, { booking: false }], [new Date('2026-12-08T06:24:00Z'), {}]] as const) {
       const { alerts, deps: d } = deps(over)
       await pickupCheck(now, d)
       expect(alerts).toEqual([])

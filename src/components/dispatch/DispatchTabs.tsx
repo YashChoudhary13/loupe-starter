@@ -34,6 +34,7 @@ export function DispatchTabs({ list }: { list: React.ReactNode }) {
   const [badges, setBadges] = useState<{ hand?: number; hold?: boolean }>({})
   // Stable, and a no-op when nothing changed, so a tab's read never loops through the frame.
   const handCount = useCallback((hand: number) => setBadges(current => current.hand === hand ? current : { ...current, hand }), [])
+  const wake = useCallback(() => setTab('scan'), [])
   const holdDue = useCallback((hold: boolean) => setBadges(current => current.hold === hold ? current : { ...current, hold }), [])
   /** Shown: the chosen tab, or before a choice the device's own first tab (`max`: phone, `min`: laptop). */
   const panel = (name: Tab) => tab ? (tab === name ? '' : 'hidden') : name === 'scan' ? 'min-[860px]:hidden' : name === 'day' ? 'hidden min-[860px]:block' : 'hidden'
@@ -49,7 +50,7 @@ export function DispatchTabs({ list }: { list: React.ReactNode }) {
           className={`inline-flex min-h-10 items-center gap-[7px] rounded-pill px-[18px] text-[14px] font-semibold text-ink-soft aria-[current=page]:bg-ink aria-[current=page]:text-white ${focus}`}>{label}{badge(name)}</button>)}
       </nav>
     </header>
-    <div className={panel('scan')}><ScanPanel active={tab === null || tab === 'scan'} /></div>
+    <div className={panel('scan')}><ScanPanel active={tab === null || tab === 'scan'} onWake={wake} /></div>
     <div className={panel('hand')}><HandList shown={tab === 'hand'} list={list} onCount={handCount} /></div>
     <div className={panel('hold')}><HoldList shown={tab === 'hold'} onDue={holdDue} /></div>
     <div className={panel('day')}><DayView shown={tab === 'day'} /></div>

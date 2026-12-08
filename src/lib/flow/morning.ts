@@ -122,9 +122,11 @@ export function judge({ now, slips, orders, states, picked, printed, couriers }:
       for (const one of numbersOf(slip.strip)) if (sent.includes(one.number) && at(one.number) === 'waiting' && daysSince(since(one), today) > 0) add(here, one, slip.order_number)
     } else {
       // An order's own parcel counts held or not. A held order that only rides stayed out of the box (R7.8, R7.9).
-      const own = liveNumbers(slip.strip), gone = (own.length ? own : held ? [] : [parcel]).filter(one => at(one.number) === 'picked')
+      // B3: a rider a slip took out of the box (`takenOut`) stayed in the office, as every door reads it.
+      const stays = held || !!slip.strip.takenOut
+      const own = liveNumbers(slip.strip), gone = (own.length ? own : stays ? [] : [parcel]).filter(one => at(one.number) === 'picked')
       for (const one of gone) add(left, one, slip.order_number)
-      if (!gone.length && held) continue
+      if (!gone.length && stays) continue
       const days = own.length ? daysSince(since(own[0]), today) : 0
       if (!gone.length && own.length && at(own[0].number) === 'waiting' && days >= STILL_DAYS) still.push({ ...own[0], order: slip.order_number, since: since(own[0]), days })
     }
@@ -281,7 +283,7 @@ export interface PickupDeps {
 export async function pickupCheck(now: Date, deps: PickupDeps): Promise<Record<string, unknown>> {
   const day = istDay(now)
   if (!deps.booking) return { day, skipped: 'Delhivery booking is off' }
-  if (istMinutes(now) < PICKUP_BY) return { day, skipped: 'before 12:00 IST' }
+  if (istMinutes(now) < PICKUP_BY - 5) return { day, skipped: 'before 12:00 IST' } // a few minutes' slack: the cron fires once a day
   const booked = await deps.booked(day), parcels = new Set(booked.map(parcel => parcel.number)).size
   if (!parcels) return { day, parcels: 0 }
   if (await deps.state(pickupKey(day))) return { day, parcels, marked: true }

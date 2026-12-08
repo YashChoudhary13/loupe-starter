@@ -59,7 +59,7 @@ export function Row({ row, used, onDone }: { row: HandRow; used: HandData['used'
   const byHand = () => send(() => fulfilByHandAction(row.orderId, row.travelsWith), 'given by hand')
   const many = row.travelsWith.length
 
-  if (!row.inProgress) return <p className="px-4 pb-4 text-[15px] font-semibold text-[#76520f]">{row.orderName} is not In progress in Shopify. Lift its hold there first, then fulfil it here.</p>
+  if (!row.inProgress) return <p className="px-4 pb-4 text-[15px] font-semibold text-[#76520f]">{row.orderName} is not In progress in Shopify. Retry its In progress mark on Print slips, or ask the owner; then fulfil it here.</p>
   return <div className="grid gap-2.5 px-4 pb-4">
     {boxLines(row).length > 0 && <ul className="grid gap-1 text-[14px] text-ink-soft">{boxLines(row).map(line => <li key={line}>{line}</li>)}</ul>}
     {rule.pick && <label className="grid gap-1 text-[14px] font-semibold">Courier

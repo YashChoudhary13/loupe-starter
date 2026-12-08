@@ -51,7 +51,8 @@ const FULL_LIST = 'All In progress orders'
 const names = (rows: readonly { order_name: string }[]) => [...new Set(rows.map(row => row.order_name))].join(' and ')
 /** Every order number a slip puts in its box: its own, the parcel it states (HM), and the ones it lists. */
 const box = (slip: SlipPrintRow) => [slip.order_number, ...(slip.strip.parcelOf ? [slip.strip.parcelOf] : []), ...(slip.strip.with ?? []).map(item => item.number)]
-const sameBox = (a: SlipPrintRow, b: SlipPrintRow) => { const other = box(b); return box(a).some(n => other.includes(n)) }
+/** A stated order (HM `parcelOf`) is of the parcel it states and of no other (`paperTravellers`); else the shapes overlap. */
+const sameBox = (a: SlipPrintRow, b: SlipPrintRow) => { if (b.strip.parcelOf != null) return b.strip.parcelOf === (a.strip.parcelOf ?? a.order_number); const other = box(b); return box(a).some(n => other.includes(n)) }
 /** The push speaks of the old list's Push button; on this list the button is Fulfil. */
 const forHand = (say: string) => say.replace(/push again/gi, found => (found[0] === 'P' ? 'Press' : 'press') + ' Fulfil again').replace('Another push is handling this order.', 'Someone is sending this order right now. Wait a moment.')
 
