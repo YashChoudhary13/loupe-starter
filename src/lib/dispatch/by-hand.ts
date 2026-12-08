@@ -149,11 +149,16 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...named.filter(item => item.status === 'HOLD').map(item => item.number)])
   // The slips of the named orders that are still open, as the hand list reads them (Print slips' open orders: not
   // cancelled, not archived, not fully fulfilled): a carrier that already left must not decide this parcel.
-  const namedSlips = named.length ? (await deps.slipsByNumbers(named.map(item => item.number))).filter(row => row.order_id !== order.id) : []
+  // H4b: and the slips theirs name, since this slip may be older than part of the parcel of a carrier it names.
+  const first = named.length ? (await deps.slipsByNumbers(named.map(item => item.number))).filter(row => row.order_id !== order.id) : []
+  const more = [...new Set(first.flatMap(row => (row.strip.with ?? []).map(item => item.number)))].filter(n => n !== slip.order_number && !first.some(row => row.order_number === n))
+  const namedSlips = [...first, ...(more.length ? (await deps.slipsByNumbers(more)).filter(row => row.order_id !== order.id) : [])]
   const freshOf = new Map((await Promise.all(namedSlips.map(row => deps.readOrder(row.order_id)))).map(fresh => [fresh.id, fresh]))
   const stillOpen = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && !fresh.cancelledAt && !fresh.closed && fresh.fulfillmentStatus !== 'FULFILLED' })
+  // GAP3 (lead): a cancelled order named here is read as one that may not travel, so a cancelled carrier's parcel passes on.
+  const cancelled = namedSlips.filter(row => { const fresh = freshOf.get(row.order_id); return !!fresh && cancelledOrRefunded(fresh) && fresh.fulfillmentStatus !== 'FULFILLED' && !stillOpen.includes(row) })
   // H4 (lead): of the parcel's orders, only one that may travel now carries it (F's rule, as the hand list reads it).
-  const travellers = paperTravellers(slip, [slip, ...stillOpen], row => row === slip || !heldNow(freshOf.get(row.order_id)!)).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
+  const travellers = paperTravellers(slip, [slip, ...stillOpen, ...cancelled], row => row === slip || (stillOpen.includes(row) && !heldNow(freshOf.get(row.order_id)!))).map(row => ({ row, fresh: freshOf.get(row.order_id)! }))
   const pageWaits = await deps.waitingPages(travellers.map(({ fresh }) => fresh.id))
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
   const going = travellers.filter(({ row, fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)

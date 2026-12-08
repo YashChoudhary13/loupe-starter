@@ -96,6 +96,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
         return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
       })
     },
+    rowsByNumbers: async numbers => { await tick(); return [...state.rows.values()].filter(r => numbers.includes(r.order_number)).map(r => ({ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === r.order_id)) }) as StoredRow) },
     ridersOf: async (number, order) => [...state.rows.values()].filter(r => r.strip.ridesOn?.number === number || r.strip.ridesOn?.order === order).map(r => structuredClone(r)),
     dropFirstPages: async (orderId, keptId, reason) => { for (const p of state.pages.values()) if (p.order_id === orderId && p.id !== keptId && ['slip', 'released', 'address', 'club'].includes(p.kind) && ['queued', 'red', 'question'].includes(p.state)) Object.assign(p, { state: 'dropped', dropped_reason: reason, next_try_at: null }) },
     setHeld: async (orderId, at) => { const r = row(orderId); if (r && !r.held_at) r.held_at = at },

@@ -66,6 +66,8 @@ export interface PrintStore {
   /** Point 8: the waiting riders (red, wait) of these orders, claimed to be decided again in this request. */
   claimWaiting(orderIds: readonly string[], token: string): Promise<SlipPage[]>
   rows(orderIds: readonly string[]): Promise<StoredRow[]>
+  /** GAP3: the rows of these order numbers (orders no longer open that a person's slips name). */
+  rowsByNumbers(orderNumbers: readonly number[]): Promise<StoredRow[]>
   /** Slip rows riding on this number or on this order (A's `ridersOf`), for a club page passed on (point 18). */
   ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
   /** Writes on the page while its claim is still this request's; false when it is not (dropped meanwhile). */
@@ -212,7 +214,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), answers: new Map(),
+    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -299,6 +301,10 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
   try {
     const same = anchor ? [...ctx.open.values()].filter(o => personKey(o) === key).map(o => o.id) : []
     for (const row of await store.rows([...new Set([...same, ...list.map(page => page.order_id)])])) { ctx.rows.set(row.order_id, row); ctx.strips.set(row.order_id, row.strip) }
+    // GAP3 (lead): an order the person's slips name that is cancelled is read too, as one that may not travel (`paper.ts`)
+    const opened = new Set([...ctx.open.values()].map(o => num(o.name))), named = [...new Set(same.flatMap(id => ctx.rows.get(id)?.strip.with.map(item => item.number) ?? []))].filter(n => !opened.has(n))
+    const closed = named.length ? await store.rowsByNumbers(named) : [], gone = closed.length ? await ctx.deps.readOrders(closed.map(row => row.order_id)) : []
+    for (const o of gone.filter(o => !!o.cancelledAt || ['REFUNDED', 'VOIDED'].includes(o.financialStatus))) { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip) }
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
     list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))

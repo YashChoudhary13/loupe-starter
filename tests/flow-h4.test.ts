@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import { react, type Action, type FlowOrder, type Traveller, type WatchRow } from '@/lib/flow/react'
-import { HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
+import { cancelledOrRefunded, HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
@@ -24,7 +24,8 @@ const person = (c: Courier) => { const base = order(7400, {}, c.place); return (
 const lifted = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROGRESS', fulfillmentOrders: [{ id: `fo${num(o.name)}`, status: 'IN_PROGRESS', holdReasons: [] }] })
 const unpaid = (o: SlipOrder): SlipOrder => ({ ...o, financialStatus: 'PARTIALLY_PAID' })
 const mark = (w: World, n: number) => [w.row(n).strip.takenOut ?? null, !!w.row(n).held_at]
-const hand = (w: World) => handRows(w.state.open, rows(w).filter(r => w.state.open.some(o => o.id === r.order_id)) as never, [...w.state.pages.values()] as never, w.state.now)
+/** The hand list as Dispatch loads it: the open orders' slips, and the slips of cancelled orders they name (GAP3). */
+const hand = (w: World) => handRows(w.state.open, rows(w).filter(r => w.state.open.some(o => o.id === r.order_id) || w.state.other.some(o => o.id === r.order_id && cancelledOrRefunded({ cancelledAt: o.cancelledAt ?? null, financialStatus: o.financialStatus }))) as never, [...w.state.pages.values()] as never, w.state.now)
   .map(h => [h.orderName, [...h.travelsWith, ...h.waiting], h.held])
 const world = (c: Courier, open: SlipOrder[]) => printWorld({ open, decide: decideParcel, carriers: c.carriers })
 /** 7401 carries 7402 and 7403, printed together. */
@@ -55,8 +56,8 @@ async function tick(w: World, n: number, now: FlowOrder = fresh(w, n)): Promise<
   return actions.map(a => (a.do === 'queue' ? `${a.kind} ${a.order?.number ?? n}` : a.do))
 }
 /** By hand (R6.5) over the slips as printed, the orders as Shopify has them and the pages waiting in Print slips. */
-function byHand(print: World, held: number[]) {
-  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS')), rows(print))
+function byHand(print: World, held: number[], cancelled: number[] = []) {
+  const w = scanWorld([7401, 7402, 7403].map(n => shopOrder(n, held.includes(n) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(n) ? { cancelledAt: T0.toISOString() } : {})), rows(print))
   const waiting = [...print.state.pages.values()].filter(page => HAND_WAITS.includes(page.kind) && WAITING_STATES.includes(page.state)).map(page => page.order_id)
   const deps: ByHandDeps = {
     ...w.deps, waitingPages: async ids => new Set(ids.filter(id => waiting.includes(id))), fulfil: input => w.deps.fulfil(input as never),
@@ -332,5 +333,31 @@ describe('H4b (lead): whoever of a parcel by hand newly may not travel, the orde
       const [carriers, named, rows] = one(w)
       expect([carriers.length, named.length <= 1 && (!named.length || named[0] === carriers[0]), rows]).toEqual([1, true, [`Qimati${carriers[0]}`]])
     }
+  })
+})
+
+describe('GAP3 (lead): a cancelled carrier counts like one that may not travel, at once, at every reader', () => {
+  /** 7401 carries 7402 and 7403; 7401 is cancelled (no longer open; Shopify still returns it). No club page has printed. */
+  const cancel = async (c: Courier = couriers[0]) => {
+    const { w } = await parcel(c)
+    const gone = { ...w.state.open.find(o => num(o.name) === 7401)!, cancelledAt: w.state.now.toISOString() }
+    w.state.open = w.state.open.filter(o => num(o.name) !== 7401); w.state.other.push(gone)
+    return w
+  }
+  it('the hand list: one row, 7402 carrying 7403, before any page prints', async () => {
+    expect(hand(await cancel())).toEqual([['Qimati7402', ['Qimati7403'], []]])
+  })
+  it('By hand on 7402 sends 7402 and 7403 and says to take the cancelled one\'s items out', async () => {
+    const w = await cancel(couriers[2])
+    const lines = (await fulfilByHand(gid(7402), 'desk', byHand(w, [], [7401]).deps, ['Qimati7403'])).lines.map(line => [line.orderName, line.outcome, line.say])
+    expect(lines).toEqual([['Qimati7402', 'fulfilled', 'Qimati7402 is fulfilled by hand. Shopify tells the customer.'], ['Qimati7401', 'left', 'Qimati7401 is cancelled. Take its items out of the parcel.'],
+      ['Qimati7403', 'fulfilled', 'Qimati7403 is fulfilled by hand. Shopify tells the customer.']])
+  })
+  it('a page of the parcel printing in the gap names 7402 as its carrier', async () => {
+    const w = await cancel()
+    swap(w, 7403, o => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: 'ER1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] }))
+    await w.store.queuePage({ orderId: gid(7403), orderNumber: 7403, kind: 'added', by: 'order-watch' })
+    w.advance(60_000); await print(w)
+    expect(words(w, 7403)).toBe('Goes in 7402\'s parcel.')
   })
 })
