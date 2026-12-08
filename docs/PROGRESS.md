@@ -51,6 +51,9 @@ Hand list, Hold list, Day) on one page, wired to the read side of F's first half
 - 5. Hold list tab `HoldList.tsx`: state banner (before 4:30 pm, to print, due by 5:00 pm, late, checked, none), G's
   sections as on the paper, Print (POST `/api/slips/hold-list`), one button "All N set aside · Hold list checked"
   (`markHoldListCheckedAction`, no undo), red "!" badge until checked. Test: `dispatch-hold-tab-render`. Next: the Day tab.
+- 6. Day tab `DayView.tsx`: date control (never past today), window line, stat pills, red items first (today) with the
+  owner's Resolved / Not resolved (`resolveAlertAction`), ledger per courier with thin meters and J's answers, other
+  counts, stopped-watcher and short-count warnings. Test: `dispatch-day-tab-render`. Next: docs and the report.
 
 ---
 
