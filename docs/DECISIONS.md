@@ -4899,3 +4899,35 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).
+
+### D199 — The owner's parcel actions: Change courier, Add box, Send again (2026-12-08)
+
+R5.4 to R5.6 (lead). Owner only (`role === 'admin'`), on a card pinned under Print slips (`ParcelActions`), never on the
+office PC's `?auto` page. Each action asks the pure checks of `flow/parcel-actions.ts` again from fresh reads and queues
+one page (`courier`, `box`, `resend`) with the owner as `by`; the page books and prints with the next print, as every page
+(design 2.1 rule 1). Choices made where the rules and the design were silent:
+
+1. **Change courier cancels at the click** (lead, 8 Dec): every live number of the parcel (its own and its boxes) goes to
+   `requestCancel` with reason `courier`, then the page is queued, as the watcher does. A queue that fails after a cancel
+   is said in the answer, and the card shows "X is cancelled and no new slip is waiting" until a page waits; the second
+   press queues it (no live number is left). Only on the carrying order: a rider is told its carrier; never after the
+   parcel left (fulfilled, or a fulfilment made after the slip printed); not while held or while a first page waits.
+2. **Add box** only on a parcel with a live DTDC X or Delhivery number from Loupe, in the office, its courier booking now.
+   At the scan either number fulfils the order once: a number that is no slip's own and not cancelled is looked up as a
+   box or a re-send (`extraSlips`, two jsonb containments as `cancelledSlips` uses); a box scan goes on as the scan of the
+   parcel's number. Every order of the parcel is fulfilled with `trackingInfo.numbers` (Shopify takes `number` or
+   `numbers`, never both: FulfillmentTrackingInput, Admin API 2026-07); `confirmsPush` and `pushRow` take the further
+   boxes as one optional last argument, so a parcel of one box makes the same calls as before (counted by a test).
+3. **Send again** only on an order that left whole, in one fulfilment, with a number Loupe booked; it books with the
+   courier the parcel went with. The confirm names the other orders that left in the parcel (its slip's `with` and its
+   riders, those Shopify shows with one of its numbers), and the action refuses if they changed. A re-send's number never
+   scanned is cancelled first (reason `rebook`). At the scan, only the latest re-send sends: each order's fulfilment that
+   carries one of the parcel's earlier numbers takes the new one through `fulfillmentTrackingInfoUpdate`
+   (`notifyCustomer: true`, so the customer gets the new number), the carrying order first, a re-read decides. Nothing is
+   written to the Dispatch list (the orders are fulfilled already). Each such scan writes one `dispatch.sent_again`
+   event (entity `dispatch_parcel`, entity id null, `detail.tracking`, `detail.was`, `detail.orders` with each status):
+   that is what a "Sent again" count of parcels that left can read; the day summary's `resent` today counts printed
+   `resend` pages.
+4. **Known limit:** a box or a re-send whose booking answer is lost is booked under the same reference after Retry (B's
+   `recover`); the owner sees a red "answer lost" page on Print slips naming the reference to look up first. Two phones
+   scanning one re-send at the same second both send the update: the customer may get the new number twice.

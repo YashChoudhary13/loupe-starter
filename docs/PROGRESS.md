@@ -49,6 +49,15 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - The owner's card `src/components/dispatch/ParcelActions.tsx`, pinned under Print slips for admins only (never on the
   office PC's `?auto` page): look up, the courier, numbers and whether it left, each action behind a confirm that says
   what is cancelled and which orders go with it. Next: docs entries and the report.
+- D199 in DECISIONS.md; report sent to `main`.
+
+**Verified:** `npx vitest run` on the order-flow list plus the four new files; `npx tsc --noEmit`, `npx eslint` on every
+touched file, `npm run build` (numbers in the commit of this line).
+
+**Not finished / known broken:** nothing live; no twin. Not proven: the two jsonb containment reads against PostgREST, the
+2026-07 `numbers` and `fulfillmentTrackingInfoUpdate` calls against Shopify, and the card in a browser.
+
+**Next session should start with:** the reviewer's findings on `claude/flow-i`.
 
 ---
 
