@@ -3,7 +3,7 @@ vi.mock('server-only', () => ({}))
 import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import type { DispatchOrderDetail } from '@/lib/dispatch/types'
 import { react, type Action, type FlowOrder, type Traveller, type WatchRow } from '@/lib/flow/react'
-import { cancelledUnsent, HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
+import { cancelledUnsent, carrierNumbers, HAND_WAITS, handRows, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
@@ -26,9 +26,12 @@ const lifted = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'IN_PROG
 const unpaid = (o: SlipOrder): SlipOrder => ({ ...o, financialStatus: 'PARTIALLY_PAID' })
 const mark = (w: World, n: number) => [w.row(n).strip.takenOut ?? null, !!w.row(n).held_at]
 /** The hand list as Dispatch loads it: the open orders' slips, and the slips of cancelled orders they name whose parcel has
- * not left (GAP3, ASK 1). */
-const hand = (w: World) => handRows(w.state.open, rows(w).filter(r => w.state.open.some(o => o.id === r.order_id) || w.state.other.some(o => o.id === r.order_id && cancelledUnsent(o))) as never, [...w.state.pages.values()] as never, w.state.now)
-  .map(h => [h.orderName, [...h.travelsWith, ...h.waiting], h.held])
+ * not left, of those that can be a carrier (GAP3, ASK 1, ASK 2). */
+const hand = (w: World) => {
+  const open = rows(w).filter(r => w.state.open.some(o => o.id === r.order_id)), named = carrierNumbers(open, new Set(open.map(r => r.order_number)))
+  const gone = rows(w).filter(r => named.includes(r.order_number) && w.state.other.some(o => o.id === r.order_id && cancelledUnsent(o)))
+  return handRows(w.state.open, [...open, ...gone] as never, [...w.state.pages.values()] as never, w.state.now).map(h => [h.orderName, [...h.travelsWith, ...h.waiting], h.held])
+}
 const world = (c: Courier, open: SlipOrder[]) => printWorld({ open, decide: decideParcel, carriers: c.carriers })
 /** 7401 carries 7402 and 7403, printed together. */
 async function parcel(c: Courier = couriers[0]) {
@@ -413,5 +416,26 @@ describe('GAP3 (lead): a cancelled carrier counts like one that may not travel, 
     expect(await tick(w, 7401, before)).toEqual(['drop', 'settle']) // the watcher hands nothing over either
     const door = byHand(w, [], [7401], { 7401: { fulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: [{ id: 'f7401', status: 'SUCCESS', tracking: [] }] } })
     expect((await fulfilByHand(gid(7402), 'desk', door.deps, [])).lines.map(line => [line.orderName, line.outcome])).toEqual([['Qimati7402', 'fulfilled']])
+  })
+})
+
+describe('ASK 2 (lead): a print request reads for GAP3 only what can be a cancelled carrier', () => {
+  it('a slip by hand naming an older order not held when it printed and not open: read; booked, recorded held, newer or open: no read', async () => {
+    const who = (base: number, place: Partial<typeof GJ> = GJ) => (n: number): SlipOrder => ({ ...order(n), phone: order(base, {}, place).phone, shippingAddress: order(base, {}, place).shippingAddress })
+    const [p1, p2, p3, p4, p5] = [who(7400), who(7500, {}), who(7600), who(7700), who(7800)] // p2: Mumbai, a booked DTDC number
+    const w = printWorld({ open: [p1(7401), p1(7402), p2(7501), p2(7502), onHold(p3(7601)), p3(7602), p4(7701), p4(7702), p5(7801), p5(7802)], decide: decideParcel })
+    await print(w)
+    const leave = (n: number, change: Partial<SlipOrder>) => { w.state.other.push({ ...w.state.open.find(o => num(o.name) === n)!, ...change }); w.state.open = w.state.open.filter(o => num(o.name) !== n) }
+    leave(7401, { fulfillmentStatus: 'FULFILLED' }); leave(7501, { fulfillmentStatus: 'FULFILLED' }); leave(7601, { cancelledAt: w.state.now.toISOString() }); leave(7702, { fulfillmentStatus: 'FULFILLED' })
+    for (const n of [7402, 7502, 7602, 7701, 7802]) {
+      swap(w, n, o => ({ ...o, lines: [...o.lines, { title: 'Earrings', variantTitle: null, sku: `ER${n}`, quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] }))
+      await w.store.queuePage({ orderId: gid(n), orderNumber: n, kind: 'added', by: 'order-watch' })
+    }
+    const reads: string[] = [], { readOrders } = w.deps, { rowsByNumbers } = w.store
+    w.deps.readOrders = async ids => { reads.push(`shopify ${ids.map(id => num(id)).join(',')}`); return readOrders(ids) }
+    w.store.rowsByNumbers = async numbers => { reads.push(`slips ${numbers.join(',')}`); return rowsByNumbers(numbers) }
+    w.advance(60_000)
+    expect((await print(w)).rows.map(row => row.order_number)).toEqual([7402, 7502, 7602, 7701, 7802])
+    expect(reads).toEqual(['slips 7401', 'shopify 7401'])
   })
 })

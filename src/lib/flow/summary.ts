@@ -210,6 +210,11 @@ export function handCourier(strip: SlipStrip): HandCourier | null {
 }
 /** DTDC D, a DTDC roll sticker and a DTDC slip without a number are one courier; a held order joins only its own (2.4 p13). */
 export const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
+/** ASK 2 (lead): the orders GAP3 reads, the only ones that can be a cancelled carrier: on each slip numbered by hand, the
+ * orders it names that are older and that it did not record as held (a carrier is always older than an order whose slip
+ * names it; one recorded held is point 24's traveller), and that are not open. None: no read at all. */
+export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 'strip'>[], open: ReadonlySet<number>): number[] =>
+  [...new Set(slips.filter(slip => handCourier(slip.strip)).flatMap(slip => (slip.strip.with ?? []).filter(item => item.number < slip.order_number && item.status !== 'HOLD').map(item => item.number)))].filter(n => !open.has(n))
 
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip

@@ -110,4 +110,15 @@ describe('the hand list and the red lists', () => {
     for (const left of ['fulfilled', 'refunded', 'partlySent', 'standing']) expect([left, seen[left]]).toEqual([left, seen.unknown])
     expect(seen.unknown).toEqual([['Qimati7402', [], [], []], ['Qimati7403', [], [], []]])
   })
+  it('ASK 2: no read beyond the open orders when no slip by hand names an older order, not held at its print, that is not open', async () => {
+    const who = (base: number, place = {}) => (n: number) => ({ ...order(n), phone: order(base, {}, place).phone, shippingAddress: order(base, {}, place).shippingAddress })
+    const booked = who(7500), byHand = who(7600, { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' })
+    const w = printWorld({ open: [booked(7501), booked(7502), { ...byHand(7601), fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: 'fo7601', status: 'ON_HOLD', holdReasons: ['other'] }] }, byHand(7602)], decide: decideParcel })
+    await print(w) // 7502 rides on 7501's DTDC X number; 7602 carries by hand, its slip recording 7601 as held
+    m.tables.slip_prints = { data: rows(w) }
+    const open = (n: number) => raw(n, `2026-12-07T0${n % 10}:00:00Z`, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [], fulfillmentOrders: { nodes: [{ id: `fo${n}`, status: 'IN_PROGRESS', fulfillmentHolds: [] }] } })
+    m.graphql.mockResolvedValueOnce(page([open(7502), open(7602)], null)) // 7501 left, 7601 was cancelled
+    expect((await handList(new Date('2026-12-07T09:30:00Z'))).map(row => row.orderName)).toEqual(['Qimati7602'])
+    expect([m.graphql.mock.calls.length, m.calls.filter(call => call.table === 'slip_prints' && call.method === 'in' && call.args[0] === 'order_number')]).toEqual([1, []])
+  })
 })
