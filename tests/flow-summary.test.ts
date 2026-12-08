@@ -209,15 +209,27 @@ describe('the hand list (R6.4)', () => {
   it('paper travellers: none from a slip that is a hold or not the oldest; never an order with its own number or another courier', () => {
     const carrying = slip(600, { carrier: 'Tirupati', with: [{ number: 601, status: 'Unfulfilled' }, { number: 602, status: 'Unfulfilled' }, { number: 603, status: 'Unfulfilled' }] }, 'CLUB')
     const others = [slip(601, { carrier: 'Tirupati' }), slip(602, x('X1000602')), slip(603, { carrier: 'Speed Post' })]
-    expect(paperTravellers(carrying, others).map(row => row.order_number)).toEqual([601])
-    expect(paperTravellers({ ...carrying, mark: 'CLUB + HOLD' }, others)).toEqual([])
-    expect(paperTravellers({ ...carrying, strip: { ...carrying.strip, with: [{ number: 599, status: 'In progress' }, ...carrying.strip.with] } }, others)).toEqual([])
+    const all = () => true, older = { ...carrying, strip: { ...carrying.strip, with: [{ number: 599, status: 'In progress' }, ...carrying.strip.with] } }
+    expect(paperTravellers(carrying, others, all).map(row => row.order_number)).toEqual([601])
+    expect(paperTravellers({ ...carrying, mark: 'CLUB + HOLD' }, others, all)).toEqual([])
+    expect(paperTravellers(older, [slip(599, { carrier: 'Tirupati' }), ...others], all)).toEqual([])
+    // H4 (lead): an order that may not travel never carries; a carrier on paper that may not travel hands its parcel, and
+    // only its parcel, to the oldest of it that may
+    const held599 = slip(599, { carrier: 'Tirupati', with: [{ number: 600, status: 'Unfulfilled' }, { number: 601, status: 'Unfulfilled' }] }, 'CLUB'), not599 = (row: { order_number: number }) => row.order_number !== 599
+    expect(paperTravellers(carrying, others, row => row !== carrying)).toEqual([])
+    expect(paperTravellers(older, [held599, ...others], not599).map(row => row.order_number)).toEqual([599, 601])
+    expect(paperTravellers(older, [slip(599, { carrier: 'Tirupati' }), ...others], not599)).toEqual([]) // 599's slip carried nothing
+    expect(paperTravellers(older, others, all)).toEqual([]) // 599 no longer open: its slip is not read, so it still names an older order
+    // a held carrier that point 24 put in another parcel (701's slip carried it from hold) hands nothing over (review-c's seed 45)
+    const s700 = slip(700, { carrier: 'Tirupati', with: [{ number: 701, status: 'Unfulfilled' }, { number: 702, status: 'Unfulfilled' }] }, 'CLUB')
+    const s701 = slip(701, { carrier: 'Tirupati', with: [{ number: 700, status: 'HOLD' }] }, 'CLUB'), s702 = slip(702, { carrier: 'Tirupati', with: [{ number: 700, status: 'Unfulfilled' }, { number: 701, status: 'Unfulfilled' }] }, 'CLUB')
+    expect(paperTravellers(s701, [s700, s702], row => row.order_number !== 700).map(row => row.order_number)).toEqual([700])
   })
   it('an order a slip took out of a parcel travels with none until the mark clears: held, it shows under the carrier; clean, it is its own row (B3)', () => {
     const carrying = slip(800, { carrier: 'Tirupati', with: [{ number: 801, status: 'Unfulfilled' }] }, 'CLUB')
     const takenOut = slip(801, { carrier: 'Tirupati', takenOut: { order: 800, number: null } })
     const hand = (later: Order, row = takenOut) => handRows([order(800), later], [carrying, row], [printed(800), printed(801)], NOW).map(r => [r.orderName, r.travelsWith, r.held])
-    expect(paperTravellers(carrying, [takenOut]).map(row => row.order_number)).toEqual([801]) // the paper still names it
+    expect(paperTravellers(carrying, [takenOut], () => true).map(row => row.order_number)).toEqual([801]) // the paper still names it
     expect(hand(order(801))).toEqual([['Qimati800', [], []], ['Qimati801', [], []]]) // clean: its own row, nothing vanishes
     expect(hand(order(801, undefined, { financialStatus: 'PARTIALLY_PAID' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // unpaid: under the carrier's held
     expect(hand(order(801, undefined, { note: 'hold till Friday' }))).toEqual([['Qimati800', [], ['Qimati801']]]) // held: the same

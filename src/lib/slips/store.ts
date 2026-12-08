@@ -143,7 +143,7 @@ const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<Slip
 /** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
 export function supabasePrintStore(): PrintStore {
   return {
-    printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, requestCancel, queuePage,
+    printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, rowsByNumbers: async numbers => rowsOf((await loadRowsByNumbers(numbers)).map(row => row.order_id)), requestCancel, queuePage,
     claimNew: async (batchId, rows, by) => {
       if (!rows.length) return new Set()
       const { data, error } = await db().rpc('slip_claim', { p_shop: shop(), p_batch: batchId, p_by: by, p_rows: rows.map(row => ({ order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip, window_day: row.windowDay })) })
@@ -208,8 +208,9 @@ export function supabasePrintStore(): PrintStore {
       return true
     },
     setPrinted: async (orderId, fields) => {
-      const { error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
+      const { data, error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId).select('order_id')
       if (error) console.error('slip row not updated after print', orderId, error.message)
+      return !error && (data ?? []).length === 1
     },
     health: async id => {
       const { data, error } = await db().from('order_flow_state').select('value').eq('shop_domain', shop()).eq('key', `courier:${id}`).maybeSingle()

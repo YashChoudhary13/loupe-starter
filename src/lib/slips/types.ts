@@ -59,6 +59,12 @@ export interface SlipStrip {
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
   dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string
   takenOut?: { order: number; number: string | null } | null
+  /** F1 (lead): its words say it waits in a held or unpaid carrier's parcel (`restate`), so its header names no number. */
+  waits?: true | null
+  /** ED (lead): the order's lines differ from the lines its last printed page wrote. Only `true` counts: no door sends the
+   * order, nor a parcel holding it, until a page writing its lines prints. Set by the watcher, cleared by B at print and
+   * by the watcher's heal; never on a slip printed before `lines` were stored. */
+  edited?: true | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

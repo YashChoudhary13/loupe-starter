@@ -2,13 +2,14 @@ import 'server-only'
 import { cache } from 'react'
 import { parcelRowsOf } from '@/lib/dispatch/store'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { CUTOFF_IST } from '@/lib/slips/auto'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts } from './alerts'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
-import { BY_HAND, daySummaryOf, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, type HandRow, type RedRow } from './summary'
+import { BY_HAND, cancelledUnsent, carrierNumbers, daySummaryOf, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, type HandRow, type RedRow } from './summary'
 import { ALERT_CHANNELS, type AlertKind } from './types'
 
 /**
@@ -114,7 +115,18 @@ const openFacts = cache(async () => {
 /** R6.4: the parcels whose number is typed by hand, oldest first. */
 export async function handList(now = new Date()): Promise<HandRow[]> {
   const { orders, slips, pages } = await openFacts()
-  return handRows(orders, slips, pages, now)
+  // GAP3 (lead): the slips of cancelled orders the open slips name, read as orders that may not travel: F hands a cancelled
+  // carrier's parcel to the oldest of it that may travel at once, one row (an order whose parcel left is not read, ASK 1).
+  // ASK 2: only the orders that can be a carrier (`carrierNumbers`); none, no read.
+  const named = carrierNumbers(slips, new Set(slips.map(slip => slip.order_number)))
+  const closed: DaySlip[] = []
+  for (let start = 0; start < named.length; start += 200) {
+    const { data, error } = await db().from('slip_prints').select(SLIP_FIELDS).eq('shop_domain', shop()).in('order_number', named.slice(start, start + 200))
+    if (error) throw new Error(READ_FAILED)
+    closed.push(...((data ?? []) as unknown as DaySlip[]))
+  }
+  const gone = new Set((closed.length ? await readFlowOrders(new ShopifyClient(), closed.map(slip => slip.order_id)) : []).filter(cancelledUnsent).map(o => o.id))
+  return handRows(orders, [...slips, ...closed.filter(slip => gone.has(slip.order_id))], pages, now)
 }
 
 /** Every alert but the good news is red until someone marks it. */

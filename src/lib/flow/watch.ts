@@ -7,7 +7,8 @@ import { raiseAlert } from './alerts'
 import { requestCancel, type CancelInput } from './cancels'
 import { windowDay } from './day'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
-import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type WatchContext, type WatchRow } from './react'
+import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
+import { handCourier, WAITING_STATES } from './summary'
 import type { AlertInput } from './types'
 
 /**
@@ -52,6 +53,12 @@ export interface WatchDeps {
   /** When a print request last printed, or null. */
   lastPrintAt(): Promise<string | null>
   saveRow(orderId: string, patch: { held_at?: string; settled_at?: string }): Promise<void>
+  /** ED (lead): the orders with an `added` page still to print, and those with one printed since `printedSince`. */
+  addedPages(printedSince: string): Promise<{ waiting: string[]; printed: string[] }>
+  /** ED, the heal: the unsettled rows flagged `edited`, and the unsettled rows of these orders, as `rowsOf` gives them. */
+  editedRows(orderIds: readonly string[]): Promise<WatchRow[]>
+  /** ED: `strip.edited` set or removed in one statement (`flow_patch_strip`), every other key as it stands. */
+  markEdited(orderId: string, on: boolean): Promise<void>
   /** One `events` row for what the watcher changed on one order. */
   record(row: WatchRow, changed: readonly Action[]): Promise<void>
   stamp(key: string): Promise<string | null>
@@ -85,6 +92,7 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<bo
     }
     case 'held': await deps.saveRow(row.order_id, { held_at: action.at }); return true
     case 'settle': await deps.saveRow(row.order_id, { settled_at: action.at }); return true
+    case 'edited': await deps.markEdited(row.order_id, action.on); return true
   }
 }
 
@@ -98,7 +106,10 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
   try {
     const [cursor, since, swept, holds, lastPrint] = await Promise.all([deps.stamp(KEYS.cursor), deps.stamp(KEYS.since), deps.stamp(KEYS.sweep), deps.stamp(KEYS.holds), deps.lastPrintAt()])
     if (!since) await deps.setStamp(KEYS.since, at)
-    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint) }
+    // ED (lead): read once, so every pass of the tick knows which orders an `added` page still waits for; unread, no flag is
+    // removed this tick (a flag kept too long is a stop the next tick lifts).
+    const added = await deps.addedPages(cursor ?? at).catch(cause => { outcome.failed.push({ order: 'edited orders', error: cause instanceof Error ? cause.message : String(cause) }); return undefined })
+    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting) }
     const done = new Set<string>()
     const fail = (row: WatchRow, cause: unknown) => outcome.failed.push({ order: row.order_name, error: cause instanceof Error ? cause.message : String(cause) })
     /** Reads a batch fresh (rows and their riders) and hands each row with its order to `act`. */
@@ -111,13 +122,14 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
           return
         }
         const batch = todo.slice(start, start + BATCH)
-        const ids = [...new Set(batch.flatMap(row => [row.order_id, ...(row.riders ?? []).map(rider => rider.order_id)]))]
+        const ids = [...new Set(batch.flatMap(row => [row.order_id, ...[...(row.riders ?? []), ...(row.travellers ?? [])].map(other => other.order_id)]))]
         const fresh = new Map((await deps.readOrders(ids)).map(order => [order.id, order]))
         for (const row of batch) {
           const order = fresh.get(row.order_id)
           if (!order || done.has(row.order_id)) continue
           done.add(row.order_id)
-          await act({ ...row, riders: (row.riders ?? []).map(rider => ({ ...rider, order: fresh.get(rider.order_id) ?? null })) }, order)
+          const withOrders = <T extends Rider>(others: readonly T[] = []) => others.map(other => ({ ...other, order: fresh.get(other.order_id) ?? null }))
+          await act({ ...row, riders: withOrders(row.riders), travellers: withOrders(row.travellers) }, order)
         }
       }
     }
@@ -151,6 +163,13 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
       outcome.read = ids.length
       if (ids.length) await run(await deps.rowsOf(ids))
     } catch (cause) { outcome.failed.push({ order: 'changed orders', error: cause instanceof Error ? cause.message : String(cause) }) }
+    // ED (lead), the heal, every tick: every flagged row (removed once its lines match again, or its page queued again), every
+    // order with an `added` page still to print, and every one whose `added` page printed since the last good tick: a print
+    // request erases a flag it read, also one set again by an edit made while it printed (its page then waited as claimed).
+    if (added) {
+      try { await run(await deps.editedRows([...added.waiting, ...added.printed])) }
+      catch (cause) { outcome.failed.push({ order: 'edited orders', error: cause instanceof Error ? cause.message : String(cause) }) }
+    }
     if (!swept || now.getTime() - Date.parse(swept) >= SWEEP_EVERY_MS) {
       const before = outcome.failed.length
       const dayAgo = new Date(now.getTime() - 86_400_000)
@@ -199,7 +218,15 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       for (const carrying of await read<{ order_number: number; cancelled: string[] | null }>(prints('order_number,cancelled:strip->tracking->cancelled').in('order_number', part)))
         cancelled.set(carrying.order_number, carrying.cancelled ?? [])
     }
-    return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}) }))
+    // H4 (lead): a slip numbered by hand gets the rows its `with` names, and the rows theirs name (H4b: its own slip may be
+    // older than part of the parcel of the carrier it names), with their slips: F's rule reads its parcel there.
+    const hand = (row: WatchRow) => !!handCourier(row.strip) && !row.strip.ridesOn, named = new Map<number, Traveller>()
+    const numbers = (some: readonly Pick<WatchRow, 'strip'>[]) => some.flatMap(one => (one.strip.with ?? []).map(item => item.number))
+    for (const level of [0, 1]) for (const part of chunks(unique(numbers(level ? [...named.values()] : rows.filter(hand)).filter(n => !named.has(n)))))
+      for (const other of await read<Traveller>(prints('order_id,order_number,held_at,mark,strip').in('order_number', part))) named.set(other.order_number, other)
+    const travellers = (row: WatchRow) => unique([...numbers([row]), ...numbers([row].flatMap(one => numbers([one]).flatMap(n => named.get(n) ?? [])))]).flatMap(n => (n !== row.order_number && named.get(n)) || [])
+    return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
+      ...(hand(row) ? { travellers: travellers(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {
@@ -239,6 +266,16 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     },
     saveRow: async (orderId, patch) => {
       const { error } = await db().from('slip_prints').update(patch).eq('shop_domain', shop).eq('order_id', orderId)
+      if (error) throw new Error('The slip row could not be updated.')
+    },
+    addedPages: async printedSince => {
+      const added = () => db().from('slip_pages').select('order_id').eq('shop_domain', shop).eq('kind', 'added')
+      const [waiting, printed] = await Promise.all([read<{ order_id: string }>(added().in('state', [...WAITING_STATES]).limit(1000)), read<{ order_id: string }>(added().eq('state', 'printed').gte('printed_at', printedSince).limit(1000))])
+      return { waiting: unique(waiting.map(page => page.order_id)), printed: unique(printed.map(page => page.order_id)) }
+    },
+    editedRows: async ids => complete([...new Map([...await read<WatchRow>(unsettled().eq('strip->>edited', 'true').limit(1000)), ...await byIds(ids)].map(row => [row.order_id, row])).values()]),
+    markEdited: async (orderId, on) => {
+      const { error } = await db().rpc('flow_patch_strip', { p_shop: shop, p_order_id: orderId, p_patch: { edited: on ? true : null } })
       if (error) throw new Error('The slip row could not be updated.')
     },
     record: async (row, changed) => {

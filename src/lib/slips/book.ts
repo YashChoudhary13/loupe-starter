@@ -50,7 +50,7 @@ export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: Sl
 export interface Ctx {
   deps: PrintDeps; by: string; token: string; now: Date
   open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
-  rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>
+  rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>; gone: Map<string, SlipOrder>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
   answers: Map<string, Readonly<Record<number, 'here' | 'left'>>>
   /** R2.3: a courier down at the start is asked by one page, the probe; the others wait for its answer. */
@@ -449,7 +449,7 @@ function alertDown(ctx: Ctx, id: CourierId, error: CourierError, order: SlipOrde
 }
 
 export async function patch(ctx: Ctx, order: SlipOrder | { id: string }, fields: Record<string, unknown>): Promise<SlipStrip> {
-  const after = await ctx.deps.store.patchStrip(order.id, fields)
+  const after = await ctx.deps.store.patchStrip(order.id, 'words' in fields && !('waits' in fields) ? { ...fields, waits: null } : fields) // F1: new words, waits no more
   if (after) ctx.strips.set(order.id, after)
   return ctx.strips.get(order.id) ?? after!
 }

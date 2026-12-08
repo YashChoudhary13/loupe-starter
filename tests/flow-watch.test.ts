@@ -79,6 +79,9 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
       cancels.push({ number: input.number, reason: input.reason }); return 'requested'
     },
     raiseAlert: async input => { if (fail.alert && fail.alert--) return 'failed'; if (alerts.has(input.key)) return 'already'; alerts.set(input.key, input); return 'raised' },
+    addedPages: async () => ({ waiting: [...pages].filter(key => key.endsWith(':added')).map(key => gid(Number(key.split(':')[0]))), printed: [] }),
+    editedRows: async ids => unsettled().filter(r => r.strip.edited === true || ids.includes(r.order_id)).map(complete),
+    markEdited: async (id, on) => { const r = slips.get(id)!, strip = { ...r.strip }; if (on) strip.edited = true; else delete strip.edited; r.strip = strip },
   }
   const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder, touch = true) => { const s = shop.get(gid(n))!; s.order = edit(s.order); if (touch) s.updatedAt = at.toISOString() }
   /** What B does when it prints a page: the page leaves the queue, held_at is cleared, a new number may be booked. */

@@ -235,7 +235,7 @@ describe('a parcel Loupe does not book: lists as today, words from F\'s rule, a 
     await print(w)
     expect([w.row(7321).strip.dTracking, words(w, 7321), words(w, 7322)]).toEqual([true, 'Carries the parcel. Also in this parcel: 7322.', 'Goes in 7321\'s parcel.'])
     const slips = slipsOf(w), slip = (n: number) => slips.find(row => row.order_number === n)!
-    expect([paperTravellers(slip(7321), slips).map(row => row.order_number), paperTravellers(slip(7322), slips)]).toEqual([[7322], []])
+    expect([paperTravellers(slip(7321), slips, () => true).map(row => row.order_number), paperTravellers(slip(7322), slips, () => true)]).toEqual([[7322], []])
     expect(handRows(w.state.open, slips, [...w.state.pages.values()], w.state.now).map(row => [row.orderName, row.travelsWith])).toEqual([['Qimati7321', ['Qimati7322']]])
     expect(w.dtdc!.calls.book).toEqual([])
   })

@@ -3,6 +3,7 @@ import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
+import { cancelledUnsent, carrierNumbers } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
 import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
@@ -66,6 +67,8 @@ export interface PrintStore {
   /** Point 8: the waiting riders (red, wait) of these orders, claimed to be decided again in this request. */
   claimWaiting(orderIds: readonly string[], token: string): Promise<SlipPage[]>
   rows(orderIds: readonly string[]): Promise<StoredRow[]>
+  /** GAP3: the rows of these order numbers (orders no longer open that a person's slips name). */
+  rowsByNumbers(orderNumbers: readonly number[]): Promise<StoredRow[]>
   /** Slip rows riding on this number or on this order (A's `ridersOf`), for a club page passed on (point 18). */
   ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
   /** Writes on the page while its claim is still this request's; false when it is not (dropped meanwhile). */
@@ -81,7 +84,7 @@ export interface PrintStore {
   settle(page: SlipPage, token: string, outcome: PageOutcome): Promise<boolean>
   /** What the watcher compares (E's write rules): `lines` at every print; `addressKey` when a slip, released or address
    * page prints; `heldAt` a time to set (a HOLD mark), null to clear (a released page), absent to leave. */
-  setPrinted(orderId: string, fields: { mark: Mark; lines: StoredLine[]; addressKey?: string; heldAt?: string | null }): Promise<void>
+  setPrinted(orderId: string, fields: { mark: Mark; lines: StoredLine[]; addressKey?: string; heldAt?: string | null }): Promise<boolean>
   /** Point 18: a club page's order found held. */
   setHeld(orderId: string, at: string): Promise<void>
   setProgress(orderId: string, progress: Progress, error: string | null): Promise<void>
@@ -212,7 +215,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), answers: new Map(),
+    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -251,8 +254,11 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       const order = done.order, kind = done.page.kind, row = ctx.rows.get(order.id)
       // E's write rules (design 2.4): lines at every print; the address hash when a first slip, a release or an address
       // page prints (a Need Address row too); held_at set with a HOLD mark when not set yet, cleared by a printed release (point 15).
-      await store.setPrinted(order.id, { mark: done.mark, lines: slipLines(order), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
+      const stored = await store.setPrinted(order.id, { mark: done.mark, lines: slipLines(order), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
         ...(isHeld(done.mark) ? (row?.held_at ? {} : { heldAt: printedAt }) : kind === 'released' ? { heldAt: null } : {}) })
+      // ED (lead): the edited flag goes once the page is printed and the lines it stood for are stored, and only a flag read
+      // under the person's claim (one the watcher set meanwhile stays; the heal sets it again for an `added` page still waiting).
+      if (stored && row?.strip.edited === true) await store.patchStrip(order.id, { edited: null }).catch(cause => console.error('edited flag not cleared', order.name, why(cause)))
       if (FIRST.includes(kind)) await store.dropFirstPages(order.id, done.page.id, `another first page of ${order.name} printed`, by) // point 16
       // In progress: first slips and released holds that go now (R4.5), and the open part an edit added (point 39: the scan
       // and By hand fulfil only the In progress part); the other pages' orders are In progress already.
@@ -299,6 +305,11 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
   try {
     const same = anchor ? [...ctx.open.values()].filter(o => personKey(o) === key).map(o => o.id) : []
     for (const row of await store.rows([...new Set([...same, ...list.map(page => page.order_id)])])) { ctx.rows.set(row.order_id, row); ctx.strips.set(row.order_id, row.strip) }
+    // GAP3 (lead): an order the person's slips name that is cancelled is read too, as one that may not travel (`paper.ts`);
+    // ASK 2: only the orders that can be a carrier (`carrierNumbers`); none, no read.
+    const named = carrierNumbers(same.flatMap(id => ctx.rows.get(id) ?? []), new Set([...ctx.open.values()].map(o => num(o.name))))
+    const closed = named.length ? await store.rowsByNumbers(named) : [], gone = closed.length ? await ctx.deps.readOrders(closed.map(row => row.order_id)) : []
+    for (const o of gone.filter(cancelledUnsent)) { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip) }
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
     list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))

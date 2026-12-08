@@ -6,6 +6,7 @@ import { holdReason, item, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { assignedNumber, liveNumbers } from './numbers'
+import { cancelledUnsent, handCourier, openOrder, paperTravellers } from './summary'
 import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 
 /**
@@ -24,15 +25,19 @@ export interface StoredLine extends PageLine { key: string }
 /** A slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. `order` is it as
  * Shopify has it now (the watcher reads riders with their carrying row); null when Shopify did not return it. */
 export interface Rider { order_id: string; order_number: number; held_at: string | null; order?: FlowOrder | null }
+/** H4 (lead): a row its slip names (`with`), with that row's own slip, when this row's slip is numbered by hand. */
+export interface Traveller extends Rider { mark: Mark | 'BASELINE'; strip: SlipStrip }
 /** The slip row as the watcher reads it (`slip_prints` with the order-flow columns of §2.9), with its riders, and for a
  * rider the numbers cancelled on the slip of the order it rides on. */
 export interface WatchRow {
   id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string; window_day?: string | null
   held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[]; parcelCancelled?: readonly string[]
+  travellers?: readonly Traveller[]
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
- * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). */
-export interface WatchContext { compareFrom: string; officeClosed: boolean }
+ * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). `added`: the orders with an `added` page
+ * still to print, read once a tick (ED); unread, no edited flag is cleared. */
+export interface WatchContext { compareFrom: string; officeClosed: boolean; added?: ReadonlySet<string> }
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
@@ -41,6 +46,8 @@ export type Action =
   | { do: 'alert'; alert: AlertInput }
   | { do: 'held'; at: string }
   | { do: 'settle'; at: string }
+  /** ED (lead): `strip.edited` set (true) or removed (false). */
+  | { do: 'edited'; on: boolean }
 
 /** Held, one definition everywhere (RULES §0): the packing list's hold rule, or not fully paid (R1.3). '' = not held. */
 export function heldReason(o: HoldFacts & Pick<SlipOrder, 'financialStatus'>): string {
@@ -103,6 +110,32 @@ function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
   })
 }
 
+/** H4 and H4b (lead): a parcel numbered by hand has no number to wait for. When an order of it newly may not travel (a
+ * hold, a balance due, a cancel), whoever it is on paper (the carrier, a traveller, or the order a `club` page waits for),
+ * the order F's rule now names as the parcel's carrier gets a `club` page, unless the paper as printed names it already
+ * (a page already waiting is not queued twice). B prints that page as the parcel's carrier. */
+function handOver(row: WatchRow): Action[] {
+  if (!handCourier(row.strip) || row.strip.ridesOn) return []
+  // ASK 1 (lead): F reads what the hand list reads: the open orders, and the cancelled ones whose parcel has not left.
+  const read = (row.travellers ?? []).filter(t => !!t.order && (openOrder(t.order) || cancelledUnsent(t.order)))
+  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }, slips = [self, ...read]
+  const may = (t: Traveller) => t !== self && !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
+  // The parcel's carrier: the oldest slip whose parcel holds this order, or this order's own when it carries one.
+  const carrier = (travels: (t: Traveller) => boolean) => slips.filter(s => (s === self ? paperTravellers(s, slips, travels).length > 0 : paperTravellers(s, slips, travels).includes(self)))
+    .sort((a, b) => a.order_number - b.order_number)[0]
+  const printed = carrier(() => true), now = carrier(may)
+  return now && now !== printed ? [{ do: 'queue', kind: 'club', order: { id: now.order_id, number: now.order_number } }] : []
+}
+
+/** ED (lead): the flag says the order's lines differ from the lines its last printed page wrote. Set in the pass that sees
+ * it, ahead of any page queued for it; removed once they match and no `added` page waits (a stale one, which B drops at
+ * print). A row from before B stored `lines` is never flagged. */
+function edits(row: WatchRow, fresh: FlowOrder, ctx: WatchContext): Action[] {
+  if (!row.lines) return []
+  const changes = lineChanges(row.lines, slipLines(fresh)), differ = changes.added.length > 0 || changes.removed.length > 0, on = row.strip.edited === true
+  return differ && !on ? [{ do: 'edited', on: true }] : !differ && on && ctx.added && !ctx.added.has(row.order_id) ? [{ do: 'edited', on: false }] : []
+}
+
 /** The design's table (§2.5), first match wins. Order inside each answer matters: the watcher applies the actions in
  * turn and stops at the first that fails, so a number is cancelled before anything else, and the row's own mark
  * (`held_at`, `settled_at`) is written last, after the work it stands for. */
@@ -125,9 +158,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     .sort((a, b) => a.order_number - b.order_number)[0]
   const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
-  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
+  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
-    const out = cancel('hold')
+    const out = [...cancel('hold'), ...edits(row, fresh, ctx)] // ED: no page while held; its released page writes the lines
     if (row.held_at) return out
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
@@ -135,15 +168,15 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
       const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
     }
-    return [...out, { do: 'held', at }]
+    return [...out, ...handOver(row), { do: 'held', at }] // H4: with the held mark, so once
   }
   // R4.5: held_at stays set until the released page prints (B clears it then, with address_key and lines), so the
   // released page, which books from the order as it is then, is the only page while it waits (lead, D195).
-  if (row.held_at) return [{ do: 'queue', kind: 'released' }]
+  if (row.held_at) return [...edits(row, fresh, ctx), { do: 'queue', kind: 'released' }] // ED: the scan reads no pages
   // A null `address_key` or `lines` (a row printed before B went live) is not comparable: no page from it (lead, D195).
-  const out: Action[] = []
-  // R5.1; its riders are another person now (R0) and split off (lead, D195).
-  if (row.address_key !== null && row.address_key !== addressHash(fresh)) out.push(...cancel('address'), { do: 'queue', kind: 'address' }, ...club)
+  // R5.1; its riders are another person now (R0) and split off (lead, D195). ED: the flag after the cancel, before the pages.
+  const moved = row.address_key !== null && row.address_key !== addressHash(fresh)
+  const out: Action[] = [...(moved ? cancel('address') : []), ...edits(row, fresh, ctx), ...(moved ? [{ do: 'queue', kind: 'address' } as Action, ...club] : [])]
   if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3; B works out the lines at print
     const changes = lineChanges(row.lines, slipLines(fresh))
     if (changes.added.length || changes.removed.length) out.push({ do: 'queue', kind: 'added', detail: changes })

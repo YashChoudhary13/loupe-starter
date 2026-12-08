@@ -72,15 +72,26 @@ export type DaySlip = Pick<SlipPrintRow, 'order_id' | 'order_number' | 'order_na
 export type DayPage = Pick<SlipPage, 'order_id' | 'kind' | 'state' | 'claimed_at'>
 
 /** The kinds of page that replace an order's slip, and the states of a page not out yet: an order with one is not ready
- * to leave on the paper it has (By hand reads the same two lists). */
+ * to leave on the paper it has. */
 export const FIRST_PAGES: readonly PageKind[] = ['slip', 'released', 'address', 'club', 'courier']
 export const WAITING_STATES: readonly string[] = ['queued', 'working', 'red', 'question']
+/** H4 (lead): the pages the hand list and By hand wait for. Not `club`: the one the watcher sends a parcel's new carrier
+ * by hand only reprints what F's rule reads already, and By hand's own lines say what to take out. */
+export const HAND_WAITS: readonly PageKind[] = FIRST_PAGES.filter(kind => kind !== 'club')
 const FIRST: ReadonlySet<PageKind> = new Set(FIRST_PAGES), WAITING = WAITING_STATES
 const stale = (page: Pick<DayPage, 'state' | 'claimed_at'>, now: Date) => page.state === 'working' && now.getTime() - Date.parse(page.claimed_at ?? '') > STALE_CLAIM_MS
 const held = (o: HoldFacts & { financialStatus: string }) => !!holdReason(o) || !PAID.has(o.financialStatus)
 const inProgress = (o: Pick<HoldFacts, 'fulfillmentOrders'>) => o.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
 /** R5.2 treats a refund like a cancel: "Cancelled, do not send". */
-export const cancelledOrRefunded = (o: { cancelledAt: string | null; financialStatus: string }) => !!o.cancelledAt || o.financialStatus === 'REFUNDED' || o.financialStatus === 'VOIDED'
+export const cancelledOrRefunded = (o: { cancelledAt?: string | null; financialStatus: string }) => !!o.cancelledAt || o.financialStatus === 'REFUNDED' || o.financialStatus === 'VOIDED'
+/** ASK 1 (lead), one rule at every reader (the hand list, By hand, B's paper, the watcher): a cancelled, refunded or voided
+ * order is read as one that may not travel only while its parcel has not left: not fulfilled in whole or in part, and no
+ * fulfilment standing (B's read carries no fulfilments; its fulfilment status says it). One whose parcel left hands
+ * nothing over: the orders of it still open stay rows of their own. */
+export const cancelledUnsent = (o: { cancelledAt?: string | null; financialStatus: string; fulfillmentStatus: string; fulfillments?: readonly { status: string }[] }) =>
+  cancelledOrRefunded(o) && !['FULFILLED', 'PARTIALLY_FULFILLED'].includes(o.fulfillmentStatus) && !(o.fulfillments ?? []).some(f => !['CANCELLED', 'ERROR', 'FAILURE'].includes(f.status))
+/** Print slips' open orders (`OPEN_QUERY`): not cancelled, not archived, not fulfilled. */
+export const openOrder = (o: { cancelledAt?: string | null; closed?: boolean; fulfillmentStatus: string }) => !o.cancelledAt && !o.closed && o.fulfillmentStatus !== 'FULFILLED'
 /** A DTDC X or Delhivery slip whose number was cancelled (an address or courier change, a hold) before its new slip
  * printed: that paper must not leave (B's `flow_request_cancel` empties `tracking.number` and keeps the old one). */
 export const numberCancelled = (strip: SlipStrip): boolean => !strip.tracking?.number && !strip.dTracking && !strip.roll && !strip.ridesOn
@@ -199,25 +210,39 @@ export function handCourier(strip: SlipStrip): HandCourier | null {
 }
 /** DTDC D, a DTDC roll sticker and a DTDC slip without a number are one courier; a held order joins only its own (2.4 p13). */
 export const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
+/** ASK 2 (lead): the orders GAP3 reads, the only ones that can be a cancelled carrier: on each slip numbered by hand, the
+ * orders it names that are older and that it did not record as held (a carrier is always older than an order whose slip
+ * names it; one recorded held is point 24's traveller), and that are not open. None: no read at all. */
+export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 'strip'>[], open: ReadonlySet<number>): number[] =>
+  [...new Set(slips.filter(slip => handCourier(slip.strip)).flatMap(slip => (slip.strip.with ?? []).filter(item => item.number < slip.order_number && item.status !== 'HOLD').map(item => item.number)))].filter(n => !open.has(n))
 
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
  * paper is the truth. An order carries a parcel when its slip is not a hold and every other not-held order its slip
  * names is newer; it then carries the orders its own slip named (`with`, held ones too), that have no number of their own
  * and ride on nothing, on the same courier. This decides only whose travellers an order is: an order printed later whose
  * slip names this one, while this slip never named it, is nobody's traveller and stays a row of its own (this parcel may
- * have left the day before: a D parcel stays unfulfilled until its number is typed). */
-export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[]): T[] {
-  const carries = (slip: T) => !isHeld(slip.mark) && (slip.strip.with ?? []).every(item => item.status === 'HOLD' || item.number > slip.order_number)
-  const courier = family(handCourier(carrying.strip))
-  if (!carries(carrying) || !courier) return []
+ * have left the day before: a D parcel stays unfulfilled until its number is typed).
+ * H4 (the lead, 8 Dec): an order that may not travel now (`travels`: held or not fully paid, as each reader reads it
+ * fresh; `slips` are open orders only) never carries. A carrier on paper that may not travel hands its parcel to the
+ * oldest of its travellers that may, itself among them: the hand list shows it held, By hand leaves it, the paper takes
+ * it out of the box. Only that parcel moves (an order no slip of it named stays as it was), and it moves whole even when
+ * the new carrier's own slip is older than part of it. Among orders that may travel the paper decides as before. */
+export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[], travels: (slip: T) => boolean): T[] {
+  const all = [carrying, ...slips.filter(slip => slip.order_id !== carrying.order_id)], stays = new Set(all.filter(slip => !travels(slip)).map(slip => slip.order_number))
+  const onPaper = (slip: T) => !isHeld(slip.mark) && (slip.strip.with ?? []).every(item => item.status === 'HOLD' || item.number > slip.order_number)
+  const courier = family(handCourier(carrying.strip)), same = (slip: T) => family(handCourier(slip.strip)) === courier
   // Point 24: an order another slip of its courier told the desk to bring along while it was held travels in that parcel.
   // The paper printed for it once its hold was lifted names that order as newer, but it carries no one.
-  if (slips.some(slip => slip.order_id !== carrying.order_id && carries(slip) && family(handCourier(slip.strip)) === courier
-    && (slip.strip.with ?? []).some(item => item.number === carrying.order_number && item.status === 'HOLD'))) return []
-  const numbers = new Set((carrying.strip.with ?? []).map(item => item.number))
+  const brought = (one: T) => all.some(slip => slip !== one && !stays.has(slip.order_number) && onPaper(slip) && same(slip)
+    && (slip.strip.with ?? []).some(item => item.number === one.order_number && item.status === 'HOLD'))
+  if (stays.has(carrying.order_number) || !courier || brought(carrying)) return []
   // The paper decides who is named; what a marked order (B3, `takenOut`) does is the hand list's and By hand's call.
-  return slips.filter(slip => slip.order_id !== carrying.order_id && numbers.has(slip.order_number) && !assignedNumber(slip.strip) && !numberCancelled(slip.strip)
-    && (!handCourier(slip.strip) || family(handCourier(slip.strip)) === courier))
+  const named = (slip: T) => { const numbers = new Set((slip.strip.with ?? []).map(item => item.number)); return all.filter(other => other !== slip && numbers.has(other.order_number) && !assignedNumber(other.strip) && !numberCancelled(other.strip) && (!handCourier(other.strip) || same(other))) }
+  const inherited = all.filter(old => stays.has(old.order_number) && onPaper(old) && same(old) && !brought(old)).flatMap(old => {
+    const its = named(old), heir = its.filter(t => !stays.has(t.order_number)).sort((a, b) => a.order_number - b.order_number)[0]
+    return heir === carrying ? [old, ...its] : []
+  })
+  return [...new Set([...(onPaper(carrying) ? named(carrying) : []), ...inherited])].filter(slip => slip !== carrying)
 }
 
 /** R6.4 from the open orders read fresh, their slip rows and pages: every printed parcel, not held, not fulfilled, whose
@@ -229,12 +254,13 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   // fully paid it shows under its carrier's `held`; otherwise it is a row of its own (nothing vanishes; By hand and the
   // typed number refuse it there).
   const marked = new Set(slips.filter(slip => slip.strip.takenOut).map(slip => slip.order_id))
+  const travels = (slip: OpenSlip) => { const order = orderOf.get(slip.order_id); return !!order && !held(order) } // H4
   const firstOf = (id: string) => (pagesOf.get(id) ?? []).filter(page => FIRST.has(page.kind))
-  const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state))
+  const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state) && HAND_WAITS.includes(page.kind))
   const rows = slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id), courier = handCourier(slip.strip)
     if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
-    const going = paperTravellers(slip, slips).flatMap(other => {
+    const going = paperTravellers(slip, slips, travels).flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
       return fresh && personKey(fresh) === personKey(order) && (!marked.has(fresh.id) || held(fresh)) ? [fresh] : []
     })

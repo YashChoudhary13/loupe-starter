@@ -50,7 +50,8 @@ function address(a: SlipAddress | null, phone = true): string {
   return rows.map(row => `<div>${esc(row)}</div>`).join('') || `<div>${MISSING}</div>`
 }
 /** The number a page prints and its courier and label (D192): a box or re-send page its own number, a rider the number of
- * the order it travels with (in type only), any other page the order's live number. */
+ * the order it travels with (in type only, and none while its words say it waits in a held carrier's parcel, F1), any
+ * other page the order's live number. */
 export interface PrintedNumber { number: string; courier: CourierId; label: SlipLabel | CourierLabel | undefined; rides: number | null }
 export function printedNumber(strip: SlipStrip, page?: DocumentPage): PrintedNumber | null {
   const tracking = strip.tracking, courier = tracking?.courier ?? 'DTDC'
@@ -59,7 +60,7 @@ export function printedNumber(strip: SlipStrip, page?: DocumentPage): PrintedNum
     return own ? { number: own.number, courier, label: own.label, rides: null } : null
   }
   if (tracking?.number) return { number: tracking.number, courier, label: tracking.label, rides: null }
-  return strip.ridesOn ? { number: strip.ridesOn.number, courier: strip.ridesOn.courier, label: undefined, rides: strip.ridesOn.order } : null
+  return strip.ridesOn && !strip.waits ? { number: strip.ridesOn.number, courier: strip.ridesOn.courier, label: undefined, rides: strip.ridesOn.order } : null
 }
 /** The number booked for the slip, in the middle of the header (D184): the courier, the number as a Code 128 barcode the
  * courier's gun reads, and the number in type. A rider prints the order and number it travels with, in type only: never
