@@ -41,9 +41,18 @@ touch "$RELEASE/.deploy-complete"
 
 echo "==> installing service + nginx config"
 sudo install -m 644 deploy/loupe.service /etc/systemd/system/loupe.service
-sudo install -m 644 deploy/loupe.nginx.conf /etc/nginx/sites-available/loupe
-sudo ln -sfn /etc/nginx/sites-available/loupe /etc/nginx/sites-enabled/loupe
-sudo nginx -t
+# nginx only where it is installed. Server 3 has none and must not get one (Caddy holds 80/443 there for the Jaipur
+# Bags store; a Cloudflare tunnel reaches Loupe on :3000). Asked through sudo, whose PATH has /usr/sbin: the cron
+# poller's PATH does not, and a plain check would skip nginx on server 1.
+HAS_NGINX=0
+if sudo sh -c 'command -v nginx' >/dev/null 2>&1; then HAS_NGINX=1; fi
+if [ "$HAS_NGINX" = 1 ]; then
+  sudo install -m 644 deploy/loupe.nginx.conf /etc/nginx/sites-available/loupe
+  sudo ln -sfn /etc/nginx/sites-available/loupe /etc/nginx/sites-enabled/loupe
+  sudo nginx -t
+else
+  echo "==> no nginx on this server: its config is skipped"
+fi
 sudo systemctl daemon-reload
 
 PREVIOUS=$(readlink -f "$ROOT/current" 2>/dev/null || true)
@@ -54,7 +63,7 @@ echo "==> switching traffic"
 switch "$RELEASE"
 sudo systemctl enable -q loupe
 sudo systemctl restart loupe
-sudo systemctl reload nginx
+if [ "$HAS_NGINX" = 1 ]; then sudo systemctl reload nginx; fi
 
 for _ in $(seq 1 30); do
   if curl -sf -o /dev/null "http://127.0.0.1:$PORT/"; then

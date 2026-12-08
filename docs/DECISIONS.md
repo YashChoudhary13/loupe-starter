@@ -5006,3 +5006,39 @@ club rules (`firstPrinted`), the scan and the watcher's sweep read it as the ord
 marked In progress as for a printed release. A dropped page would have left `firstPrinted` null and the parcel waiting red
 once its carrier was held (review).
 
+
+### D203 — Loupe on its own Postgres on server 3: LOUPE_DB_URL, crontab timed jobs, a read-only compare (2026-12-08)
+
+The move off Supabase (loupe-move job, 8 Dec 2026). This is the repo side only; the server kit (bootstrap, copy,
+PostgREST, door, backups) lives outside the repo in `Qimati/loupe-move-2026-12-08/kit-db/`.
+
+1. **Connection.** `scripts/lib/pg.ts` uses `LOUPE_DB_URL` when it is set (a plain connection string, no pooler, CA or
+   project ref), otherwise Supabase exactly as before. `supabaseConfig()` stays callable on its own so `db-compare.ts`
+   can read Supabase as the source while `LOUPE_DB_URL` names the copy.
+2. **Timed jobs.** The job table moved to `scripts/lib/cron-jobs.ts`; `configure-cron.ts` (pg_cron on Supabase) imports
+   it and is otherwise unchanged. On server 3 user ubuntu's crontab runs `scripts/cron-call.sh <route> <seconds>`
+   against `http://127.0.0.1:3000` with pg_net's method, headers, body shape and timeout, plus `Host` and
+   `X-Forwarded-Proto` so the face proxy routes it; the secret goes to curl on stdin, never in argv; each failure
+   appends one line to `~/loupe/shared/cron.log`. `scripts/cron-crontab.ts` prints the block and
+   `scripts/cron-install.sh` installs it between markers, keeps every other line, and refuses unless the clock zone is
+   UTC (the schedules are UTC, as on pg_cron). `--remove` takes it out.
+3. **Compare.** `scripts/db-compare.ts` is read-only: per table a row count and a checksum, sequences, the migrations
+   list and object counts; it prints names, counts and ok/DIFF only, never a row.
+4. **The old database's jobs.** `scripts/cron-unschedule.ts` takes the same eleven jobs out of Supabase's pg_cron at the
+   switch (always Supabase, even where `LOUPE_DB_URL` is set; `--check` changes nothing): once the public address points
+   at server 3, Supabase's jobs would otherwise run every job a second time there. The way back is
+   `npm run cron:configure` on server 1.
+5. **deploy.sh without nginx.** Server 3 has no nginx (Caddy holds 80/443 for the Jaipur Bags store; a Cloudflare tunnel
+   reaches Loupe on :3000), so `scripts/deploy.sh` installs and reloads the nginx site only where nginx is installed.
+   The check runs through sudo, whose PATH has /usr/sbin: the cron poller's PATH does not, and a plain `command -v`
+   would have skipped nginx on server 1. On server 1 the same sudo commands run in the same order as before.
+
+6. **Review follow-up (8 Dec).** Compare PostgreSQL 17/18 NOT NULL columns through `pg_attribute` rather than counting
+   the new PG18 constraint rows. Refuse unreadable crontabs and timezone overrides before installing UTC jobs.
+   The migration marks the Mac and server 1 with `~/.local/state/loupe/server3`; implicit Supabase connections then
+   fail, while explicit source reads for comparison and unscheduling remain available. This prevents old operational
+   commands silently writing the frozen rollback copy. Migrations after cutover run on server 3.
+
+Why: the smallest change that keeps every route handler, job and migration as it is; the app keeps talking PostgREST
+through supabase-js (a small Node door on server 3 strips `/rest/v1`). Rollback: unset `LOUPE_DB_URL` and put the
+Supabase `NEXT_PUBLIC_SUPABASE_URL` / service key back, then `cron-install.sh --remove`.

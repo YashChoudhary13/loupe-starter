@@ -29,6 +29,72 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D203 migration changes integrated onto the current live release; authorized release candidate
+
+**Goal this session:** prepare an isolated release candidate that combines the database migration work with live release `ed35172c0bc4a28087c121871a1d2313dc19fa91`, preserving the completed D202 slip behavior.
+
+**Built:** detached worktree `loupe-move-integration` at that live commit; transplanted all committed and uncommitted `claude/own-db` changes relative to `08b0791cdfa2322f23436a6aa8011c3d827cf2b6`, including `tests/pg-target.test.ts`. Both D202 and D203 documentation entries are retained. The original migration worktree and external kits were not changed.
+
+**Verified:** `vitest run tests/pg-target.test.ts tests/cron-crontab.test.ts tests/cron-handler.test.ts tests/slips-release-ride.test.ts tests/flow-edited.test.ts`: **5 files passed, 50 tests passed**. `tsc --noEmit -p .`, focused ESLint, `bash -n` on the three changed shell scripts, and `git diff --check`: exit 0. All 12 migrated code/config/test files exactly match the reviewed source; all 8 code/test paths from the newer live release exactly match `ed35172`. Dependency manifests are unchanged; tests used a private copy of the already-installed local dependencies. No live environment file was copied.
+
+**Release gate:** the owner approved commit/push and the normal server-1 deployment after review. The integration owner also ran `npm run build`: exit 0, all application routes built. Deployment must be verified against the resulting commit. The database remains Supabase during this prerequisite release; target rehearsal, restore, provider sign-in and backup checks remain. Final database/traffic cutover is reserved until after 21:00 IST by the owner's instruction.
+
+**Surprises:** only the two documentation files overlapped the newer main commit; the migration code applied without conflicts.
+
+**Next session should start with:** review the candidate and its source-bound receipt in `/private/tmp/loupe-move-integration-evidence/`, then perform the separately authorized release and server checks from the migration kit.
+
+## 2026-12-08 — D203 resumed migration review: local fixes prepared, no deployment
+
+**Goal this session:** recover the interrupted app/database/runner reviews and make the migration kits ready for owner-run rehearsal. The owner closed the slip work and reserved info@qimati.in for migrated runner reasoning.
+
+**Built:**
+- `scripts/db-compare.ts` → portable NOT NULL comparison across PostgreSQL 17/18.
+- `scripts/cron-install.sh` → refuse unreadable crontabs and conflicting timezone directives; preserve other jobs.
+- `scripts/lib/pg.ts`, `tests/pg-target.test.ts` → after the server-3 retirement marker, refuse implicit Supabase access; explicit target and deliberate source comparison remain available.
+- `CLAUDE.md`, D203 → record post-cutover command locations and the retirement guard.
+- External migration kit at `/Users/yash/Desktop/Qimati/loupe-move-2026-12-08` → recovered review fixes, local regression evidence and `CONTINUE.md`. Its app switch resumes forward after exposure and fences the target before rollback. Database setup leaves backup scheduling disabled until cutover. The runner uses a dedicated UID/private home and excludes seat 3 from migrated image rendering.
+- Five historical shipping helpers → refuse before SSH once the migration marker is present. No printing or order operation was performed.
+
+**Verified:** `vitest run tests/pg-target.test.ts tests/cron-crontab.test.ts tests/cron-handler.test.ts`: **19 passed**; `tsc --noEmit -p .`, focused ESLint and `git diff --check`: exit 0. Integrated database safety checks passed; app recovery suite: **13 passed**; legacy helper checks: **5 passed**. The database reviewer also tested comparison/bootstrap against disposable PostgreSQL 17 databases. Full kit evidence and exact source hashes are in `reviews/resume-2026-12-08/` under the external migration kit.
+
+**Not finished / known broken:** no commit, push or deployment. Actual PostgreSQL 18 restore, Cloudflare record conversion, systemd isolation, provider sign-ins/model dry runs and offsite backup restore remain server gates. Arbitrary older checkouts are not covered by the retirement marker.
+
+**Surprises:** the prior review sessions stopped on authentication/usage errors; their unfinished state was not approval. Historical log assertions about live Supabase permissions must be checked against the source survey rather than treated as new schema requirements.
+
+**Next session should start with:** read the kit's `CONTINUE.md`, then have the owner run `sh "$HOME/Desktop/Qimati/loupe-move-2026-12-08/kit-app/01-check.sh"` for the current server state before any install or switch.
+
+## 2026-12-08 — D203 Loupe's own database on server 3, the repo side (branch `claude/own-db`, not pushed)
+
+**Goal this session:** everything Loupe needs to run on its own Postgres on server 3, proven on this Mac only.
+
+**Built:**
+- `scripts/lib/pg.ts` → `LOUPE_DB_URL` when set, Supabase otherwise; `supabaseConfig()` exported for the compare
+- `scripts/lib/cron-jobs.ts` → the one job table (moved out of `configure-cron.ts`) and `crontabBlock()`
+- `scripts/cron-crontab.ts`, `scripts/cron-call.sh`, `scripts/cron-install.sh` → the server crontab path (D203)
+- `scripts/db-compare.ts` → read-only copy check
+- `scripts/cron-unschedule.ts` → takes the eleven jobs out of Supabase's pg_cron at the switch (`--check` reads only)
+- `scripts/deploy.sh` → the nginx site only where nginx is installed (server 3 has none)
+- `tests/cron-crontab.test.ts` → block markers, one line per job, every route exists, no `%`
+
+**Verified:** on a throwaway PG17 cluster (pgvector 0.8.7) with the 142 migrations, the twin's seed and 300k made-up
+events: compare `60 ok, 0 DIFF, ALL MATCH`; `db:push` "Up to date — 142 migration(s)"; supabase-js through PostgREST
+16.5 and the door with a service JWT (retention_candidates, find_parcels, match_search_colour, flow_lock, a table read,
+a write); after the write the compare gave `DIFF events: 300029 rows in source, 300030 in copy` and exit 1;
+`cron-call.sh` against `next dev` gave `POST /api/cron/alerts 200`, a wrong secret `POST /api/cron/alerts 401` and a
+cron.log line. cron-unschedule's statements on a stand-in `cron.job`: first run 11 unscheduled, second 0, another job
+kept. deploy.sh with a stubbed sudo: the same 8 sudo commands in the same order where nginx exists (cron's PATH), 4 and
+"no nginx on this server" where it does not. `tests/cron-crontab.test.ts` 3 passed, `tests/cron-handler.test.ts` 13 passed, `npx tsc --noEmit -p .`
+clean.
+
+**Not finished / known broken:**
+- nothing ran on a server; the kit's apt, PGDG, systemd units and the PostgREST download are untested there
+- the Supabase pooler as the dump source is not proven (no outside calls allowed)
+
+**Surprises:** no migration sends `notify pgrst`; Supabase's own `pgrst_ddl_watch` did it, so the kit adds event
+triggers. `agent_jobs` and `agent_job_photos` have no row security, so on Supabase the anon key can likely read them.
+
+**Next session should start with:** the server 3 survey listed in the kit report, then `setup-db.sh`.
+
 ## 2026-12-08 — D202 a released hold that rides prints no page (branch `claude/release-ride`, not pushed)
 
 **Goal this session:** the owner's change to R4.5: a released order that rides on an already booked order prints nothing.

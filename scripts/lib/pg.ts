@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 import { config } from 'dotenv'
 import { Client, Pool, type PoolConfig } from 'pg'
@@ -24,6 +26,17 @@ const SUPABASE_CA = readFileSync(
  * and cannot authenticate a Postgres wire connection.
  */
 export function pgConfig(): PoolConfig {
+  // Server 3 (2026-12): Loupe's own Postgres. A plain connection string; no pooler, CA or project ref.
+  const url = process.env.LOUPE_DB_URL?.trim()
+  if (url) return { connectionString: url, connectionTimeoutMillis: 15_000 }
+  if (existsSync(join(homedir(), '.local/state/loupe/server3'))) {
+    throw new Error('Loupe moved to server 3. Run this command there with LOUPE_DB_URL; the old Supabase copy is retired.')
+  }
+  return supabaseConfig()
+}
+
+/** The Supabase database, always (db-compare.ts reads it as the source while LOUPE_DB_URL names the copy). */
+export function supabaseConfig(): PoolConfig {
   const ref = requireEnv('SUPABASE_PROJECT_REF')
   const password = requireEnv('SUPABASE_DB_PASSWORD')
   const host = process.env.SUPABASE_DB_HOST ?? `aws-1-${process.env.SUPABASE_REGION ?? 'ap-south-1'}.pooler.supabase.com`

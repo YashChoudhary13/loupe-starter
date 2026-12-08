@@ -404,6 +404,13 @@ every minute.
 - Money in **paise** (integer), never floats.
 - Timestamps `timestamptz`, UTC. Display in Asia/Kolkata.
 - Migrations in `supabase/migrations/`, never hand-edited schema. Apply with `npm run db:push`.
+  During the server-3 move (D203), do not apply migrations while a rehearsal or final copy is running.
+  After cutover, run them on server 3 from `~/loupe/current`, whose `LOUPE_DB_URL` names the local database.
+  The old Mac/server-1 Supabase settings are rollback material. The migration writes
+  `~/.local/state/loupe/server3` on those two machines, making implicit direct-Postgres calls refuse.
+  Explicit source comparison/cron-unschedule commands still read Supabase. Never remove the marker to run an old
+  writer; only the completed rollback removes it. Server-3 timed jobs use `bash scripts/cron-install.sh`,
+  not Supabase's `npm run cron:configure`.
 - One commit per meaningful unit of work, with a message that explains *why*.
 
 ## Environment
