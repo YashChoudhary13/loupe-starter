@@ -39,6 +39,8 @@ the pickup mark, taken over from a builder stopped by a usage limit.
   `pickup_completed` or later is picked up. Next: morning.ts tests.
 - ed0db43: `src/lib/flow/morning.ts` (pure rules, the morning check and the pickup check over deps) with
   `tests/flow-morning.test.ts`. Next: the two cron routes and their store.
+- b3e9a11: `src/app/api/cron/{morning-check,pickup-check}/route.ts` on `src/lib/flow/morning-store.ts`, both jobs in
+  `scripts/configure-cron.ts`, `tests/flow-morning-routes.test.ts`. Next: the pickup mark and its button.
 
 ---
 
