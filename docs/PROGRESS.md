@@ -29,6 +29,19 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D200 courier status checks, package J (branch `claude/flow-j`, not pushed)
+
+**Goal this session:** R6.6 (the alert), R6.7, R6.8 and R1.10: the 09:00 morning check, the 12:00 Delhivery pickup check,
+the pickup mark, taken over from a builder stopped by a usage limit.
+
+**Done, one commit each:**
+- c1bc21e: DTDC's track read fixed (top-level `status` and `events`, as the lead read live on 8 Dec 2026); only
+  `pickup_completed` or later is picked up. Next: morning.ts tests.
+- ed0db43: `src/lib/flow/morning.ts` (pure rules, the morning check and the pickup check over deps) with
+  `tests/flow-morning.test.ts`. Next: the two cron routes and their store.
+
+---
+
 ## 2026-12-07 — D192 follow-up after review-b's last round, and the twin proofs on 9bed252 (branch `claude/flow-b`, not pushed)
 
 **Goal this session:** the two fixes the lead required after review-b passed B (a stale answer never cancels an adopted
