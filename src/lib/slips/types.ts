@@ -61,9 +61,9 @@ export interface SlipStrip {
   takenOut?: { order: number; number: string | null } | null
   /** F1 (lead): its words say it waits in a held or unpaid carrier's parcel (`restate`), so its header names no number. */
   waits?: true | null
-  /** ED (lead): the order's lines differ from the lines its last printed page wrote. Only `true` counts: no door sends the
-   * order, nor a parcel holding it, until a page writing its lines prints. Set by the watcher, cleared by B at print and
-   * by the watcher's heal; never on a slip printed before `lines` were stored. */
+  /** ED (lead): the order's lines differ from the lines last shown to the desk (`lines`: its first slip or its last "Order
+   * edited" page, ED-L). Only `true` counts: no door sends the order, nor a parcel holding it, until such a page prints. Set
+   * by the watcher, removed by B when such a page prints and by the watcher's heal; never on a slip without `lines`. */
   edited?: true | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }

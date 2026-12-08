@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import { addressHash, heldReason, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
-import { FIRST_PAGES, HAND_WAITS, handCourier, WAITING_STATES } from '@/lib/flow/summary'
+import { HAND_WAITS, handCourier, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { NothingToPrint, type PrintOutcome } from '@/lib/slips/print'
 import type { SlipOrder } from '@/lib/slips/types'
 import { onHold, print, rows, swap, type World } from './helpers/club-world'
-import { gid, order, printWorld, T0 } from './helpers/print-world'
+import { gid, order, printWorld, seedRow, T0 } from './helpers/print-world'
 import { shopOrder, world as scanWorld } from './helpers/scan-world'
 
 /**
@@ -204,14 +204,14 @@ describe('ED (lead): the watcher and B keep the flag with the lines', () => {
 // --- the three invariants over random steps ---------------------------------------------------------------------------
 
 const rng = (seed: number) => () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648 }
-const writes: readonly string[] = ['added', ...FIRST_PAGES]
+const writes: readonly string[] = ['slip', 'added'] // ED-L: the pages that show the desk the lines
 const pageWaits = (w: World, id: string, kinds: readonly string[]) => [...w.state.pages.values()].some(p => p.order_id === id && kinds.includes(p.kind) && WAITING_STATES.includes(p.state))
 /** 1: no `added` page still to print for an open order without the flag. */
 const one = (w: World) => w.state.open.filter(o => pageWaits(w, o.id, ['added']) && w.state.rows.get(o.id)?.strip.edited !== true).map(o => `1 ${o.name}`)
-/** 2: a flag on an order neither held nor cancelled, In progress, with no page waiting that writes its lines, does not survive a tick. */
+/** 2: a flag on an order neither held nor cancelled, In progress, with no first slip or Order edited page waiting, does not survive a tick. */
 const two = (w: World) => w.state.open.filter(o => w.state.rows.get(o.id)?.strip.edited === true && !heldReason(o) && o.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS') && !pageWaits(w, o.id, writes)).map(o => `2 ${o.name}`)
-/** 3: a page printed with the current lines leaves no flag. */
-const three = (w: World, out: PrintOutcome) => out.rows.filter(r => { const o = w.state.open.find(y => y.id === r.order_id); return !!o && JSON.stringify(w.row(r.order_number).lines) === JSON.stringify(slipLines(o)) && w.row(r.order_number).strip.edited === true }).map(r => `3 ${r.order_name}`)
+/** 3: a first slip or an Order edited page printed with the current lines leaves no flag. */
+const three = (w: World, out: PrintOutcome) => out.rows.filter(r => { if (!writes.includes(r.page?.kind ?? 'slip')) return false; const o = w.state.open.find(y => y.id === r.order_id); return !!o && JSON.stringify(w.row(r.order_number).lines) === JSON.stringify(slipLines(o)) && w.row(r.order_number).strip.edited === true }).map(r => `3 ${r.order_name}`)
 
 describe('ED (lead): the three invariants over random edits, holds, releases, cancels, prints and ticks', () => {
   it('hold after every whole step and after a tick following it (one person by hand, one booked)', async () => {
@@ -243,24 +243,25 @@ describe('ED (lead): the three invariants over random edits, holds, releases, ca
 
 // --- By hand ----------------------------------------------------------------------------------------------------------
 
-describe('ED (lead): By hand refuses a parcel holding an order edited since its page printed', () => {
-  const DL = { city: 'New Delhi', provinceCode: 'DL', zip: '110001' } // DTDC D: By hand applies
-  /** 7401 carries 7402 and 7403 by hand, In progress. */
-  async function hand() {
-    const mk = who(7400, DL), w = printWorld({ open: [mk(7401), mk(7402), mk(7403)], decide: decideParcel })
-    await print(w)
-    return { w, e: watcher(w) }
-  }
-  /** By hand over the slips as they stand, the orders as Shopify has them and the pages waiting in Print slips. */
-  function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = []) {
-    const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {})), rows(w))
-    const waits = [...w.state.pages.values()].filter(p => HAND_WAITS.includes(p.kind) && WAITING_STATES.includes(p.state)).map(p => p.order_id)
-    const deps: ByHandDeps = { ...s.deps, waitingPages: async ids => new Set(ids.filter(id => waits.includes(id))), fulfil: input => s.deps.fulfil(input as never), store: { ...s.deps.store, markHanded: async () => undefined },
+const DL = { city: 'New Delhi', provinceCode: 'DL', zip: '110001' } // DTDC D: By hand applies
+/** 7401 carries 7402 and 7403 by hand, In progress. */
+async function hand() {
+  const mk = who(7400, DL), w = printWorld({ open: [mk(7401), mk(7402), mk(7403)], decide: decideParcel })
+  await print(w)
+  return { w, e: watcher(w) }
+}
+/** By hand over the slips as they stand, the orders as Shopify has them and the pages waiting in Print slips. */
+function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = []) {
+  const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {})), rows(w))
+  const waits = [...w.state.pages.values()].filter(p => HAND_WAITS.includes(p.kind) && WAITING_STATES.includes(p.state)).map(p => p.order_id)
+  const deps: ByHandDeps = { ...s.deps, waitingPages: async ids => new Set(ids.filter(id => waits.includes(id))), fulfil: input => s.deps.fulfil(input as never), store: { ...s.deps.store, markHanded: async () => undefined },
       openParcel: async (o, by) => (await s.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order: o, by })).parcelId,
-      addRow: async (parcelId, o, by, parcelOf) => (await s.deps.addRow(parcelId, o, by, { parcelOf, tracking: 'By hand' }))?.row ?? null }
-    return fulfilByHand(gid(n), 'desk', deps, travelsWith.map(m => `Qimati${m}`)).then(out => ({ say: out.say, lines: out.lines.map(line => `${line.orderName} ${line.outcome}`), sent: s.calls.filter(c => c.startsWith('fulfil')) }))
-  }
-  const say = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again.`
+    addRow: async (parcelId, o, by, parcelOf) => (await s.deps.addRow(parcelId, o, by, { parcelOf, tracking: 'By hand' }))?.row ?? null }
+  return fulfilByHand(gid(n), 'desk', deps, travelsWith.map(m => `Qimati${m}`)).then(out => ({ say: out.say, lines: out.lines.map(line => `${line.orderName} ${line.outcome}`), sent: s.calls.filter(c => c.startsWith('fulfil')) }))
+}
+const say = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again.`
+
+describe('ED (lead): By hand refuses a parcel holding an order edited since its page printed', () => {
   it('the order itself edited: refused, nothing sent', async () => {
     const { w, e } = await hand()
     e.change(7401, o => added(o)); await e.tick()
@@ -279,5 +280,45 @@ describe('ED (lead): By hand refuses a parcel holding an order edited since its 
     e.cancel(7403); await e.tick()
     expect([flag(w, 7402), flag(w, 7403)]).toEqual([true, true])
     expect((await byHand(w, 7401, [], [7402], [7403])).lines).toEqual(['Qimati7401 fulfilled', 'Qimati7402 left', 'Qimati7403 left'])
+  })
+})
+
+describe('ED-L (lead): only a first slip or an Order edited page stores the lines and removes the flag', () => {
+  it('an edit lands, a club page of the order prints before the tick: the lines stay, the Order edited page follows, no door sends before it', async () => {
+    const { w, e } = await hand()
+    e.change(7401, onHold); await e.tick() // the watcher hands the parcel to 7402: its club page waits
+    e.change(7402, o => added(o, 5)) // 09:59, and Print is pressed before the next tick
+    const before = w.row(7402).lines
+    const club = await print(w)
+    expect([club.rows.map(r => `${r.order_number} ${r.page?.kind}`), w.row(7402).lines, flag(w, 7402)]).toEqual([['7402 club'], before, undefined])
+    await e.tick()
+    expect([flag(w, 7402), waiting(w, 7402)]).toEqual([true, ['added']])
+    expect(await byHand(w, 7402, [7403], [7401])).toEqual({ say: say(7402), lines: [], sent: [] })
+    const edit = await print(w)
+    expect([edit.rows.map(r => [r.order_number, r.page?.kind, r.page?.detail.added]), flag(w, 7402)]).toEqual([[[7402, 'added', [{ title: 'Earrings', sku: 'ER5', quantity: 1 }]]], undefined])
+    expect((await byHand(w, 7402, [7403], [7401])).sent).toEqual(['fulfil fo7402', 'fulfil fo7403'])
+  })
+  it('an order edited while held: its released page leaves the lines and the flag; the Order edited page follows at the next tick', async () => {
+    const { w, e } = await hand()
+    e.change(7402, onHold); await e.tick()
+    e.change(7402, o => added(o, 6)); await e.tick()
+    e.change(7402, lift); await e.tick()
+    expect([flag(w, 7402), waiting(w, 7402)]).toEqual([true, ['released']])
+    const before = w.row(7402).lines
+    await print(w)
+    expect([w.row(7402).lines, flag(w, 7402), waiting(w, 7402)]).toEqual([before, true, []])
+    await e.tick()
+    expect(waiting(w, 7402)).toEqual(['added'])
+    expect(await byHand(w, 7401, [7402, 7403])).toEqual({ say: say(7402), lines: [], sent: [] })
+    await print(w)
+    expect([flag(w, 7402), (await byHand(w, 7401, [7402, 7403])).sent]).toEqual([undefined, ['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403']])
+  })
+  it('a row without lines (printed by the old code) gets them from any page', async () => {
+    const mk = who(7400, GJ), w = printWorld({ open: [mk(7401)], decide: decideParcel })
+    seedRow(w, w.state.open[0], { carrier: 'Tirupati' }, T0.toISOString(), 'PACK')
+    await w.store.queuePage({ orderId: gid(7401), orderNumber: 7401, kind: 'club', by: 'order-watch' })
+    expect(w.row(7401).lines).toBeNull()
+    await print(w)
+    expect(w.row(7401).lines).toEqual(slipLines(w.state.open[0]))
   })
 })

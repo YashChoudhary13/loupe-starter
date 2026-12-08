@@ -169,7 +169,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       p.claim_token = null
       return true
     },
-    setPrinted: async (orderId, fields) => { const r = row(orderId); if (r) Object.assign(r, { mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }); return !!r },
+    setPrinted: async (orderId, fields) => { const r = row(orderId); if (r) Object.assign(r, { mark: fields.mark, ...(fields.lines ? { lines: fields.lines } : {}), ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }); return !!r },
     setProgress: async (orderId, progress, error) => { const r = row(orderId); if (r) Object.assign(r, { progress, progress_error: error }) },
     health: async id => structuredClone(state.health.get(id) ?? HEALTHY),
     saveHealth: async (id, health) => { state.health.set(id, structuredClone(health)) },

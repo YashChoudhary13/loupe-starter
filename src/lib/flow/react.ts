@@ -56,7 +56,8 @@ export function heldReason(o: HoldFacts & Pick<SlipOrder, 'financialStatus'>): s
 }
 /** What `slip_prints.address_key` holds: a hash, so the row keeps no address (design §5, risk 14). B writes it at print. */
 export const addressHash = (order: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string => createHash('sha256').update(addressKey(order)).digest('hex')
-/** What `slip_prints.lines` holds: the lines the slip prints (plan.ts `lines`), merged by key. B writes it at every print. */
+/** What `slip_prints.lines` holds: the lines the slip prints (plan.ts `lines`), merged by key. B writes it when a first slip or an
+ * "Order edited" page prints, the pages that show the desk the lines (ED-L), and on a row that has none yet. */
 export function slipLines(order: Pick<SlipOrder, 'lines'>): StoredLine[] {
   const byKey = new Map<string, StoredLine>()
   for (const line of order.lines) {
@@ -160,7 +161,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
   if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
-    const out = [...cancel('hold'), ...edits(row, fresh, ctx)] // ED: no page while held; its released page writes the lines
+    const out = [...cancel('hold'), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
     if (row.held_at) return out
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
