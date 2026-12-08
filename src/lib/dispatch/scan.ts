@@ -4,7 +4,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { canStillLeave, carryingLine, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
@@ -110,7 +110,7 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
     const blocking = lines.find(line => line.kind === 'stop' || line.kind === 'block')!
     // Nothing in a stopped parcel is sent, so no line may still read "will be fulfilled".
     const rest = lines.filter(line => line !== blocking).map((line): ScanOutcomeLine => (SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'plain', say: 'Not sent: this parcel waits.' } : shown([line])[0]))
-    return scanned(stop(blocking.say, number, order, rest), 'stop', anchorId, { orders })
+    return scanned(stop(blocking.say, number, order, rest), blocking.edited ? 'edited' : 'stop', anchorId, { orders })
   }
   if (step === 'nothing') {
     const notes = lines.some(line => line.kind !== 'already')
@@ -150,6 +150,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const carrier = scanCarrier(number, tracking.courier)
   if (carrier === 'mismatch') return { code: 'courier_mismatch', detail: { recorded: tracking.courier ?? 'DTDC' }, outcome: stop(`This number does not match the courier on ${name}'s slip. Do not send this parcel; ask the owner.`, number, name) }
   // R7.1: a D-series parcel is meant to leave and is numbered by hand later. Not fulfilled here, and not a stop.
+  // ED (lead, 8 Dec): an edited order's box is short, so "send it as usual" must not be said; no read is needed to stop.
+  if (!carrier && slip.strip.edited === true) return { code: 'edited', detail: { order: name }, outcome: stop(editedSay(name), number, name) }
   if (!carrier) return { code: 'not_x', outcome: card('amber', 'Send as usual', 'Not fulfilled here. Send it as usual; its number goes in the hand list tomorrow.', number, name) }
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }
   // Wave 2: what needs the slip, the carrying order's own Shopify read among it.
@@ -212,6 +214,9 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
 
   const carryingOrder = fresh.get(slip.order_id)!
   const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '')]
+  // ED: the orders whose own slip row carries `edited: true`, read off the rows already in hand (no read of its own).
+  const edited = new Map<string, { order: DispatchOrderDetail; heldAtPrint: boolean }>()
+  if (slip.strip.edited === true) edited.set(carryingOrder.id, { order: carryingOrder, heldAtPrint: false })
   const parcelAddress = addressKey(carryingOrder)
   for (const item of partners) {
     const found = item.rows
@@ -220,6 +225,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       continue
     }
     const partner = found[0], order = fresh.get(partner.order_id)!
+    const flagged = partner.strip.edited === true
+    if (flagged) edited.set(order.id, { order, heldAtPrint: item.heldAtPrint })
     const elsewhere = typed(partner.order_id, anchorId)
     if (elsewhere) { lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'block', say: clear(order.name, elsewhere) }); continue }
     // A partner rides on exactly this parcel, or on no parcel at all: one recorded as riding elsewhere (another order, or
@@ -238,11 +245,11 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const ridesHere = !!rides && rides.order === slip.order_number && rides.number === number
     const itsCourier = ridesHere ? null : handCourier(partner.strip)
     const ownCourier = itsCourier && family(itsCourier) !== (carrier === 'Delhivery' ? 'Delhivery' : 'DTDC') ? itsCourier : undefined
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, edited: flagged, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)
-  return { number, carrier, anchorId, lines, orders: fresh, rows: here }
+  return { number, carrier, anchorId, lines: editedStop(lines, edited), orders: fresh, rows: here }
 }
 
 /** The carrying order first; partners only once it is fulfilled, now or earlier with this number, then side by side, each

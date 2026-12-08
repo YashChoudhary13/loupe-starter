@@ -18,7 +18,9 @@ import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
  * the list) · out (red: take its items out) · skip (amber: left unfulfilled, shown for the owner)
  */
 export type ScanKind = 'fulfil' | 'release' | 'lifted' | 'already' | 'stop' | 'block' | 'out' | 'skip'
-export interface ScanLine { orderId: string; orderName: string; carrying: boolean; kind: ScanKind; say: string }
+export interface ScanLine { orderId: string; orderName: string; carrying: boolean; kind: ScanKind; say: string
+  /** The stop is ED case A: an order edited after its slip printed (lead, 8 Dec). */
+  edited?: true }
 export const SENDS: readonly ScanKind[] = ['fulfil', 'release', 'lifted']
 /** What the confirm sheet showed. The confirm call sends it back; the server classifies again and refuses any difference. */
 export interface ScanExpectation { number: string; lines: { orderId: string; kind: ScanKind }[] }
@@ -122,6 +124,8 @@ export interface PartnerFacts {
   /** Listed, not riding on this parcel, and its own slip names a courier of another family than this parcel's (lead, 8 Dec,
    * defence in depth): its courier diverged after it was listed, and this parcel's number must never go out on it. */
   ownCourier?: string
+  /** Its own slip row carries `strip.edited === true` (ED, lead 8 Dec): its lines changed since its last printed page. */
+  edited?: boolean
 }
 const LEFT = 'Loupe leaves it unfulfilled'
 export function partnerLine(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
@@ -163,6 +167,9 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
   if (other) return skip(`${n} is partly fulfilled with ${other}. ${LEFT}; ask the owner.`)
   // Not fully paid counts as held (R1.3), and it became so after the slip printed: its items must not leave (R7.7, R7.9).
   if (!paid) return line('out', `${n} is no longer fully paid (${pretty(order.financialStatus)}). Take its items out of the parcel.`)
+  // ED case B, one more R7.8 exception beside a balance due (lead, 8 Dec): held now and edited, it gets no page until its
+  // release, so it is never released here; it is left and the rest of the parcel goes.
+  if (hold && facts.edited) return line('out', `${n} was edited while on hold. Loupe leaves it; take its items out of this parcel. It goes when staff lift its hold.`)
   if (addressKey(order) !== facts.parcelAddress) return skip(`${n}'s address differs from the parcel. ${LEFT}; ask the owner.`)
   if (facts.ownNumber) return skip(`${n} still has its own number ${facts.ownNumber} on its slip. ${LEFT}; ask the owner which parcel it is in.`)
   // Held at print, older, paid, same address: it leaves with this parcel (R7.8). Still held: its Shopify hold is released at
@@ -181,6 +188,21 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
   return facts.heldAtPrint
     ? line('lifted', `${n} was on hold when the slip printed; its hold is lifted. It will be fulfilled with this number.`)
     : line('fulfil', `${n} will be fulfilled with this number.`)
+}
+
+export const editedSay = (name: string) => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again.`
+/** ED case A (lead, 8 Dec): an order whose slip row carries `edited: true` stops the whole parcel through the stop path
+ * (the carrier's line `stop`, a partner's `block`), the LAST of the stops: only when the parcel would otherwise send. Never
+ * for an order cancelled, held or not fully paid now (its own line leaves it, R1.3), nor one with nothing left to send
+ * here; nor one not In progress and not held at print, which gets no page until it is In progress, so a stop naming
+ * Print would never clear (its own line leaves it). Any other line, sent or left, stops the parcel: Print clears it. */
+export function editedStop(lines: readonly ScanLine[], edited: ReadonlyMap<string, { order: DispatchOrderDetail; heldAtPrint: boolean }>): ScanLine[] {
+  const step = nextStep(lines)
+  const at = step === 'now' || step === 'confirm' ? lines.findIndex(line => {
+    const flagged = edited.get(line.orderId)
+    return !!flagged && line.kind !== 'already' && line.kind !== 'out' && !held(flagged.order) && PAID.has(flagged.order.financialStatus) && (flagged.heldAtPrint || flagged.order.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS'))
+  }) : -1
+  return lines.map((line, i) => (i === at ? { ...line, kind: line.carrying ? 'stop' : 'block', say: editedSay(line.orderName), edited: true } : line))
 }
 
 /** stop: the carrying order is refused or a partner stops the parcel · nothing: nothing left to send · now: a plain
