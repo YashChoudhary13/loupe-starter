@@ -107,16 +107,19 @@ function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
   })
 }
 
-/** H4 (lead): a parcel numbered by hand has no number to wait for. Its carrier on paper may no longer travel (a hold, a
- * balance due, a cancel), so the oldest of the orders its slip carries that may travel gets a `club` page; B prints it as
- * the parcel's carrier by F's rule. */
+/** H4 and H4b (lead): a parcel numbered by hand has no number to wait for. When an order of it newly may not travel (a
+ * hold, a balance due, a cancel), whoever it is on paper (the carrier, a traveller, or the order a `club` page waits for),
+ * the order F's rule now names as the parcel's carrier gets a `club` page, unless the paper as printed names it already
+ * (a page already waiting is not queued twice). B prints that page as the parcel's carrier. */
 function handOver(row: WatchRow): Action[] {
   if (!handCourier(row.strip) || row.strip.ridesOn) return []
-  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }
-  const may = (t: Traveller) => !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
-  // its own paper parcel: it reads as one that travels; the others as Shopify has them (point 24 counts only those that may)
-  const next = paperTravellers(self, [self, ...(row.travellers ?? [])], t => t === self || may(t)).filter(may).sort((a, b) => a.order_number - b.order_number)[0]
-  return next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
+  const self: Traveller = { order_id: row.order_id, order_number: row.order_number, held_at: row.held_at, mark: row.mark, strip: row.strip }, slips = [self, ...(row.travellers ?? [])]
+  const may = (t: Traveller) => t !== self && !!t.order && !gone(t.order) && !heldReason(t.order) && t.order.fulfillmentStatus !== 'FULFILLED' && !t.order.fulfillments.some(active)
+  // The parcel's carrier: the oldest slip whose parcel holds this order, or this order's own when it carries one.
+  const carrier = (travels: (t: Traveller) => boolean) => slips.filter(s => (s === self ? paperTravellers(s, slips, travels).length > 0 : paperTravellers(s, slips, travels).includes(self)))
+    .sort((a, b) => a.order_number - b.order_number)[0]
+  const printed = carrier(() => true), now = carrier(may)
+  return now && now !== printed ? [{ do: 'queue', kind: 'club', order: { id: now.order_id, number: now.order_number } }] : []
 }
 
 /** The design's table (§2.5), first match wins. Order inside each answer matters: the watcher applies the actions in

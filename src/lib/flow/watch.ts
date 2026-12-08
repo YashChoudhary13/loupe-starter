@@ -201,12 +201,15 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       for (const carrying of await read<{ order_number: number; cancelled: string[] | null }>(prints('order_number,cancelled:strip->tracking->cancelled').in('order_number', part)))
         cancelled.set(carrying.order_number, carrying.cancelled ?? [])
     }
-    // H4 (lead): a slip numbered by hand gets the rows its `with` names, with their slips: F's rule reads its parcel there.
+    // H4 (lead): a slip numbered by hand gets the rows its `with` names, and the rows theirs name (H4b: its own slip may be
+    // older than part of the parcel of the carrier it names), with their slips: F's rule reads its parcel there.
     const hand = (row: WatchRow) => !!handCourier(row.strip) && !row.strip.ridesOn, named = new Map<number, Traveller>()
-    for (const part of chunks(unique(rows.filter(hand).flatMap(row => (row.strip.with ?? []).map(item => item.number)))))
+    const numbers = (some: readonly Pick<WatchRow, 'strip'>[]) => some.flatMap(one => (one.strip.with ?? []).map(item => item.number))
+    for (const level of [0, 1]) for (const part of chunks(unique(numbers(level ? [...named.values()] : rows.filter(hand)).filter(n => !named.has(n)))))
       for (const other of await read<Traveller>(prints('order_id,order_number,held_at,mark,strip').in('order_number', part))) named.set(other.order_number, other)
+    const travellers = (row: WatchRow) => unique([...numbers([row]), ...numbers([row].flatMap(one => numbers([one]).flatMap(n => named.get(n) ?? [])))]).flatMap(n => (n !== row.order_number && named.get(n)) || [])
     return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
-      ...(hand(row) ? { travellers: (row.strip.with ?? []).flatMap(item => named.get(item.number) ?? []) } : {}) }))
+      ...(hand(row) ? { travellers: travellers(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {
