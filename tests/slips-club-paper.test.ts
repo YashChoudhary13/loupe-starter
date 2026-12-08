@@ -138,7 +138,8 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     await print(w)
     w.state.open.push({ ...order(7320), phone: first.phone, shippingAddress: first.shippingAddress })
     await print(w)
-    expect(w.row(7320)).toMatchObject({ mark: 'CLUB', strip: { carrier: 'Tirupati', with: [{ number: 7316, status: 'In progress' }], detail: 'same customer: 7316 (in progress)' } })
+    // HM (lead): its header lists only its own parcel: it goes alone, so its mark prints with no order after it
+    expect(w.row(7320)).toMatchObject({ mark: 'CLUB', strip: { carrier: 'Tirupati', with: [], parcelOf: 7320, detail: 'same customer: 7316 (in progress)' } })
     expect([w.dtdc!.calls.book, w.row(7320).strip.ridesOn, words(w, 7320)]).toEqual([[], undefined, undefined])
   })
 
@@ -275,7 +276,8 @@ describe('a page that decides nothing never rewrites the parcel\'s lines; the wo
   it('a refusal that moves a decided parcel to India Post prints it with the packing-list lines and the parcel words', async () => {
     const w = printWorld({ open: [onHold(as(7315)), as(7319), onHold(as(7328))], decide: decideParcel, dtdc: { book: [new CourierError('order', 'DTDC refused this parcel: pincode not served', 'WRONG_INPUT')] }, delhiveryServes: false })
     await print(w)
-    expect(w.row(7319).strip).toMatchObject({ carrier: 'Speed Post', with: [{ number: 7315, status: 'HOLD' }, { number: 7328, status: 'HOLD' }], heldWith: [7315, 7328], words: 'Carries the parcel. Stay out until staff lift their holds: 7315, 7328.' })
+    // HM (lead): the stay-outs (held DTDC orders, another box) stay in the words; the header lists only this parcel
+    expect(w.row(7319).strip).toMatchObject({ carrier: 'Speed Post', with: [], heldWith: [], parcelOf: 7319, words: 'Carries the parcel. Stay out until staff lift their holds: 7315, 7328.' })
     expect(w.row(7315).strip.ridesOn).toBeUndefined()
   })
 
