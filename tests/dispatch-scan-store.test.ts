@@ -11,7 +11,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   return builder
 } }) }))
 import { addScanRow, openScanParcel, parcelRowsOf } from '@/lib/dispatch/store'
-import { slipMarks } from '@/lib/dispatch/scan-slips'
+import { ridersOf, scanLiveSlips, scanRowsByNumbers, slipMarks } from '@/lib/dispatch/scan-slips'
 
 const row = (id: string, parcel = 'p1', status = 'staged') => ({ id, parcel_id: parcel, order_id: 'gid://shopify/Order/1', order_name: 'Qimati1', position: 0, status, fulfillment_id: null, error: null, push_started_at: null, finished_at: null })
 const calls = () => db.calls.filter(call => ['insert', 'select', 'delete'].includes(call.method)).map(call => `${call.table} ${call.method}`)
@@ -71,18 +71,38 @@ describe('the scan\'s Dispatch writes (D191): one round trip where the row is kn
   })
 })
 
-describe('the hand list\'s slip read (B3, ED)', () => {
-  it('reads each order\'s takenOut mark and edited flag from its own slip row, in one read; no row or no mark is absent', async () => {
-    db.queue.push({ data: [{ order_id: 'gid://shopify/Order/2', takenOut: { order: 1, number: 'X1' }, edited: null }, { order_id: 'gid://shopify/Order/3', takenOut: null, edited: null }, { order_id: 'gid://shopify/Order/5', takenOut: null, edited: true }, { order_id: 'gid://shopify/Order/6', takenOut: null, edited: 'true' }] })
+describe('the hand list\'s slip read (B3, ED, ED2)', () => {
+  it('reads each order\'s own slip row in one read: takenOut, the edited flag (only true) and the stored lines; no row is absent', async () => {
+    const lines = [{ key: 'RS2||', title: 'Ring', sku: 'RS2', quantity: 2 }]
+    db.queue.push({ data: [{ order_id: 'gid://shopify/Order/2', lines, takenOut: { order: 1, number: 'X1' }, edited: null }, { order_id: 'gid://shopify/Order/3', lines: null, takenOut: null, edited: null }, { order_id: 'gid://shopify/Order/5', lines, takenOut: null, edited: true }, { order_id: 'gid://shopify/Order/6', lines: 'odd', takenOut: null, edited: 'true' }] })
     const marks = await slipMarks(['gid://shopify/Order/2', 'gid://shopify/Order/3', 'gid://shopify/Order/4', 'gid://shopify/Order/5', 'gid://shopify/Order/6'])
-    expect([...marks]).toEqual([['gid://shopify/Order/2', { takenOut: { order: 1, number: 'X1' }, edited: false }], ['gid://shopify/Order/5', { takenOut: null, edited: true }]])
+    expect([...marks]).toEqual([
+      ['gid://shopify/Order/2', { takenOut: { order: 1, number: 'X1' }, edited: false, lines }],
+      ['gid://shopify/Order/3', { takenOut: null, edited: false, lines: null }],
+      ['gid://shopify/Order/5', { takenOut: null, edited: true, lines }],
+      ['gid://shopify/Order/6', { takenOut: null, edited: false, lines: null }],
+    ])
     expect(db.calls.filter(call => call.method === 'select')).toHaveLength(1)
-    expect(db.calls.find(call => call.method === 'select')!.args[0]).toBe('order_id,takenOut:strip->takenOut,edited:strip->edited')
+    expect(db.calls.find(call => call.method === 'select')!.args[0]).toBe('order_id,lines,takenOut:strip->takenOut,edited:strip->edited')
     expect(db.calls.find(call => call.method === 'in')!.args).toEqual(['order_id', ['gid://shopify/Order/2', 'gid://shopify/Order/3', 'gid://shopify/Order/4', 'gid://shopify/Order/5', 'gid://shopify/Order/6']])
   })
   it('a failed read throws, so the push sends nothing', async () => {
     db.queue.push({ error: { message: 'down' } })
     await expect(slipMarks(['gid://shopify/Order/2'])).rejects.toThrow('Printed slips could not be read, so nothing was pushed. Reload and try again.')
     expect(await slipMarks([])).toEqual(new Map())
+  })
+})
+
+describe('the scan\'s slip reads carry the stored lines (ED2), no read of their own', () => {
+  const FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at,lines'
+  it('the carrying slip, the listed partners and the riders select `lines` with the row', async () => {
+    db.queue.push({ data: [] }, { data: [] }, { data: [] }, { data: [] })
+    await scanLiveSlips('X1'); await scanRowsByNumbers([7401]); await ridersOf('X1', 7400)
+    expect(db.calls.filter(call => call.method === 'select').map(call => call.args[0])).toEqual([FIELDS, FIELDS, FIELDS, FIELDS])
+    expect(db.calls.filter(call => call.method === 'eq' && call.args[0] === 'strip->tracking->>number').map(call => call.args[1])).toEqual(['X1'])
+    expect(db.calls.find(call => call.method === 'in')!.args).toEqual(['order_number', [7401]])
+  })
+  it('an empty number or no order numbers read nothing', async () => {
+    expect(await scanLiveSlips('')).toEqual([]); expect(await scanRowsByNumbers([])).toEqual([]); expect(db.calls).toEqual([])
   })
 })

@@ -3,6 +3,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 import { holdReason, PAID } from '@/lib/slips/plan'
 import { planPush } from './plan'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import { lineChanges, slipLines, type StoredLine } from '@/lib/flow/react'
 import { DELHIVERY_WAYBILL } from './carrier'
 import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 
@@ -190,7 +191,21 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
     : line('fulfil', `${n} will be fulfilled with this number.`)
 }
 
-export const editedSay = (name: string) => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again.`
+/** A slip row as the doors read it: with the lines its last first slip or Order edited page wrote (absent on old rows). */
+export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null }
+/** ED2 (lead, 8 Dec), the watcher's own rule at every door: edited when the slip row carries `edited: true`, or the order's
+ * lines as just read differ from the lines its slip stored (`lineChanges` over `slipLines`, as the watcher compares them).
+ * This closes the gap before the watcher's pass, and holds when the watcher is down. Never compared: a row without stored
+ * lines (old code), lines not read or not on one page (the flag alone decides). A cancelled order's own rule ranks first at
+ * every door (the scan's cancelled line, `planPush` at the typed push), so what this says about it is never used. */
+export function editedNow(flag: boolean, stored: readonly StoredLine[] | null | undefined, fresh: DispatchOrderDetail): boolean {
+  if (flag) return true
+  if (!stored || !fresh.lines || !fresh.linesComplete) return false
+  const changes = lineChanges(stored, slipLines({ lines: fresh.lines }))
+  return changes.added.length > 0 || changes.removed.length > 0
+}
+/** One sentence at every door: the scan reads no pages, and the page may not be queued yet (the watcher's next pass). */
+export const editedSay = (name: string, again: 'scan' | 'push' = 'scan') => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then ${again} again. If nothing prints, wait 3 minutes and press Print again.`
 /** ED case A (lead, 8 Dec): an order whose slip row carries `edited: true` stops the whole parcel through the stop path
  * (the carrier's line `stop`, a partner's `block`), the LAST of the stops: only when the parcel would otherwise send. Never
  * for an order cancelled, held or not fully paid now (its own line leaves it, R1.3), nor one with nothing left to send

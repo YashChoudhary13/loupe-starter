@@ -4,7 +4,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { canStillLeave, carryingLine, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
@@ -35,16 +35,17 @@ export interface ScanParcelRow extends ParcelOrderRow { tracking_number: string 
 export interface WrittenRow { row: ParcelOrderRow; recorded?: Promise<void> }
 export interface ScanDeps extends PushDeps {
   readOrder(orderId: string): Promise<DispatchOrderDetail>
-  /** Slip rows whose live number is this one. */
-  liveSlips(number: string): Promise<SlipPrintRow[]>
+  /** Slip rows whose live number is this one, with their stored lines (ED2). */
+  liveSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows that list this number as cancelled. */
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
   /** Slip rows holding a live number whose `with` lists this order number. */
   slipsListing(orderNumber: number): Promise<SlipPrintRow[]>
-  slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
+  /** With their stored lines (ED2). */
+  slipsByNumbers(orderNumbers: readonly number[]): Promise<LinedSlipRow[]>
   /** Slip rows riding on this number or on this carrying order (`strip.ridesOn.number` / `.order`, R3.3): partners the
    * carrying slip's `with` cannot name. Returned as stored, whether or not `ridesOn` reads cleanly. */
-  ridersOf(number: string, carryingOrderNumber: number): Promise<SlipPrintRow[]>
+  ridersOf(number: string, carryingOrderNumber: number): Promise<LinedSlipRow[]>
   /** Every Dispatch row of these orders, any status, whole, with its parcel's number and carrier. */
   parcelRowsOf(orderIds: readonly string[]): Promise<ScanParcelRow[]>
   /** Every open (not fulfilled) Dispatch row in any parcel carrying this number. */
@@ -150,7 +151,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const carrier = scanCarrier(number, tracking.courier)
   if (carrier === 'mismatch') return { code: 'courier_mismatch', detail: { recorded: tracking.courier ?? 'DTDC' }, outcome: stop(`This number does not match the courier on ${name}'s slip. Do not send this parcel; ask the owner.`, number, name) }
   // R7.1: a D-series parcel is meant to leave and is numbered by hand later. Not fulfilled here, and not a stop.
-  // ED (lead, 8 Dec): an edited order's box is short, so "send it as usual" must not be said; no read is needed to stop.
+  // ED (lead, 8 Dec): an edited order's box is short, so "send it as usual" must not be said. The flag alone here: this
+  // path reads nothing from Shopify, so its lines are not compared (a D number is never on a slip the queue prints).
   if (!carrier && slip.strip.edited === true) return { code: 'edited', detail: { order: name }, outcome: stop(editedSay(name), number, name) }
   if (!carrier) return { code: 'not_x', outcome: card('amber', 'Send as usual', 'Not fulfilled here. Send it as usual; its number goes in the hand list tomorrow.', number, name) }
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }
@@ -169,7 +171,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     // Every row the database says rides on this number or on this order, readable or not: a rider is never dropped
     // silently, because its items are in the box. One that does not fit this parcel exactly is shown amber below.
     const riders = riderRows.filter((row, i, all) => row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
-    const partners: { number: number; rows: SlipPrintRow[]; heldAtPrint: boolean; rider: boolean }[] = [
+    const partners: { number: number; rows: LinedSlipRow[]; heldAtPrint: boolean; rider: boolean }[] = [
       ...listed.map(item => {
         const rows = listedSlips.filter(row => row.order_number === item.number), own = rows.length === 1 ? ridesOnOf(rows[0]) : null
         // A newer order the slip recorded (held, at print) whose own row now rides on exactly this number joined the parcel
@@ -214,9 +216,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
 
   const carryingOrder = fresh.get(slip.order_id)!
   const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '')]
-  // ED: the orders whose own slip row carries `edited: true`, read off the rows already in hand (no read of its own).
+  // ED, ED2: the orders edited since their slip printed, by the flag or by their lines as just read against the lines
+  // their slip row stored, both off what is already in hand (no read of its own).
   const edited = new Map<string, { order: DispatchOrderDetail; heldAtPrint: boolean }>()
-  if (slip.strip.edited === true) edited.set(carryingOrder.id, { order: carryingOrder, heldAtPrint: false })
+  if (editedNow(slip.strip.edited === true, slip.lines, carryingOrder)) edited.set(carryingOrder.id, { order: carryingOrder, heldAtPrint: false })
   const parcelAddress = addressKey(carryingOrder)
   for (const item of partners) {
     const found = item.rows
@@ -225,7 +228,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       continue
     }
     const partner = found[0], order = fresh.get(partner.order_id)!
-    const flagged = partner.strip.edited === true
+    const flagged = editedNow(partner.strip.edited === true, partner.lines, order)
     if (flagged) edited.set(order.id, { order, heldAtPrint: item.heldAtPrint })
     const elsewhere = typed(partner.order_id, anchorId)
     if (elsewhere) { lines.push({ orderId: order.id, orderName: order.name, carrying: false, kind: 'block', say: clear(order.name, elsewhere) }); continue }

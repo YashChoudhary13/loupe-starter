@@ -1,5 +1,7 @@
 import { holdReason, PAID } from '@/lib/slips/plan'
+import type { StoredLine } from '@/lib/flow/react'
 import { confirmsPush, planPush } from './plan'
+import { editedNow, editedSay } from './scan-plan'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
 export interface PushStore {
@@ -24,12 +26,13 @@ export interface PushDeps {
   newId(): string
 }
 export interface PushResult { orderId: string; orderName: string; status: 'fulfilled' | 'failed' | 'busy'; message: string }
-/** An order's marks on its own slip row: B3's `takenOut`, and ED's `edited` (only `true` counts). */
-export interface SlipMarks { takenOut: { order: number; number: string | null } | null; edited: boolean }
+/** An order's own slip row as the push reads it: B3's `takenOut`, ED's `edited` (only `true` counts), and ED2's stored
+ * lines (null on a row printed by the old code). */
+export interface SlipMarks { takenOut: { order: number; number: string | null } | null; edited: boolean; lines: readonly StoredLine[] | null }
 /** The hand list's push (`pushParcel`) also reads each order's slip row, once, for its marks. */
 export interface HandPushDeps extends PushDeps {
-  /** Orders whose own slip row carries a mark; absent when there is no row or no mark. Throws when the slips cannot be
-   * read, and the push then sends nothing. */
+  /** Each order's own slip row; absent when it has none. Throws when the slips cannot be read, and the push then sends
+   * nothing. */
   marksOf(orderIds: readonly string[]): Promise<Map<string, SlipMarks>>
 }
 /** Exactly what the owner saw on the confirm sheet. Another device can change a parcel after the owner's last
@@ -53,7 +56,7 @@ export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: s
   if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). Do not send it. If its parcel has already left, tell the owner.` }
   if (!PAID.has(order.financialStatus)) return { kind: 'refuse', reason: `${order.name} is not fully paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()}). Do not send it. If its parcel has already left, tell the owner.` }
   // ED (lead, 8 Dec), the same at every door: an order edited after its slip printed goes nowhere until its new page has.
-  if (marks?.edited) return { kind: 'refuse', reason: `${order.name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then push again.` }
+  if (marks && editedNow(marks.edited, marks.lines, order)) return { kind: 'refuse', reason: editedSay(order.name, 'push') }
   // B3, the same at every door: an order a slip took out of a parcel goes nowhere until its own next slip has printed.
   const takenOut = marks?.takenOut
   if (takenOut) return { kind: 'refuse', reason: `${order.name} was taken out of Qimati${takenOut.order}'s parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then push again. If no slip prints for it, tell the owner.` }

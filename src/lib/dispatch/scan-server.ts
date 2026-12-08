@@ -4,10 +4,10 @@ import { revalidatePath } from 'next/cache'
 import { actorFor, requireOperatorForAction, requireOperatorIdForAction } from '@/lib/auth/authorize'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, dispatchShopifyError, readDispatchOrder, releaseHolds } from '@/lib/shopify/dispatch-orders'
-import { cancelledSlips, liveSlips, loadRowsByNumbers, slipsListing } from '@/lib/slips/store'
+import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
 import { stageTimer, timed } from './scan-timing'
-import { ridersOf } from './scan-slips'
+import { ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
 import type { ScanExpectation, ScanKind } from './scan-plan'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
 
@@ -46,7 +46,7 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
     const store = timed(supabasePushStore(), timer, { loadParcel: 'lookup', claim: 'save', fail: 'save', finish: 'save', markPushed: 'save', record: 'save' })
     const deps: ScanDeps = timed<ScanDeps>({
       store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: holds => releaseHolds(writer, holds), now: () => new Date(), newId: randomUUID,
-      liveSlips, cancelledSlips, slipsListing, slipsByNumbers: loadRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
+      liveSlips: scanLiveSlips, cancelledSlips, slipsListing, slipsByNumbers: scanRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
       timing: () => timer.snapshot(),
     }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', liveSlips: 'lookup', cancelledSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })
     const outcome = await scanParcel(raw, signedIn, deps, expected)

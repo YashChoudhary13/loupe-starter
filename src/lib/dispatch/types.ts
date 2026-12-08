@@ -1,4 +1,4 @@
-import type { SlipAddress } from '@/lib/slips/types'
+import type { SlipAddress, SlipLine } from '@/lib/slips/types'
 
 export const CARRIERS =['DTDC', 'Delhivery', 'India Post', 'Tirupati Courier'] as const
 export type Carrier = (typeof CARRIERS)[number]
@@ -24,6 +24,9 @@ export interface DispatchOrderSnapshot {
  * Shopify's fulfilment status, note, tags), and the delivery address the slip's DTDC number was booked for. Never stored. */
 export interface DispatchOrderDetail extends DispatchOrderSnapshot {
   financialStatus: string; fulfillmentStatus: string; note: string | null; tags: string[]; phone: string | null; shippingAddress: SlipAddress | null
+  /** ED2: its line items as the slips read them (same fields, no image), to compare with the lines its slip printed;
+   * absent when not read. `linesComplete` is false when they did not fit one page: then they are never compared. */
+  lines?: SlipLine[]; linesComplete?: boolean
 }
 /** Shopify returned no order for the id: deleted, or older than the app may read (60 days without `read_all_orders`).
  * Distinct from a failed read (network, 5xx), which says nothing about the order. */

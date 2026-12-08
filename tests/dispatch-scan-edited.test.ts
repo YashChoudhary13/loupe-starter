@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 import { by, X } from './helpers/scan-case'
-import type { SlipPrintRow } from '@/lib/slips/types'
+import type { SlipLine, SlipPrintRow } from '@/lib/slips/types'
+import type { DispatchOrderDetail } from '@/lib/dispatch/types'
+import { slipLines } from '@/lib/flow/react'
 
 // ED (lead, 8 Dec): an order edited after its slip printed carries `strip.edited: true` on its own slip row until a page
 // writing its lines prints. Its added items are not in the box, so no door may send it; invented orders only.
 const edited = (row: SlipPrintRow): SlipPrintRow => ({ ...row, strip: { ...row.strip, edited: true } })
-const STOP = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again.`
+const STOP = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again. If nothing prints, wait 3 minutes and press Print again.`
 const WAITS = 'Not sent: this parcel waits.'
 const outcomes = (w: ReturnType<typeof world>) => w.events.filter(event => event.event === 'dispatch.scanned').map(event => event.detail.outcome)
 
@@ -116,9 +118,17 @@ describe('not a stop: the flagged order is left by its own line and the rest of 
   })
 })
 
-describe('the invariant: no scan sends an order whose slip row carries edited: true', () => {
-  // Every state a partner can be in, flagged, beside a clean carrier; and the carrier flagged beside each. Whatever the
-  // answer, after the sheet and the tap no flagged order has a fulfilment or a hold release.
+// ED2: an order whose lines as just read differ from the lines its slip stored, with or without the flag.
+const piece = (sku: string, units: number, title = 'Ring'): SlipLine => ({ title, variantTitle: null, sku, quantity: units, unfulfilledQuantity: units, requiresShipping: true, imageUrl: null })
+const PRINTED = [piece('RS1', 2)]
+/** Its slip stored what it printed; Shopify now reads `now`. */
+const stored = (row: SlipPrintRow, lines: SlipLine[] = PRINTED) => ({ ...row, lines: slipLines({ lines }) })
+const reads = (order: DispatchOrderDetail, now: SlipLine[], complete = true): DispatchOrderDetail => ({ ...order, lines: now, linesComplete: complete })
+const ADDED = [piece('RS1', 2), piece('CH9', 1, 'Chain')]
+
+describe('the invariant: no scan sends an order edited since its slip printed, by the flag or by its lines', () => {
+  // Every state a partner can be in, edited, beside a clean carrier; and the carrier edited beside each. Whatever the
+  // answer, after the sheet and the tap no edited order has a fulfilment or a hold release.
   const states: [string, () => ReturnType<typeof shopOrder>, [number, string], (row: SlipPrintRow) => SlipPrintRow][] = [
     ['in progress', () => shopOrder(7401), [7401, 'In progress'], row => row],
     ['held at print, still held', () => shopOrder(7401, 'ON_HOLD'), [7401, 'HOLD'], row => row],
@@ -130,11 +140,13 @@ describe('the invariant: no scan sends an order whose slip row carries edited: t
     ['taken out', () => shopOrder(7401), [7401, 'In progress'], row => ({ ...row, strip: { ...row.strip, takenOut: { order: 7402, number: X } } })],
   ]
   for (const [name, order, listed, shape] of states) {
-    for (const flagged of ['partner', 'carrier'] as const) {
-      it(`${flagged} flagged, partner ${name}`, async () => {
+    for (const flagged of ['partner', 'carrier'] as const) for (const how of ['flag', 'lines'] as const) {
+      it(`${flagged} edited (${how}), partner ${name}`, async () => {
         // The partner is older than the carrier (7401 < 7402), so a hold at print is the R7.8 case.
-        const carrier = slip(7402, { number: X }, [listed]), partner = shape(slip(7401, null))
-        const w = world([shopOrder(7402), order()], [flagged === 'carrier' ? edited(carrier) : carrier, flagged === 'partner' ? edited(partner) : partner])
+        const carrier = stored(slip(7402, { number: X }, [listed])), partner = stored(shape(slip(7401, null)))
+        const mark = (row: typeof carrier) => (how === 'flag' ? edited(row) : row)
+        const fresh = (o: DispatchOrderDetail, mine: boolean) => reads(o, mine && how === 'lines' ? ADDED : PRINTED)
+        const w = world([fresh(shopOrder(7402), flagged === 'carrier'), fresh(order(), flagged === 'partner')], [flagged === 'carrier' ? mark(carrier) : carrier, flagged === 'partner' ? mark(partner) : partner])
         const sheet = await scanParcel(X, by, w.deps)
         if (sheet.confirm) await scanParcel(X, by, w.deps, sheet.confirm)
         const sent = (n: number) => w.calls.some(call => call.endsWith(`fo${n}`))
@@ -144,4 +156,56 @@ describe('the invariant: no scan sends an order whose slip row carries edited: t
       })
     }
   }
+})
+
+describe('ED2: the scan compares the lines itself, with the watcher\'s own rule', () => {
+  it('an edit with no flag yet: on the carrier, the whole parcel stops', async () => {
+    const w = world([reads(shopOrder(7401), ADDED)], [stored(slip(7401, { number: X }))])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ tone: 'red', say: STOP(7401) }); expect(w.calls).toEqual([])
+    expect(outcomes(w)).toEqual(['edited'])
+  })
+  it('on a rider, and on a traveller the slip lists: the whole parcel stops', async () => {
+    const ride = world([reads(shopOrder(7400), PRINTED), reads(shopOrder(7402), ADDED)], [stored(slip(7400, { number: X })), stored(rider(7402, 7400, X))])
+    expect(await scanParcel(X, by, ride.deps)).toMatchObject({ tone: 'red', say: STOP(7402) })
+    const listed = world([reads(shopOrder(7400), PRINTED), reads(shopOrder(7401), ADDED)], [stored(slip(7400, { number: X }, [[7401, 'In progress']])), stored(slip(7401, null))])
+    expect(await scanParcel(X, by, listed.deps)).toMatchObject({ tone: 'red', say: STOP(7401) })
+    expect([...ride.calls, ...listed.calls]).toEqual([])
+  })
+  it('a piece taken off, and an equal-count swap (one piece for another): both caught', async () => {
+    const off = world([reads(shopOrder(7401), [piece('RS1', 1)])], [stored(slip(7401, { number: X }))])
+    expect((await scanParcel(X, by, off.deps)).say).toBe(STOP(7401))
+    const swap = world([reads(shopOrder(7401), [piece('RS2', 2)])], [stored(slip(7401, { number: X }))])
+    expect((await scanParcel(X, by, swap.deps)).say).toBe(STOP(7401))
+  })
+  it('a held older order whose lines changed, no flag: the R7.8 release is refused, the rest goes', async () => {
+    const w = world([reads(shopOrder(7400), PRINTED), reads(shopOrder(7390, 'ON_HOLD'), ADDED)], [stored(slip(7400, { number: X }, [[7390, 'HOLD']])), stored(slip(7390, null))])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toEqual({ orderName: 'Qimati7390', tone: 'red', say: 'Qimati7390 was edited while on hold. Loupe leaves it; take its items out of this parcel. It goes when staff lift its hold.' })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7400']); expect(w.releaseHolds).not.toHaveBeenCalled()
+  })
+  it('lines that match and no flag: the parcel goes', async () => {
+    const w = world([reads(shopOrder(7401), [piece('RS1', 1), piece('RS1', 1)])], [stored(slip(7401, { number: X }))])
+    expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled' }); expect(w.calls).toEqual(['fulfil fo7401'])
+  })
+  it('a row printed by the old code (no stored lines), or lines cut at one page: the flag alone decides', async () => {
+    const old = world([reads(shopOrder(7401), ADDED)], [slip(7401, { number: X })])
+    expect(await scanParcel(X, by, old.deps)).toMatchObject({ title: 'Fulfilled' })
+    const cut = world([reads(shopOrder(7401), ADDED, false)], [stored(slip(7401, { number: X }))])
+    expect(await scanParcel(X, by, cut.deps)).toMatchObject({ title: 'Fulfilled' })
+    const cutFlagged = world([reads(shopOrder(7401), PRINTED, false)], [edited(stored(slip(7401, { number: X })))])
+    expect((await scanParcel(X, by, cutFlagged.deps)).say).toBe(STOP(7401))
+  })
+  it('a carrier already fulfilled with this number reads no unfulfilled lines: not an edit, its partner still goes', async () => {
+    const sent = reads(shopOrder(7400, 'CLOSED', { fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] }), [{ ...piece('RS1', 2), unfulfilledQuantity: 0 }])
+    const w = world([sent, reads(shopOrder(7401), PRINTED)], [stored(slip(7400, { number: X }, [[7401, 'In progress']])), stored(slip(7401, null))])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.confirm?.lines).toEqual([{ orderId: gid(7400), kind: 'already' }, { orderId: gid(7401), kind: 'fulfil' }])
+    expect(await scanParcel(X, by, w.deps, sheet.confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 1 }); expect(w.calls).toEqual(['fulfil fo7401'])
+  })
+  it('a cancelled order\'s lines are never compared: its own line rules, the rest goes', async () => {
+    const w = world([reads(shopOrder(7400), PRINTED), reads(shopOrder(7401, 'IN_PROGRESS', { cancelledAt: '2026-12-08T05:00:00Z' }), [])], [stored(slip(7400, { number: X }, [[7401, 'In progress']])), stored(slip(7401, null))])
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.lines[1]).toMatchObject({ tone: 'red', say: 'Qimati7401 is cancelled. Take its items out of the parcel.' })
+    await scanParcel(X, by, w.deps, sheet.confirm); expect(w.calls).toEqual(['fulfil fo7400'])
+  })
 })
