@@ -37,6 +37,9 @@ Hand list, Hold list, Day) on one page, wired to the read side of F's first half
 **State, one line per commit (newest last):**
 - 1. Typed number fulfilled in one press (`typed.ts`, `hand-number.ts`, `typed-actions.ts`): International takes a
   carrier from `CARRIERS`, preset India Post (lead's ruling 3). Tests: `dispatch-typed`, `dispatch-hand-number`. Next: the view route.
+- 2. `GET /api/dispatch/view?part=hand|hold|day` (`dispatch-views.ts`: `handView`, `holdView`, `dayView`): sign-in as
+  the scan route, no-store, owner buttons by role (`forRole`); Day reads J's `pickup:delhivery:<day>` and `morning:<day>`
+  rows (`pickedOf`). Test: `dispatch-view-route`. Next: the tab frame with Scan mounted unchanged.
 
 ---
 

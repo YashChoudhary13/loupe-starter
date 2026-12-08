@@ -46,6 +46,13 @@ export interface DaySummary {
 }
 /** What the morning check found for one courier's parcels of the day (R6.7): orders, not parcels; `at`, when it asked. */
 export interface PickedUp { picked: number; waiting: number; at: string }
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+/** One courier's counts from package J's `morning:<day>` row (`{ at, couriers: { DTDC?: { picked, waiting }, … } }`), or null when the row has none (or something that is not two counts). */
+export function pickedOf(value: unknown, courier: 'DTDC' | 'Delhivery'): PickedUp | null {
+  const row = (value ?? {}) as { at?: unknown; couriers?: Record<string, { picked?: unknown; waiting?: unknown } | undefined> }
+  const one = row.couriers?.[courier]
+  return typeof row.at === 'string' && one && count(one.picked) && count(one.waiting) ? { picked: one.picked, waiting: one.waiting, at: row.at } : null
+}
 export type SentPlace = 'x' | 'd' | 'roll' | 'delhivery' | 'indiaPost' | 'tirupati' | 'international' | 'noCourier'
 export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'International' | 'Roll sticker' | 'Delhivery' | 'DTDC'
 /** R6.4: one parcel that left (or leaves) without a number Loupe booked; staff type its number or mark it By hand. The
@@ -390,6 +397,9 @@ function pairRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
     ]
   })
 }
+/** The Day tab's red items for who reads them: the owner (role admin) may mark an alert Resolved or Not resolved; staff
+ * read the same list with no button (lead, 8 Dec). Print slips' own buttons (retry, roll, answer) stay on Print slips. */
+export const forRole = (rows: readonly RedRow[], owner: boolean): RedRow[] => rows.map(row => ({ ...row, actions: owner ? row.actions.filter(action => action === 'resolve') : [] }))
 export interface RedFacts {
   /** Red, question and stuck pages (`openPages`), and address pages still waiting to print (R5.1). */
   pages: readonly SlipPage[]
