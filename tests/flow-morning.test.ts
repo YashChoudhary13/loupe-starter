@@ -175,7 +175,8 @@ describe('R6.8 and R1.10: the Delhivery pickup (D200)', () => {
   }
   it('Delhivery booked today and no pickup marked by 12:00 → one no_pickup alert for the day', async () => {
     const { alerts, deps: d } = deps()
-    expect(await pickupCheck(NOON, d)).toMatchObject({ day: '2026-12-08', parcels: 2, marked: false, alert: 'raised' })
+    expect(await pickupCheck(NOON, d)).toMatchObject({ day: '2026-12-08', parcels: 1, marked: false, alert: 'raised' })
+    expect(alerts[0]!.lines![0]).toBe('Delhivery: 1 parcel booked today')
     expect(alerts).toEqual([expect.objectContaining({ kind: 'no_pickup', key: 'no_pickup:2026-12-08', orders: [9801, 9802] })])
   })
   it('no alert when the pickup is marked, nothing was booked, Delhivery booking is off, or before 12:00 IST', async () => {

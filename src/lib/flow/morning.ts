@@ -282,12 +282,12 @@ export async function pickupCheck(now: Date, deps: PickupDeps): Promise<Record<s
   const day = istDay(now)
   if (!deps.booking) return { day, skipped: 'Delhivery booking is off' }
   if (istMinutes(now) < PICKUP_BY) return { day, skipped: 'before 12:00 IST' }
-  const parcels = await deps.booked(day)
-  if (!parcels.length) return { day, parcels: 0 }
-  if (await deps.state(pickupKey(day))) return { day, parcels: parcels.length, marked: true }
-  const alert = await deps.alert({ kind: 'no_pickup', key: `no_pickup:${day}`, headline: 'No Delhivery pickup is marked for today.', orders: [...new Set(parcels.map(parcel => parcel.order))].sort((a, b) => a - b),
-    lines: [`Delhivery: ${plural(parcels.length, 'parcel')} booked today`, 'Book the pickup on Delhivery One, then press Delhivery pickup booked today on Print slips.'] })
-  return { day, parcels: parcels.length, marked: false, alert }
+  const booked = await deps.booked(day), parcels = new Set(booked.map(parcel => parcel.number)).size
+  if (!parcels) return { day, parcels: 0 }
+  if (await deps.state(pickupKey(day))) return { day, parcels, marked: true }
+  const alert = await deps.alert({ kind: 'no_pickup', key: `no_pickup:${day}`, headline: 'No Delhivery pickup is marked for today.', orders: [...new Set(booked.map(parcel => parcel.order))].sort((a, b) => a - b),
+    lines: [`Delhivery: ${plural(parcels, 'parcel')} booked today`, 'Book the pickup on Delhivery One, then press Delhivery pickup booked today on Print slips.'] })
+  return { day, parcels, marked: false, alert }
 }
 
 export interface PickupMarkDeps {
