@@ -1,7 +1,7 @@
 import type { SlipPage } from '@/lib/flow/pages'
 import { handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
-import { personKey } from './club'
+import { personKey, type ClubMember } from './club'
 import { BRINGS_HELD, heldNow, holdReason, isHeld, mayTravel, num, paid, pay, status, type ParcelKind } from './plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from './types'
 
@@ -208,7 +208,11 @@ function courierChange(ctx: Read & Pick<Ctx, 'ahead'>, order: SlipOrder, strip: 
   const leaving = riders.filter(o => !heldNow(o) && (ctx.ahead.has(o.id) || takenOut(ctx, o))), box = [order, ...riders.filter(o => !leaving.includes(o))].sort((a, b) => num(a.name) - num(b.name))
   const carrier = box.find(o => !heldNow(o)) ?? order, k = num(carrier.name) // the changed order goes: a held one's page drops
   for (const o of box) if (heldNow(o)) ctx.marks.set(o.id, k) // B3: told to come out of the box
-  const parcel = box.map(o => ({ ...member(o, 'hand'), inBox: true })), gone = leaving.map(o => ({ ...member(o, 'hand'), leaves: true }))
+  // R1.11 (owner, 8 Dec): a change to D tracking for many bags also boxes the same customer's newer orders whose own first page
+  // prints in this request (it waited for this one): their pages read this paper and say "Goes in" this parcel.
+  const joining = strip.carrier === 'DTDC' && strip.dTracking ? [...ctx.open.values()].filter(o => num(o.name) > self && personKey(o) === personKey(order) && ctx.ahead.has(o.id)
+    && !riders.includes(o) && !heldNow(o) && !ctx.strips.get(o.id)?.tracking?.number) : []
+  const parcel = [...box, ...joining].map(o => ({ ...member(o, 'hand'), inBox: true })), gone = leaving.map(o => ({ ...member(o, 'hand'), leaves: true }))
   const listed = parcel.filter(m => m.number !== k).map(m => ({ number: m.number, status: m.status }))
   const paper = (o: SlipOrder): Record<string, unknown> => {
     const w = why(o)
@@ -352,6 +356,28 @@ export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): 
   const next = rows.filter(row => row.order_id !== page.order_id && row.order_number !== k && (ctx.strips.get(row.order_id) ?? row.strip).parcelOf === k)
     .map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o) && paid(o)).sort((a, b) => num(a.name) - num(b.name))[0]
   if (!next) return // every order of the box waits for its release (R4.5)
+  const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
+  ctx.out.pages.push({ page: page.id, order: page.order_number, club: 'passed on', to: next.name, queued })
+}
+
+/** R1.11 (owner, 8 Dec): the orders one parcel of this customer may hold: the order and the same person's other open orders
+ * that are not held (a held one stays out). */
+export const customerParcel = (ctx: Pick<Ctx, 'open'>, order: SlipOrder): SlipOrder[] =>
+  [order, ...[...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === personKey(order) && !heldNow(o))]
+export function clubMember(ctx: Ctx, order: SlipOrder): ClubMember {
+  const strip = ctx.strips.get(order.id), number = strip?.tracking?.number
+  return {
+    number: num(order.name), person: personKey(order), held: heldNow(order), printedAt: ctx.rows.get(order.id)?.firstPrinted ?? null,
+    printingNow: ctx.printing.has(order.id), live: number ? { courier: strip?.tracking?.courier ?? 'DTDC', number } : null, ridesOn: strip?.ridesOn?.order ?? null, roll: !!strip?.roll,
+  }
+}
+/** A dropped `club` page passes to the next oldest rider of the same cancelled number that is not held (point 18). */
+export async function passClub(ctx: Ctx, page: SlipPage): Promise<void> {
+  const strip = ctx.strips.get(page.order_id) ?? ctx.rows.get(page.order_id)?.strip, was = strip?.ridesOn
+  if (!was) return strip ? passHandClub(ctx, page, strip) : undefined
+  const riders = (await ctx.deps.store.ridersOf(was.number, was.order)).filter(row => row.order_id !== page.order_id && row.strip.ridesOn?.number === was.number)
+  const next = riders.map(row => ctx.open.get(row.order_id)).filter((o): o is SlipOrder => !!o && !heldNow(o)).sort((a, b) => num(a.name) - num(b.name))[0]
+  if (!next) return // every rider waits for its release (R4.5)
   const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
   ctx.out.pages.push({ page: page.id, order: page.order_number, club: 'passed on', to: next.name, queued })
 }

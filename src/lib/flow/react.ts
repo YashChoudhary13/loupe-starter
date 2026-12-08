@@ -1,5 +1,6 @@
 import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
+import { bulky } from '@/lib/slips/bags'
 import { holdReason, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
@@ -38,7 +39,7 @@ export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
   /** `order`: another order's page (a rider's); absent = this row's order. */
-  | { do: 'queue'; kind: 'released' | 'address' | 'added' | 'club'; detail?: PageDetail; order?: { id: string; number: number } }
+  | { do: 'queue'; kind: 'released' | 'address' | 'added' | 'club' | 'courier'; detail?: PageDetail; order?: { id: string; number: number } }
   | { do: 'alert'; alert: AlertInput }
   | { do: 'held'; at: string }
   | { do: 'settle'; at: string }
@@ -160,7 +161,11 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // A null `address_key` or `lines` (a row printed before B went live) is not comparable: no page from it (lead, D195).
   // R5.1; its riders are another person now (R0) and split off (lead, D195). ED: the flag after the cancel, before the pages.
   const moved = row.address_key !== null && row.address_key !== addressHash(fresh)
-  const out: Action[] = [...(moved ? cancel('address') : []), ...edits(row, fresh, ctx), ...(moved ? [{ do: 'queue', kind: 'address' } as Action, ...club] : [])]
+  // R1.11 (owner, 8 Dec): a DTDC X parcel whose bags now pass 3 points (an edit of it or of a rider) goes D: its number is
+  // cancelled and a courier page queued, as when the owner changes the courier; its riders follow it into the box (S3).
+  const heavy = !moved && !row.strip.ridesOn && live.some(n => n.courier === 'DTDC') && bulky([fresh, ...riders.flatMap(r => (r.order && !gone(r.order) && !heldReason(r.order) ? [r.order] : []))])
+  const out: Action[] = [...(moved ? cancel('address') : heavy ? cancel('courier') : []), ...edits(row, fresh, ctx),
+    ...(moved ? [{ do: 'queue', kind: 'address' } as Action, ...club] : heavy ? [{ do: 'queue', kind: 'courier', detail: { courier: 'DTDC' } } as Action] : [])]
   if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3; B works out the lines at print
     const changes = lineChanges(row.lines, slipLines(fresh))
     if (changes.added.length || changes.removed.length) out.push({ do: 'queue', kind: 'added', detail: changes })

@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib'
-import { lines, norm, units } from './plan'
+import { bulky } from './bags'
+import { norm, units } from './plan'
 import type { SlipLabel, SlipOrder } from './types'
 
 /**
@@ -26,22 +27,8 @@ export function near(order: SlipOrder): boolean {
   return state === 'DL' || state === 'RJ' || /^(110|121|122|201|3[0-4])/.test(pin)
 }
 
-/** Owner, 8 Dec 2026: an order of many bags is too bulky for the X series and goes as D tracking, exactly like a Delhi,
- * NCR or Rajasthan parcel (never booked, no DTDC label; DTDC if it serves the pincode, special destinations too, else
- * Delhivery, else India Post). Counted on the pieces still to send, by the sub-category the product title ends with
- * ("Jaipur Bags 001 (Tote Bag)"): more than 1 tote or sling bag, more than 2 hair tool bags (Dyson bags) or sets of 3
- * pouches, more than 3 cosmetic pouches. Each group is counted together; coin pouches never count. */
-const BULKY: readonly { kinds: readonly string[]; over: number }[] = [
-  { kinds: ['tote bag', 'sling bag'], over: 1 },
-  { kinds: ['hair tool bag', 'set of 3 pouches'], over: 2 },
-  { kinds: ['cosmetic pouch'], over: 3 },
-]
-const bagKind = (title: string): string => title.match(/\(([^()]*)\)\s*$/)?.[1]?.trim().toLowerCase() ?? ''
-export function bulky(order: SlipOrder): boolean {
-  return BULKY.some(rule => lines(order).filter(line => rule.kinds.includes(bagKind(line.title))).reduce((sum, line) => sum + line.unfulfilledQuantity, 0) > rule.over)
-}
-/** A DTDC parcel that goes as D tracking (D186): near, or bulky. */
-export const dParcel = (order: SlipOrder): boolean => near(order) || bulky(order)
+/** A DTDC parcel that goes as D tracking (D186): near, or its bags pass 3 points (R1.11; `parcel`: the orders it may hold). */
+export const dParcel = (order: SlipOrder, parcel: readonly SlipOrder[] = [order]): boolean => near(order) || bulky(parcel)
 
 export const dtdcConfigured = (config: DtdcConfig): boolean => !!(config.apiKey && config.customerCode && config.serviceType && /^\d{10}$/.test(config.senderPhone))
 
