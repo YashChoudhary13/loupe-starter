@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { HandList } from './HandList'
 import { HoldList } from './HoldList'
 import { DayView } from './DayView'
@@ -32,6 +32,9 @@ export function DispatchTabs({ list }: { list: React.ReactNode }) {
   const [chosen, setTab] = useState<Tab | null>(null)
   const tab: Tab | null = chosen ?? (wide === null ? null : wide ? 'day' : 'scan')
   const [badges, setBadges] = useState<{ hand?: number; hold?: boolean }>({})
+  // Stable, and a no-op when nothing changed, so a tab's read never loops through the frame.
+  const handCount = useCallback((hand: number) => setBadges(current => current.hand === hand ? current : { ...current, hand }), [])
+  const holdDue = useCallback((hold: boolean) => setBadges(current => current.hold === hold ? current : { ...current, hold }), [])
   /** Shown: the chosen tab, or before a choice the device's own first tab (`max`: phone, `min`: laptop). */
   const panel = (name: Tab) => tab ? (tab === name ? '' : 'hidden') : name === 'scan' ? 'min-[860px]:hidden' : name === 'day' ? 'hidden min-[860px]:block' : 'hidden'
   const current = (name: Tab, wide: boolean) => (tab ?? (wide ? 'day' : 'scan')) === name ? 'page' as const : undefined
@@ -47,8 +50,8 @@ export function DispatchTabs({ list }: { list: React.ReactNode }) {
       </nav>
     </header>
     <div className={panel('scan')}><ScanPanel active={tab === null || tab === 'scan'} /></div>
-    <div className={panel('hand')}><HandList shown={tab === 'hand'} list={list} onCount={hand => setBadges(current => ({ ...current, hand }))} /></div>
-    <div className={panel('hold')}><HoldList shown={tab === 'hold'} onDue={hold => setBadges(current => ({ ...current, hold }))} /></div>
+    <div className={panel('hand')}><HandList shown={tab === 'hand'} list={list} onCount={handCount} /></div>
+    <div className={panel('hold')}><HoldList shown={tab === 'hold'} onDue={holdDue} /></div>
     <div className={panel('day')}><DayView shown={tab === 'day'} /></div>
     <nav aria-label="Dispatch sections" className="sticky bottom-0 -mx-3 mt-4 grid grid-cols-4 gap-1 border-t border-line bg-surface px-2 pb-[calc(6px+env(safe-area-inset-bottom))] pt-1.5 min-[860px]:hidden">
       {TABS.map(([name, label]) => <button key={name} type="button" aria-current={current(name, false)} onClick={() => setTab(name)}

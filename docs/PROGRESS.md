@@ -44,6 +44,10 @@ Hand list, Hold list, Day) on one page, wired to the read side of F's first half
   mounted once; `ScanPanel` gets `active` only (pauses the camera's reading and the scanner-key routing on another tab);
   `DispatchScreen` gets `foot` (no heading, no Scan) and sits closed under the Hand list. Test: `dispatch-tabs-render`.
   Next: the Hand list tab.
+- 4. Hand list tab `HandList.tsx`: rows of yesterday and older by courier, age chips, one open row with the checked
+  number field, Fulfil (`fulfilTypedAction`), By hand on D rows (`fulfilByHandAction`), International's courier choice,
+  "Done today" (this screen's presses only), the old list closed at the foot. Test: `dispatch-hand-list-render`.
+  Next: the Hold list tab.
 
 ---
 
