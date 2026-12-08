@@ -54,6 +54,21 @@ describe('HM (lead): an heir takes the old carrier\'s parcel only (review-c\'s p
   })
 })
 
+describe('HM (lead): a carrier\'s page restates only its own box: a stated, not held order of another box never (c)', () => {
+  it('7407 and 7408 print as boxes of their own beside 7405\'s; 7407 held and released, then 7405 held: each page restates its own box only', async () => {
+    const mk = who(7400), w = printWorld({ open: [onHold(mk(7401)), onHold(mk(7402)), mk(7405), mk(7406)], decide: decideParcel })
+    await print(w) // 7405 carries 7406
+    await release(w, 7402); w.state.open.push(mk(7407), mk(7408)); await later(w) // 7402 joins 7405's parcel; 7407, 7408 alone
+    const statement = (ns: number[]) => ns.map(n => { const s = w.row(n).strip; return [n, s.parcelOf, s.with.map(i => i.number), s.words] })
+    const others = statement([7402, 7405, 7406, 7408])
+    await hold(w, 7407); await release(w, 7407); await later(w) // 7407's released page, as carrier of its own box
+    expect([words(w, 7407), w.row(7407).strip.parcelOf, statement([7402, 7405, 7406, 7408])]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7401.', 7407, others])
+    const mine = statement([7407, 7408])
+    await hold(w, 7405); await later(w) // the heir 7402's page takes over 7405's box, and only it
+    expect([statement([7407, 7408]), listed(w)]).toEqual([mine, [['Qimati7402', ['Qimati7406'], ['Qimati7401', 'Qimati7405']], ['Qimati7407', [], []], ['Qimati7408', [], []]]])
+  })
+})
+
 describe('HM (lead): a page that decides nothing leaves its order where its statement puts it (review-c\'s fuzz seed 833)', () => {
   it('a carrier with an older traveller (point 24) prints an Order edited page: the parcel stays as it is', async () => {
     const mk = who(7400), w = printWorld({ open: [onHold(mk(7401)), mk(7402), mk(7403)], decide: decideParcel })

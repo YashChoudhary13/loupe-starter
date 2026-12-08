@@ -177,8 +177,11 @@ export function unbookedPaper(ctx: Read, order: SlipOrder, mark: Mark, strip: Sl
     if (boxed) ctx.marks.set(o.id, k.order_number) // item E: it went in this box; held since, it is taken out (B3)
     return o && (boxed || why(o) !== 'unpaid') ? [{ ...member(o, 'hand'), inBox: boxed }] : [] // not fully paid: named only to come out (flow-c)
   })
-  // HM: a carrier's page states the parcel of every order in it (stored on theirs, not printed)
-  // (a cancelled one it names too: the box still holds it, H4c)
+  // HM (lead, 8 Dec): a carrier's page states the parcel of the orders its box holds that have no page of their own here
+  // (stored on theirs, not printed), of two kinds only: the SAME box under a new carrier (the heir's takeover, an order with
+  // no statement yet, a cancelled one the box still holds, H4c: nobody is repacked), and an order in NO box (held: an unstated
+  // held order, a held ex-carrier taking the HOLD wording). Never an order packed elsewhere (c): a stated order is a member
+  // only of the parcel it states, unless its own page prints in this request (`fresh`, `ctx.deciding`).
   const claims = k === self ? members.flatMap(s => { const o = ctx.open.get(s.order_id) ?? ctx.gone?.get(s.order_id); return o && s !== self && (ctx.strips.get(o.id)?.parcelOf ?? undefined) !== k.order_number ? [o] : [] }) : []
   return { ...parcelPaper('hand', self.order_number, k.order_number, parcel, staysOf(ctx, order, 'hand')), of: k.order_number, claims }
 }
