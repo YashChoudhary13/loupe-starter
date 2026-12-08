@@ -255,11 +255,11 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       const order = done.order, kind = done.page.kind, row = ctx.rows.get(order.id)
       // E's write rules (design 2.4): lines at every print; the address hash when a first slip, a release or an address
       // page prints (a Need Address row too); held_at set with a HOLD mark when not set yet, cleared by a printed release (point 15).
-      // ED-L (lead): only a page that showed the desk the lines stores them: an "Order edited" page (the changes), and a page of
-      // an order never packed, which prints the whole list (`items`: a first slip, or a released page after a HOLD slip only);
-      // any page of a row without lines gives it its baseline. Every other first kind (released, address, courier, club) prints
-      // at most 8 lines and marks nothing changed: it leaves the lines, and the flag, as they are.
-      const shows = kind === 'added' || !row?.firstPrinted || !row?.lines
+      // ED-L (lead): only a page that showed the desk the changes stores the lines: an "Order edited" page, and any page of a row
+      // without lines, which a first slip always is (its request made the row). Every other page leaves the lines, and the
+      // flag, as they are: also the released page of an order printed HOLD only, whose items the desk may have packed from
+      // its HOLD slip (R7.8), so only its Order edited page says what changed (lead, 8 Dec).
+      const shows = kind === 'added' || !row?.lines
       const fields = { mark: done.mark, ...(shows ? { lines: slipLines(order) } : {}), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
         ...(isHeld(done.mark) ? (row?.held_at ? {} : { heldAt: printedAt }) : kind === 'released' ? { heldAt: null } : {}) }
       // ED-L (lead): three tries in all; a give-up keeps the flag and the page comes again, the safe side (a known limit).

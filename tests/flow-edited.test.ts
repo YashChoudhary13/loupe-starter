@@ -8,7 +8,7 @@ import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { NothingToPrint, type PrintOutcome } from '@/lib/slips/print'
 import type { SlipOrder } from '@/lib/slips/types'
-import { onHold, print, rows, swap, type World } from './helpers/club-world'
+import { as, onHold, print, rows, scan, swap, X1, type World } from './helpers/club-world'
 import { gid, order, printWorld, seedRow, T0 } from './helpers/print-world'
 import { shopOrder, world as scanWorld } from './helpers/scan-world'
 
@@ -50,7 +50,7 @@ describe('ED (lead): react sets the flag ahead of the page and removes it once n
     expect(dos(react(row(7401), added(heldFlow(7401)), T0, ctx()))).toEqual(['edited true', 'held'])
     expect(dos(react(row(7401, { held_at: T0.toISOString() }), added(heldFlow(7401)), T0, ctx()))).toEqual(['edited true'])
     expect(dos(react(row(7401, { held_at: T0.toISOString() }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released', 'queue added']) // ED-L: one request
-    expect(dos(react(row(7401, { held_at: T0.toISOString(), mark: 'HOLD' }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released']) // never packed: printed whole
+    expect(dos(react(row(7401, { held_at: T0.toISOString(), mark: 'HOLD' }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released', 'queue added']) // printed HOLD only: the same
   })
   it('not In progress: the flag and no page, so no door sends it once it is marked', () => {
     expect(dos(react(row(7401), added(flow(7401, { fulfillmentOrders: [{ id: 'fo7401', status: 'OPEN', holdReasons: [] }] })), T0, ctx()))).toEqual(['edited true'])
@@ -116,7 +116,7 @@ async function parcel() {
 function spy(w: World, n: number) {
   const calls: string[] = [], { settle, setPrinted, patchStrip } = w.store
   w.store.settle = async (page, token, outcome) => { if (page.order_number === n) calls.push(`settle ${page.kind}`); return settle(page, token, outcome) }
-  w.store.setPrinted = async (id, fields) => { if (id === gid(n)) calls.push('lines'); return setPrinted(id, fields) }
+  w.store.setPrinted = async (id, fields) => { if (id === gid(n)) calls.push(fields.lines ? 'lines' : 'no lines'); return setPrinted(id, fields) }
   w.store.patchStrip = async (id, patch) => { if (id === gid(n) && 'edited' in patch) calls.push(`edited ${patch.edited}`); return patchStrip(id, patch) }
   return calls
 }
@@ -348,16 +348,22 @@ describe('ED-L (lead): only a first slip or an Order edited page stores the line
     await e.tick()
     expect(waiting(w, 7402)).toEqual([])
   })
-  it('an order printed HOLD, edited while held, released: its released page prints the whole list and stores it; no Order edited page', async () => {
-    const mk = who(7400, DL), w = printWorld({ open: [onHold(mk(7401))], decide: decideParcel }), e = watcher(w)
-    await print(w)
-    e.change(7401, o => added(o, 7)); await e.tick() // held: the flag, no page
-    e.change(7401, lift); await e.tick()
-    expect([flag(w, 7401), waiting(w, 7401)]).toEqual([true, ['released']])
-    await print(w)
-    expect([flag(w, 7401), w.row(7401).lines]).toEqual([undefined, slipLines(w.state.open[0])])
+  it('R7.8: printed HOLD only, packed from that slip into the new order\'s parcel, edited while held, lifted: one request prints its released page, then its Order edited page; only the second stores the lines and removes the flag; the scan stops until both have printed', async () => {
+    const w = printWorld({ open: [onHold(as(7315))], decide: decideParcel }), e = watcher(w)
+    await print(w) // 7315: HOLD slip, the only paper with its items
+    w.advance(3_600_000); w.state.open.push(as(7319))
+    await print(w) // 7319 books X1; 7315 goes in its parcel from hold
+    e.change(7315, o => added(o, 7)); await e.tick() // held: the flag, no page
+    e.change(7315, lift); await e.tick()
+    expect([flag(w, 7315), waiting(w, 7315)]).toEqual([true, ['added', 'released']])
+    const stop = 'Qimati7315 was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then scan again. If nothing prints, wait 3 minutes and press Print again.'
+    expect(await scan(w, X1, rows(w), true)).toMatchObject({ out: { tone: 'red', say: stop }, shown: ['7319 plain'], sent: [] })
+    const calls = spy(w, 7315), out = await print(w), fresh = w.state.open.find(o => num(o.name) === 7315)!
+    expect(out.rows.filter(r => r.order_number === 7315).map(r => [r.page?.kind, r.page?.detail.added ?? null])).toEqual([['released', null], ['added', [{ title: 'Earrings', sku: 'ER7', quantity: 1 }]]])
+    expect([calls, flag(w, 7315), w.row(7315).lines]).toEqual([['settle released', 'settle added', 'no lines', 'lines', 'edited null'], undefined, slipLines(fresh)])
+    expect((await scan(w, X1, rows(w), true)).sent).toEqual([7315, 7319])
     await e.tick()
-    expect(waiting(w, 7401)).toEqual([])
+    expect(waiting(w, 7315)).toEqual([])
   })
   it('the lines write fails twice, then goes through: stored, flag removed, nothing queued; three failures leave the flag and the page comes again', async () => {
     for (const fails of [2, 3]) {

@@ -167,7 +167,9 @@ describe('react: one test per row of the design table (§2.5)', () => {
     // an address page beside it, because the released page books from the order as it is when it prints.
     expect(react(wasHeld, moved(9801, { fulfillmentOrders: released.fulfillmentOrders }), EVENING, OPEN)).toEqual([{ do: 'queue', kind: 'released' }])
     const edited = order(9801, { lines: [...order(9801).lines, { ...order(9801).lines[0], sku: 'AK087', title: 'Anklet' }] })
-    expect(react(wasHeld, edited, EVENING, OPEN)).toEqual([{ do: 'edited', on: true }, { do: 'queue', kind: 'released' }]) // ED: the scan reads no pages
+    // ED: the flag (the scan reads no pages); ED-L (lead, 8 Dec): the Order edited page with the released page, whatever the
+    // row's last mark (an order printed HOLD only may have been packed from its HOLD slip, R7.8).
+    expect(react(wasHeld, edited, EVENING, OPEN)).toEqual([{ do: 'edited', on: true }, { do: 'queue', kind: 'released' }, { do: 'queue', kind: 'added', detail: { added: [{ title: 'Anklet / Gold', sku: 'AK087', quantity: 2 }], removed: [] } }])
     // B prints it and clears held_at, writing address_key and lines from the order as printed: nothing more to do.
     const printed = { ...wasHeld, held_at: null, address_key: addressHash(moved(9801)), lines: slipLines(moved(9801)), strip: strip({ tracking: { number: 'X300', addressKey: '' } }) }
     expect(react(printed, moved(9801), EVENING, OPEN)).toEqual([])
