@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
+import { fulfilByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import { addressHash, heldReason, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
-import { FIRST_PAGES, handCourier, WAITING_STATES } from '@/lib/flow/summary'
+import { FIRST_PAGES, HAND_WAITS, handCourier, WAITING_STATES } from '@/lib/flow/summary'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
 import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { NothingToPrint, type PrintOutcome } from '@/lib/slips/print'
 import type { SlipOrder } from '@/lib/slips/types'
-import { onHold, print, swap, type World } from './helpers/club-world'
+import { onHold, print, rows, swap, type World } from './helpers/club-world'
 import { gid, order, printWorld, T0 } from './helpers/print-world'
+import { shopOrder, world as scanWorld } from './helpers/scan-world'
 
 /**
  * ED (the lead, 8 Dec): an order whose lines changed since the last page of it that printed carries `strip.edited`. The
@@ -237,4 +239,45 @@ describe('ED (lead): the three invariants over random edits, holds, releases, ca
     }
     expect(fails).toEqual([])
   }, 120_000)
+})
+
+// --- By hand ----------------------------------------------------------------------------------------------------------
+
+describe('ED (lead): By hand refuses a parcel holding an order edited since its page printed', () => {
+  const DL = { city: 'New Delhi', provinceCode: 'DL', zip: '110001' } // DTDC D: By hand applies
+  /** 7401 carries 7402 and 7403 by hand, In progress. */
+  async function hand() {
+    const mk = who(7400, DL), w = printWorld({ open: [mk(7401), mk(7402), mk(7403)], decide: decideParcel })
+    await print(w)
+    return { w, e: watcher(w) }
+  }
+  /** By hand over the slips as they stand, the orders as Shopify has them and the pages waiting in Print slips. */
+  function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = []) {
+    const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {})), rows(w))
+    const waits = [...w.state.pages.values()].filter(p => HAND_WAITS.includes(p.kind) && WAITING_STATES.includes(p.state)).map(p => p.order_id)
+    const deps: ByHandDeps = { ...s.deps, waitingPages: async ids => new Set(ids.filter(id => waits.includes(id))), fulfil: input => s.deps.fulfil(input as never), store: { ...s.deps.store, markHanded: async () => undefined },
+      openParcel: async (o, by) => (await s.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order: o, by })).parcelId,
+      addRow: async (parcelId, o, by, parcelOf) => (await s.deps.addRow(parcelId, o, by, { parcelOf, tracking: 'By hand' }))?.row ?? null }
+    return fulfilByHand(gid(n), 'desk', deps, travelsWith.map(m => `Qimati${m}`)).then(out => ({ say: out.say, lines: out.lines.map(line => `${line.orderName} ${line.outcome}`), sent: s.calls.filter(c => c.startsWith('fulfil')) }))
+  }
+  const say = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again.`
+  it('the order itself edited: refused, nothing sent', async () => {
+    const { w, e } = await hand()
+    e.change(7401, o => added(o)); await e.tick()
+    expect(await byHand(w, 7401, [7402, 7403])).toEqual({ say: say(7401), lines: [], sent: [] })
+  })
+  it('an order it would send edited: the whole parcel refused, naming it; once its page prints, all of it goes', async () => {
+    const { w, e } = await hand()
+    e.change(7403, o => added(o)); await e.tick()
+    expect(await byHand(w, 7401, [7402, 7403])).toEqual({ say: say(7403), lines: [], sent: [] })
+    await print(w)
+    expect((await byHand(w, 7401, [7402, 7403])).sent).toEqual(['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403'])
+  })
+  it('an edited order that is held or cancelled is left with its own line; the rest goes', async () => {
+    const { w, e } = await hand()
+    e.change(7402, o => added(onHold(o))); e.change(7403, o => added(o)); await e.tick()
+    e.cancel(7403); await e.tick()
+    expect([flag(w, 7402), flag(w, 7403)]).toEqual([true, true])
+    expect((await byHand(w, 7401, [], [7402], [7403])).lines).toEqual(['Qimati7401 fulfilled', 'Qimati7402 left', 'Qimati7403 left'])
+  })
 })

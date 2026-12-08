@@ -53,6 +53,7 @@ const nameOf = (n: number) => `Qimati${n}`
 /** Items still to send, in any state but sent or cancelled. */
 const unsent = (o: DispatchOrderDetail) => o.fulfillmentOrders.some(item => item.remaining > 0 && item.status !== 'CLOSED' && item.status !== 'CANCELLED')
 const gone = (o: DispatchOrderDetail) => `${o.name} is ${o.cancelledAt ? 'cancelled' : 'refunded'}`
+const editedSay = (name: string) => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again.`
 
 /** The In progress fulfilment orders to send, or a sentence. */
 function fulfillable(o: DispatchOrderDetail, notReady: string): string[] | string {
@@ -138,6 +139,9 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   }
   const refusal = refuseByHand(order, slip)
   if (refusal || !slip) return refused(refusal ?? '')
+  // ED (lead): its lines changed since its last page printed, so the box lacks what the edit added (a held or cancelled order
+  // is refused above).
+  if (slip.strip.edited === true) return refused(editedSay(order.name))
   if ((await deps.waitingPages([order.id])).has(order.id)) return refused(`A new page for ${order.name} has not printed yet. Open Print slips and press Print, then try again.`)
   const ids = fulfillable(order, `${order.name} is not In progress in Shopify, so Loupe will not fulfil it. Retry its In progress mark on Print slips, or ask the owner.`)
   if (typeof ids === 'string') return refused(ids)
@@ -164,6 +168,9 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
   // What the hand list shows as `travelsWith`: the same person, open, not held, In progress, no new page waiting.
   const going = travellers.filter(({ row, fresh }) => !cancelledOrRefunded(fresh) && !fresh.closed && !active(fresh).length && personKey(fresh) === personKey(order) && !heldNow(fresh)
     && !row.strip.takenOut && fresh.fulfillmentOrders.some(item => item.status === 'IN_PROGRESS') && !pageWaits.has(fresh.id))
+  // ED (lead): an order it would send that was edited since its page printed stops the whole parcel (the box must be opened).
+  const edited = going.find(({ row }) => row.strip.edited === true)
+  if (edited) return refused(editedSay(edited.fresh.name))
   if ([...expected].sort().join() !== going.map(({ fresh }) => fresh.name).sort().join()) return refused('This parcel changed since the list was read. Reload Dispatch and check it again.', 'changed')
 
   const parcelId = await deps.openParcel({ id: order.id, name: order.name }, by)
