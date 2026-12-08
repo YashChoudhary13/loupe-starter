@@ -46,6 +46,9 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
   left with (`fulfillmentTrackingInfoUpdate`, customer notified), the carrying order first, a re-read decides; one
   `dispatch.sent_again` event (entity `dispatch_parcel`, entity_id null) per scan is the day's count. `tests/dispatch-scan-again.test.ts`.
   Next: the owner's card on Print slips.
+- The owner's card `src/components/dispatch/ParcelActions.tsx`, pinned under Print slips for admins only (never on the
+  office PC's `?auto` page): look up, the courier, numbers and whether it left, each action behind a confirm that says
+  what is cancelled and which orders go with it. Next: docs entries and the report.
 
 ---
 

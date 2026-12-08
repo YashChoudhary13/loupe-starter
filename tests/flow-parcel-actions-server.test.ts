@@ -142,3 +142,13 @@ describe('Send again (R5.6)', () => {
     expect(m.calls).toEqual([])
   })
 })
+
+describe('the owner\'s card', () => {
+  it('renders the look-up with no order chosen, and reads nothing until one is typed', async () => {
+    const { createElement } = await import('react'), { renderToString } = await import('react-dom/server')
+    const { ParcelActions } = await import('@/components/dispatch/ParcelActions')
+    const html = renderToString(createElement(ParcelActions)).replace(/<!-- -->/g, '')
+    expect(html).toContain('Change a parcel'); expect(html).toContain('aria-label="Order number"'); expect(html).not.toContain('Change courier')
+    expect(m.calls).toEqual([])
+  })
+})
