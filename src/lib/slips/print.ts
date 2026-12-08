@@ -370,9 +370,10 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     for (const page of followers) {
       const o = ctx.open.get(page.order_id), row = ctx.rows.get(page.order_id), strip = ctx.strips.get(page.order_id), k = page.detail.follows!
       const led = ready.some(d => d.page.kind === 'courier' && !d.page.detail.follows && d.page.order_number === k)
-      const on = strip?.ridesOn, settled = !list.some(other => other.order_number === k && other !== page && other.kind === 'courier') && (!on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number))
-      if (o && row && strip && !heldNow(o) && paid(o) && (led || settled)) ready.push({ page, order: o, mark: row.mark === 'BASELINE' ? 'PACK' : row.mark, strip, booked: null })
-      else await drop(ctx, page, o && heldNow(o) ? `held: ${holdReason(o)}` : `Qimati${k}'s courier change did not print`)
+      // review-core: never on a cancelled number (a rider the new booking did not take, S7) nor beside its own first page; the mark read now
+      const on = strip?.ridesOn, live = !on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number), settled = !list.some(other => other.order_number === k && other !== page && other.kind === 'courier')
+      if (o && row && strip && !heldNow(o) && paid(o) && live && !kept.has(o.id) && (led || settled)) ready.push({ page, order: o, mark: ctx.planned.get(o.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: null })
+      else await drop(ctx, page, o && heldNow(o) ? `held: ${holdReason(o)}` : o && kept.has(o.id) ? 'its own first page places it' : on && !live ? `it rides on ${on.number}, cancelled: its carrier's slip says where it goes` : `Qimati${k}'s courier change did not print`)
     }
     // H3 (review-c): a first page numbered by hand words its parcel by F's rule once every page of the person is worked;
     // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).

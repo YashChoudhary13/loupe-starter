@@ -120,13 +120,13 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
   // The lead, 8 Dec (the bag fuzz, seed 806): a parcel numbered by hand that holds other orders cannot move to a courier Loupe
   // books: its travellers would stay by hand on a slip whose list the scan reads as partners (R7.7).
-  const inBox = page.kind === 'courier' && !page.detail.follows && bookable(choice) ? handTravellers(ctx, order) : []
+  const inBox = page.kind === 'courier' && !page.detail.follows && bookable(choice) ? handTravellers(ctx, order) : [], kept = FIRST.includes(page.kind) && bookable(choice) && handTravellers(ctx, order).length > 0 // review-core: so does its first page, by hand
   if (inBox.length) return drop(ctx, page, `${order.name} carries ${inBox.map(o => o.name).join(', ')} in a parcel numbered by hand. Loupe cannot move that whole parcel to ${choice.carrier}: send it as it is, or ask the owner.`)
-  strip = await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
+  if (!kept) strip = await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
   // R1.11 (owner, 8 Dec): a parcel of many bags goes D whole. Its own X number is cancelled; the customer's X parcel elsewhere
   // changes courier first (its courier page, the number cancelled then), and this page waits for it: one parcel, one decision.
   if (!own && choice.carrier === 'DTDC' && choice.dTracking && await toD(ctx, page, order)) return null
-  const replace = REPLACES[page.kind], courier = bookable(choice) ? ctx.deps.couriers[choice.carrier] : undefined
+  const replace = REPLACES[page.kind], courier = bookable(choice) && !kept ? ctx.deps.couriers[choice.carrier] : undefined
   // R2.4: the owner sent it with a roll sticker (the strip keeps it, the hand list numbers it). A courier Loupe does not
   // book, has no adapter for, or may not book yet (points 19 and 31) prints naming the courier, with no number. A number
   // the page replaces is cancelled first all the same.
@@ -452,7 +452,7 @@ async function toD(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<boolean>
   const k = num(x.name), answers = ctx.answers.get(personKey(order)) ?? {}, club = ctx.deps.decide(clubMember(ctx, order), [clubMember(ctx, x)], ctx.now, answers)
   if (club.kind === 'ask') return !(await ask(ctx, page, club.older, answers))
   await ctx.deps.store.queuePage({ orderId: x.id, orderNumber: k, kind: 'courier', detail: { courier: 'DTDC' }, by: ctx.by })
-  ctx.ahead.add(order.id)
+  if (FIRST.includes(page.kind)) ctx.ahead.add(order.id) // review-core P1: a courier page's order keeps its own box (its page re-worked by again())
   return !(await red(ctx, page, 'wait', `Goes as D tracking with Qimati${k}, whose X number is being cancelled (many bags); decided again once Qimati${k}'s new slip has printed.`, `WAIT:${k}`))
 }
 /** R3.6: the page waits for the desk's answer about an older slip. */
