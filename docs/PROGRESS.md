@@ -41,6 +41,22 @@ the pickup mark, taken over from a builder stopped by a usage limit.
   `tests/flow-morning.test.ts`. Next: the two cron routes and their store.
 - b3e9a11: `src/app/api/cron/{morning-check,pickup-check}/route.ts` on `src/lib/flow/morning-store.ts`, both jobs in
   `scripts/configure-cron.ts`, `tests/flow-morning-routes.test.ts`. Next: the pickup mark and its button.
+- f6e9119: `markPickupBookedAction` (`src/app/(shell)/dispatch/pickup-actions.ts`) and the "Delhivery pickup booked
+  today" button (`src/app/(shell)/dispatch/print/PickupMark.tsx`, three lines in the Print slips page).
+- Docs: D200 in `docs/DECISIONS.md`, this entry. Next: the review.
+
+**Verified:** the order-flow list (flow-ed-tests.txt) plus `tests/couriers-dtdc-track.test.ts`,
+`tests/flow-morning.test.ts`, `tests/flow-morning-routes.test.ts`: 89 files, 1449 passed, 4 skipped. `npx tsc --noEmit`
+clean, eslint clean on every changed file, `npm run build` exit 0 (`/api/cron/morning-check`, `/api/cron/pickup-check`
+built).
+
+**Not finished / known broken:**
+- Nothing ran against a real courier, Shopify or database: tests use fakes. The store's PostgREST queries
+  (`morning-store.ts`) are unproven until the twin or go-live.
+- `cancels.ts` point 23 (not J's file) reads an `unknown` track answer after a good cancel as "picked up while
+  cancelling": a refused DTDC read (HTTP 429) raises a false alert. Fix sent to the lead.
+
+**Next session should start with:** the reviewer's findings on `claude/flow-j`.
 
 ---
 

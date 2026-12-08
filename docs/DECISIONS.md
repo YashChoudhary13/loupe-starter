@@ -4899,3 +4899,36 @@ Shopify's own hold, so an order held by a note word, a tag or an unpaid balance 
 
 `QcHold` and `QcOrder.hold` live in `src/lib/qc/types.ts` (optional: older stored snapshots lack it, and an absent hold
 reads "not checked", never clear). Loupe writes nothing to Shopify here and never lifts a hold (R4.4).
+
+### D200 — Courier status checks: shown and alerted on, never acted on (2026-12-08)
+
+R6.6 (the alert), R6.7, R6.8 and R1.10, package J of the order flow. `src/lib/flow/morning.ts` holds the rules as pure
+functions; `src/lib/flow/morning-store.ts` the reads and writes; two cron routes run them.
+
+- **09:00 IST, `loupe-morning-check` (`30 3 * * *`).** Every slip row with a number Loupe booked (its own, a box, a
+  re-send, or the number of the parcel it rides in), unsettled or settled in the last 8 days, newest first, at most 400
+  orders a morning, is compared with Shopify and the courier. Picked up (DTDC `pickup_completed` or later) while the order
+  is unfulfilled → one owner message "left without the fulfilment scan"; fulfilled on an earlier IST day and not picked
+  up → one owner message "fulfilled but still here"; each message keyed `<kind>:morning:<day>:<first order>`, each order
+  told once ever (also not when Print slips' "left" answer already told it). Booked 2 IST days after the page that booked
+  the number printed, not held, not left → `still_in_office:<order>`, once per order; it stays open until the owner marks
+  it or the order leaves or is cancelled (closed by the next morning as "Gone"). A held order's own number is still
+  checked for leaving; a held rider stayed out of the box and is not.
+- **A read that failed is no finding.** DTDC is read two numbers at a time, what it refused once more one by one, three
+  passes at most, within 60 seconds; a courier that answers nothing in the first pass is not asked again that morning.
+  `unknown` never alerts and is read again the next morning. Numbers seen picked up are kept in `tracked:picked` and not
+  read again.
+- **`morning:<window day>`** (`order_flow_state`, read by Dispatch's Day tab): `{ at, couriers: { DTDC?, Delhivery? :
+  { picked, waiting } } }`, counting orders (riders under their parcel's courier); a failed read is in neither count; a
+  courier not set up or with no read that worked is absent. Yesterday's window is always written; an older one (7 days
+  at most) when a read about it changed; the open window never. A later run overwrites.
+- **12:00 IST, `loupe-pickup-check` (`30 6 * * *`).** With `DELHIVERY_BOOKING` on, Delhivery numbers booked by pages
+  printed this IST day and no `pickup:delhivery:<day>` mark → one `no_pickup:<day>` owner alert. No Delhivery read of
+  pickups is known (design risk 4), so the mark is a person's: "Delhivery pickup booked today" on Print slips
+  (`markPickupBookedAction`, signed in, who and when, kept once). Loupe never creates a pickup (R1.10).
+- **DTDC's track answer** has no `data` key: `status` and `events` (newest first, `event_time` epoch ms) sit at the top
+  (read live by the lead, 8 Dec 2026). `assigned_to_hub`, `pickup_accepted`, `pickup_arrival`, `not_picked_up`,
+  `pickup_scheduled`, `pickup_awaited` and `softdata_upload` are booked, not picked up.
+
+Not trusted yet (design risk 7): the owner checks a week of morning reports against what left before anyone relies on
+them, and nothing is fulfilled or cancelled from a courier's status until then.
