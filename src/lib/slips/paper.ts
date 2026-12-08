@@ -211,10 +211,12 @@ function courierChange(ctx: Read & Pick<Ctx, 'ahead'>, order: SlipOrder, strip: 
   const leaving = riders.filter(o => !heldNow(o) && (ctx.ahead.has(o.id) ? !d : takenOut(ctx, o))), box = [order, ...riders.filter(o => !leaving.includes(o))].sort((a, b) => num(a.name) - num(b.name))
   const carrier = box.find(o => !heldNow(o)) ?? order, k = num(carrier.name) // the changed order goes: a held one's page drops
   for (const o of box) if (heldNow(o)) ctx.marks.set(o.id, k) // B3: told to come out of the box
+  // not one its paper put in another parcel by hand whose carrier may still travel: its own page keeps it there (seed 780)
+  const elsewhere = (o: SlipOrder) => { const of = ctx.strips.get(o.id)?.parcelOf; return of != null && of !== self && [...ctx.open.values()].some(k => num(k.name) === of && k.id !== o.id && !heldNow(k)) }
   // R1.11 (owner, 8 Dec): a change to D tracking for many bags also boxes the same customer's orders whose own first page is
   // still to be worked (it waited for this one, older or newer): their pages read this paper and say "Goes in" this parcel.
   const joining = d ? [...ctx.open.values()].filter(o => o !== order && personKey(o) === personKey(order) && ctx.ahead.has(o.id)
-    && !riders.includes(o) && !heldNow(o) && !ctx.strips.get(o.id)?.tracking?.number && !indiaPostTag(o)) : []
+    && !riders.includes(o) && !heldNow(o) && !ctx.strips.get(o.id)?.tracking?.number && !indiaPostTag(o) && !elsewhere(o)) : []
   const parcel = [...box, ...joining].map(o => ({ ...member(o, 'hand'), inBox: true })), gone = leaving.map(o => ({ ...member(o, 'hand'), leaves: true }))
   const listed = parcel.filter(m => m.number !== k).map(m => ({ number: m.number, status: m.status }))
   const paper = (o: SlipOrder): Record<string, unknown> => {
@@ -407,3 +409,8 @@ export async function passClub(ctx: Ctx, page: SlipPage): Promise<void> {
   const queued = await ctx.deps.store.queuePage({ orderId: next.id, orderNumber: num(next.name), kind: 'club', by: ctx.by })
   ctx.out.pages.push({ page: page.id, order: page.order_number, club: 'passed on', to: next.name, queued })
 }
+/** The same person's open orders stated in the parcel numbered by hand that `order` carries. */
+export const handTravellers = (ctx: Pick<Ctx, 'open' | 'strips'>, order: SlipOrder): SlipOrder[] => [...ctx.open.values()].filter(o => {
+  const strip = ctx.strips.get(o.id)
+  return o.id !== order.id && personKey(o) === personKey(order) && strip?.parcelOf === num(order.name) && !strip.ridesOn && !strip.tracking?.number && !!handCourier(strip)
+})

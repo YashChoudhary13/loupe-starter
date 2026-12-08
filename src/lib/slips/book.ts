@@ -7,7 +7,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, ownDataProblem, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers } from './club'
 import { addressKey, dParcel } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, goesIn, passClub, riderPaper, stopRiding, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, goesIn, handTravellers, passClub, riderPaper, stopRiding, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -118,6 +118,10 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return ready()
   }
   if (choice.carrier === null) return red(ctx, page, 'check', choice.reason, 'NO_COURIER')
+  // The lead, 8 Dec (the bag fuzz, seed 806): a parcel numbered by hand that holds other orders cannot move to a courier Loupe
+  // books: its travellers would stay by hand on a slip whose list the scan reads as partners (R7.7).
+  const inBox = page.kind === 'courier' && !page.detail.follows && bookable(choice) ? handTravellers(ctx, order) : []
+  if (inBox.length) return drop(ctx, page, `${order.name} carries ${inBox.map(o => o.name).join(', ')} in a parcel numbered by hand. Loupe cannot move that whole parcel to ${choice.carrier}: send it as it is, or ask the owner.`)
   strip = await patch(ctx, order, { carrier: choice.carrier, dTracking: choice.dTracking || null })
   // R1.11 (owner, 8 Dec): a parcel of many bags goes D whole. Its own X number is cancelled; the customer's X parcel elsewhere
   // changes courier first (its courier page, the number cancelled then), and this page waits for it: one parcel, one decision.

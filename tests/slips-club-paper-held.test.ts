@@ -138,6 +138,13 @@ describe('R5.4 (the lead): a courier change is the parcel\'s, made on its carrie
     expect([w.pagesOf(7301).find(page => page.kind === 'courier')?.state, w.row(7302).strip.tracking?.number, w.row(7301).strip.ridesOn]).toEqual(['printed', X2, { order: 7302, number: X2, courier: 'DTDC' }])
     expect((await scan(w, X2, rows(w), true)).sent).toEqual([7301, 7302])
   })
+  it('the lead, 8 Dec: a parcel numbered by hand that holds another order is not moved to a courier Loupe books; alone, it is', async () => {
+    const w = await world(true), before = strips(w), booked = w.dtdc!.calls.book.length // 7321 carries 7322 by India Post
+    await courier(w, 7321, 'DTDC'); w.advance(60_000)
+    expect((await print(w)).rows).toEqual([])
+    expect([w.pagesOf(7321).filter(page => page.kind === 'courier').at(-1)?.dropped_reason, strips(w), w.dtdc!.calls.book.length])
+      .toEqual(['Qimati7321 carries Qimati7322 in a parcel numbered by hand. Loupe cannot move that whole parcel to DTDC: send it as it is, or ask the owner.', before, booked])
+  })
   it('an order alone in its own parcel still changes courier as before', async () => {
     const w = printWorld({ open: [as(7321)], decide: decideParcel })
     await print(w)
