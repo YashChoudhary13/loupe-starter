@@ -99,7 +99,7 @@ export async function beginJobPhotoUpload(
   const { error } = await db.from('agent_job_photos').insert({ id: photoId, job_id: input.jobId, storage_key: key, filename, bytes: input.bytes })
   if (error) throw new ConsoleError('The photo upload could not be started.', error.message, true)
   const store = consoleObjectStore()
-  const [uploadUrl, thumbUploadUrl] = await Promise.all([store.presignPut(key, mime, PUT_TTL_SECONDS), store.presignPut(thumbKeyFor(key), 'image/jpeg', PUT_TTL_SECONDS)])
+  const [uploadUrl, thumbUploadUrl] = await Promise.all([store.presignPut(key, mime, PUT_TTL_SECONDS, { maxBytes: JOB_PHOTO_MAX_BYTES, expectedBytes: input.bytes }), store.presignPut(thumbKeyFor(key), 'image/jpeg', PUT_TTL_SECONDS, { maxBytes: JOB_PHOTO_MAX_BYTES })])
   return { photoId, uploadUrl, contentType: mime, thumbUploadUrl }
 }
 

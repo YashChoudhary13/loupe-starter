@@ -24,6 +24,16 @@ export interface ImmutablePutResult extends StoredObject {
   readonly sha256: string
 }
 
+export interface UploadLimits {
+  readonly maxBytes: number
+  readonly expectedBytes?: number
+}
+
+/** Browser uploads plus the immutable server-write contract. */
+export interface ImageObjectStore extends ImmutableObjectStore {
+  presignPut(key: string, contentType: string, expiresInSeconds: number, limits?: UploadLimits): Promise<string>
+}
+
 export interface ImmutableObjectStore {
   putImmutable(
     key: string,
@@ -79,7 +89,7 @@ function storageError(
   })
 }
 
-export class R2ObjectStore implements ImmutableObjectStore {
+export class R2ObjectStore implements ImageObjectStore {
   private readonly client: S3Client
 
   constructor(

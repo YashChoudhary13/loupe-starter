@@ -5072,3 +5072,33 @@ separate order-number field and **Print one** button. The existing bulk form and
 Release gate: apply `20261208190000_single_order_print.sql` before exposing the feature, and refresh the
 PostgREST schema cache through the normal migration tool. The function is executable only by service_role.
 This change does not itself print any live order, apply a production migration, or authorize deployment.
+
+### D205 — Private images on the existing Singapore server, selected explicitly (2026-12-08)
+
+The owner wants images moved from R2 to the existing Singapore server without new spend. The app adds a
+dependency-free local store; the migration, cost allowance, verified copy and release remain separate gates.
+R2 stays the default until `IMAGE_STORAGE_DRIVER=local` is explicitly set. No read fallback or dual write:
+either would hide an incomplete copy and could resurrect a retained/deleted generated image.
+
+1. **One factory, same keys.** Console, manual/Identify uploads, agent intake, worker, Find, retention and colour
+   export use the selected store. Database references remain keys; public Shopify catalogue URLs remain URLs.
+   Original byte counts and flow maxima are bound into local upload tickets. R2 retains its existing signing behavior.
+2. **One atomic envelope.** Local files use hash-derived names, a fixed bounded header and exact original bytes.
+   Metadata and body publish together after fsync: link for immutable writes, rename for browser retries. Identical
+   immutable retries reuse existing bytes; mismatches fail. No in-place changes invalidate hardlink snapshots.
+   The root is private, service-owned, outside public/cache/releases, with symlink/path and streamed size guards.
+   Active uploads are bounded to eight per process and five minutes; failed writes clean up and old scratch files
+   are swept during storage operations and retention. There is no separate object daemon or added package.
+3. **External fetch still works.** `/api/storage/object` accepts HMAC capabilities for GET/HEAD or PUT. Operation,
+   key, expiry and upload MIME/limits are signed; the trusted canonical HTTPS origin comes from configuration,
+   never Host. Four exact face origins get CORS, without credentials. No public listing or unsigned download.
+   Replies are private/no-store, nosniff and sandboxed; active/unknown historical types become attachments.
+   Authenticated console/Find routes remain, especially for parcel images containing customer addresses.
+4. **Migration and rollback.** Preserve keys, bytes, MIME and metadata (adding the generated SHA256). Warm-copy,
+   freeze writers/retention and drain already-issued R2 PUT URLs before final inventory reconciliation. Verify an
+   off-server restore before cutover. Existing R2 GET links and the rollback copy remain private. After local writes,
+   rollback requires a new freeze and reverse reconciliation of additions/changes/deletions; changing the driver
+   alone would lose data. Image storage does not retire separate database backup buckets or credentials.
+
+The operational contract and envelope layout are in `docs/IMAGE-STORAGE.md`. No claim of no additional cost is
+made from code alone: existing server/backup capacity and allowed transfer/request charges must be established.

@@ -75,6 +75,9 @@ async function cloudflare<T>(url: string, init: RequestInit): Promise<T> {
 }
 
 async function main(): Promise<void> {
+  if ((process.env.IMAGE_STORAGE_DRIVER?.trim() || 'r2') !== 'r2') {
+    throw new Error('R2 CORS configuration is unavailable while image storage is local; the signed Loupe endpoint owns CORS.')
+  }
   const one = argument('--origin')?.replace(/\/+$/, '')
   const origins = one ? [one] : faceOrigins()
   const base =

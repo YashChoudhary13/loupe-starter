@@ -1,15 +1,15 @@
 import 'server-only'
 
-import { serverEnv } from '@/lib/env'
-import { R2ObjectStore } from '@/lib/images/storage'
+import type { ImageObjectStore } from '@/lib/images/storage'
+import { createImageObjectStore } from '@/lib/images/storage-factory'
 import { imageUrl, type ImageSize } from '@/lib/images/url'
 
 import type { SignedImage } from './types'
 
 /**
- * How the console reaches R2.
+ * How the console reaches the selected private image store (R2 by default, local after explicit cutover).
  *
- * The bucket is private (D4) and stays private. Since D165 the console's own
+ * Both stores remain private (D4, D205). Since D165 the console's own
  * pictures come from Loupe's `/api/images/<version>?size=…` route — one stable
  * URL per version and size, behind the operator's session, served from the VPS
  * disk cache — so the browser keeps them and a refreshed snapshot downloads
@@ -40,15 +40,10 @@ export function stableImage(versionId: string, size: ImageSize): SignedImage {
   return { url: imageUrl(versionId, size), expiresAt: STABLE_IMAGE_EXPIRES_AT }
 }
 
-let cached: R2ObjectStore | undefined
+let cached: ImageObjectStore | undefined
 
-export function consoleObjectStore(): R2ObjectStore {
-  cached ??= new R2ObjectStore({
-    endpoint: serverEnv.r2Endpoint,
-    accessKeyId: serverEnv.r2AccessKeyId,
-    secretAccessKey: serverEnv.r2SecretAccessKey,
-    bucket: serverEnv.r2Bucket,
-  })
+export function consoleObjectStore(): ImageObjectStore {
+  cached ??= createImageObjectStore()
   return cached
 }
 

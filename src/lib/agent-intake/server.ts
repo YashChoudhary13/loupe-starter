@@ -7,9 +7,8 @@ import { ConsoleError } from '@/lib/console/mutations'
 import { pushDraftToShopifyInBackground } from '@/lib/console/shopify-push'
 import type { AgentSuggest, AgentTag } from '@/lib/console/types'
 import { perceptualHash } from '@/lib/duplicates/phash'
-import { serverEnv } from '@/lib/env'
 import { makeThumbnail, readImageDimensions } from '@/lib/images/image'
-import { R2ObjectStore } from '@/lib/images/storage'
+import { consoleObjectStore as objectStore } from '@/lib/console/images'
 import { beginManualUpload, verifyUploadedObject } from '@/lib/manual-upload/server'
 import { markJobPhotosDelivered, markPhotoDelivered } from '@/lib/agent-jobs/tracking-server'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -53,14 +52,6 @@ export interface AgentImageResult {
   readonly duplicate: boolean
 }
 
-function objectStore(): R2ObjectStore {
-  return new R2ObjectStore({
-    endpoint: serverEnv.r2Endpoint,
-    accessKeyId: serverEnv.r2AccessKeyId,
-    secretAccessKey: serverEnv.r2SecretAccessKey,
-    bucket: serverEnv.r2Bucket,
-  })
-}
 
 async function findDuplicate(sha256: string): Promise<AgentImageResult | null> {
   const { data, error } = await supabaseServer()

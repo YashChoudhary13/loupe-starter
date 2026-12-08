@@ -11,19 +11,12 @@
  */
 import { createWriteStream, mkdirSync } from 'node:fs'
 
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { createImageObjectStore } from '../src/lib/images/storage-factory'
 
 import { pgClient } from './lib/pg'
 
 const catalogueOnly = process.argv.includes('--catalogue-only')
-const s3 = new S3Client({
-  region: 'auto',
-  endpoint: process.env.R2_ENDPOINT,
-  credentials: { accessKeyId: process.env.R2_ACCESS_KEY_ID!, secretAccessKey: process.env.R2_SECRET_ACCESS_KEY! },
-  requestChecksumCalculation: 'WHEN_REQUIRED',
-  responseChecksumValidation: 'WHEN_REQUIRED',
-})
+
 
 async function main(): Promise<void> {
   const db = pgClient()
@@ -41,7 +34,7 @@ async function main(): Promise<void> {
   for (const r of rows) {
     let url = r.image_url
     if (!url && r.storage_key) {
-      url = await getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.R2_BUCKET, Key: r.storage_key }), { expiresIn: 6 * 3600 })
+      url = await createImageObjectStore().presignGet(r.storage_key, 6 * 3600)
     }
     if (!url) continue
     out.write(JSON.stringify({ reference_id: r.id, url }) + '\n')

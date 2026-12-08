@@ -29,6 +29,49 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-08 — D205: private server image storage candidate
+
+**Goal this session:** implement a complete private-files alternative to R2 on the existing Singapore server,
+without a new daemon/dependency, new spending, live requests or an implicit storage cutover.
+
+**Built:** isolated `codex/loupe-server-images` worktree at base `672f7b31b461e68e99c728cbe185a2526fde5cd4`.
+- Atomic single-envelope local storage preserves keys, bytes, MIME and metadata; immutable retries and upload
+  replacement are distinct. Private filesystem checks, bounded streaming, timeout/concurrency and scratch cleanup.
+- Signed GET/HEAD/PUT/OPTIONS route with trusted-origin URLs, operation/expiry/MIME/size capabilities, four-origin
+  CORS, no fallback/listing, no shared caching and inert treatment of active historical content types.
+- Central factory reaches all three former R2 constructors and colour export; each browser flow binds upload size.
+  R2 remains the default. Configuration template, retention scratch sweep and R2 CORS helper guard are included.
+- `docs/IMAGE-STORAGE.md` specifies layout, migration API, freeze/issued-link drainage, backup and rollback gates.
+
+**Verified:**
+```text
+15 focused suites: 153 tests passed
+Final TypeScript and production Turbopack build: passed
+Changed-file ESLint: passed
+Independent security review: clear; reviewer reran 33 focused tests
+Built Next server HTTP smoke: passed with synthetic private PNG, no external calls
+git diff --check: passed
+```
+These include exact immutable retries/conflicts, concurrent writers, partial/disconnected uploads, stable open reads
+and hardlink backups, corrupt headers, symlinks/path traversal, expired/forged/wrong-method tokens, streamed limits,
+private headers/CORS, active content downloads, no R2 fallback and existing Shopify/runner/Find/retention consumers.
+The extra suite invokes all three real upload-ticket issuers with a local signer and a fake database, proving their
+distinct flow size limits. Integration separately verified its copy CLI against this adapter and fake R2, including
+zero-request resume, stale-object reconciliation and refusal to copy into the selected live local root.
+
+The built-server smoke exercised CORS preflight, signed upload, cookie-free GET/HEAD, private headers,
+unsigned/wrong-method refusal, size enforcement and absence of a partial object after rejection. Runtime-only
+filesystem paths are excluded from Turbopack tracing; the final normal build completed without warnings.
+
+**Not finished / known broken:** no live R2 image copy, publishing, deployment or storage cutover.
+Singapore has sufficient primary capacity for the currently recorded image sizes, but offsite space needs
+verified recovery of retired copies. Exact bucket size and unused free R2 request allowance remain unverified.
+Source inventory, final copy and actual offsite restore proof must be established before changing
+`IMAGE_STORAGE_DRIVER`. New commit/push/release requires the owner's approval.
+
+**Next session should start with:** integration's source-bound review/build receipt, then the separate operational
+migration gates in `docs/IMAGE-STORAGE.md`. Never switch to an incomplete copy or assume old PUT links were revoked.
+
 ## 2026-12-08 — D204: permanent Print one order candidate
 
 **Goal this session:** add a permanent exact-order first-print/reprint option alongside bulk printing.

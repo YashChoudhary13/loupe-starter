@@ -384,6 +384,12 @@ every minute.
 
 ## Storage
 
+- **D205: explicit server storage option.** `IMAGE_STORAGE_DRIVER=local` selects private atomic envelope files on
+  the existing Singapore server; unset/`r2` retains R2. All callers share one factory, including colour export.
+  Signed GET/HEAD/PUT links on the configured HTTPS Loupe host keep browser uploads, Shopify and runners working;
+  there is no unsigned object directory or R2 fallback. Read `docs/IMAGE-STORAGE.md` for configuration, envelope
+  format, capacity/backup gates, upload expiry before final copy, and rollback after local writes. Installing the
+  code does not perform or authorize cutover. Keep authoritative files outside releases, public files and cache.
 - **Cloudflare R2** bucket **`loupe-image`** — singular, private, the durable store. The Console's pictures are served by Loupe itself at stable authenticated URLs, `/api/images/<id>?size=thumb|preview|full` (D165, on main since D175): `<id>` is an `image_versions` row, or with `&kind=phone` an `agent_job_photos` row (the phone photograph behind a render: `orig` in the editor, a photo's detail in Enhance). The route checks the operator's session, fills a disk cache on the VPS (`IMAGE_CACHE_DIR`, default 2 GB / 30 days, least recently read first, swept by the nightly retention run, which touches only its own `<id>.<size>` files) from R2 on the first request and sends `Cache-Control: private, immutable`, so the browser keeps every picture. `preview` (long edge 1280 px, WebP) is rendered on demand and lives only in that cache; the big-picture view opens on it and loads the exact stored bytes only behind **Full size**. Presigned URLs remain for Shopify's fetch at publish (`src/lib/console/publish.ts`), Restock, Identify, Tracking and the Enhance grid's thumbnails, and the machine APIs that download photographs; Find has its own route (D173).
   *Confirmed 2026-07-28 against the Cloudflare dashboard: the live bucket is named `loupe-image`, location **APAC**, created 28 Jul.* `.env` was right; earlier drafts of this file and D4 said `loupe-images` and were wrong. The Phase 0 note about an `ENAM` bucket needing recreation is also resolved — the surviving bucket is APAC.
 - **Supabase is the database only.** Do not use Supabase Storage; a `loupe-images` bucket there was created and abandoned early on.

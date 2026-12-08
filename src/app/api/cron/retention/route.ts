@@ -9,8 +9,11 @@ const handlePost = createCronPostHandler({
   run: async () => {
     const { runRetentionPurge } = await import('@/lib/retention/purge')
     const { consoleObjectStore } = await import('@/lib/console/images')
+    const { LocalObjectStore } = await import('@/lib/images/local-storage')
     const { supabaseServer } = await import('@/lib/supabase/server')
-    const purge = await runRetentionPurge({}, { db: supabaseServer(), store: consoleObjectStore() })
+    const store = consoleObjectStore()
+    if (store instanceof LocalObjectStore) await store.cleanupTemporaryFiles()
+    const purge = await runRetentionPurge({}, { db: supabaseServer(), store })
     // D165: the VPS image cache sweep rides along, best effort — a cache problem never fails retention.
     const { sweepImageCache } = await import('@/lib/images/cache')
     const imageCache = await sweepImageCache().catch((error: unknown) => {

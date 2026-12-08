@@ -17,7 +17,7 @@ vi.mock('@/lib/env', () => ({
 }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: mocks.from, rpc: mocks.rpc }) }))
 vi.mock('@/lib/manual-upload/server', () => ({ beginManualUpload: mocks.begin, verifyUploadedObject: mocks.verify }))
-vi.mock('@/lib/images/storage', () => ({ R2ObjectStore: class { putImmutable = mocks.put } }))
+vi.mock('@/lib/console/images', () => ({ consoleObjectStore: () => ({ putImmutable: mocks.put }) }))
 vi.mock('@/lib/images/image', () => ({ readImageDimensions: async () => ({ width: 1254, height: 1254 }), makeThumbnail: async () => Buffer.from('thumb') }))
 vi.mock('@/lib/duplicates/phash', () => ({ perceptualHash: async () => 'fedcba9876543210' }))
 vi.mock('@/lib/console/shopify-push', () => ({ pushDraftToShopifyInBackground: mocks.push }))

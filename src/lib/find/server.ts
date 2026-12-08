@@ -132,7 +132,7 @@ export async function beginParcelUpload(operator: Operator, input: { filename: s
     if (error) throw new ConsoleError('The photo upload could not be started.', error.message, true)
   }
   const store = consoleObjectStore()
-  const [uploadUrl, thumbUploadUrl] = await Promise.all([store.presignPut(key, mime, PUT_TTL_SECONDS), store.presignPut(thumbKeyFor(key), 'image/jpeg', PUT_TTL_SECONDS)])
+  const [uploadUrl, thumbUploadUrl] = await Promise.all([store.presignPut(key, mime, PUT_TTL_SECONDS, { maxBytes: PARCEL_MAX_BYTES, expectedBytes: input.bytes }), store.presignPut(thumbKeyFor(key), 'image/jpeg', PUT_TTL_SECONDS, { maxBytes: PARCEL_MAX_BYTES })])
   return { duplicate: false, id, uploadUrl, contentType: mime, thumbUploadUrl }
 }
 

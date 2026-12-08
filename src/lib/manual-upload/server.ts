@@ -8,8 +8,7 @@ import type { Operator } from '@/lib/auth/authorize'
 import { ConsoleError } from '@/lib/console/mutations'
 import { perceptualHash } from '@/lib/duplicates/phash'
 import { makeThumbnail } from '@/lib/images/image'
-import { R2ObjectStore } from '@/lib/images/storage'
-import { serverEnv } from '@/lib/env'
+import { consoleObjectStore as objectStore } from '@/lib/console/images'
 import { supabaseServer } from '@/lib/supabase/server'
 
 export const MANUAL_UPLOAD_MAX_BYTES = 50_000_000
@@ -47,14 +46,6 @@ export interface ManualUploadRow {
   intake_file_id: string | null
 }
 
-function objectStore(): R2ObjectStore {
-  return new R2ObjectStore({
-    endpoint: serverEnv.r2Endpoint,
-    accessKeyId: serverEnv.r2AccessKeyId,
-    secretAccessKey: serverEnv.r2SecretAccessKey,
-    bucket: serverEnv.r2Bucket,
-  })
-}
 
 function validatedFilename(value: string): string {
   const filename = value.trim()
@@ -135,7 +126,7 @@ export async function beginManualUpload(
   }
 
   try {
-    const uploadUrl = await objectStore().presignPut(key, mimeType, UPLOAD_URL_TTL_SECONDS)
+    const uploadUrl = await objectStore().presignPut(key, mimeType, UPLOAD_URL_TTL_SECONDS, { maxBytes: MANUAL_UPLOAD_MAX_BYTES, expectedBytes: bytes })
     return {
       uploadId,
       uploadUrl,
