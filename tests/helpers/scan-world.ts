@@ -64,15 +64,23 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   /** The fake Shopify fulfilment: lands unless told otherwise; `lostResponse` lands and then throws. A hold release the same. */
   const behaviour = { fulfil: 'lands' as 'lands' | 'lostResponse' | 'fails', release: 'lands' as 'lands' | 'lostResponse' | 'fails' }
-  const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string }) => {
+  const fulfil = vi.fn(async (input: { fulfillmentOrderIds: readonly string[]; company: string; number: string; numbers?: readonly string[] }) => {
     calls.push(`fulfil ${input.fulfillmentOrderIds.join(',')}`)
     await tick()
     if (behaviour.fulfil === 'fails') throw new Error('Shopify timed out.')
     const order = [...shop.values()].find(item => item.fulfillmentOrders.some(fo => input.fulfillmentOrderIds.includes(fo.id)))!
-    order.fulfillments.push({ id: `f-${order.name}-${order.fulfillments.length}`, status: 'SUCCESS', tracking: [{ company: input.company, number: input.number }] })
+    order.fulfillments.push({ id: `f-${order.name}-${order.fulfillments.length}`, status: 'SUCCESS', tracking: (input.numbers ?? [input.number]).map(number => ({ company: input.company, number })) })
     for (const fo of order.fulfillmentOrders) if (input.fulfillmentOrderIds.includes(fo.id)) Object.assign(fo, { status: 'CLOSED', remaining: 0, canFulfil: false })
     if (behaviour.fulfil === 'lostResponse') throw new Error('The connection was reset.')
     return { id: 'f-new' }
+  })
+  /** R5.6: the fulfilment's tracking replaced, as Shopify's fulfillmentTrackingInfoUpdate does. */
+  const updateTracking = vi.fn(async (input: { fulfillmentId: string; company: string; number: string }) => {
+    calls.push(`update ${input.fulfillmentId}`)
+    await tick()
+    const f = [...shop.values()].flatMap(order => order.fulfillments).find(item => item.id === input.fulfillmentId)
+    if (!f) throw new Error('Fulfillment does not exist.')
+    f.tracking = [{ company: input.company, number: input.number }]
   })
   /** Staff lifting a hold by hand in Shopify, or Shopify releasing it: the held items read open again. */
   const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true, holds: [] }) }
@@ -96,9 +104,10 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   const deps: ScanDeps = {
     readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new OrderUnavailableError(); return structuredClone(order) }, // as Shopify: no order for the id
-    fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
+    fulfil, releaseHolds, updateTracking, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
+    extraSlips: async number => { await tick(); return slips.filter(row => [...(row.strip.tracking?.boxes ?? []), ...(row.strip.tracking?.resent ?? [])].some(item => item.number === number)) },
     slipsListing: async n => { await tick(); return slips.filter(row => !!row.strip.tracking?.number && row.strip.with.some(item => item.number === n)) },
     slipsByNumbers: async numbers => { await tick(); return slips.filter(row => numbers.includes(row.order_number)) },
     ridersOf: async (number, carryingOrder) => { await tick(); return slips.filter(row => { const rides = (row.strip as { ridesOn?: { number?: unknown; order?: unknown } }).ridesOn; return !!rides && (String(rides.number) === number || String(rides.order) === String(carryingOrder)) }) },
@@ -151,7 +160,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     },
   }
   const gate = (n: number) => { gateSize = n }
-  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, lift, gate, insertRow, stage: (number: string, orderIds: number[]) => {
+  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, updateTracking, behaviour, lift, gate, insertRow, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })

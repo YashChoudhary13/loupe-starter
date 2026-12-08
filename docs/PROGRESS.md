@@ -57,6 +57,35 @@ built).
   cancelling": a refused DTDC read (HTTP 429) raises a false alert. Fix sent to the lead.
 
 **Next session should start with:** the reviewer's findings on `claude/flow-j`.
+## 2026-12-08 — D199 the owner's parcel actions: Change courier, Add box, Send again (branch `claude/flow-i`, not pushed)
+
+**Goal this session:** package I of the order flow (R5.4, R5.5, R5.6), taken over from a builder stopped by a usage limit.
+
+**Progress, one line per commit:**
+- Pure checks `src/lib/flow/parcel-actions.ts` + `tests/flow-parcel-actions.test.ts` (22 tests) committed. Next: merge b220e03.
+- b220e03 merged (B's box and re-send fixes). Next: the server actions.
+- Server actions `src/app/(shell)/dispatch/parcel-actions.ts` (owner only; Change courier cancels every live number then queues;
+  a failed queue after a cancel says so and the card shows the cancelled number until a page waits; Send again names the
+  parcel's other orders and cancels an unscanned re-send first) + `tests/flow-parcel-actions-server.test.ts`. Next: two numbers at the scan.
+- Two boxes at the scan (R5.5): a box number finds its parcel (`extraSlips`, asked only for a number that is no slip's own and
+  not cancelled); every order of the parcel is fulfilled once with `trackingInfo.numbers`; a one-box parcel makes the same
+  calls as before (`tests/dispatch-scan-boxes.test.ts` counts them). Next: Send again at the scan.
+- Send again at the scan (R5.6): the latest re-send's number replaces the tracking on the fulfilment each order of the parcel
+  left with (`fulfillmentTrackingInfoUpdate`, customer notified), the carrying order first, a re-read decides; one
+  `dispatch.sent_again` event (entity `dispatch_parcel`, entity_id null) per scan is the day's count. `tests/dispatch-scan-again.test.ts`.
+  Next: the owner's card on Print slips.
+- The owner's card `src/components/dispatch/ParcelActions.tsx`, pinned under Print slips for admins only (never on the
+  office PC's `?auto` page): look up, the courier, numbers and whether it left, each action behind a confirm that says
+  what is cancelled and which orders go with it. Next: docs entries and the report.
+- D199 in DECISIONS.md; report sent to `main`.
+
+**Verified:** `npx vitest run` on the order-flow list plus the four new files; `npx tsc --noEmit`, `npx eslint` on every
+touched file, `npm run build` (numbers in the commit of this line).
+
+**Not finished / known broken:** nothing live; no twin. Not proven: the two jsonb containment reads against PostgREST, the
+2026-07 `numbers` and `fulfillmentTrackingInfoUpdate` calls against Shopify, and the card in a browser.
+
+**Next session should start with:** the reviewer's findings on `claude/flow-i`.
 
 ---
 

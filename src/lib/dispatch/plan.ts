@@ -22,7 +22,9 @@ export function planPush(order: DispatchOrderSnapshot, carrier: Carrier, number:
   return { kind: 'fulfil', fulfillmentOrderIds: eligible.map(item => item.id) }
 }
 
-/** After a push: the id of a SUCCESS fulfilment carrying exactly the sent company and number, else null. */
-export function confirmsPush(order: DispatchOrderSnapshot, carrier: Carrier, number: string): string | null {
-  return order.fulfillments.find(item => item.status === 'SUCCESS' && item.tracking.length === 1 && item.tracking[0].company === carrier && item.tracking[0].number === number)?.id ?? null
+/** After a push: the id of a SUCCESS fulfilment carrying exactly the sent company and number, else null. `boxes` (D199,
+ * R5.5): the further boxes' numbers sent beside it; the fulfilment then carries exactly all of them. */
+export function confirmsPush(order: DispatchOrderSnapshot, carrier: Carrier, number: string, boxes: readonly string[] = []): string | null {
+  const numbers = [number, ...boxes]
+  return order.fulfillments.find(item => item.status === 'SUCCESS' && item.tracking.length === numbers.length && item.tracking.every(info => info.company === carrier && numbers.includes(info.number ?? '')) && numbers.every(n => item.tracking.some(info => info.number === n)))?.id ?? null
 }

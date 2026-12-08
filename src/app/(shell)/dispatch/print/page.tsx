@@ -12,6 +12,7 @@ import { autoDue, istClock, istMinutes } from '@/lib/slips/auto'
 import { listBatches, printedOrderIds, unackedBatches } from '@/lib/slips/store'
 import type { SlipBatchRow } from '@/lib/slips/types'
 import { PrintScreen, type PreviewRow, type PrintBatch, type UnackedBatch, type WaitingPage } from '@/components/slips/PrintScreen'
+import { ParcelActions } from '@/components/dispatch/ParcelActions'
 
 /** The order numbers a batch printed: its pages since D192, its rows before. */
 const numbersOf = (batch: SlipBatchRow) => batch.pages?.length ? batch.pages.map(page => page.order_number) : batch.rows.filter(row => row.mark !== 'BASELINE').map(row => row.order_number)
@@ -49,5 +50,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   if (dueCount.status === 'fulfilled') due = dueCount.value
   if (notOnPaper.status === 'fulfilled') unacked = notOnPaper.value.map(batch => { const numbers = numbersOf(batch); return { id: batch.id, count: batch.order_count, printedAt: batch.printed_at, first: numbers[0] ?? null, last: numbers.at(-1) ?? null } })
   else problems.push('The batches not yet on paper could not be read.')
-  return <>{pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} />}<PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} holdDue={holdDue} /></>
+  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} holdDue={holdDue} />
+  // D199: the owner's parcel actions, owner only, never on the office PC's auto page; pinned under the screen, which scrolls itself.
+  const mark = pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} /> // D200
+  return admin && !auto ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>
 }
