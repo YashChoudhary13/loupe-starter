@@ -68,7 +68,9 @@ export function trackedState(raw: string): Tracked['state'] {
   if (/rto|return/.test(word)) return 'returned' // rto_delivered is back at the shop, not delivered
   if (/deliver/.test(word) && !/undeliver|out_for|out for/.test(word)) return 'delivered'
   if (/cancel/.test(word)) return 'cancelled'
-  if (/softdata|created|not_picked|not picked|pickup_scheduled|pickup_awaited|booked/.test(word)) return 'booked'
+  // Live, 8 Dec 2026: every pickup_* word but pickup_completed, and assigned_to_hub, come before any pickup (DTDC's system,
+  // not a scan); only pickup_completed or later is picked up.
+  if (/softdata|created|booked|not_picked|not picked|assigned_to_hub|out_for_pickup|out for pickup|pickup_(?!completed)/.test(word)) return 'booked'
   if (/pick|transit|hub|manifest|inscan|bag|out_for|out for|dispatch|rtb/.test(word)) return 'picked_up'
   return 'unknown'
 }
@@ -111,10 +113,10 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
       const out = new Map<string, Tracked>()
       for (const number of numbers) {
         const response = await call(`${BASE}/track?reference_number=${encodeURIComponent(number)}`, { method: 'GET' })
-        const answer = (await json(response)) as { status?: unknown; data?: unknown } | null
-        const data = (Array.isArray(answer?.data) ? answer?.data[0] : answer?.data) as { status?: unknown; current_status?: unknown; event_time?: unknown; last_updated_on?: unknown } | undefined
-        const raw = String(data?.status ?? data?.current_status ?? '')
-        out.set(number, { state: response.ok ? trackedState(raw) : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof data?.event_time === 'string' ? data.event_time : typeof data?.last_updated_on === 'string' ? data.last_updated_on : null })
+        // Live, 8 Dec 2026: no `data` key; `status` and `events` (newest first, `event_time` in epoch ms) at the top.
+        const answer = (await json(response)) as { status?: unknown; events?: { event_time?: unknown }[] } | null
+        const raw = typeof answer?.status === 'string' ? answer.status : '', time = answer?.events?.[0]?.event_time
+        out.set(number, { state: response.ok ? trackedState(raw) : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof time === 'number' && Number.isFinite(time) ? new Date(time).toISOString() : null })
       }
       return out
     },

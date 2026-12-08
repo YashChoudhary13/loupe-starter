@@ -180,8 +180,8 @@ describe('couriers/dtdc: every answer classified as R2.1 wants it (D192), from t
     const send = (async () => new Response(labelPdf(LABEL_TEXTS) as unknown as BodyInit)) as unknown as typeof fetch
     expect(await dtdcCourier(config, send).label('X1011849386')).toEqual({ courier: 'DTDC', ...LABEL })
     expect(['softdata_upload', 'pickup_completed', 'rtb_manifested', 'in_transit', 'delivered', 'rto_delivered', 'cancelled', '', 'weird'].map(trackedState)).toEqual(['booked', 'picked_up', 'picked_up', 'picked_up', 'delivered', 'returned', 'cancelled', 'unknown', 'unknown'])
-    const tracked = await fake({ track: { json: { data: { status: 'pickup_completed', event_time: '2026-12-07T09:00:00Z' } } } }).courier.track(['X1'])
-    expect(tracked.get('X1')).toEqual({ state: 'picked_up', raw: 'pickup_completed', at: '2026-12-07T09:00:00Z' })
+    const tracked = await fake({ track: { json: { status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.UTC(2026, 11, 7, 9) }] } } }).courier.track(['X1'])
+    expect(tracked.get('X1')).toEqual({ state: 'picked_up', raw: 'pickup_completed', at: '2026-12-07T09:00:00.000Z' })
   })
   it('couriers(env) holds DTDC only when every DTDC value is set', () => {
     const none = { delhiveryApiKey: '', delhiveryOne: null }
