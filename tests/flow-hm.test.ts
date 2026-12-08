@@ -130,7 +130,7 @@ function statement(self: number, text: string, heldMark: boolean): { carrier: nu
   const goes = /^(?:Goes|Waits) in (\d+)'s parcel/.exec(text), out = /Stays out of (\d+)'s parcel/.exec(text)
   const carrier = goes ? Number(goes[1]) : /^Carries the parcel/.test(text) ? self : out ? Number(out[1]) : heldMark ? undefined : self
   const inParcel = [...(carrier !== undefined && carrier !== self ? [carrier] : []), ...each(text, /Also in (?:this parcel|it): ([^.]*)\./g), ...each(text, /((?:\d{4})(?:(?:, | and )\d{4})*) no longer travels? with/g),
-    ...each(text, /((?:\d{4})(?:(?:, | and )\d{4})*) leaves? /g)]
+    ...each(text, /((?:\d{4})(?:(?:, | and )\d{4})*) leaves? /g), ...each(text, /Cancelled: ([^.]*)\./g)]
   return { carrier, inParcel, named: [...text.matchAll(/\b(\d{4})\b/g)].map(m => Number(m[1])).filter(n => n !== self) }
 }
 const isHeldMark = (mark: string) => mark.includes('HOLD')

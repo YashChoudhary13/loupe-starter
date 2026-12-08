@@ -335,7 +335,8 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // H3 (review-c): a first page numbered by hand words its parcel by F's rule once every page of the person is worked;
     // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).
     const decides = (d: Ready) => DECIDES.has(d.page.kind), mine = ready.filter(d => personKey(d.order) === key)
-    const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) } }
+    // HM: once a page states an order's parcel, that statement is read again (the order no longer counts as deciding)
+    const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields); if ('parcelOf' in fields) ctx.deciding.delete(o.id) } }
     // HM (lead): an order whose page that decides its parcel prints now is read without its old statement: that page decides
     for (const done of mine) if (DECIDES.has(done.page.kind)) ctx.deciding.add(done.order.id)
     for (const done of mine.filter(d => FIRST.includes(d.page.kind))) await write(handPaper(ctx, done))

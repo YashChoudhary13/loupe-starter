@@ -45,10 +45,11 @@ export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'Internatio
  * row is its carrying order. Of the orders its slip put in the parcel: `travelsWith` are In progress and go with it;
  * `waiting` are not held but not In progress yet (a lifted hold before its "Hold -> In progress" page printed): the row
  * goes without them and they get the same number later, as rows of their own; `held` are held now and never go until
- * staff lift the hold. `inProgress` false: the hand list refuses the row until it is In progress (R7.12). `byHand`: the
+ * staff lift the hold; `cancelled` (H4c) are cancelled and their parcel has not left: their items are in this box, shown as
+ * the held ones are, with "Cancelled: take its items out of this parcel.". `inProgress` false: the hand list refuses the row until it is In progress (R7.12). `byHand`: the
  * row offers By hand (D-series only, R6.5). `DTDC` is a
  * DTDC slip printed without a number before the print queue (D184). */
-export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; waiting: string[]; held: string[]; inProgress: boolean; byHand: boolean }
+export interface HandRow { orderId: string; orderName: string; courier: HandCourier; windowDay: string; ageDays: number; travelsWith: string[]; waiting: string[]; held: string[]; cancelled: string[]; inProgress: boolean; byHand: boolean }
 /** R6.5, the owner: a hand-over happens only for nearby orders, which are D-series. Every other row types its number. */
 export const BY_HAND_ONLY_D = 'By hand is only for nearby D parcels. Type its number instead.'
 export const handOverAllowed = (strip: SlipStrip): boolean => handCourier(strip) === 'D tracking'
@@ -211,12 +212,14 @@ export function handCourier(strip: SlipStrip): HandCourier | null {
 /** DTDC D, a DTDC roll sticker and a DTDC slip without a number are one courier; a held order joins only its own (2.4 p13). */
 export const family = (courier: HandCourier | null) => (courier === 'D tracking' || courier === 'Roll sticker' ? 'DTDC' : courier)
 /** ASK 2 (lead): the orders GAP3 reads, the only ones that can be a cancelled carrier: on each slip numbered by hand, the
- * carrier it states (HM) when that is not itself; on a slip printed before the key (SHAPE), the orders it names that are
- * older and that it did not record as held. Only those not open. None: no read at all. */
+ * carrier it states (HM) when that is not itself, and when it carries, the orders it names going in its parcel (H4c: a
+ * cancelled traveller; not the held ones, whose items stayed out); on a slip printed before the key (SHAPE), the orders it
+ * names that are older and that it did not record as held. Only those not open. None: no read at all. */
 export const carrierNumbers = (slips: readonly Pick<DaySlip, 'order_number' | 'strip'>[], open: ReadonlySet<number>): number[] =>
   [...new Set(slips.filter(slip => handCourier(slip.strip)).flatMap(slip => {
     const k = slip.strip.parcelOf ?? undefined
-    return k !== undefined ? (k === slip.order_number ? [] : [k]) : (slip.strip.with ?? []).filter(item => item.number < slip.order_number && item.status !== 'HOLD').map(item => item.number)
+    const going = (slip.strip.with ?? []).filter(item => item.status !== 'HOLD')
+    return k !== undefined ? (k === slip.order_number ? going.map(item => item.number) : [k]) : going.filter(item => item.number < slip.order_number).map(item => item.number)
   }))].filter(n => !open.has(n))
 
 /** Design 2.4 point 24, R3.4 for a parcel without a booked number: Loupe does not club these (rules section 3), so the
@@ -269,11 +272,12 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   const rows = slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id), courier = handCourier(slip.strip)
     if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
-    const going = paperTravellers(slip, slips, travels).flatMap(other => {
+    const of = paperTravellers(slip, slips, travels), going = of.flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work
       return fresh && personKey(fresh) === personKey(order) && (!marked.has(fresh.id) || held(fresh)) ? [fresh] : []
     })
-    return [{ order, courier, going }]
+    // H4c (lead): the loader hands F only open slips and cancelled ones whose parcel has not left: one not open is cancelled
+    return [{ order, courier, going, cancelled: of.filter(other => !orderOf.has(other.order_id)).map(other => other.order_name) }]
   })
   // Each order in one place: carrying rows first, oldest first, take their travellers; an order taken by a kept row is not
   // a row of its own and no other row takes it; nothing is dropped that a kept row did not take.
@@ -286,10 +290,10 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   }
   const today = Date.parse(istDay(now)), names = (list: readonly SlipOrder[]) => list.map(o => o.name)
   const ready = (o: SlipOrder) => inProgress(o) && !pageWaits(o.id)
-  return kept.map(({ order, courier, going }): HandRow => {
+  return kept.map(({ order, courier, going, cancelled }): HandRow => {
     const day = windowDay(order.createdAt), free = going.filter(o => !held(o))
     return { orderId: order.id, orderName: order.name, courier, windowDay: day, ageDays: Math.max(0, Math.round((today - Date.parse(day)) / 86_400_000)),
-      travelsWith: names(free.filter(ready)), waiting: names(free.filter(o => !ready(o))), held: names(going.filter(held)), inProgress: inProgress(order), byHand: courier === 'D tracking' }
+      travelsWith: names(free.filter(ready)), waiting: names(free.filter(o => !ready(o))), held: names(going.filter(held)), cancelled: [...cancelled].sort((a, b) => num(a) - num(b)), inProgress: inProgress(order), byHand: courier === 'D tracking' }
   }).sort((a, b) => a.windowDay.localeCompare(b.windowDay) || HAND_RANK.indexOf(a.courier) - HAND_RANK.indexOf(b.courier) || num(a.orderName) - num(b.orderName))
 }
 

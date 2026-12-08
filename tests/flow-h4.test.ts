@@ -113,7 +113,7 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     w.state.open = w.state.open.filter(o => num(o.name) !== 7401); w.state.other.push(cancelled) // Shopify still returns it
     expect(await tick(w, 7401, cancelled)).toEqual(['drop', 'club 7402', 'settle'])
     w.advance(60_000); await print(w)
-    expect([words(w, 7402), words(w, 7403), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403.', 'Goes in 7402\'s parcel.', [['Qimati7402', ['Qimati7403'], []]]])
+    expect([words(w, 7402), words(w, 7403), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403. Cancelled: 7401 (take it out of this parcel).', 'Goes in 7402\'s parcel.', [['Qimati7402', ['Qimati7403'], []]]]) // H4c
   })
   it('its carrier no longer fully paid: the same, with the balance named', async () => {
     const { w } = await parcel()
@@ -308,7 +308,7 @@ describe('H4b (lead): whoever of a parcel by hand newly may not travel, the orde
     w.state.open = w.state.open.filter(o => num(o.name) !== 7402); w.state.other.push(cancelled)
     expect(await tick(w, 7402, cancelled)).toEqual(['drop', 'club 7403', 'settle'])
     w.advance(60_000); await print(w)
-    expect([words(w, 7403), hand(w)]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7401 (take it out of this parcel).', [['Qimati7403', [], ['Qimati7401']]]])
+    expect([words(w, 7403), hand(w)]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7401 (take it out of this parcel). Cancelled: 7402 (take it out of this parcel).', [['Qimati7403', [], ['Qimati7401']]]]) // H4c: both, each with its words
   })
   it('By hand in that gap: on 7403 it sends 7403 alone and says to take the held one and the cancelled one out (D tracking)', async () => {
     const { w } = await gap(couriers[2])
@@ -420,7 +420,7 @@ describe('GAP3 (lead): a cancelled carrier counts like one that may not travel, 
 })
 
 describe('ASK 2 (lead): a print request reads for GAP3 only what can be a cancelled carrier', () => {
-  it('a slip by hand naming an older order not held when it printed and not open: read; booked, recorded held, newer or open: no read', async () => {
+  it('a slip by hand naming an older order not held when it printed and not open: read; a carrier naming a member no longer open (H4c): read; booked, recorded held or open: no read', async () => {
     const who = (base: number, place: Partial<typeof GJ> = GJ) => (n: number): SlipOrder => ({ ...order(n), phone: order(base, {}, place).phone, shippingAddress: order(base, {}, place).shippingAddress })
     const [p1, p2, p3, p4, p5] = [who(7400), who(7500, {}), who(7600), who(7700), who(7800)] // p2: Mumbai, a booked DTDC number
     const w = printWorld({ open: [p1(7401), p1(7402), p2(7501), p2(7502), onHold(p3(7601)), p3(7602), p4(7701), p4(7702), p5(7801), p5(7802)], decide: decideParcel })
@@ -436,6 +436,6 @@ describe('ASK 2 (lead): a print request reads for GAP3 only what can be a cancel
     w.store.rowsByNumbers = async numbers => { reads.push(`slips ${numbers.join(',')}`); return rowsByNumbers(numbers) }
     w.advance(60_000)
     expect((await print(w)).rows.map(row => row.order_number)).toEqual([7402, 7502, 7602, 7701, 7802])
-    expect(reads).toEqual(['slips 7401', 'shopify 7401'])
+    expect(reads.sort()).toEqual(['shopify 7401', 'shopify 7702', 'slips 7401', 'slips 7702']) // 7702 left apart from 7701, which carries it
   })
 })
