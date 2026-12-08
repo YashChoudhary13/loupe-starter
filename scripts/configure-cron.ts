@@ -103,6 +103,20 @@ const JOBS: readonly CronJob[] = [
     path: '/api/cron/hold-list',
     timeoutMilliseconds: 110_000,
   },
+  {
+    // 09:00 Asia/Kolkata (D200, R6.6, R6.7): Loupe's booked parcels against the couriers; shows and alerts only.
+    name: 'loupe-morning-check',
+    schedule: '30 3 * * *',
+    path: '/api/cron/morning-check',
+    timeoutMilliseconds: 110_000,
+  },
+  {
+    // 12:00 Asia/Kolkata (D200, R6.8): Delhivery parcels booked today and no pickup marked → one owner alert.
+    name: 'loupe-pickup-check',
+    schedule: '30 6 * * *',
+    path: '/api/cron/pickup-check',
+    timeoutMilliseconds: 60_000,
+  },
 ]
 
 function required(key: string): string {
