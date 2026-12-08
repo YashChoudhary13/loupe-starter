@@ -30,16 +30,30 @@ const STALE_CLAIM_MS = 5 * 60_000
  * `fulfilled + notFulfilled` count the same orders again. `red.mark` (R5.7) and `resent` (R5.6) are not places:
  * `red.mark` orders are also counted under their courier; `resent` counts the re-sends printed in the window.
  * `complete` false: the window holds more than Shopify's three pages of 50, so the counts are short.
+ * For the Day screen: `fulfilled` is every order that left, By hand included; `sent` the fulfilled ones of each courier
+ * place; `left` the orders at a courier still to send, by who sends them: the scan at the table, or a number typed on the
+ * hand list; `needAddressOrders` and `names` are order names, so the screen can say which.
  */
 export interface DaySummary {
   day: string; watchLastRun: string | null; watchStale: boolean; orders: number; complete: boolean
-  dtdc: { booked: number; notBooked: number; x: number; d: number; roll: number; fulfilled: number; notFulfilled: number }
-  /** `pickedUp` and `pickupToday` need packages D and J: null until then. */
-  delhivery: { booked: number; notBooked: number; pickedUp: number | null; fulfilled: number; notFulfilled: number; pickupToday: boolean | null }
+  dtdc: { booked: number; notBooked: number; x: number; d: number; roll: number; fulfilled: number; notFulfilled: number; pickedUp: PickedUp | null }
+  /** `pickedUp` and `pickupToday` are the courier checks' answers (package J, `order_flow_state`): null while there is none. */
+  delhivery: { booked: number; notBooked: number; pickedUp: PickedUp | null; fulfilled: number; notFulfilled: number; pickupToday: boolean | null }
   indiaPost: number; tirupati: number; international: number; byHand: number; noCourier: number
   held: number; needAddress: number; waiting: number; cancelled: number
   red: { booking: number; address: number; mark: number }; resent: number
+  fulfilled: number; sent: Record<SentPlace, number>; left: { scan: number; type: number }; needAddressOrders: string[]; names: string[]
 }
+/** What the morning check found for one courier's parcels of the day (R6.7): orders, not parcels; `at`, when it asked. */
+export interface PickedUp { picked: number; waiting: number; at: string }
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+/** One courier's counts from package J's `morning:<day>` row (`{ at, couriers: { DTDC?: { picked, waiting }, … } }`), or null when the row has none (or something that is not two counts). */
+export function pickedOf(value: unknown, courier: 'DTDC' | 'Delhivery'): PickedUp | null {
+  const row = (value ?? {}) as { at?: unknown; couriers?: Record<string, { picked?: unknown; waiting?: unknown } | undefined> }
+  const one = row.couriers?.[courier]
+  return typeof row.at === 'string' && one && count(one.picked) && count(one.waiting) ? { picked: one.picked, waiting: one.waiting, at: row.at } : null
+}
+export type SentPlace = 'x' | 'd' | 'roll' | 'delhivery' | 'indiaPost' | 'tirupati' | 'international' | 'noCourier'
 export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'International' | 'Roll sticker' | 'Delhivery' | 'DTDC'
 /** R6.4: one parcel that left (or leaves) without a number Loupe booked; staff type its number or mark it By hand. The
  * row is its carrying order. Of the orders its slip put in the parcel: `travelsWith` are In progress and go with it;
@@ -168,22 +182,33 @@ export interface DayFacts {
   day: string; orders: readonly DayOrder[]; slips: readonly DaySlip[]; pages: readonly DayPage[]
   /** Orders Loupe fulfilled By hand (its dispatch rows). */
   handed: ReadonlySet<string>; resent: number; watchAt: string | null; complete: boolean; now: Date
+  /** Package J's answers for the day, when it has any. */
+  picked?: { dtdc: PickedUp | null; delhivery: PickedUp | null }; pickupToday?: boolean
 }
+/** The scan takes a live X or Delhivery number (R7.1), a rider's too; every other parcel at a courier is numbered by hand. */
+const scanSends = (p: Placed) => (p.place === 'dtdc' ? p.series === 'x' && p.booked : p.place === 'delhivery' && p.booked)
 export function daySummaryOf(facts: DayFacts): DaySummary {
   const watchAge = facts.now.getTime() - Date.parse(facts.watchAt ?? '')
   const s: DaySummary = {
     day: facts.day, watchLastRun: facts.watchAt, watchStale: !(watchAge <= WATCH_STALE_MS), orders: 0, complete: facts.complete,
-    dtdc: { booked: 0, notBooked: 0, x: 0, d: 0, roll: 0, fulfilled: 0, notFulfilled: 0 },
-    delhivery: { booked: 0, notBooked: 0, pickedUp: null, fulfilled: 0, notFulfilled: 0, pickupToday: null },
+    dtdc: { booked: 0, notBooked: 0, x: 0, d: 0, roll: 0, fulfilled: 0, notFulfilled: 0, pickedUp: facts.picked?.dtdc ?? null },
+    delhivery: { booked: 0, notBooked: 0, pickedUp: facts.picked?.delhivery ?? null, fulfilled: 0, notFulfilled: 0, pickupToday: facts.pickupToday ?? null },
     indiaPost: 0, tirupati: 0, international: 0, byHand: 0, noCourier: 0, held: 0, needAddress: 0, waiting: 0, cancelled: 0,
     red: { booking: 0, address: 0, mark: 0 }, resent: facts.resent,
+    fulfilled: 0, sent: { x: 0, d: 0, roll: 0, delhivery: 0, indiaPost: 0, tirupati: 0, international: 0, noCourier: 0 }, left: { scan: 0, type: 0 }, needAddressOrders: [], names: [],
   }
   const slipOf = new Map(facts.slips.map(slip => [slip.order_id, slip])), pagesOf = byOrder(facts.pages)
   for (const order of facts.orders) {
     if (windowDay(order.createdAt) !== facts.day) continue // the query is a little wider than the window; day.ts decides
     s.orders++
+    s.names.push(order.name)
     const p = placeOf(order, slipOf.get(order.id), pagesOf.get(order.id) ?? [], facts.handed.has(order.id), facts.now)
     if (p.markFailed) s.red.mark++
+    if (p.place === 'needAddress') s.needAddressOrders.push(order.name)
+    if (p.fulfilled || p.place === 'byHand') s.fulfilled++
+    const courier = p.place === 'dtdc' ? p.series : p.place
+    if (courier in s.sent && p.fulfilled) s.sent[courier as SentPlace]++
+    else if (courier in s.sent && courier !== 'noCourier') s.left[scanSends(p) ? 'scan' : 'type']++
     switch (p.place) {
       case 'dtdc': s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'delhivery': s.delhivery[p.booked ? 'booked' : 'notBooked']++; s.delhivery[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
@@ -372,6 +397,9 @@ function pairRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
     ]
   })
 }
+/** The Day tab's red items for who reads them: the owner (role admin) may mark an alert Resolved or Not resolved; staff
+ * read the same list with no button (lead, 8 Dec). Print slips' own buttons (retry, roll, answer) stay on Print slips. */
+export const forRole = (rows: readonly RedRow[], owner: boolean): RedRow[] => rows.map(row => ({ ...row, actions: owner ? row.actions.filter(action => action === 'resolve') : [] }))
 export interface RedFacts {
   /** Red, question and stuck pages (`openPages`), and address pages still waiting to print (R5.1). */
   pages: readonly SlipPage[]

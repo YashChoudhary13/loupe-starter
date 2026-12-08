@@ -110,7 +110,9 @@ const Compact = memo(function Compact({ row, outcome }: { row: ScanRow; outcome:
   </li>
 })
 
-export function ScanPanel() {
+/** `active` false (D196): another Dispatch tab shows. The camera stays open and stops reading, and a scanner's keys are
+ * left where they land. */
+export function ScanPanel({ active = true }: { active?: boolean } = {}) {
   const router = useRouter()
   const field = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState('')
@@ -130,14 +132,14 @@ export function ScanPanel() {
   /** A handheld scanner types into whatever has focus, so the field takes it back — but not while the camera runs on a
    * phone (its keyboard would cover the viewfinder) unless the packer asked to type. */
   const refocus = useCallback(() => { if (!cameraOpen.current || typingRef.current) field.current?.focus() }, [])
-  useEffect(() => { refocus() }, [refocus])
+  useEffect(() => { if (active) refocus() }, [refocus, active])
   useEffect(() => { cameraOpen.current = camera; if (camera && !typingRef.current) field.current?.blur(); else refocus() }, [camera, refocus])
   useEffect(() => { typingRef.current = typing; if (typing) field.current?.focus() }, [typing])
   const tap = (action: () => void) => () => { action(); setTimeout(refocus, 0) }
   // A scanner's keys typed while a button has focus land in the scan field, whole; its Enter submits the scan.
-  useEffect(() => routeScannerKeys(document,
+  useEffect(() => active ? routeScannerKeys(document,
     character => { setValue(current => current + character); if (field.current?.offsetParent === null) setTyping(true); field.current?.focus() },
-    () => field.current?.form?.requestSubmit()), [])
+    () => field.current?.form?.requestSubmit()) : undefined, [active])
 
   // The newest parcel is the big plate; a club waiting for its tap stays pinned above it; the rest are rows.
   const [newest, ...older] = rows
@@ -159,7 +161,7 @@ export function ScanPanel() {
           className="min-h-[52px] min-w-0 flex-1 rounded-pill bg-surface px-[18px] font-mono text-[18px] font-semibold uppercase tracking-[.03em] placeholder:font-sans placeholder:text-[16px] placeholder:font-medium placeholder:normal-case placeholder:tracking-normal placeholder:text-ink-soft focus:outline-[3px] focus:outline-ink" />
         <button type="submit" className={`min-h-[52px] rounded-pill bg-ink px-5 text-[16px] font-semibold text-white ${ink}`}>Check</button>
       </form>
-      <CameraScan look="finder" onCode={scan} paused={false} checking={rows.some(row => row.state === 'checking')} onOpenChange={setCamera} onErrorChange={setCameraError} onStart={primeQcAudio}
+      <CameraScan look="finder" onCode={scan} paused={!active} checking={rows.some(row => row.state === 'checking')} onOpenChange={setCamera} onErrorChange={setCameraError} onStart={primeQcAudio}
         tools={<button type="button" aria-pressed={typing} onClick={() => setTyping(open => !open)} className={`${tool} min-[860px]:hidden`}>Type</button>} />
     </div>
     <div className="flex min-w-0 flex-col gap-2.5 min-[860px]:rounded-card min-[860px]:bg-surface min-[860px]:p-4">

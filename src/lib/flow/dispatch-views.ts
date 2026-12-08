@@ -1,15 +1,18 @@
 import 'server-only'
 import { cache } from 'react'
-import { parcelRowsOf } from '@/lib/dispatch/store'
+import { listParcels, parcelRowsOf } from '@/lib/dispatch/store'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { CUTOFF_IST } from '@/lib/slips/auto'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts } from './alerts'
+import { istDay } from './day'
+import { holdListLate, listDue, type HoldList } from './hold-list'
+import { holdListFor } from './hold-list-store'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
-import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, type HandRow, type RedRow } from './summary'
+import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
 import { ALERT_CHANNELS, type AlertKind } from './types'
 
 /**
@@ -88,17 +91,30 @@ async function watchStamp(): Promise<string | null> {
   return typeof at === 'string' ? at : null
 }
 
+/** Package J's answers for a window day (lead, 8 Dec): `pickup:delhivery:<day>` = `{ by, at }` when Delhivery's pickup is
+ * booked for that day; `morning:<day>` = `{ at, couriers: { DTDC?: { picked, waiting }, Delhivery?: … } }`, the morning
+ * check's counts of orders with riders under their parcel's courier. No row: not booked, not checked yet. */
+export const pickupKey = (day: string) => `pickup:delhivery:${day}`
+export const morningKey = (day: string) => `morning:${day}`
+async function jAnswers(day: string): Promise<{ picked: { dtdc: PickedUp | null; delhivery: PickedUp | null }; pickupToday: boolean }> {
+  const { data, error } = await db().from('order_flow_state').select('key,value').eq('shop_domain', shop()).in('key', [pickupKey(day), morningKey(day)])
+  if (error) throw new Error(READ_FAILED)
+  const rows = Array.isArray(data) ? (data as { key: string; value: unknown }[]) : []
+  const morning = rows.find(row => row.key === morningKey(day))?.value
+  return { picked: { dtdc: pickedOf(morning, 'DTDC'), delhivery: pickedOf(morning, 'Delhivery') }, pickupToday: rows.some(row => row.key === pickupKey(day)) }
+}
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 /** R8.1 for one print day (R8.2: any day the date picker passes). */
 export async function daySummary(day: string, now = new Date()): Promise<DaySummary> {
   if (typeof day !== 'string' || !DAY.test(day) || Number.isNaN(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw new Error('Pick a day.')
   const { orders, complete } = await dayOrders(new ShopifyClient(), day)
   const ids = orders.map(order => order.id)
-  const [slips, pages, parcels, resent, watchAt] = await Promise.all([
-    byOrderIds<DaySlip>('slip_prints', SLIP_FIELDS, ids), byOrderIds<DayPage>('slip_pages', PAGE_BITS, ids), parcelRowsOf(ids), resentIn(day), watchStamp(),
+  const [slips, pages, parcels, resent, watchAt, j] = await Promise.all([
+    byOrderIds<DaySlip>('slip_prints', SLIP_FIELDS, ids), byOrderIds<DayPage>('slip_pages', PAGE_BITS, ids), parcelRowsOf(ids), resentIn(day), watchStamp(), jAnswers(day),
   ])
   const handed = new Set(parcels.filter(row => row.carrier === BY_HAND && row.status === 'fulfilled').map(row => row.order_id))
-  return daySummaryOf({ day, orders, slips, pages, handed, resent, watchAt, complete, now })
+  return daySummaryOf({ day, orders, slips, pages, handed, resent, watchAt, complete, now, ...j })
 }
 
 /** Every open order, fresh, with its slip row and pages: one read per request, shared by the hand list and the red lists.
@@ -147,4 +163,26 @@ export async function redLists(): Promise<RedRow[]> {
   if (address.error || cancels.error) throw new Error(READ_FAILED)
   const pages = [...red, ...((address.data ?? []) as unknown as SlipPage[]).filter(page => !red.some(other => other.id === page.id))]
   return redRows({ pages, cancels: (cancels.data ?? []) as NumberCancel[], alerts, open: open.orders, slips: open.slips })
+}
+
+// --- what GET /api/dispatch/view answers, one tab at a time ------------------------------------------------------------
+
+/** The hand list, and every number on a Dispatch parcel of the last week with its orders, so the field can name a number
+ * already used while staff type (the press checks again, on every parcel). */
+export async function handView(): Promise<{ rows: HandRow[]; used: Record<string, string[]> }> {
+  const [rows, { open, recent }] = await Promise.all([handList(), listParcels(7)])
+  const used: Record<string, string[]> = {}
+  for (const parcel of [...open, ...recent]) if (parcel.tracking_number) used[parcel.tracking_number] = [...new Set([...(used[parcel.tracking_number] ?? []), ...parcel.orders.map(item => item.order_name)])]
+  return { rows, used }
+}
+/** Today's hold list (G, D197) and where the day is: `due` from 4:31 pm, `late` from 5:00 pm. */
+export async function holdView(now = new Date()): Promise<{ day: string; list: HoldList | null; due: boolean; late: boolean }> {
+  const day = istDay(now)
+  return { day, list: await holdListFor(day), due: listDue(now), late: holdListLate(day, now) }
+}
+/** The Day tab: the summary of a window day and, for today, every red item. `owner` (role admin) gets the Resolved / Not
+ * resolved buttons; staff read the same list with no button (lead, 8 Dec). */
+export async function dayView(day: string, owner: boolean, now = new Date()): Promise<{ summary: DaySummary; red: RedRow[] | null }> {
+  const [summary, red] = await Promise.all([daySummary(day, now), day === istDay(now) ? redLists() : Promise.resolve(null)])
+  return { summary, red: red && forRole(red, owner) }
 }

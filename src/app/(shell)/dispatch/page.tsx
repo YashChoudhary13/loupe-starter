@@ -4,6 +4,7 @@ import { dispatchShopifyError, listDispatchOrders } from '@/lib/shopify/dispatch
 import { qcOrderStatuses } from '@/lib/qc/server'
 import { listParcels } from '@/lib/dispatch/store'
 import { DispatchScreen } from '@/components/dispatch/DispatchScreen'
+import { DispatchTabs } from '@/components/dispatch/DispatchTabs'
 import type { DispatchOrderSummary, ParcelRow } from '@/lib/dispatch/types'
 
 export const dynamic = 'force-dynamic'
@@ -22,5 +23,6 @@ export default async function DispatchPage() {
   catch { problems.push('QC status could not be loaded, so every QC badge shows as not checked.') }
   // A truncated list is not a loaded list: an order past the 300-order cut is missing, not gone, so it must
   // never be offered for discard.
-  return <DispatchScreen orders={orders} qcPassed={qcPassed} open={open} recent={recent} truncated={truncated} ordersLoaded={ordersLoaded && !truncated} error={problems.join(' ') || undefined} />
+  // D196: the four tabs; the old list stays as it was, closed at the foot of the Hand list tab.
+  return <DispatchTabs list={<DispatchScreen foot orders={orders} qcPassed={qcPassed} open={open} recent={recent} truncated={truncated} ordersLoaded={ordersLoaded && !truncated} error={problems.join(' ') || undefined} />} />
 }

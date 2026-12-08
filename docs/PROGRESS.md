@@ -86,6 +86,49 @@ touched file, `npm run build` (numbers in the commit of this line).
 2026-07 `numbers` and `fulfillmentTrackingInfoUpdate` calls against Shopify, and the card in a browser.
 
 **Next session should start with:** the reviewer's findings on `claude/flow-i`.
+## 2026-12-08 — D196: the Dispatch tabs, package F second half (branch `claude/flow-f2`, not pushed)
+
+**Goal this session:** build the approved screen draft (`fulfilment-ux/`, owner 8 Dec) into Dispatch: four tabs (Scan,
+Hand list, Hold list, Day) on one page, wired to the read side of F's first half, G's hold list and H's alerts.
+
+**State, one line per commit (newest last):**
+- 1. Typed number fulfilled in one press (`typed.ts`, `hand-number.ts`, `typed-actions.ts`): International takes a
+  carrier from `CARRIERS`, preset India Post (lead's ruling 3). Tests: `dispatch-typed`, `dispatch-hand-number`. Next: the view route.
+- 2. `GET /api/dispatch/view?part=hand|hold|day` (`dispatch-views.ts`: `handView`, `holdView`, `dayView`): sign-in as
+  the scan route, no-store, owner buttons by role (`forRole`); Day reads J's `pickup:delhivery:<day>` and `morning:<day>`
+  rows (`pickedOf`). Test: `dispatch-view-route`. Next: the tab frame with Scan mounted unchanged.
+- 3. Tab frame `DispatchTabs.tsx` (+ `useView.ts`): phone bottom bar, laptop segmented control, Scan first; every tab
+  mounted once; `ScanPanel` gets `active` only (pauses the camera's reading and the scanner-key routing on another tab);
+  `DispatchScreen` gets `foot` (no heading, no Scan) and sits closed under the Hand list. Test: `dispatch-tabs-render`.
+  Next: the Hand list tab.
+- 4. Hand list tab `HandList.tsx`: rows of yesterday and older by courier, age chips, one open row with the checked
+  number field, Fulfil (`fulfilTypedAction`), By hand on D rows (`fulfilByHandAction`), International's courier choice,
+  "Done today" (this screen's presses only), the old list closed at the foot. Test: `dispatch-hand-list-render`.
+  Next: the Hold list tab.
+- 5. Hold list tab `HoldList.tsx`: state banner (before 4:30 pm, to print, due by 5:00 pm, late, checked, none), G's
+  sections as on the paper, Print (POST `/api/slips/hold-list`), one button "All N set aside · Hold list checked"
+  (`markHoldListCheckedAction`, no undo), red "!" badge until checked. Test: `dispatch-hold-tab-render`. Next: the Day tab.
+- 6. Day tab `DayView.tsx`: date control (never past today), window line, stat pills, red items first (today) with the
+  owner's Resolved / Not resolved (`resolveAlertAction`), ledger per courier with thin meters and J's answers, other
+  counts, stopped-watcher and short-count warnings. Test: `dispatch-day-tab-render`. Next: docs and the report.
+- 7. D196 (second half) in `docs/DECISIONS.md`, this entry, the report to `main`.
+
+**Verified:** the order-flow test list plus the six new files: 92 files, 1449 passed, 4 skipped. `npx tsc --noEmit`
+clean; `npx eslint` clean on every changed file; `npm run build` completes (`/dispatch` and `/api/dispatch/view` built).
+No twin this round: the screens are proven by render tests only.
+
+**Not finished / known broken:**
+- Not run in a browser: tab switching, the camera staying open across tabs, focus and the phone bar are proven only by
+  render tests and the code.
+- "Done today" on the Hand list lists this screen's presses only (nothing reads the day's typed fulfilments).
+- Not built from the draft: the receipt-barcode Scan button on a hand-list row, Day's "Open order" and the link from
+  Held to the Hold list, the Hold list's draft sections (it uses G's paper sections instead), any sound on the new tabs,
+  a heartbeat refresh of Day (each tab reads when opened and after a press).
+
+**Surprises:** none in the code; the draft's number shapes (D and 9 digits, Tirupati 8 to 12) were replaced by the
+lead's rulings (D and 10, Tirupati 12).
+
+**Next session should start with:** the reviewer's findings on `c4c8d5f..HEAD`, then a twin run of the four tabs.
 
 ---
 
