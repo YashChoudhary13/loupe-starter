@@ -200,6 +200,10 @@ export async function fulfilByHand(orderId: string, by: string, deps: ByHandDeps
       else lines.push(await send(parcelId, order.name, fresh, its, by, deps))
     }
   }
+  // H4c (review-ed, 8 Dec): a cancelled order stated in this box that F no longer counts in it (the heir's own page waits):
+  // its items are still in the box, as the hand list's row says.
+  const box = slip.strip.parcelOf ?? slip.order_number
+  for (const row of cancelled) if (row.strip.parcelOf === box && !travellers.some(t => t.row === row)) lines.push({ orderName: freshOf.get(row.order_id)!.name, outcome: 'left', say: `${gone(freshOf.get(row.order_id)!)}. Take its items out of the parcel.` })
   const fulfilled = lines.filter(item => item.outcome === 'fulfilled').length
   if (fulfilled) await guard('by hand markHanded write failed', () => deps.store.markHanded(parcelId, by, deps.now()))
   const failed = lines.some(item => item.outcome === 'failed' || item.outcome === 'busy')
