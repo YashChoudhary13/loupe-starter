@@ -205,7 +205,7 @@ export function editedNow(flag: boolean, stored: readonly StoredLine[] | null | 
   return changes.added.length > 0 || changes.removed.length > 0
 }
 /** One sentence at every door: the scan reads no pages, and the page may not be queued yet (the watcher's next pass). */
-export const editedSay = (name: string, again: 'scan' | 'push' = 'scan') => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then ${again} again. If nothing prints, wait 3 minutes and press Print again.`
+export const editedSay = (name: string, again: 'scan' | 'push' | 'try' = 'scan') => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then ${again} again. If nothing prints, wait 3 minutes and press Print again.`
 /** ED case A (lead, 8 Dec): an order whose slip row carries `edited: true` stops the whole parcel through the stop path
  * (the carrier's line `stop`, a partner's `block`), the LAST of the stops: only when the parcel would otherwise send. Never
  * for an order cancelled, held or not fully paid now (its own line leaves it, R1.3), nor one with nothing left to send

@@ -251,16 +251,18 @@ async function hand() {
   await print(w)
   return { w, e: watcher(w) }
 }
-/** By hand over the slips as they stand, the orders as Shopify has them and the pages waiting in Print slips. */
-function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = []) {
-  const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {})), rows(w))
+/** By hand over the slips as they stand, the orders as Shopify has them (their lines as `readDispatchOrder` reads them, all on
+ * one page unless `complete` is false) and the pages waiting in Print slips. */
+function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = [], complete = true) {
+  const lines = (m: number) => [...w.state.open, ...w.state.other].find(o => num(o.name) === m)!.lines
+  const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', { ...(cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {}), lines: lines(m), linesComplete: complete })), rows(w))
   const waits = [...w.state.pages.values()].filter(p => HAND_WAITS.includes(p.kind) && WAITING_STATES.includes(p.state)).map(p => p.order_id)
   const deps: ByHandDeps = { ...s.deps, waitingPages: async ids => new Set(ids.filter(id => waits.includes(id))), fulfil: input => s.deps.fulfil(input as never), store: { ...s.deps.store, markHanded: async () => undefined },
       openParcel: async (o, by) => (await s.deps.openParcel({ number: null as never, carrier: 'By hand' as never, order: o, by })).parcelId,
     addRow: async (parcelId, o, by, parcelOf) => (await s.deps.addRow(parcelId, o, by, { parcelOf, tracking: 'By hand' }))?.row ?? null }
   return fulfilByHand(gid(n), 'desk', deps, travelsWith.map(m => `Qimati${m}`)).then(out => ({ say: out.say, lines: out.lines.map(line => `${line.orderName} ${line.outcome}`), sent: s.calls.filter(c => c.startsWith('fulfil')) }))
 }
-const say = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again.`
+const say = (n: number) => `Qimati${n} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then try again. If nothing prints, wait 3 minutes and press Print again.`
 
 describe('ED (lead): By hand refuses a parcel holding an order edited since its page printed', () => {
   it('the order itself edited: refused, nothing sent', async () => {
@@ -281,6 +283,40 @@ describe('ED (lead): By hand refuses a parcel holding an order edited since its 
     e.cancel(7403); await e.tick()
     expect([flag(w, 7402), flag(w, 7403)]).toEqual([true, true])
     expect((await byHand(w, 7401, [], [7402], [7403])).lines).toEqual(['Qimati7401 fulfilled', 'Qimati7402 left', 'Qimati7403 left'])
+  })
+})
+
+describe('ED2 (lead): By hand also compares the lines itself, as the watcher does (before its pass, or while it is down)', () => {
+  it('the order itself edited, no flag yet: refused, nothing sent', async () => {
+    const { w, e } = await hand()
+    e.change(7401, o => added(o))
+    expect([flag(w, 7401), await byHand(w, 7401, [7402, 7403])]).toEqual([undefined, { say: say(7401), lines: [], sent: [] }])
+  })
+  it('an order it would send edited (a piece taken off), no flag yet: the whole parcel refused, naming it', async () => {
+    const { w, e } = await hand()
+    e.change(7403, o => ({ ...o, lines: o.lines.map(line => ({ ...line, quantity: 1, unfulfilledQuantity: 1 })) }))
+    expect([flag(w, 7403), await byHand(w, 7401, [7402, 7403])]).toEqual([undefined, { say: say(7403), lines: [], sent: [] }])
+  })
+  it('held or cancelled, edited, no flag: each keeps its own line, as the order asked for and as one in its parcel', async () => {
+    const { w, e } = await hand()
+    e.change(7402, o => added(onHold(o))); e.change(7403, o => added(o)); e.cancel(7403)
+    expect((await byHand(w, 7401, [], [7402], [7403])).lines).toEqual(['Qimati7401 fulfilled', 'Qimati7402 left', 'Qimati7403 left'])
+    const own = await hand()
+    own.e.change(7401, o => added(onHold(o)))
+    expect((await byHand(own.w, 7401, [7402, 7403], [7401])).say).toMatch(/^Qimati7401 is on hold \(/)
+    own.e.change(7401, o => added(o)); own.e.cancel(7401)
+    expect((await byHand(own.w, 7401, [7402, 7403], [], [7401])).say).toBe('Qimati7401 is cancelled. Do not send it.')
+  })
+  it('a row printed by the old code (no lines), or lines that did not all arrive: the flag alone decides', async () => {
+    for (const old of [true, false]) { // the old code's rows; or Shopify's lines on more than one page (`linesComplete` false)
+      const { w, e } = await hand()
+      e.change(7401, o => added(o)); e.change(7403, o => added(o, 2))
+      if (old) for (const m of [7401, 7403]) w.state.rows.get(gid(m))!.lines = null
+      expect((await byHand(w, 7401, [7402, 7403], [], [], old)).sent).toEqual(['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403'])
+    }
+    const { w, e } = await hand(), r = w.state.rows.get(gid(7401))!
+    e.change(7401, o => added(o)); r.lines = null; r.strip = { ...r.strip, edited: true } // a flag on a row without lines
+    expect(await byHand(w, 7401, [7402, 7403])).toEqual({ say: say(7401), lines: [], sent: [] })
   })
 })
 

@@ -28,7 +28,7 @@ import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
 import { supabaseCancelDeps } from '@/lib/flow/cancels'
-import { ackBatch, createBatch, listBatches, supabasePrintStore, unackedBatches, waitingOrders } from '@/lib/slips/store'
+import { ackBatch, createBatch, listBatches, liveSlips, loadRowsByNumbers, supabasePrintStore, unackedBatches, waitingOrders } from '@/lib/slips/store'
 
 const BATCH = '11111111-2222-4333-8444-555555555555'
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
@@ -140,6 +140,16 @@ describe('a batch reprinted (by hand, or by the office PC when it is not on pape
     const response = await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))
     expect(response.status).toBe(409); expect(await response.text()).toBe('Nothing reprinted: Qimati2 (it has no live tracking number now).')
     expect(did('slip_batches', 'update')[0]!.args[0]).toEqual({ acked_at: expect.any(String) }); expect(mocks.readOrders).not.toHaveBeenCalled()
+  })
+})
+
+describe('the doors\' slip reads carry the stored lines (ED2): one read serves By hand and the scan', () => {
+  it('the rows by order number and the rows by live number select `lines` with the row; nothing to look for reads nothing', async () => {
+    db.queue.push({ data: [] }, { data: [] })
+    await loadRowsByNumbers([7401]); await liveSlips('X9000000001')
+    expect(did('slip_prints', 'select').map(call => call.args[0])).toEqual(Array(2).fill('id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at,lines'))
+    db.calls.length = 0
+    expect([await loadRowsByNumbers([]), await liveSlips(''), db.calls]).toEqual([[], [], []])
   })
 })
 

@@ -1,4 +1,5 @@
 import 'server-only'
+import type { LinedSlipRow } from '@/lib/dispatch/scan-plan'
 import { ridersOf } from '@/lib/dispatch/scan-slips'
 import { requestCancel } from '@/lib/flow/cancels'
 import { queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
@@ -8,6 +9,8 @@ import { firstPrintedOf, HEALTHY, type CourierHealth, type PrintStore, type Stor
 import type { Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
+/** ED2 (lead): a row as the doors read it, with the lines its last first slip or Order edited page stored. */
+const LINED_FIELDS = `${ROW_FIELDS},lines`
 /** slip_pages points at slip_batches and at slip_prints, so the batch's own rows are named by their key (D192). */
 const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
 const READ_FAILED = 'Printed slips could not be read. Reload and try again.'
@@ -91,12 +94,13 @@ export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow
   if (error) throw new Error(READ_FAILED)
   return (data as unknown as SlipPrintRow | null) ?? null
 }
-/** The stored slip rows of these order numbers (D184): what numbers a customer's older orders carry. */
-export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]> {
+/** The stored slip rows of these order numbers (D184): what numbers a customer's older orders carry; with their stored
+ * lines (ED2), as By hand and the scan compare them. */
+export async function loadRowsByNumbers(orderNumbers: readonly number[]): Promise<LinedSlipRow[]> {
   if (!orderNumbers.length) return []
-  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).in('order_number', [...orderNumbers])
+  const { data, error } = await db().from('slip_prints').select(LINED_FIELDS).eq('shop_domain', shop()).in('order_number', [...orderNumbers])
   if (error) throw new Error(READ_FAILED)
-  return (data ?? []) as unknown as SlipPrintRow[]
+  return (data ?? []) as unknown as LinedSlipRow[]
 }
 /** Slip rows of these orders with the columns the pipeline reads, each with when its first page that could leave printed
  * (design 2.4 point 2): the earliest printed page that was not a HOLD slip; null while there is none; a row from before
@@ -114,13 +118,14 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
   }
   return out
 }
-/** Scan to fulfil (D191): slip rows whose live DTDC number is this one. A jsonb path filter, proven on the twin's PostgREST.
+/** Scan to fulfil (D191): slip rows whose live DTDC number is this one, with their stored lines (ED2). A jsonb path filter,
+ * proven on the twin's PostgREST.
  * ponytail: no index on the path; slip_prints grows by ~100 rows a day, add an expression index if a scan ever feels slow. */
-export async function liveSlips(number: string): Promise<SlipPrintRow[]> {
+export async function liveSlips(number: string): Promise<LinedSlipRow[]> {
   if (!number) return [] // a slip without a booking stores number '' — an empty scan must never match those rows
-  const { data, error } = await db().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
+  const { data, error } = await db().from('slip_prints').select(LINED_FIELDS).eq('shop_domain', shop()).eq('strip->tracking->>number', number).limit(5)
   if (error) throw new Error(READ_FAILED)
-  return (data ?? []) as unknown as SlipPrintRow[]
+  return (data ?? []) as unknown as LinedSlipRow[]
 }
 /** Slip rows that list this number among the numbers cancelled on them (`strip @> {"tracking":{"cancelled":[n]}}`). */
 export async function cancelledSlips(number: string): Promise<SlipPrintRow[]> {
