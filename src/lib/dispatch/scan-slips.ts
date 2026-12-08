@@ -2,6 +2,7 @@ import 'server-only'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import type { SlipMarks } from './push'
 
 /**
  * Riders (R3.3, order-flow package B): a newer order that joins a parcel whose slip already printed gets no number of its
@@ -24,16 +25,18 @@ export async function ridersOf(number: string, carryingOrderNumber: number): Pro
   return [...(byNumber.data ?? []), ...(byOrder.data ?? [])] as unknown as SlipPrintRow[]
 }
 
-/** B3 at the hand list's door: each order's `takenOut` mark from its own slip row (one row per order), for the orders that
- * carry one. An order with no slip row, or no mark, is absent. A failed read throws: the push must not go blind. */
-export async function takenOutMarks(orderIds: readonly string[]): Promise<Map<string, { order: number; number: string | null }>> {
+/** The hand list's door, one read: each order's marks from its own slip row (one row per order), B3's `takenOut` and ED's
+ * `edited` (only `true` counts), for the orders that carry one. An order with no slip row, or no mark, is absent. A failed
+ * read throws: the push must not go blind. */
+export async function slipMarks(orderIds: readonly string[]): Promise<Map<string, SlipMarks>> {
   if (!orderIds.length) return new Map()
-  const { data, error } = await supabaseServer().from('slip_prints').select('order_id,takenOut:strip->takenOut').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
+  const { data, error } = await supabaseServer().from('slip_prints').select('order_id,takenOut:strip->takenOut,edited:strip->edited').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
   if (error) throw new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.')
-  const marks = new Map<string, { order: number; number: string | null }>()
-  for (const row of (data ?? []) as { order_id: string; takenOut: { order?: unknown; number?: unknown } | null }[]) {
+  const marks = new Map<string, SlipMarks>()
+  for (const row of (data ?? []) as { order_id: string; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
     const mark = row.takenOut
-    if (mark && typeof mark === 'object') marks.set(row.order_id, { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null })
+    const takenOut = mark && typeof mark === 'object' ? { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null } : null
+    if (takenOut || row.edited === true) marks.set(row.order_id, { takenOut, edited: row.edited === true })
   }
   return marks
 }

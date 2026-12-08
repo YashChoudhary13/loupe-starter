@@ -6,7 +6,7 @@ vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
 vi.mock('@/lib/dispatch/store', () => ({ stageTracking: mocks.stage, groupOrder: vi.fn(), ungroupOrder: vi.fn(), discardParcel: vi.fn(), supabasePushStore: () => ({}) }))
 vi.mock('@/lib/dispatch/push', () => ({ pushParcel: mocks.push }))
-vi.mock('@/lib/dispatch/scan-slips', () => ({ takenOutMarks: mocks.takenOut }))
+vi.mock('@/lib/dispatch/scan-slips', () => ({ slipMarks: mocks.takenOut }))
 import { pushParcelAction, stageTrackingAction } from '@/app/(shell)/dispatch/actions'
 
 const PARCEL = '3f0c5a0e-6d0b-4a53-9d2e-0a4a3b1f7c11'
@@ -36,7 +36,7 @@ describe('dispatch actions', () => {
     expect(typeof (mocks.clientOptions[1] as { fetchImpl?: unknown }).fetchImpl).toBe('function')
     expect(mocks.push.mock.calls[0].slice(0, 2)).toEqual([PARCEL, 'owner@example.test'])
     expect(mocks.push.mock.calls[0][3]).toEqual(expected())
-    expect(mocks.push.mock.calls[0][2].takenOutOf).toBe(mocks.takenOut) // B3: the push reads each order's slip mark
+    expect(mocks.push.mock.calls[0][2].marksOf).toBe(mocks.takenOut) // B3 and ED: the push reads each order's slip marks
   })
   it('rejects a parcel id that is not a uuid', async () => { expect((await pushParcelAction('1; drop table', expected())).ok).toBe(false); expect(mocks.push).not.toHaveBeenCalled() })
   it('rejects confirmed values that are not a carrier, a number and 1-50 Shopify order ids', async () => {
