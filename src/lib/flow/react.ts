@@ -1,6 +1,6 @@
 import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
-import { holdReason, PAID, type HoldFacts } from '@/lib/slips/plan'
+import { holdReason, isHeld, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { addressHash, assignedNumber, lineChanges, liveNumbers, slipLines, type StoredLine } from './numbers'
@@ -150,7 +150,13 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   }
   // R4.5: held_at stays set until the released page prints (B clears it then, with address_key and lines), so the
   // released page, which books from the order as it is then, is the only page while it waits (lead, D195).
-  if (row.held_at) return [...edits(row, fresh, ctx), { do: 'queue', kind: 'released' }] // ED: the scan reads no pages
+  // ED: the flag (the scan reads no pages). ED-L (lead): an order packed before its hold, edited since, gets its Order edited page
+  // with the released page, so one request prints both, released first; a released page after a HOLD slip only prints the
+  // whole list and stores the lines itself.
+  if (row.held_at) {
+    const changes = row.lines && !isHeld(row.mark) ? lineChanges(row.lines, slipLines(fresh)) : null
+    return [...edits(row, fresh, ctx), { do: 'queue', kind: 'released' }, ...(changes && (changes.added.length || changes.removed.length) ? [{ do: 'queue', kind: 'added', detail: changes } as Action] : [])]
+  }
   // A null `address_key` or `lines` (a row printed before B went live) is not comparable: no page from it (lead, D195).
   // R5.1; its riders are another person now (R0) and split off (lead, D195). ED: the flag after the cancel, before the pages.
   const moved = row.address_key !== null && row.address_key !== addressHash(fresh)

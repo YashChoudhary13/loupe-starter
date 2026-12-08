@@ -49,7 +49,8 @@ describe('ED (lead): react sets the flag ahead of the page and removes it once n
   it('held: the flag and no page; held already: the flag alone; its hold lifted: the flag before its released page', () => {
     expect(dos(react(row(7401), added(heldFlow(7401)), T0, ctx()))).toEqual(['edited true', 'held'])
     expect(dos(react(row(7401, { held_at: T0.toISOString() }), added(heldFlow(7401)), T0, ctx()))).toEqual(['edited true'])
-    expect(dos(react(row(7401, { held_at: T0.toISOString() }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released'])
+    expect(dos(react(row(7401, { held_at: T0.toISOString() }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released', 'queue added']) // ED-L: one request
+    expect(dos(react(row(7401, { held_at: T0.toISOString(), mark: 'HOLD' }), added(flow(7401)), T0, ctx()))).toEqual(['edited true', 'queue released']) // never packed: printed whole
   })
   it('not In progress: the flag and no page, so no door sends it once it is marked', () => {
     expect(dos(react(row(7401), added(flow(7401, { fulfillmentOrders: [{ id: 'fo7401', status: 'OPEN', holdReasons: [] }] })), T0, ctx()))).toEqual(['edited true'])
@@ -298,20 +299,41 @@ describe('ED-L (lead): only a first slip or an Order edited page stores the line
     expect([edit.rows.map(r => [r.order_number, r.page?.kind, r.page?.detail.added]), flag(w, 7402)]).toEqual([[[7402, 'added', [{ title: 'Earrings', sku: 'ER5', quantity: 1 }]]], undefined])
     expect((await byHand(w, 7402, [7403], [7401])).sent).toEqual(['fulfil fo7402', 'fulfil fo7403'])
   })
-  it('an order edited while held: its released page leaves the lines and the flag; the Order edited page follows at the next tick', async () => {
+  it('an order packed, held, edited, released: one request prints its released page, then its Order edited page; nothing after', async () => {
     const { w, e } = await hand()
     e.change(7402, onHold); await e.tick()
     e.change(7402, o => added(o, 6)); await e.tick()
     e.change(7402, lift); await e.tick()
-    expect([flag(w, 7402), waiting(w, 7402)]).toEqual([true, ['released']])
-    const before = w.row(7402).lines
-    await print(w)
-    expect([w.row(7402).lines, flag(w, 7402), waiting(w, 7402)]).toEqual([before, true, []])
+    expect([flag(w, 7402), waiting(w, 7402)]).toEqual([true, ['added', 'released']])
+    expect(await byHand(w, 7401, [7403])).toMatchObject({ sent: ['fulfil fo7401', 'fulfil fo7403'] }) // its released page waits: left
+    const out = await print(w), fresh = w.state.open.find(o => num(o.name) === 7402)!
+    expect(out.rows.filter(r => r.order_number === 7402).map(r => [r.page?.kind, r.page?.detail.added ?? null])).toEqual([['released', null], ['added', [{ title: 'Earrings', sku: 'ER6', quantity: 1 }]]])
+    expect([flag(w, 7402), w.row(7402).lines, w.state.reported.filter(id => id === 'fo7402').length]).toEqual([undefined, slipLines(fresh), 2]) // its first slip and this release
     await e.tick()
-    expect(waiting(w, 7402)).toEqual(['added'])
-    expect(await byHand(w, 7401, [7402, 7403])).toEqual({ say: say(7402), lines: [], sent: [] })
+    expect(waiting(w, 7402)).toEqual([])
+  })
+  it('an order printed HOLD, edited while held, released: its released page prints the whole list and stores it; no Order edited page', async () => {
+    const mk = who(7400, DL), w = printWorld({ open: [onHold(mk(7401))], decide: decideParcel }), e = watcher(w)
     await print(w)
-    expect([flag(w, 7402), (await byHand(w, 7401, [7402, 7403])).sent]).toEqual([undefined, ['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403']])
+    e.change(7401, o => added(o, 7)); await e.tick() // held: the flag, no page
+    e.change(7401, lift); await e.tick()
+    expect([flag(w, 7401), waiting(w, 7401)]).toEqual([true, ['released']])
+    await print(w)
+    expect([flag(w, 7401), w.row(7401).lines]).toEqual([undefined, slipLines(w.state.open[0])])
+    await e.tick()
+    expect(waiting(w, 7401)).toEqual([])
+  })
+  it('the lines write fails twice, then goes through: stored, flag removed, nothing queued; three failures leave the flag and the page comes again', async () => {
+    for (const fails of [2, 3]) {
+      const { w, watcher: e } = await parcel()
+      e.change(7401, o => added(o)); await e.tick()
+      const { setPrinted } = w.store
+      let left = fails
+      w.store.setPrinted = async (id, fields) => (id === gid(7401) && left-- > 0 ? false : setPrinted(id, fields))
+      await print(w)
+      await e.tick()
+      expect([fails, flag(w, 7401), waiting(w, 7401)]).toEqual(fails === 2 ? [2, undefined, []] : [3, true, ['added']])
+    }
   })
   it('a row without lines (printed by the old code) gets them from any page', async () => {
     const mk = who(7400, GJ), w = printWorld({ open: [mk(7401)], decide: decideParcel })

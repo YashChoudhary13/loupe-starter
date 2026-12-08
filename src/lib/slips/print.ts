@@ -243,23 +243,29 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const booking = Date.now()
 
   // 5. Paper: every ready page, by order number, marked printed first; a page another hand dropped meanwhile stays off it.
-  ready.sort((a, b) => a.page.order_number - b.page.order_number || a.page.created_at.localeCompare(b.page.created_at))
+  // ED-L (lead): an order's Order edited page prints after its other pages (its released page first).
+  ready.sort((a, b) => a.page.order_number - b.page.order_number || Number(a.page.kind === 'added') - Number(b.page.kind === 'added') || a.page.created_at.localeCompare(b.page.created_at))
   if (ready.length && !batchId) batchId = await store.createBatch({ by, fromNumber })
   const printed: Ready[] = []
   for (const done of ready) if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' ? { detail: done.page.detail } : {}) })) printed.push(done)
   const printedAt = deps.now().toISOString(), note = `Packing slip printed from Loupe by ${by}`
-  const progress = new Map<string, { progress: Progress; error: string | null }>()
+  const progress = new Map<string, { progress: Progress; error: string | null }>(), marking = new Set<string>()
   for (let start = 0; start < printed.length; start += MARK_AT_ONCE) {
     await Promise.all(printed.slice(start, start + MARK_AT_ONCE).map(async done => {
       const order = done.order, kind = done.page.kind, row = ctx.rows.get(order.id)
       // E's write rules (design 2.4): lines at every print; the address hash when a first slip, a release or an address
       // page prints (a Need Address row too); held_at set with a HOLD mark when not set yet, cleared by a printed release (point 15).
-      // ED-L (lead): only a page that showed the desk the lines stores them: an "Order edited" page (the changes), and any page
-      // of a row without lines, which a first slip (the whole list) always is: its request made the row. Every other page
-      // leaves the lines, and the flag, as they are.
-      const shows = kind === 'added' || !row?.lines
-      const stored = await store.setPrinted(order.id, { mark: done.mark, ...(shows ? { lines: slipLines(order) } : {}), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
-        ...(isHeld(done.mark) ? (row?.held_at ? {} : { heldAt: printedAt }) : kind === 'released' ? { heldAt: null } : {}) })
+      // ED-L (lead): only a page that showed the desk the lines stores them: an "Order edited" page (the changes), and a page of
+      // an order never packed, which prints the whole list (`items`: a first slip, or a released page after a HOLD slip only);
+      // any page of a row without lines gives it its baseline. Every other first kind (released, address, courier, club) prints
+      // at most 8 lines and marks nothing changed: it leaves the lines, and the flag, as they are.
+      const shows = kind === 'added' || !row?.firstPrinted || !row?.lines
+      const fields = { mark: done.mark, ...(shows ? { lines: slipLines(order) } : {}), ...(ADDRESS_PAGES.has(kind) ? { addressKey: addressHash(order) } : {}),
+        ...(isHeld(done.mark) ? (row?.held_at ? {} : { heldAt: printedAt }) : kind === 'released' ? { heldAt: null } : {}) }
+      // ED-L (lead): three tries in all; a give-up keeps the flag and the page comes again, the safe side (a known limit).
+      let stored = false
+      for (let tries = 0; tries < 3 && !stored; tries++) stored = await store.setPrinted(order.id, fields)
+      if (!stored) console.error('lines not stored after three tries', order.name)
       // ED (lead): the edited flag goes once the page is printed and the lines it showed are stored, and only a flag read under
       // the person's claim (one the watcher set meanwhile stays; the heal sets it again for an `added` page still waiting).
       if (stored && shows && row?.strip.edited === true) await store.patchStrip(order.id, { edited: null }).catch(cause => console.error('edited flag not cleared', order.name, why(cause)))
@@ -267,6 +273,8 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       // In progress: first slips and released holds that go now (R4.5), and the open part an edit added (point 39: the scan
       // and By hand fulfil only the In progress part); the other pages' orders are In progress already.
       if (kind !== 'slip' && kind !== 'released' && kind !== 'added') return
+      if (marking.has(order.id)) return // its released and Order edited pages print together (ED-L): one report
+      marking.add(order.id)
       const result = await markInProgress(order, done.mark, note, deps.reportProgress)
       progress.set(order.id, result)
       await store.setProgress(order.id, result.progress, result.error)
