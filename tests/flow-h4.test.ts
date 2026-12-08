@@ -241,6 +241,7 @@ describe('H4 (lead): the watcher sends the club page once', () => {
         const key = `${input.kind} ${input.orderNumber}`; if (queued.includes(key)) return 'already' as const; queued.push(key); return 'queued' as const
       },
       dropPages: async () => 0, requestCancel: async () => 'unknown' as const, raiseAlert: async () => 'raised' as const,
+      addedPages: async () => ({ waiting: [], printed: [] }), editedRows: async () => [], markEdited: async () => undefined, // no edits here (ED)
     } as unknown as WatchDeps
     const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder) => { const s = shop.get(gid(n))!; s.order = edit(s.order); s.at = at.toISOString() }
     return { w, deps, queued, settled, change, fail }

@@ -208,8 +208,9 @@ export function supabasePrintStore(): PrintStore {
       return true
     },
     setPrinted: async (orderId, fields) => {
-      const { error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
+      const { data, error } = await db().from('slip_prints').update({ mark: fields.mark, lines: fields.lines, ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId).select('order_id')
       if (error) console.error('slip row not updated after print', orderId, error.message)
+      return !error && (data ?? []).length === 1
     },
     health: async id => {
       const { data, error } = await db().from('order_flow_state').select('value').eq('shop_domain', shop()).eq('key', `courier:${id}`).maybeSingle()

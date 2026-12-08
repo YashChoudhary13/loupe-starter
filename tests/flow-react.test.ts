@@ -167,7 +167,7 @@ describe('react: one test per row of the design table (§2.5)', () => {
     // an address page beside it, because the released page books from the order as it is when it prints.
     expect(react(wasHeld, moved(9801, { fulfillmentOrders: released.fulfillmentOrders }), EVENING, OPEN)).toEqual([{ do: 'queue', kind: 'released' }])
     const edited = order(9801, { lines: [...order(9801).lines, { ...order(9801).lines[0], sku: 'AK087', title: 'Anklet' }] })
-    expect(react(wasHeld, edited, EVENING, OPEN)).toEqual([{ do: 'queue', kind: 'released' }])
+    expect(react(wasHeld, edited, EVENING, OPEN)).toEqual([{ do: 'edited', on: true }, { do: 'queue', kind: 'released' }]) // ED: the scan reads no pages
     // B prints it and clears held_at, writing address_key and lines from the order as printed: nothing more to do.
     const printed = { ...wasHeld, held_at: null, address_key: addressHash(moved(9801)), lines: slipLines(moved(9801)), strip: strip({ tracking: { number: 'X300', addressKey: '' } }) }
     expect(react(printed, moved(9801), EVENING, OPEN)).toEqual([])
@@ -200,12 +200,12 @@ describe('react: one test per row of the design table (§2.5)', () => {
   it('R5.3: items added while In progress queue "Order edited, added items"; the number stays; B works the lines out at print', () => {
     const ring = order(9801).lines[0]
     const edited = order(9801, { lines: [{ ...ring, unfulfilledQuantity: 3, quantity: 3 }, { ...ring, title: 'Anklet', variantTitle: null, sku: 'AK087', quantity: 1, unfulfilledQuantity: 1 }] })
-    expect(react(row(9801), edited, BEFORE_CUTOFF, OPEN)).toEqual([{ do: 'queue', kind: 'added', detail: { added: [{ title: 'Ring / Gold', sku: 'RS101', quantity: 1 }, { title: 'Anklet', sku: 'AK087', quantity: 1 }], removed: [] } }])
+    expect(react(row(9801), edited, BEFORE_CUTOFF, OPEN)).toEqual([{ do: 'edited', on: true }, { do: 'queue', kind: 'added', detail: { added: [{ title: 'Ring / Gold', sku: 'RS101', quantity: 1 }, { title: 'Anklet', sku: 'AK087', quantity: 1 }], removed: [] } }])
     // A removal alone prints the page too, so a refunded piece is not packed (lead: "Order edited, removed items" on top).
     const removed = order(9801, { lines: [{ ...ring, unfulfilledQuantity: 0 }] })
-    expect(react(row(9801), removed, BEFORE_CUTOFF, OPEN)).toEqual([{ do: 'queue', kind: 'added', detail: { added: [], removed: [{ title: 'Ring / Gold', sku: 'RS101', quantity: 2 }] } }])
-    // Not In progress: its slip will carry the edited items; nothing extra.
-    expect(react(row(9801), { ...edited, fulfillmentOrders: [{ id: 'fo', status: 'OPEN', holdReasons: [] }] }, BEFORE_CUTOFF, OPEN)).toEqual([])
+    expect(react(row(9801), removed, BEFORE_CUTOFF, OPEN)).toEqual([{ do: 'edited', on: true }, { do: 'queue', kind: 'added', detail: { added: [], removed: [{ title: 'Ring / Gold', sku: 'RS101', quantity: 2 }] } }])
+    // Not In progress: its slip will carry the edited items; no page, but the flag (ED), so no door sends it once marked.
+    expect(react(row(9801), { ...edited, fulfillmentOrders: [{ id: 'fo', status: 'OPEN', holdReasons: [] }] }, BEFORE_CUTOFF, OPEN)).toEqual([{ do: 'edited', on: true }])
     // A row printed before D195 stored no lines: nothing to compare with.
     expect(react(row(9801, { lines: null }), edited, BEFORE_CUTOFF, OPEN)).toEqual([])
     expect(lineChanges(slipLines(edited), slipLines(edited))).toEqual({ added: [], removed: [] })
