@@ -7,10 +7,11 @@ vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => o
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared-tokens'; constructor(options: unknown) { mocks.clientOptions.push(options) } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), releaseHolds: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
 vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
-vi.mock('@/lib/slips/store', () => ({ liveSlips: vi.fn(), cancelledSlips: vi.fn(), slipsListing: vi.fn(), loadRowsByNumbers: vi.fn() }))
+vi.mock('@/lib/slips/store', () => ({ cancelledSlips: vi.fn(), slipsListing: vi.fn() }))
 vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
-vi.mock('@/lib/dispatch/scan-slips', () => ({ ridersOf: vi.fn() }))
+vi.mock('@/lib/dispatch/scan-slips', () => ({ ridersOf: vi.fn(), scanLiveSlips: vi.fn(), scanRowsByNumbers: vi.fn() }))
 import { POST } from '@/app/api/dispatch/scan/route'
+import { scanLiveSlips, scanRowsByNumbers } from '@/lib/dispatch/scan-slips'
 
 const post = (body: unknown, headers: Record<string, string> = {}) => POST(new Request('https://ship.qimati-eng.site/api/dispatch/scan', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', host: 'ship.qimati-eng.site', 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) }))
 const sheet = { number: 'X1234567', lines: [{ orderId: 'gid://shopify/Order/2', kind: 'fulfil' }, { orderId: 'gid://shopify/Order/1', kind: 'lifted' }, { orderId: 'missing:7', kind: 'skip' }] }
@@ -23,6 +24,13 @@ describe('POST /api/dispatch/scan (D191)', () => {
     expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ tone: 'green', fulfilled: 2 })
     expect(mocks.scan.mock.calls[0][0]).toBe('x1234567'); expect(await mocks.scan.mock.calls[0][1]).toBe('packing@example.test'); expect(mocks.scan.mock.calls[0][3]).toEqual(sheet)
     expect(mocks.clientOptions[0]).toBeUndefined(); expect(mocks.clientOptions[1]).toEqual(expect.objectContaining({ retryDelaysMs: [0], tokens: 'shared-tokens' }))
+  })
+  it('reads the carrying slip and the listed partners through the scan\'s own readers, which carry the stored lines (ED2)', async () => {
+    mocks.scan.mockResolvedValue({ tone: 'amber', title: 'Not a Loupe number', say: '', number: 'X1', order: null, lines: [], fulfilled: 0 })
+    await post({ code: 'X1234567' })
+    const deps = mocks.scan.mock.calls[0][2]
+    await deps.liveSlips('X1234567'); await deps.slipsByNumbers([7])
+    expect(vi.mocked(scanLiveSlips)).toHaveBeenCalledWith('X1234567'); expect(vi.mocked(scanRowsByNumbers)).toHaveBeenCalledWith([7])
   })
   it('accepts the page on its own host (the twin, a face behind a proxy) and refuses any other origin', async () => {
     mocks.scan.mockResolvedValue({ tone: 'amber', title: 'Not a Loupe number', say: '', number: 'X1', order: null, lines: [], fulfilled: 0 })

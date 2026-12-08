@@ -3,14 +3,14 @@ import type { ShopifyClient } from './client'
 import { PAID } from './qc-orders'
 import { orderGid } from '@/lib/qc/validation'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type DispatchOrderSummary } from '@/lib/dispatch/types'
-import type { SlipAddress } from '@/lib/slips/types'
+import type { SlipAddress, SlipLine } from '@/lib/slips/types'
 
 const MAX_PAGES = 10
 interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawAddress { name: string | null; zip: string | null; address1: string | null }
 interface RawListed { id: string; name: string; createdAt: string; shippingAddress: RawAddress | null; fulfillmentOrders: { nodes: { id: string; status: string }[] } }
 interface RawFulfillmentOrder { id: string; status: string; fulfillmentHolds?: { id: string; reason: string }[] | null; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
-interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } } }
+interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } }; lineItems?: { nodes: Omit<SlipLine, 'imageUrl'>[]; pageInfo: { hasNextPage: boolean } } }
 
 export function dispatchShopifyError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Shopify did not answer.'
@@ -62,6 +62,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
         id name closed cancelledAt displayFinancialStatus displayFulfillmentStatus note tags phone
         shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
+        lineItems(first: 100) { nodes { sku title variantTitle quantity requiresShipping unfulfilledQuantity } pageInfo { hasNextPage } }
         fulfillmentOrders(first: 10) {
           nodes { id status fulfillmentHolds { id reason } supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage }
@@ -80,6 +81,8 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
       locationId: item.assignedLocation?.location?.id ?? null, complete: !item.lineItems.pageInfo.hasNextPage, holds: (item.fulfillmentHolds ?? []).map(hold => ({ id: hold.id, reason: hold.reason })),
     })),
     fulfillments: order.fulfillments.map(item => ({ id: item.id, status: item.status, tracking: item.trackingInfo.map(info => ({ company: info.company, number: info.number })) })),
+    // ED2: the very fields `slip-orders.ts` maps for a slip (its image aside), so `slipLines` builds the same keys.
+    ...(order.lineItems ? { lines: order.lineItems.nodes.map((line): SlipLine => ({ title: line.title, variantTitle: line.variantTitle, sku: line.sku, quantity: line.quantity, unfulfilledQuantity: line.unfulfilledQuantity, requiresShipping: line.requiresShipping, imageUrl: null })), linesComplete: !order.lineItems.pageInfo.hasNextPage } : {}),
   }
 }
 

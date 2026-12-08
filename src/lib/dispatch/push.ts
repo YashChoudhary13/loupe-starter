@@ -1,5 +1,7 @@
 import { holdReason, PAID } from '@/lib/slips/plan'
+import type { StoredLine } from '@/lib/flow/react'
 import { confirmsPush, planPush } from './plan'
+import { editedNow, editedSay } from './scan-plan'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
 export interface PushStore {
@@ -24,11 +26,14 @@ export interface PushDeps {
   newId(): string
 }
 export interface PushResult { orderId: string; orderName: string; status: 'fulfilled' | 'failed' | 'busy'; message: string }
-/** The hand list's push (`pushParcel`) also reads each order's slip: B3's `takenOut` mark, from its own row. */
+/** An order's own slip row as the push reads it: B3's `takenOut`, ED's `edited` (only `true` counts), and ED2's stored
+ * lines (null on a row printed by the old code). */
+export interface SlipMarks { takenOut: { order: number; number: string | null } | null; edited: boolean; lines: readonly StoredLine[] | null }
+/** The hand list's push (`pushParcel`) also reads each order's slip row, once, for its marks. */
 export interface HandPushDeps extends PushDeps {
-  /** Orders whose own slip row carries `takenOut`, with its mark; absent when there is no row or no mark. Throws when the
-   * slips cannot be read, and the push then sends nothing. */
-  takenOutOf(orderIds: readonly string[]): Promise<Map<string, { order: number; number: string | null }>>
+  /** Each order's own slip row; absent when it has none. Throws when the slips cannot be read, and the push then sends
+   * nothing. */
+  marksOf(orderIds: readonly string[]): Promise<Map<string, SlipMarks>>
 }
 /** Exactly what the owner saw on the confirm sheet. Another device can change a parcel after the owner's last
  * refresh, so this travels with the push and is checked against the row before anything is read from Shopify. */
@@ -43,14 +48,17 @@ const CHANGED = 'This parcel changed on another screen. Reload Dispatch and chec
  * fulfil is refused while it is held by the packing list's rule (a Shopify hold on any part, a hold word in the note, a
  * hold tag, scheduled) or not fully paid, as the scan and By hand refuse it. `done` stays `done`. Here and not in
  * `planPush`, which the scan uses for partners under its own rules. */
-export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: string, takenOut: { order: number } | null = null): PushPlan {
+export function handPlan(order: DispatchOrderDetail, carrier: Carrier, number: string, marks: SlipMarks | null = null): PushPlan {
   const plan = planPush(order, carrier, number)
   if (plan.kind !== 'fulfil') return plan
   const hold = holdReason(order)
   // The hand list is mostly used the next day, for parcels that already left: never say the parcel is in the office.
   if (hold) return { kind: 'refuse', reason: `${order.name} is on hold (${hold}). Do not send it. If its parcel has already left, tell the owner.` }
   if (!PAID.has(order.financialStatus)) return { kind: 'refuse', reason: `${order.name} is not fully paid (${order.financialStatus.replace(/_/g, ' ').toLowerCase()}). Do not send it. If its parcel has already left, tell the owner.` }
+  // ED (lead, 8 Dec), the same at every door: an order edited after its slip printed goes nowhere until its new page has.
+  if (marks && editedNow(marks.edited, marks.lines, order)) return { kind: 'refuse', reason: editedSay(order.name, 'push') }
   // B3, the same at every door: an order a slip took out of a parcel goes nowhere until its own next slip has printed.
+  const takenOut = marks?.takenOut
   if (takenOut) return { kind: 'refuse', reason: `${order.name} was taken out of Qimati${takenOut.order}'s parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then push again. If no slip prints for it, tell the owner.` }
   return plan
 }
@@ -68,7 +76,7 @@ export async function pushParcel(parcelId: string, by: string, deps: HandPushDep
   // 1. The whole parcel is checked against fresh Shopify reads before anything is written.
   const plans = new Map<string, PushPlan>()
   // A failed slip read throws here, before anything is written or sent.
-  const marks = await deps.takenOutOf(pending.map(item => item.order_id))
+  const marks = await deps.marksOf(pending.map(item => item.order_id))
   for (const item of pending) plans.set(item.id, handPlan(await deps.readOrder(item.order_id), carrier, number, marks.get(item.order_id) ?? null))
   const refused = pending.filter(item => plans.get(item.id)!.kind === 'refuse')
   if (refused.length) {

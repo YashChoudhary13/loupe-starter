@@ -59,7 +59,11 @@ The code is normalised with `normalizeTracking`. Then, in order:
    parcel, with another number or none) is a STOP: "Clear it there first, then scan again." The scan never pushes or
    overwrites it. The same goes for the scanned number typed against any other order, in any open parcel: once this
    parcel left, that row would push the number to another customer. The scan's parcel is the carrying order's own
-   parcel for this number, or none yet.
+   parcel for this number, or none yet. A row with no number has one way out that always works, and the stop names
+   it: "<n> has a row without a number in the list below. Press "Remove this row" on it there, then scan again." The
+   card shows that link (the existing discard) whenever its parcel has no number, is not pushed and has no order
+   pushing; emptying a number the row had removes a lone, never-pushed row (staged or failed) whatever the courier
+   source (F3, 8 Dec).
 
 ## Classifying (pure, `src/lib/dispatch/scan-plan.ts`)
 
@@ -93,6 +97,7 @@ Partner, first match wins:
 | held now, not held at print | red: put on hold after the slip printed, take its items out |
 | held at print, older, a Shopify hold whose reason is not OTHER (or not read) | red: "on hold in Shopify for <reason>. Take its items out of the parcel; ask the owner." Never released (R7.8) |
 | no longer fully paid | red: take its items out (R7.7, R7.9) |
+| held at print, older, still held, edited (its row carries `edited: true`, or its lines differ from the stored lines, ED2) | red: "was edited while on hold. Loupe leaves it; take its items out of this parcel. It goes when staff lift its hold." Never released: it gets no page until its release (ED case B, lead 8 Dec) |
 | archived, partly fulfilled with another number, another address, its own live number (held at print or not) | amber, not fulfilled, nothing released |
 | held at print, older, still held, every Shopify hold OTHER (or only a note word or tag), Shopify would fulfil it once released | release: "Was on hold. Goes with this parcel." (plain, counted on the Send button); at the tap its Shopify hold is released, then it is fulfilled although not In progress (R7.8) |
 | held at print, older, hold lifted by staff (or released by an earlier scan), Shopify offers to fulfil it | lifted: fulfilled although not In progress (R7.8, the only exception) |
@@ -100,6 +105,26 @@ Partner, first match wins:
 | anything else | amber: not In progress |
 
 Same person means same name, address, pincode and phone: a partner's `addressKey` must equal the carrying order's.
+
+ED (lead, 8 Dec): an order edited after its slip printed carries `strip.edited: true` on its own slip row until a page
+writing its lines prints (flow-b sets it no later than the page is queued). ED2 (lead, 8 Dec, on costs measured live):
+every door also compares the lines itself, with the watcher's own rule (`editedNow`): edited when the flag is set OR
+`lineChanges(row.lines, slipLines(fresh))` is not empty, `row.lines` being the lines the slip row stored and `fresh` the
+order as just read (the order read gains `lineItems(first: 100)` with the slip reader's scalars, +11 requested and +3
+actual points; the scan's slip reads gain `lines`). Never compared: a row without stored lines (old code), lines that did
+not fit one page (the flag alone decides). This closes the gap before the watcher's pass and holds when it is down.
+After the tables, and only when the parcel
+would otherwise send (no other stop or block), the first flagged order (the carrier, then each partner, riders too)
+that is not cancelled, not held or not fully paid now (R1.3), not already fulfilled with this number, and either In
+progress or held at print (a page comes for it) turns the whole parcel into a STOP: its line `stop` (carrier) or
+`block` (partner), "<n> was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press
+Print, then scan again. If nothing prints, wait 3 minutes and press Print again."; every other line "Not sent: this parcel waits."; recorded as `edited`. Also for a partner the
+scan would not send (taken out, its own courier): Print clears it at any hour. A flagged order held now is left by its
+own line (case B above, or its existing red line); one not In progress and not held at print gets no page, so its own
+amber line leaves it rather than a stop Print could never clear. A flagged carrier whose number is not an X number
+turns "Send as usual" into the same stop at once, without reading Shopify (the flag only: nothing is read to compare). The confirm tap resolves again, so a flag
+set after the sheet stops the tap. The hand list's typed push reads the flag in the same slip read as `takenOut` and
+refuses the order ("… then push again"), after cancelled, held and not fully paid, before taken out.
 
 A plain parcel (the carrying order to fulfil, every partner already fulfilled) is fulfilled on the scan. A parcel with
 nothing left to send shows its card. Anything else needs one tap on the row ("Fulfil N orders"); the tap sends back the

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { pushParcel, type HandPushDeps, type PushExpectation, type PushStore } from '@/lib/dispatch/push'
+import { slipLines } from '@/lib/flow/react'
+import { pushParcel, type HandPushDeps, type SlipMarks, type PushExpectation, type PushStore } from '@/lib/dispatch/push'
 import type { DispatchOrderDetail, ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
 
 const row = (n: number, changes: Partial<ParcelOrderRow> = {}): ParcelOrderRow => ({ id: `r${n}`, parcel_id: 'p1', order_id: `gid://shopify/Order/${n}`, order_name: `Qimati${n}`, position: n - 1, status: 'staged', fulfillment_id: null, error: null, push_started_at: null, finished_at: null, ...changes })
@@ -30,11 +31,11 @@ function harness(parcel: ParcelRow, shopify: Record<string, DispatchOrderDetail>
   })
   let n = 0
   const readOrder = vi.fn(async (id: string) => structuredClone(shopify[id]))
-  /** Each order's `takenOut` mark from its own slip row (B3): none unless a test sets one. */
-  const marks = new Map<string, { order: number; number: string | null }>()
-  const takenOutOf = vi.fn(async (ids: readonly string[]) => new Map([...marks].filter(([id]) => ids.includes(id))))
-  const deps: HandPushDeps = { store, fulfil, readOrder, takenOutOf, now: () => new Date('2026-09-21T06:00:00Z'), newId: () => `req-${++n}` }
-  return { deps, fulfil, readOrder, events, parcel, marks, takenOutOf }
+  /** Each order's marks from its own slip row (B3's `takenOut`, ED's `edited`): none unless a test sets one. */
+  const marks = new Map<string, SlipMarks>()
+  const marksOf = vi.fn(async (ids: readonly string[]) => new Map([...marks].filter(([id]) => ids.includes(id))))
+  const deps: HandPushDeps = { store, fulfil, readOrder, marksOf, now: () => new Date('2026-09-21T06:00:00Z'), newId: () => `req-${++n}` }
+  return { deps, fulfil, readOrder, events, parcel, marks, marksOf }
 }
 const two = () => ({ 'gid://shopify/Order/1': snapshot(1), 'gid://shopify/Order/2': snapshot(2) })
 /** What the confirm sheet showed for this parcel: every non-fulfilled order, with the number and carrier on screen. */
@@ -118,12 +119,57 @@ describe('pushParcel', () => {
   })
   it('refuses an order a slip took out of a parcel, added here by hand, until its own new slip prints; nothing is sent (B3)', async () => {
     const h = harness(parcelOf([row(1), row(2)]), two())
-    h.marks.set('gid://shopify/Order/2', { order: 1, number: 'X1234567' })
+    h.marks.set('gid://shopify/Order/2', { takenOut: { order: 1, number: 'X1234567' }, edited: false, lines: null })
     const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
     expect(h.fulfil).not.toHaveBeenCalled()
     expect(results[1]).toMatchObject({ orderName: 'Qimati2', status: 'failed', message: "Qimati2 was taken out of Qimati1's parcel by a slip, and its new slip has not printed yet. Open Print slips and press Print, then push again. If no slip prints for it, tell the owner." })
     expect(results[0].message).toMatch(/Not pushed: Qimati2/)
-    expect(h.takenOutOf).toHaveBeenCalledWith(['gid://shopify/Order/1', 'gid://shopify/Order/2'])
+    expect(h.marksOf).toHaveBeenCalledWith(['gid://shopify/Order/1', 'gid://shopify/Order/2'])
+  })
+  describe('ED (lead, 8 Dec): an order whose slip row carries edited: true', () => {
+    const EDITED = 'Qimati2 was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then push again. If nothing prints, wait 3 minutes and press Print again.'
+    it('is refused until its new page prints, and none of the parcel is pushed', async () => {
+      const h = harness(parcelOf([row(1), row(2)]), two())
+      h.marks.set('gid://shopify/Order/2', { takenOut: null, edited: true, lines: null })
+      const results = await pushParcel('p1', 'owner@example.test', h.deps, expectedOf(h.parcel))
+      expect(h.fulfil).not.toHaveBeenCalled()
+      expect(results[1]).toMatchObject({ orderName: 'Qimati2', status: 'failed', message: EDITED })
+      expect(results[0].message).toMatch(/Not pushed: Qimati2/)
+      expect(h.marksOf).toHaveBeenCalledTimes(1)
+    })
+    it('ranks after cancelled, held and not fully paid (their words), and before taken out', async () => {
+      const cases: [Partial<DispatchOrderDetail>, string][] = [
+        [{ cancelledAt: '2026-12-08T05:00:00Z' }, 'Qimati2 is cancelled. Do not ship it.'],
+        [{ note: 'hold' }, 'Qimati2 is on hold (note says "hold"). Do not send it. If its parcel has already left, tell the owner.'],
+        [{ financialStatus: 'PENDING' }, 'Qimati2 is not fully paid (pending). Do not send it. If its parcel has already left, tell the owner.'],
+        [{}, EDITED],
+      ]
+      for (const [changes, message] of cases) {
+        const h = harness(parcelOf([row(2)]), { 'gid://shopify/Order/2': snapshot(2, changes) })
+        h.marks.set('gid://shopify/Order/2', { takenOut: { order: 1, number: 'X1234567' }, edited: true, lines: null })
+        expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message })
+        expect(h.fulfil).not.toHaveBeenCalled()
+      }
+    })
+  })
+  describe('ED2: the push compares the lines itself, as the watcher does', () => {
+    const ring = (sku: string, units: number) => ({ title: 'Ring', variantTitle: null, sku, quantity: units, unfulfilledQuantity: units, requiresShipping: true, imageUrl: null })
+    const PRINTED = slipLines({ lines: [ring('RS2', 2)] })
+    const now = (lines: ReturnType<typeof ring>[], complete = true) => ({ 'gid://shopify/Order/2': snapshot(2, { lines, linesComplete: complete }) })
+    it('lines changed since the slip, no flag yet: refused in the same words, none of the parcel pushed', async () => {
+      const h = harness(parcelOf([row(2)]), now([ring('RS2', 2), ring('CH2', 1)]))
+      h.marks.set('gid://shopify/Order/2', { takenOut: null, edited: false, lines: PRINTED })
+      expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati2 was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then push again. If nothing prints, wait 3 minutes and press Print again.' })
+      expect(h.fulfil).not.toHaveBeenCalled()
+    })
+    it('lines that match, a row with no stored lines (old code), or lines cut at one page: pushed (the flag alone decides)', async () => {
+      const cases: [ReturnType<typeof now>, typeof PRINTED | null][] = [[now([ring('RS2', 2)]), PRINTED], [now([ring('RS2', 3)]), null], [now([ring('RS2', 3)], false), PRINTED]]
+      for (const [shopify, lines] of cases) {
+        const h = harness(parcelOf([row(2)]), shopify)
+        h.marks.set('gid://shopify/Order/2', { takenOut: null, edited: false, lines })
+        expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('fulfilled')
+      }
+    })
   })
   it('the mark cleared, or no slip row at all (an order that never printed through Loupe): pushed as today', async () => {
     const h = harness(parcelOf([row(1), row(2)]), two())
@@ -131,14 +177,14 @@ describe('pushParcel', () => {
   })
   it('the slips cannot be read: nothing is pushed, nothing written, and the operator is told', async () => {
     const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': snapshot(1) })
-    h.takenOutOf.mockRejectedValueOnce(new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.'))
+    h.marksOf.mockRejectedValueOnce(new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.'))
     await expect(pushParcel('p1', 'op', h.deps, expectedOf(h.parcel))).rejects.toThrow('Printed slips could not be read')
     expect(h.fulfil).not.toHaveBeenCalled(); expect(h.parcel.orders[0].status).toBe('staged'); expect(h.events).toEqual([])
   })
   it('an order already fulfilled with this number stays done although marked', async () => {
     const already = snapshot(1, { fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f-admin', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1234567' }] }] })
     const h = harness(parcelOf([row(1)]), { 'gid://shopify/Order/1': already })
-    h.marks.set('gid://shopify/Order/1', { order: 9, number: null })
+    h.marks.set('gid://shopify/Order/1', { takenOut: { order: 9, number: null }, edited: false, lines: null })
     expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0].status).toBe('fulfilled'); expect(h.fulfil).not.toHaveBeenCalled()
   })
   it('records an order someone already fulfilled with the same number, without fulfilling again', async () => {

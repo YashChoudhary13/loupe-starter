@@ -7,7 +7,7 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, dispatchShopifyError, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { pushParcel, type PushExpectation, type PushResult } from '@/lib/dispatch/push'
 import { discardParcel, groupOrder, stageTracking, supabasePushStore, ungroupOrder } from '@/lib/dispatch/store'
-import { takenOutMarks } from '@/lib/dispatch/scan-slips'
+import { slipMarks } from '@/lib/dispatch/scan-slips'
 
 export interface DispatchState { readonly ok: boolean; readonly message: string }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -54,7 +54,7 @@ export async function pushParcelAction(parcelId: string, expected: PushExpectati
     // otherwise still be in flight when a second push claims the row. An abort is an ordinary failure here —
     // the re-read, not the response, decides whether the fulfilment landed.
     const writer = new ShopifyClient({ retryDelaysMs: [0], tokens: reader.tokens, fetchImpl: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(60_000) }) })
-    results = await pushParcel(parcelId, by, { store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID, takenOutOf: takenOutMarks }, confirmed(expected))
+    results = await pushParcel(parcelId, by, { store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), now: () => new Date(), newId: randomUUID, marksOf: slipMarks }, confirmed(expected))
     const fulfilled = results.filter(result => result.status === 'fulfilled').length
     return fulfilled === results.length ? `${fulfilled} order${fulfilled === 1 ? '' : 's'} fulfilled.` : `${fulfilled} of ${results.length} orders fulfilled. See each row.`
   })

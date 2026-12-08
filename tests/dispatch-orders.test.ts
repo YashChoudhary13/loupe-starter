@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { createFulfillment, dispatchShopifyError, listDispatchOrders, readDispatchOrder, releaseHolds } from '@/lib/shopify/dispatch-orders'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
+import { toOrder, type RawLine, type RawOrder } from '@/lib/shopify/slip-orders'
+import { slipLines } from '@/lib/flow/react'
 
 const client = (graphql: ReturnType<typeof vi.fn>) => ({ graphql }) as unknown as ShopifyClient
 const listed = (n: number, statuses: string[], address: { name: string | null; zip: string | null; address1: string | null } | null = { name: 'R. Sharma', zip: '302001', address1: '12 MI Road' }) =>
@@ -52,6 +54,37 @@ describe('reading one order for a push', () => {
   it('fails clearly when the order is gone, as its own kind of error (a scan reads it as an order that cannot still be in the office)', async () => {
     const read = readDispatchOrder(client(vi.fn().mockResolvedValue({ order: null })), '1')
     await expect(read).rejects.toThrow(/unavailable/); await expect(read).rejects.toBeInstanceOf(OrderUnavailableError)
+  })
+})
+
+describe('the order\'s lines, for the doors to compare with the slip (ED2)', () => {
+  // Shipping and not, a variant and the default one, no SKU, a fulfilled line, two lines under one key: every case
+  // `slipLines` handles. Invented items only.
+  const raw: RawLine[] = [
+    { title: 'Ring', variantTitle: 'Gold', sku: 'RS1', quantity: 3, unfulfilledQuantity: 2, requiresShipping: true, image: { url: 'https://cdn.example/r.jpg' } },
+    { title: 'Ring', variantTitle: 'Gold', sku: 'RS1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, image: null },
+    { title: 'Chain', variantTitle: 'Default Title', sku: null, quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, image: null },
+    { title: 'Gift card', variantTitle: null, sku: 'GC', quantity: 1, unfulfilledQuantity: 1, requiresShipping: false, image: null },
+    { title: 'Anklet', variantTitle: null, sku: 'AN1', quantity: 2, unfulfilledQuantity: 0, requiresShipping: true, image: null },
+  ]
+  /** The lines as the dispatch read asks for them: the slip reader's scalars, without the image. */
+  const scalars = raw.map(line => { const copy: Partial<RawLine> = { ...line }; delete copy.image; return copy })
+  const order = (lines: unknown, more = false) => ({ order: { id: 'gid://shopify/Order/1', name: 'Qimati1', closed: false, cancelledAt: null, fulfillments: [], fulfillmentOrders: { nodes: [fo()], pageInfo: { hasNextPage: false } }, lineItems: { nodes: lines, pageInfo: { hasNextPage: more } } } })
+  it('reads the order-level lines, scalars only, on the same call', async () => {
+    const graphql = vi.fn().mockResolvedValue(order(scalars))
+    const read = await readDispatchOrder(client(graphql), '1')
+    expect(graphql).toHaveBeenCalledTimes(1)
+    expect(graphql.mock.calls[0][0]).toContain('lineItems(first: 100) { nodes { sku title variantTitle quantity requiresShipping unfulfilledQuantity } pageInfo { hasNextPage } }')
+    expect(read.linesComplete).toBe(true); expect(read.lines).toHaveLength(5)
+  })
+  it('gives `slipLines` the very keys, titles and quantities the slip reader gives it for the same lines', async () => {
+    const read = await readDispatchOrder(client(vi.fn().mockResolvedValue(order(scalars))), '1')
+    const slip = toOrder({ id: 'gid://shopify/Order/1', name: 'Qimati1', createdAt: '2026-12-08T05:00:00Z', cancelledAt: null, note: null, tags: [], email: null, phone: null, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'IN_PROGRESS', currentTotalPriceSet: { shopMoney: { amount: '1000' } }, customer: null, billingAddress: null, shippingAddress: null, fulfillmentOrders: { nodes: [] }, lineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: raw } } as unknown as RawOrder)
+    expect(slipLines({ lines: read.lines! })).toEqual(slipLines(slip))
+    expect(slipLines(slip).map(line => [line.key, line.title, line.quantity])).toEqual([['RS1|Ring|Gold', 'Ring / Gold', 3], ['|Chain|Default Title', 'Chain', 1]])
+  })
+  it('more lines than one page: marked incomplete, so they are never compared', async () => {
+    expect((await readDispatchOrder(client(vi.fn().mockResolvedValue(order([], true))), '1')).linesComplete).toBe(false)
   })
 })
 

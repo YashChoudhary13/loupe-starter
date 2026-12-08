@@ -17,6 +17,10 @@ describe('dispatch rows', () => {
     const rows = buildRows([order(2)], {}, [parcel('p1', [item(1, 0, 'fulfilled'), item(2, 1, 'failed')])])
     expect(rows).toHaveLength(1); expect(rows[0].order.name).toBe('Qimati2'); expect(rows[0].children).toEqual([])
   })
+  it('after "Remove this row" on a grouped card, each order is back in the list as a single row (F3)', () => {
+    const rows = buildRows([order(1), order(2)], {}, [])
+    expect(rows.map(row => [row.order.name, row.parcel, row.children.length])).toEqual([['Qimati2', null, 0], ['Qimati1', null, 0]])
+  })
   it('keeps staged work visible when its order left the Shopify list', () => {
     const [row] = buildRows([], {}, [parcel('p1', [item(9, 0)])])
     expect(row).toMatchObject({ listed: false, order: { name: 'Qimati9', customer: '—' } })
