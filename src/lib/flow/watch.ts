@@ -41,8 +41,9 @@ export interface WatchDeps {
   updatedSince(since: string): Promise<string[]>
   /** Shopify: these orders, fresh, with cancel and fulfilment facts; one Shopify cannot return is left out. */
   readOrders(ids: readonly string[]): Promise<FlowOrder[]>
-  /** The unsettled slip rows of these orders, each with its riders (every row whose `strip.ridesOn.order` is it, without
-   * `order`) and, for a rider, `parcelCancelled` (the numbers cancelled on the slip of the order it rides on). */
+  /** The unsettled slip rows of these orders and of the orders they ride on (R1.11: a rider's edit weighs its carrier's
+   * parcel), each with its riders (every row whose `strip.ridesOn.order` is it, without `order`) and, for a rider,
+   * `parcelCancelled` (the numbers cancelled on the slip of the order it rides on). */
   rowsOf(orderIds: readonly string[]): Promise<WatchRow[]>
   /** The same for every unsettled row with a live number of its own or an unsettled rider, every unsettled row of these
    * window days, and every one with a page printed since `printedSince` (a released or new-address page of an older
@@ -242,7 +243,11 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     },
     updatedSince: since => updatedOrderIds(client, since),
     readOrders: ids => readFlowOrders(client, ids),
-    rowsOf: async ids => complete(await byIds(ids)),
+    rowsOf: async ids => {
+      const rows = await byIds(ids), on = unique(rows.flatMap(row => (row.strip.ridesOn ? [row.strip.ridesOn.order] : [])))
+      const carrying = (await Promise.all(chunks(on).map(part => read<WatchRow>(unsettled().in('order_number', part))))).flat()
+      return complete([...new Map([...rows, ...carrying].map(row => [row.order_id, row])).values()])
+    },
     // ponytail: a row whose only live number is a box (package I) is swept by its window day only.
     sweepRows: async ({ days, printedSince }) => {
       const live = await read<WatchRow>(unsettled().neq('strip->tracking->>number', '').order('printed_at', { ascending: false }).limit(1000))

@@ -1,7 +1,8 @@
 import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
 import { bulky } from '@/lib/slips/bags'
-import { holdReason, PAID, type HoldFacts } from '@/lib/slips/plan'
+import { personKey } from '@/lib/slips/club'
+import { holdReason, mayTravel, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
 import { addressHash, assignedNumber, lineChanges, liveNumbers, slipLines, type StoredLine } from './numbers'
@@ -163,7 +164,10 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   const moved = row.address_key !== null && row.address_key !== addressHash(fresh)
   // R1.11 (owner, 8 Dec): a DTDC X parcel whose bags now pass 3 points (an edit of it or of a rider) goes D: its number is
   // cancelled and a courier page queued, as when the owner changes the courier; its riders follow it into the box (S3).
-  const heavy = !moved && !row.strip.ridesOn && live.some(n => n.courier === 'DTDC') && bulky([fresh, ...riders.flatMap(r => (r.order && !gone(r.order) && !heldReason(r.order) ? [r.order] : []))])
+  // Only an X number (a D number is what it should have: main booked those), and only what leaves with it, as the print weighs it
+  // (`customerParcel`): a rider still the same person, and a held one the slip brings from hold (R3.4, R7.8).
+  const goes = (r: Rider) => !!r.order && openOrder(r.order) && personKey(r.order) === personKey(fresh) && (!heldReason(r.order) || (row.strip.heldWith.includes(r.order_number) && mayTravel(r.order)))
+  const heavy = !moved && !row.strip.ridesOn && live.some(n => n.courier === 'DTDC' && /^X/.test(n.number)) && bulky([fresh, ...riders.filter(goes).map(r => r.order!)])
   const out: Action[] = [...(moved ? cancel('address') : heavy ? cancel('courier') : []), ...edits(row, fresh, ctx),
     ...(moved ? [{ do: 'queue', kind: 'address' } as Action, ...club] : heavy ? [{ do: 'queue', kind: 'courier', detail: { courier: 'DTDC' } } as Action] : [])]
   if (row.lines && fresh.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) { // R5.3; B works out the lines at print

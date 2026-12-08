@@ -148,6 +148,12 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       if (r && t && (t.number === input.number || t.boxes?.some(b => b.number === input.number))) r.strip = { ...r.strip, tracking: { ...t, number: t.number === input.number ? '' : t.number, ...(t.boxes ? { boxes: t.boxes.filter(b => b.number !== input.number) } : {}), cancelled: [...new Set([...(t.cancelled ?? []), input.number])].sort() } }
       return known ? 'already' : 'requested'
     },
+    followPage: async (input: QueuePageInput, token: string) => {
+      await tick()
+      if (!state.rows.has(input.orderId) || [...state.pages.values()].some(p => p.order_id === input.orderId && p.kind === input.kind && waiting(p))) return null
+      const id = next('page'), page = { ...blankPage(id, input.orderId, input.orderNumber, input.kind, input.by), detail: input.detail ?? {}, state: 'working' as const, claim_token: token, claimed_at: state.now.toISOString(), tries: 1 }
+      state.pages.set(id, page); return structuredClone(page)
+    },
     queuePage: async (input: QueuePageInput) => {
       await tick()
       if (!state.rows.has(input.orderId)) throw new Error('no slip row')

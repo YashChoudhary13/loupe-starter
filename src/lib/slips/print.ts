@@ -10,7 +10,7 @@ import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type 
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
-import { boxWas, handPaper, restate, taken } from './paper'
+import { boxWas, handPaper, restate, taken, unbookedPaper } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
 import { NEED_ADDRESS, type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -79,6 +79,8 @@ export interface PrintStore {
   patchStrip(orderId: string, patch: Record<string, unknown>): Promise<SlipStrip | null>
   requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
+  /** A page made already claimed by this request (`followPage`); null when the order has one of that kind waiting. */
+  followPage(input: QueuePageInput, token: string): Promise<SlipPage | null>
   /** Point 16: the order's other waiting first pages, dropped once one printed. */
   dropFirstPages(orderId: string, keptPageId: string, reason: string, by: string): Promise<void>
   settle(page: SlipPage, token: string, outcome: PageOutcome): Promise<boolean>
@@ -325,7 +327,20 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       return gone.filter(cancelledUnsent).map(o => { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip); return row })
     })
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
+    // The lead, 8 Dec (twin item 7): a courier change prints every slip of its parcel again. Each order riding on the changed
+    // one gets a page that follows it, worked last: its own courier page when the owner asked on it too (R5.4: the change is
+    // the parcel's), else one made and claimed now. Not one whose own first page prints here: that page places it.
+    const leads = list.filter(page => page.kind === 'courier' && !page.detail.follows).map(page => page.order_number)
+    for (const id of same) {
+      const k = ctx.strips.get(id)?.ridesOn?.order, own = list.find(page => page.order_id === id && page.kind === 'courier')
+      if (k === undefined || !leads.includes(k)) continue
+      if (own) { own.detail = { ...own.detail, follows: k }; continue }
+      if (list.some(page => page.order_id === id && FIRST.includes(page.kind)) || heldNow(ctx.open.get(id)!)) continue // a held one gets its paper at its release
+      const follower = await store.followPage({ orderId: id, orderNumber: num(ctx.open.get(id)!.name), kind: 'courier', detail: { follows: k }, by: ctx.by }, ctx.token)
+      if (follower) { list.push(follower); ctx.printing.add(id) }
+    }
     list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
+    const followers = list.filter(page => page.kind === 'courier' && page.detail.follows)
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
@@ -341,22 +356,35 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
         ctx.out.pages.push({ left: 'the claim on this person ran out', orders: rest.map(left => left.order_number) })
         break
       }
+      if (followers.includes(page)) continue
       try {
         if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
         if (kept.get(page.order_id) === page) ctx.ahead.delete(page.order_id)
         const done = await work(page, ctx)
-        if (done) { ready.push(done); booked ||= !!done.booked }
+        if (done) { ready.push(done); booked ||= !!done.booked || page.kind === 'courier' } // R1.11: a courier page also settles what waited for it
       } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
     }
     if (booked) await again(ctx, same, lock, ready)
+    // A page that follows prints its order's slip as this request leaves it, when the change it follows printed now, or printed
+    // before and left it settled (riding on a live number or on none). Else it drops: the change's next try makes it again.
+    for (const page of followers) {
+      const o = ctx.open.get(page.order_id), row = ctx.rows.get(page.order_id), strip = ctx.strips.get(page.order_id), k = page.detail.follows!
+      const led = ready.some(d => d.page.kind === 'courier' && !d.page.detail.follows && d.page.order_number === k)
+      const on = strip?.ridesOn, settled = !list.some(other => other.order_number === k && other !== page && other.kind === 'courier') && (!on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number))
+      if (o && row && strip && !heldNow(o) && paid(o) && (led || settled)) ready.push({ page, order: o, mark: row.mark === 'BASELINE' ? 'PACK' : row.mark, strip, booked: null })
+      else await drop(ctx, page, o && heldNow(o) ? `held: ${holdReason(o)}` : `Qimati${k}'s courier change did not print`)
+    }
     // H3 (review-c): a first page numbered by hand words its parcel by F's rule once every page of the person is worked;
     // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).
-    const decides = (d: Ready) => DECIDES.has(d.page.kind), mine = ready.filter(d => personKey(d.order) === key)
+    const decides = (d: Ready) => DECIDES.has(d.page.kind) && !d.page.detail.follows, mine = ready.filter(d => personKey(d.order) === key)
     // HM: once a page states an order's parcel, that statement is read again (the order no longer counts as deciding)
     const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields); if ('parcelOf' in fields) ctx.deciding.delete(o.id) } }
     // HM (lead): an order whose page that decides its parcel prints now is read without its old statement: that page decides
-    for (const done of mine) if (DECIDES.has(done.page.kind)) ctx.deciding.add(done.order.id)
-    for (const done of mine.filter(d => FIRST.includes(d.page.kind))) await write(handPaper(ctx, done))
+    for (const done of mine) if (decides(done)) ctx.deciding.add(done.order.id)
+    // The lead, 8 Dec: a courier change that ends numbered by hand keeps S3's words while F's rule agrees that it carries; where F
+    // names another carrier (an older order's own page prints here too), F words it: every page of one request names one carrier
+    const carries = (d: Ready) => { const strip = ctx.strips.get(d.order.id); return !strip || !!d.booked || !!strip.ridesOn || !!strip.tracking?.number || unbookedPaper(ctx, d.order, d.mark, strip).of === num(d.order.name) }
+    for (const done of mine.filter(d => decides(d) && !(d.page.kind === 'courier' && carries(d)))) await write(handPaper(ctx, done))
     for (const done of mine.filter(d => !decides(d) && !mine.some(e => e.order.id === d.order.id && decides(e)))) await write(restate(ctx, done.order))
     // The lead: the parcels these pages changed (where an order is now, and where it was) keep their other slips' stored words
     // true for a reprint, written the same way but not printed, so they take nobody out (B3 marks only printed paper). Item D:

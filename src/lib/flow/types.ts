@@ -6,7 +6,10 @@ export const TOP_LINE: Readonly<Record<Exclude<PageKind, 'slip'>, string>> = {
 export interface PageLine { title: string; sku: string | null; quantity: number }
 /** `older` is the order being asked about now (R3.6); `answers` keeps every answer given, by order number, so two old orders of one customer are each asked once. */
 /** `roll`: the owner sent this page to print with a roll sticker, without a booked number (R2.4). */
-export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>>; roll?: true }
+export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?: SlipCarrier; older?: number; answers?: Readonly<Record<number, 'here' | 'left'>>; roll?: true
+  /** A `courier` page of an order in the parcel of this order number, whose courier changed: it decides nothing and prints that
+   * order's slip again with its parcel's new paper (the lead, 8 Dec: every slip of the parcel prints again). */
+  follows?: number }
 /** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'

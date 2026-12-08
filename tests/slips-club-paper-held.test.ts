@@ -105,23 +105,37 @@ describe('R5.4 (the lead): a courier change is the parcel\'s, made on its carrie
     const w = await world(hand), before = strips(w), booked = w.dtdc!.calls.book.length
     await courier(w, 7322, hand ? 'DTDC' : 'Speed Post'); w.advance(60_000)
     expect((await print(w)).rows).toEqual([])
-    expect([w.pagesOf(7322).find(page => page.kind === 'courier')?.dropped_reason, strips(w), w.dtdc!.calls.book.length]).toEqual([reason(7322, 7321), before, booked])
+    expect([w.pagesOf(7322).filter(page => page.kind === 'courier').at(-1)?.dropped_reason, strips(w), w.dtdc!.calls.book.length]).toEqual([reason(7322, 7321), before, booked])
   })
-  it('the carrier\'s and the rider\'s courier pages in one request, the carrier first: the whole parcel goes by hand, the rider in it, its page dropped', async () => {
+  it('the carrier\'s and the rider\'s courier pages in one request: the whole parcel goes by hand, and the rider\'s page follows the parcel\'s change and prints its slip again (twin item 7)', async () => {
     const w = await world()
     await courier(w, 7321, 'Speed Post'); await courier(w, 7322, 'DTDC'); w.advance(60_000)
-    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7321, 'courier']])
-    expect([w.pagesOf(7322).find(page => page.kind === 'courier')?.dropped_reason, words(w, 7321), words(w, 7322), w.row(7322).strip.ridesOn ?? null, w.row(7322).strip.carrier])
-      .toEqual([reason(7322, 7321), 'Carries the parcel. Also in this parcel: 7322.', 'Goes in 7321\'s parcel.', null, 'Speed Post'])
+    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind, row.strip.carrier, row.strip.words])).toEqual([[7321, 'courier', 'Speed Post', 'Carries the parcel. Also in this parcel: 7322.'], [7322, 'courier', 'Speed Post', 'Goes in 7321\'s parcel.']])
+    expect([w.pagesOf(7322).find(page => page.kind === 'courier')?.state, w.row(7322).strip.ridesOn ?? null]).toEqual(['printed', null])
   })
-  it('the rider first (an older rider, S6): its page is dropped, then the carrier\'s booked change takes the whole parcel to the new number', async () => {
+  it('twin item 7: a courier change of the carrier alone prints the slip of every order riding on it again, in the same request', async () => {
+    const w = await world()
+    await courier(w, 7321, 'Speed Post'); w.advance(60_000)
+    const out = await print(w)
+    expect(out.rows.map(row => [row.order_number, row.page?.kind, row.page?.detail.follows ?? null, row.strip.carrier, row.strip.tracking?.number ?? '', row.strip.words]))
+      .toEqual([[7321, 'courier', null, 'Speed Post', '', 'Carries the parcel. Also in this parcel: 7322.'], [7322, 'courier', 7321, 'Speed Post', '', 'Goes in 7321\'s parcel.']])
+    expect(w.state.cancels.map(c => c.number)).toEqual([X1])
+  })
+  it('a rider held when its parcel changes courier gets no page that follows; one whose own first page prints here places itself', async () => {
+    const w = printWorld({ open: [as(7321), as(7322), as(7323)], decide: decideParcel }); await print(w)
+    swap(w, 7322, onHold)
+    await courier(w, 7321, 'Speed Post'); w.advance(60_000)
+    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7321, 'courier'], [7323, 'courier']])
+    expect(w.pagesOf(7322).filter(page => page.kind === 'courier')).toEqual([])
+  })
+  it('the rider first (an older rider, S6): the carrier\'s booked change takes the whole parcel to the new number, and the rider\'s slip prints again with it', async () => {
     const released = as(7301), w = printWorld({ open: [released, as(7302)], decide: decideParcel }), at = new Date(T0.getTime() - 3_600_000).toISOString()
     seedRow(w, released, { carrier: 'DTDC', tracking: { number: '', addressKey: addressKey(released), courier: 'DTDC', ref: 'Qimati7301', cancelled: ['X1000000001'] } }, at, 'PACK', { held_at: at })
     await w.store.queuePage({ orderId: gid(7301), orderNumber: 7301, kind: 'released', by: 'watcher' })
     await print(w) // 7302 books X1; 7301, older, rides on it
     await courier(w, 7301, 'Speed Post'); await courier(w, 7302, 'DTDC'); w.advance(60_000)
-    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind])).toEqual([[7302, 'courier']])
-    expect([w.pagesOf(7301).find(page => page.kind === 'courier')?.dropped_reason, w.row(7302).strip.tracking?.number, w.row(7301).strip.ridesOn]).toEqual([reason(7301, 7302), X2, { order: 7302, number: X2, courier: 'DTDC' }])
+    expect((await print(w)).rows.map(row => [row.order_number, row.page?.kind, row.strip.words])).toEqual([[7301, 'courier', 'Goes in 7302\'s parcel, under 7302\'s number.'], [7302, 'courier', 'Carries the number. Also in this parcel: 7301 (its own number is cancelled: move its parcel into this one).']])
+    expect([w.pagesOf(7301).find(page => page.kind === 'courier')?.state, w.row(7302).strip.tracking?.number, w.row(7301).strip.ridesOn]).toEqual(['printed', X2, { order: 7302, number: X2, courier: 'DTDC' }])
     expect((await scan(w, X2, rows(w), true)).sent).toEqual([7301, 7302])
   })
   it('an order alone in its own parcel still changes courier as before', async () => {

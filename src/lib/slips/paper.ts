@@ -2,6 +2,7 @@ import type { SlipPage } from '@/lib/flow/pages'
 import { assignedNumber } from '@/lib/flow/numbers'
 import { family, handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
+import { indiaPostTag } from './carrier'
 import { personKey, type ClubMember } from './club'
 import { BRINGS_HELD, heldNow, holdReason, isHeld, mayTravel, num, paid, pay, status, type ParcelKind } from './plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from './types'
@@ -206,13 +207,14 @@ type Patch = [SlipOrder, Record<string, unknown>]
  * and the changed order's slip says so. */
 function courierChange(ctx: Read & Pick<Ctx, 'ahead'>, order: SlipOrder, strip: SlipStrip): Patch[] {
   const self = num(order.name), riders = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === personKey(order) && ctx.strips.get(o.id)?.ridesOn?.order === self)
-  const leaving = riders.filter(o => !heldNow(o) && (ctx.ahead.has(o.id) || takenOut(ctx, o))), box = [order, ...riders.filter(o => !leaving.includes(o))].sort((a, b) => num(a.name) - num(b.name))
+  const d = strip.carrier === 'DTDC' && !!strip.dTracking // R1.11: the parcel goes D whole, with a rider whose own page is still to be worked
+  const leaving = riders.filter(o => !heldNow(o) && (ctx.ahead.has(o.id) ? !d : takenOut(ctx, o))), box = [order, ...riders.filter(o => !leaving.includes(o))].sort((a, b) => num(a.name) - num(b.name))
   const carrier = box.find(o => !heldNow(o)) ?? order, k = num(carrier.name) // the changed order goes: a held one's page drops
   for (const o of box) if (heldNow(o)) ctx.marks.set(o.id, k) // B3: told to come out of the box
-  // R1.11 (owner, 8 Dec): a change to D tracking for many bags also boxes the same customer's newer orders whose own first page
-  // prints in this request (it waited for this one): their pages read this paper and say "Goes in" this parcel.
-  const joining = strip.carrier === 'DTDC' && strip.dTracking ? [...ctx.open.values()].filter(o => num(o.name) > self && personKey(o) === personKey(order) && ctx.ahead.has(o.id)
-    && !riders.includes(o) && !heldNow(o) && !ctx.strips.get(o.id)?.tracking?.number) : []
+  // R1.11 (owner, 8 Dec): a change to D tracking for many bags also boxes the same customer's orders whose own first page is
+  // still to be worked (it waited for this one, older or newer): their pages read this paper and say "Goes in" this parcel.
+  const joining = d ? [...ctx.open.values()].filter(o => o !== order && personKey(o) === personKey(order) && ctx.ahead.has(o.id)
+    && !riders.includes(o) && !heldNow(o) && !ctx.strips.get(o.id)?.tracking?.number && !indiaPostTag(o)) : []
   const parcel = [...box, ...joining].map(o => ({ ...member(o, 'hand'), inBox: true })), gone = leaving.map(o => ({ ...member(o, 'hand'), leaves: true }))
   const listed = parcel.filter(m => m.number !== k).map(m => ({ number: m.number, status: m.status }))
   const paper = (o: SlipOrder): Record<string, unknown> => {
@@ -331,6 +333,7 @@ export function restate(ctx: Read, order: SlipOrder): Patch[] {
   if (!strip || (!strip.ridesOn && !(strip.tracking?.number && strip.tracking.ref) && !handCourier(strip))) return []
   if (out) return [[order, { words: `Stays out of ${out.order}'s parcel: its next slip says where it goes.` }]]
   const mark = ctx.rows.get(order.id)?.mark ?? 'PACK'
+  if (isHeld(mark) && !heldNow(order)) return [] // its hold was lifted and its released page has not printed: that page words it (the lead, 8 Dec: a crash on the empty hold reason)
   if (!strip.ridesOn && !strip.tracking?.number) return mark === 'BASELINE' ? [] : [...stated(ctx, order, unbookedPaper(ctx, order, mark, strip)), ...marks(ctx, order)]
   const carrying = strip.ridesOn && [...ctx.open.values()].find(o => mine(o) && num(o.name) === strip.ridesOn!.order)
   // The lead and flow-c (seeds 705, 778, 876): its carrier held or not fully paid since its slip printed. The slip that settles
@@ -366,9 +369,27 @@ export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): 
 }
 
 /** R1.11 (owner, 8 Dec): the orders one parcel of this customer may hold: the order and the same person's other open orders
- * that are not held (a held one stays out). */
-export const customerParcel = (ctx: Pick<Ctx, 'open'>, order: SlipOrder): SlipOrder[] =>
-  [order, ...[...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === personKey(order) && !heldNow(o))]
+ * that are not held. A held one stays out, so it counts only where it would go all the same (R3.4, R7.8): in the booked
+ * parcel it travels in, read as this request found it so every page of the person weighs alike, and, when `order` is held
+ * itself, beside the other held orders a new booking would take with it. Never one the desk said has left (R3.6). */
+export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'marks' | 'answers'>, order: SlipOrder): SlipOrder[] {
+  const key = personKey(order), mine = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key), rides = (o: SlipOrder) => ctx.rows.get(o.id)?.strip.ridesOn?.order
+  const left = (n: number | undefined) => n !== undefined && ctx.answers.get(key)?.[n] === 'left'
+  const goes = (o: SlipOrder) => { const k = [order, ...mine].find(c => num(c.name) === rides(o)); return heldNow(order) ? mayTravel(o) : !!k && goesIn(ctx, o, k) }
+  return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && (!heldNow(o) || goes(o)))]
+}
+/** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
+ * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its
+ * paper. It stops riding itself, unless its carrier is here with its number cancelled: that order's own page boxes it. */
+export function stopRiding(ctx: Read, kind: string, order: SlipOrder, strip: SlipStrip): Patch[] {
+  const own = ctx.strips.get(order.id), mine = [...ctx.open.values()].filter(o => personKey(o) === personKey(order)), k = mine.find(o => num(o.name) === own?.ridesOn?.order)
+  const dead = [...(own?.tracking?.cancelled ?? []), ...(kind === 'club' && own?.ridesOn ? [own.ridesOn.number] : [])], boxes = !!k && !heldNow(k) && !tracking(ctx, k)?.number
+  return mine.flatMap((o): Patch[] => {
+    const on = ctx.strips.get(o.id)?.ridesOn
+    if (o.id === order.id) return on && !boxes ? [[o, { ridesOn: null }]] : []
+    return on && dead.includes(on.number) ? [[o, { ridesOn: null, carrier: strip.carrier ?? null, dTracking: strip.dTracking ?? null }]] : []
+  })
+}
 export function clubMember(ctx: Ctx, order: SlipOrder): ClubMember {
   const strip = ctx.strips.get(order.id), number = strip?.tracking?.number
   return {

@@ -42,6 +42,18 @@ export async function queuePage(input: QueuePageInput): Promise<'queued' | 'alre
   return 'queued'
 }
 
+/** A `courier` page that follows its parcel's courier change (`detail.follows`), made already claimed by the print request that
+ * works the change, so it prints in that request. null: the order has a courier page waiting already. */
+export async function followPage(input: QueuePageInput, token: string): Promise<SlipPage | null> {
+  const { data, error } = await db().from('slip_pages')
+    .insert({ shop_domain: shop(), order_id: input.orderId, order_number: input.orderNumber, kind: input.kind, detail: input.detail ?? {}, created_by: input.by, state: 'working', claim_token: token, claimed_at: new Date().toISOString(), tries: 1 })
+    .select(PAGE_FIELDS).single()
+  if (error?.code === '23505' || error?.code === '23503') return null
+  if (error || !data) throw new Error('The page could not be queued. Try again.')
+  await recordPage((data as unknown as SlipPage).id, 'page.queued', { order: input.orderNumber, kind: input.kind, detail: input.detail ?? {} }, input.by)
+  return data as unknown as SlipPage
+}
+
 /** Drops every page of the order that has not printed yet: the order was cancelled, fulfilled or held again (R5.2, R4.1).
  * A page a print request is working on is dropped too; that request then does not print it. Returns how many. */
 export async function dropPages(orderId: string, reason: string, by: string): Promise<number> {

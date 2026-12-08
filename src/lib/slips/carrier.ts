@@ -1,6 +1,6 @@
 import https from 'node:https'
 import tls from 'node:tls'
-import type { SlipCarrier } from './types'
+import type { SlipCarrier, SlipOrder } from './types'
 
 /**
  * Which courier a parcel goes by, from the destination (D162). The owner's rules (2026-10-29): every Gujarat parcel
@@ -172,3 +172,12 @@ DsoXiWJYRBuriSUBAA/NxBti21G00w9RKpv0vHP8ds42pM3Z2Czqrpv1KrKQ0U11
 GIo/ikGQI31bS/6kA1ibRrLDYGCD+H1QQc7CoZDDu+8CL9IVVO5EFdkKrqeKM+2x
 LXY2JtwE65/3YR8V3Idv7kaWKK2hJn0KCacuBKONvPi8BDAB
 -----END CERTIFICATE-----`
+
+/** Point 34: what Loupe's own order lacks for any courier (name and street, a ten-digit phone, a six-digit pincode). */
+export function ownDataProblem(order: SlipOrder): string | null {
+  const a = order.shippingAddress
+  if (!a?.name?.trim() || !a.address1?.trim()) return 'The shipping address has no name or street.'
+  if ((a.phone ?? order.phone ?? '').replace(/\D/g, '').slice(-10).length !== 10) return 'The order has no ten-digit phone number.'
+  if (!pinOf(order)) return 'The address has no six-digit pincode.'
+  return null
+}
