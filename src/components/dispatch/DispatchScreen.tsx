@@ -10,7 +10,8 @@ import { CARRIERS, type DispatchOrderSummary, type ParcelRow } from '@/lib/dispa
 import type { PushResult } from '@/lib/dispatch/push'
 import { ScanPanel } from './ScanPanel'
 
-export interface DispatchScreenProps { orders: DispatchOrderSummary[]; qcPassed: Record<string, boolean>; open: ParcelRow[]; recent: ParcelRow[]; truncated: boolean; ordersLoaded: boolean; error?: string }
+/** `foot` (D196): the list sits closed at the foot of the Hand list tab, under the tab frame's own heading and Scan. */
+export interface DispatchScreenProps { orders: DispatchOrderSummary[]; qcPassed: Record<string, boolean>; open: ParcelRow[]; recent: ParcelRow[]; truncated: boolean; ordersLoaded: boolean; error?: string; foot?: boolean }
 
 const when = (value: string) => new Date(value).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const field = 'min-w-0 rounded-pill bg-chip px-4 py-2 text-[13px] focus:outline-2 focus:outline-ink disabled:opacity-40'
@@ -23,7 +24,7 @@ function QcBadge({ passed }: { passed: boolean }) {
   </span>
 }
 
-export function DispatchScreen({ orders, qcPassed, open, recent, truncated, ordersLoaded, error }: DispatchScreenProps) {
+export function DispatchScreen({ orders, qcPassed, open, recent, truncated, ordersLoaded, error, foot = false }: DispatchScreenProps) {
   const router = useRouter()
   const rows = useMemo(() => buildRows(orders, qcPassed, open), [orders, qcPassed, open])
   const duplicates = useMemo(() => duplicateTracking(rows), [rows])
@@ -86,13 +87,13 @@ export function DispatchScreen({ orders, qcPassed, open, recent, truncated, orde
     })()
   }
 
-  return <section className="h-full overflow-auto px-3 py-4 md:px-8 md:py-6">
-    <h1 className="text-[26px] font-medium tracking-[-0.025em]">Dispatch</h1>
+  return <section className={foot ? '' : 'h-full overflow-auto px-3 py-4 md:px-8 md:py-6'}>
+    {!foot && <h1 className="text-[26px] font-medium tracking-[-0.025em]">Dispatch</h1>}
     <p className="mt-2 max-w-2xl text-[13px] text-ink-soft">Orders marked In progress in Shopify. Type or scan a tracking number to stage it, select the staged rows, then push: each order is fulfilled with its carrier and number, and the customer is notified.</p>
     {error && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">{error}</p>}
     {truncated && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">There are more than 300 open orders, so this list may be incomplete. Archive old fulfilled orders in Shopify.</p>}
 
-    <ScanPanel />
+    {!foot && <ScanPanel />}
 
     <div className="mt-6 rounded-card bg-surface p-4 md:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

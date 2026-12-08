@@ -40,6 +40,10 @@ Hand list, Hold list, Day) on one page, wired to the read side of F's first half
 - 2. `GET /api/dispatch/view?part=hand|hold|day` (`dispatch-views.ts`: `handView`, `holdView`, `dayView`): sign-in as
   the scan route, no-store, owner buttons by role (`forRole`); Day reads J's `pickup:delhivery:<day>` and `morning:<day>`
   rows (`pickedOf`). Test: `dispatch-view-route`. Next: the tab frame with Scan mounted unchanged.
+- 3. Tab frame `DispatchTabs.tsx` (+ `useView.ts`): phone bottom bar, laptop segmented control, Scan first; every tab
+  mounted once; `ScanPanel` gets `active` only (pauses the camera's reading and the scanner-key routing on another tab);
+  `DispatchScreen` gets `foot` (no heading, no Scan) and sits closed under the Hand list. Test: `dispatch-tabs-render`.
+  Next: the Hand list tab.
 
 ---
 
