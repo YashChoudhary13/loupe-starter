@@ -29,7 +29,7 @@ export type SlipCarrier = (typeof SLIP_CARRIERS)[number]
 /** What the strip on the slip says, besides the mark. Stored with the printed row so a reprint shows exactly what was printed.
  * `carrier` (D162): the courier chosen for the parcel (DTDC prints nothing); null = the check got no answer, which since
  * D192 never prints: the page waits red and is tried again (R1.9); absent = nothing was checked (the slip asks for its address).
- * `dTracking` (D186): a Delhi, NCR or Rajasthan parcel going by DTDC; never booked, the strip says D tracking - DTDC and the
+ * `dTracking` (D186): a Delhi, NCR or Rajasthan parcel, or an order of many bags (`bulky`), going by DTDC; never booked, the strip says D tracking - DTDC and the
  * desk gives it a D-series number by hand. `ridesOn` (D192, R3.3): this order travels in an older order's parcel and has no
  * number of its own; its slip names that order and number in type only. `roll` (R2.4): printed with a roll sticker, no number. */
 /** The booking made for a slip (D184; Delhivery and the courier field since D192). `number` is the live tracking number, ''

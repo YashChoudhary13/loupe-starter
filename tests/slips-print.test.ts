@@ -255,6 +255,15 @@ describe('what prints without a booking (R1.2, R1.4, R1.7, R1.8)', () => {
     expect(w.dtdc!.calls.book).toEqual([]); expect(w.row(1).strip).toMatchObject({ carrier: 'DTDC', dTracking: true })
     expect(doc(outcome)).toContain('<div class=c>D tracking - DTDC</div>')
   })
+  it('owner, 8 Dec: an order of many bags anywhere goes as D tracking too: never booked; Delhivery where DTDC does not serve', async () => {
+    const totes = (n: number) => [{ title: `Jaipur Bags 00${n} (Tote Bag)`, variantTitle: null, sku: `JBG00${n}`, quantity: 2, unfulfilledQuantity: 2, requiresShipping: true, imageUrl: null }]
+    const w = printWorld({ open: [order(1, { lines: totes(1) }), order(2, { lines: totes(2) }, { zip: '400009' }), order(3)] })
+    w.deps.carrierFor = async pin => ({ carrier: pin === '400009' ? 'Delhivery' : 'DTDC', dtdc: pin === '400009' ? 'not served' : 'served', delhivery: 'served' })
+    const outcome = await print(w)
+    expect([1, 2, 3].map(n => [w.row(n).strip.carrier, !!w.row(n).strip.dTracking])).toEqual([['DTDC', true], ['Delhivery', false], ['DTDC', false]])
+    expect(w.dtdc!.calls.book).toHaveLength(1) // order 3 only: X
+    expect(doc(outcome)).toContain('<div class=c>D tracking - DTDC</div>')
+  })
   it('the india-post tag, an address abroad and Gujarat name their courier and are not booked', async () => {
     const w = printWorld({ open: [order(1, { tags: ['India Post'] }), order(2, {}, { country: 'New Zealand', countryCode: 'NZ', zip: '1010', provinceCode: null }), order(3, {}, { provinceCode: 'GJ', zip: '395003' })] })
     const html = doc(await print(w))

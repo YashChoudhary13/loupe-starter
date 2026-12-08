@@ -4,7 +4,7 @@ import { dtdcCourier, masked, readBookingAnswer, sendFailure, trackedState } fro
 import { couriers } from '@/lib/couriers'
 import { CourierError } from '@/lib/couriers/types'
 import type { ParcelDecision } from '@/lib/slips/club'
-import { consignment, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, readLabel } from '@/lib/slips/dtdc'
+import { bulky, consignment, dParcel, dtdcClient, dtdcConfigured, near, parcelGuess, readBooking, readCancel, readLabel } from '@/lib/slips/dtdc'
 import { printSlips } from '@/lib/slips/print'
 import { labelBlock, printedNumber, renderSlipDocument, trackingBlock } from '@/lib/slips/render'
 import type { SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
@@ -51,6 +51,22 @@ describe('DTDC booking: the consignment and the answers', () => {
     expect(await client.book(order(9453, { shippingAddress: { ...order(1).shippingAddress!, provinceCode: 'KA', zip: '560068' } }))).toBe('X1011849275'); await client.cancel('X1011849275')
     expect(seen.map(s => s.url.split('/').pop())).toEqual(['softdata', 'cancel']); expect(seen.every(s => s.key === 'k')).toBe(true)
     expect(seen[1].body).toEqual({ AWBNo: ['X1011849275'], customerCode: 'QO0000' })
+  })
+})
+
+describe('an order of many bags goes as D tracking, like Delhi, NCR and Rajasthan (owner, 8 Dec 2026)', () => {
+  const bag = (kind: string, quantity: number, left = quantity) => ({ title: `Jaipur Bags 0${quantity}${kind.length} (${kind})`, variantTitle: null, sku: 'JBG001', quantity, unfulfilledQuantity: left, requiresShipping: true, imageUrl: null })
+  const mumbai = (...lines: ReturnType<typeof bag>[]) => order(1, { shippingAddress: { ...order(1).shippingAddress!, provinceCode: 'MH', zip: '400077' }, lines })
+  it('more than 1 tote or sling bag, more than 2 hair tool bags or sets of 3, more than 3 cosmetic pouches', () => {
+    expect([bulky(mumbai(bag('Tote Bag', 1))), bulky(mumbai(bag('Tote Bag', 2))), bulky(mumbai(bag('Sling Bag', 2))), bulky(mumbai(bag('Tote Bag', 1), bag('Sling Bag', 1)))]).toEqual([false, true, true, true])
+    expect([bulky(mumbai(bag('Hair Tool Bag', 2))), bulky(mumbai(bag('Hair Tool Bag', 3))), bulky(mumbai(bag('Set of 3 Pouches', 3))), bulky(mumbai(bag('Set of 3 Pouches', 1), bag('Hair Tool Bag', 2)))]).toEqual([false, true, true, true])
+    expect([bulky(mumbai(bag('Cosmetic Pouch', 3))), bulky(mumbai(bag('Cosmetic Pouch', 4))), bulky(mumbai(bag('Coin Pouch', 20)))]).toEqual([false, true, false])
+  })
+  it('each group alone: one of each kind is not bulky; only the pieces still to send count; jewellery never counts', () => {
+    expect(bulky(mumbai(bag('Tote Bag', 1), bag('Hair Tool Bag', 2), bag('Set of 3 Pouches', 0, 0), bag('Cosmetic Pouch', 3), bag('Coin Pouch', 9)))).toBe(false)
+    expect(bulky(mumbai(bag('Tote Bag', 3, 1)))).toBe(false) // two already sent
+    expect(bulky(order(1, { shippingAddress: { ...order(1).shippingAddress!, provinceCode: 'MH', zip: '400077' } }))).toBe(false)
+    expect([dParcel(mumbai(bag('Tote Bag', 2))), dParcel(mumbai(bag('Tote Bag', 1))), dParcel(order(1))]).toEqual([true, false, true]) // order(1) is in Delhi
   })
 })
 

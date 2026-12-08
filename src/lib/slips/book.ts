@@ -6,7 +6,7 @@ import type { RedKind, SlipPage } from '@/lib/flow/pages'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers, type ClubMember } from './club'
-import { addressKey, near } from './dtdc'
+import { addressKey, dParcel } from './dtdc'
 import { afterPage, carrierPaper, courierRefused, forget, goesIn, passHandClub, riderPaper, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
@@ -247,7 +247,7 @@ async function sameCourier(ctx: Ctx, order: SlipOrder, courier: CourierId): Prom
 
 async function choose(order: SlipOrder, flags: readonly string[], forced: SlipCarrier | undefined, ctx: Ctx): Promise<Choice> {
   if (flags.includes(NEED_ADDRESS) || !order.shippingAddress?.address1) return { carrier: undefined }
-  if (forced) return { carrier: forced, dTracking: forced === 'DTDC' && near(order) }
+  if (forced) return { carrier: forced, dTracking: forced === 'DTDC' && dParcel(order) }
   if (indiaPostTag(order)) return { carrier: 'Speed Post', dTracking: false }
   if (international(order)) return { carrier: 'International', dTracking: false }
   if (onDelhiveryList(order, ctx.deps.delhiveryPhones)) return { carrier: 'Delhivery', dTracking: false }
@@ -257,7 +257,7 @@ async function choose(order: SlipOrder, flags: readonly string[], forced: SlipCa
   if (!ctx.pins.has(pin)) ctx.pins.set(pin, ctx.deps.carrierFor(pin))
   const check = await ctx.pins.get(pin)!
   if (!check.carrier) return { carrier: null, reason: `No courier answered for pincode ${pin} (DTDC: ${check.dtdc}; Delhivery: ${check.delhivery}). Loupe tries again in 5 minutes.` }
-  return { carrier: check.carrier, dTracking: check.carrier === 'DTDC' && near(order) }
+  return { carrier: check.carrier, dTracking: check.carrier === 'DTDC' && dParcel(order) }
 }
 
 /** The courier after an order refusal (R2.1): DTDC → Delhivery where it serves the pincode → India Post; Delhivery → India
