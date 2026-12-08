@@ -26,6 +26,11 @@ import time
 import urllib.error
 import urllib.request
 
+# Cloudflare rejects Python's default identity on Loupe-hosted signed image URLs.
+_http_opener = urllib.request.build_opener()
+_http_opener.addheaders = [('User-Agent', 'qimati-parcel-runner')]
+urllib.request.install_opener(_http_opener)
+
 ENV_FILE = os.environ.get('ENV_FILE', '/etc/qimati-agent/runner.env')
 MODEL = os.environ.get('PARCEL_MODEL', 'claude-fable-5-2')
 EFFORT = os.environ.get('PARCEL_EFFORT', 'medium')

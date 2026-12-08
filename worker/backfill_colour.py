@@ -39,7 +39,8 @@ def main() -> int:
     with open(OUT, "a") as out:
         for i, r in enumerate(todo):
             try:
-                data = urllib.request.urlopen(r["url"], timeout=60).read()
+                request = urllib.request.Request(r["url"], headers={"User-Agent": "loupe-colour-backfill"})
+                data = urllib.request.urlopen(request, timeout=60).read()
                 im = Image.open(io.BytesIO(data)).convert("RGB")
                 W, H = im.size
                 s = min(1.0, 768 / max(W, H))
