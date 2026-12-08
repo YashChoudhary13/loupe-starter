@@ -305,6 +305,16 @@ describe('H4b (lead): whoever of a parcel by hand newly may not travel, the orde
     w.advance(60_000); await print(w)
     expect([words(w, 7403), hand(w)]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7401 (take it out of this parcel).', [['Qimati7403', [], ['Qimati7401']]]])
   })
+  it('By hand in that gap: on 7403 it sends 7403 alone and says to take the held one and the cancelled one out (D tracking)', async () => {
+    const { w } = await gap(couriers[2])
+    const cancelled = fresh(w, 7402, { cancelledAt: w.state.now.toISOString() })
+    w.state.open = w.state.open.filter(o => num(o.name) !== 7402); w.state.other.push(cancelled)
+    expect([await tick(w, 7402, cancelled), hand(w)]).toEqual([['drop', 'club 7403', 'settle'], [['Qimati7403', [], ['Qimati7401']]]])
+    const lines = (await fulfilByHand(gid(7403), 'desk', byHand(w, [7401], [7402]).deps, [])).lines.map(line => [line.orderName, line.outcome, line.say])
+    expect(lines).toEqual([['Qimati7403', 'fulfilled', 'Qimati7403 is fulfilled by hand. Shopify tells the customer.'],
+      ['Qimati7401', 'left', 'Qimati7401 is on hold (on hold in Shopify). Take its items out; it stays until staff lift its hold in Shopify.'],
+      ['Qimati7402', 'left', 'Qimati7402 is cancelled. Take its items out of the parcel.']])
+  })
   it('7402 no longer fully paid before its club page prints: 7403 gets the page, and the balance is named', async () => {
     const { w } = await gap(couriers[0])
     swap(w, 7402, unpaid); expect(await tick(w, 7402)).toEqual(['club 7403', 'held'])
