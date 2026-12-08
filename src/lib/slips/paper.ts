@@ -100,8 +100,6 @@ export function goesIn(ctx: Read, o: SlipOrder, carrier: SlipOrder): boolean {
 /** Item G (review-c's seed 690): the parcel whose box held `o`'s pieces when this request read the slips: the one it rode on,
  * or a parcel numbered by hand whose carrier's slip puts it in (F's rule). */
 export const boxWas = (ctx: Read, o: SlipOrder) => read(ctx, o)?.ridesOn?.order ?? handIn(ctx, o, false)
-/** H4: the parcel by hand `o` travels in now, by F's rule on the slips as this request's pages left them. */
-export const boxNow = (ctx: Read, o: SlipOrder) => ctx.strips.get(o.id)?.ridesOn?.order ?? handIn(ctx, o, true)
 const boxOf = (ctx: Read, o: SlipOrder, parcel: readonly SlipOrder[]) => { const d = boxWas(ctx, o); return d && !takenOut(ctx, o) && !parcel.some(p => num(p.name) === d) ? d : undefined }
 /** `from` and whether its order is still open (any person: a re-addressed carrier is another person and still open). */
 const fromOf = (ctx: Read, o: SlipOrder, parcel: readonly SlipOrder[]) => { const d = boxOf(ctx, o, parcel); return d ? { from: d, left: ![...ctx.open.values()].some(p => num(p.name) === d) } : {} }
@@ -143,6 +141,17 @@ const travelsIn = (ctx: Read) => (s: { order_id: string }) => { const o = ctx.op
 function handCarrier(ctx: Read, slips: readonly Slip[], self: Slip): Slip | undefined {
   const of = (s: Slip) => paperTravellers(s, slips, travelsIn(ctx))
   return slips.filter(s => of(s).length).sort((a, b) => a.order_number - b.order_number).find(s => s === self || of(s).some(t => t.order_id === self.order_id))
+}
+/** Boxes never merge (lead, 8 Dec): a later page of an order by hand names in its parcel only the orders F reads there
+ * before the page, the orders never packed (a first slip of this request, or only a HOLD slip so far) and the held ones,
+ * as plan() names them. An order a printed slip made a parcel of its own, or put in another parcel, stays where it is. */
+function handWith(ctx: Read, order: SlipOrder, planned: SlipStrip['with']): SlipStrip['with'] {
+  const was = read(ctx, order)
+  if (!was || !ctx.rows.get(order.id)?.firstPrinted) return planned
+  const slips = slipsOf(ctx, order, 'PACK', was), k = handCarrier(ctx, slips, slips[0]) ?? slips[0]
+  const parcel = new Set([k, ...paperTravellers(k, slips, travelsIn(ctx))].map(s => s.order_number))
+  const packed = (n: number) => [...ctx.open.values()].some(o => num(o.name) === n && !!ctx.rows.get(o.id)?.firstPrinted)
+  return planned.filter(item => item.status === 'HOLD' || parcel.has(item.number) || !packed(item.number))
 }
 /** A first page that prints with no number Loupe booked: a HOLD slip names the parcel of the person it stays out of (a
  * booked one with a live number, else F's); any other slip carries or joins the parcel F's rule gives it. */
@@ -246,7 +255,7 @@ export function courierRefused(ctx: Read, o: SlipOrder): string | null {
 export function afterPage(ctx: Read & Pick<Ctx, 'planned' | 'ahead'>, kind: string, first: boolean, ready: Ready): Patch[] {
   const { order, strip } = ready, planned = ctx.planned.get(order.id)?.strip
   const patches = ready.booked || strip.ridesOn || (!first && kind !== 'courier') ? refresh(ctx, order, strip) : kind === 'courier' ? courierChange(ctx, order, strip)
-    : planned ? [[order, { with: planned.with, heldWith: planned.heldWith, words: null }] as Patch] : [] // its words: `handPaper`
+    : planned ? [[order, { with: handWith(ctx, order, planned.with), heldWith: planned.heldWith, words: null }] as Patch] : [] // its words: `handPaper`
   // B3 (lead): the orders this page's paper takes out carry the mark; the order's own page that places it clears its own.
   const placed = (first || kind === 'courier') && !isHeld(ready.mark) && !!takenOut(ctx, order)
   return [...marks(ctx, order), ...patches, ...(placed ? [[order, { takenOut: null }] as Patch] : [])]
