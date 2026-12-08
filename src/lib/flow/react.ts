@@ -1,13 +1,11 @@
-import { createHash } from 'node:crypto'
 import type { CourierId } from '@/lib/couriers/types'
 import { CUTOFF_IST, istMinutes } from '@/lib/slips/auto'
-import { addressKey } from '@/lib/slips/dtdc'
-import { holdReason, item, PAID, type HoldFacts } from '@/lib/slips/plan'
+import { holdReason, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { windowDay } from './day'
-import { assignedNumber, liveNumbers } from './numbers'
+import { addressHash, assignedNumber, lineChanges, liveNumbers, slipLines, type StoredLine } from './numbers'
 import { cancelledUnsent, handCourier, openOrder, paperTravellers } from './summary'
-import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
+import type { AlertInput, CancelReason, PageDetail } from './types'
 
 /**
  * The watcher's rules (D195, order-flow design §2.5): what Loupe does when an order changes after its slip printed.
@@ -20,8 +18,6 @@ import type { AlertInput, CancelReason, PageDetail, PageLine } from './types'
 export interface FlowFulfilment { id: string; status: string; createdAt: string; tracking: readonly { company: string | null; number: string | null }[] }
 /** An order read fresh for the watcher: the slip read plus what says it was cancelled or sent. */
 export type FlowOrder = SlipOrder & { cancelledAt: string | null; closed: boolean; fulfillments: readonly FlowFulfilment[] }
-/** One line as the slip printed it; `key` finds the same line again after an order edit. */
-export interface StoredLine extends PageLine { key: string }
 /** A slip row whose `strip.ridesOn.order` is this order: an order travelling on this order's number. `order` is it as
  * Shopify has it now (the watcher reads riders with their carrying row); null when Shopify did not return it. */
 export interface Rider { order_id: string; order_number: number; held_at: string | null; order?: FlowOrder | null }
@@ -54,27 +50,8 @@ export function heldReason(o: HoldFacts & Pick<SlipOrder, 'financialStatus'>): s
   const unpaid = PAID.has(o.financialStatus) ? '' : `not fully paid (${o.financialStatus.replace(/_/g, ' ').toLowerCase()})`
   return [holdReason(o), unpaid].filter(Boolean).join('; ')
 }
-/** What `slip_prints.address_key` holds: a hash, so the row keeps no address (design §5, risk 14). B writes it at print. */
-export const addressHash = (order: Pick<SlipOrder, 'shippingAddress' | 'phone'>): string => createHash('sha256').update(addressKey(order)).digest('hex')
-/** What `slip_prints.lines` holds: the lines the slip prints (plan.ts `lines`), merged by key. B writes it when a first slip or an
- * "Order edited" page prints, the pages that show the desk the lines (ED-L), and on a row that has none yet. */
-export function slipLines(order: Pick<SlipOrder, 'lines'>): StoredLine[] {
-  const byKey = new Map<string, StoredLine>()
-  for (const line of order.lines) {
-    if (!line.requiresShipping || line.unfulfilledQuantity <= 0) continue
-    const key = [line.sku ?? '', line.title, line.variantTitle ?? ''].join('|')
-    byKey.set(key, { key, title: item(line), sku: line.sku, quantity: (byKey.get(key)?.quantity ?? 0) + line.unfulfilledQuantity })
-  }
-  return [...byKey.values()]
-}
-/** Units added and removed between two readings of an order's lines (R5.3). */
-export function lineChanges(before: readonly StoredLine[], now: readonly StoredLine[]): { added: PageLine[]; removed: PageLine[] } {
-  const more = (from: readonly StoredLine[], than: readonly StoredLine[]): PageLine[] => {
-    const other = new Map(than.map(line => [line.key, line.quantity]))
-    return from.flatMap(line => { const quantity = line.quantity - (other.get(line.key) ?? 0); return quantity > 0 ? [{ title: line.title, sku: line.sku, quantity }] : [] })
-  }
-  return { added: more(now, before), removed: more(before, now) }
-}
+// One body for the writer (B) and every reader (the watcher, the doors): `numbers.ts`.
+export { addressHash, lineChanges, slipLines, type StoredLine }
 
 const GONE = new Set(['REFUNDED', 'VOIDED'])
 const active = (f: FlowFulfilment) => !['CANCELLED', 'ERROR', 'FAILURE'].includes(f.status)
