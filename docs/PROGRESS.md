@@ -42,6 +42,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - Two boxes at the scan (R5.5): a box number finds its parcel (`extraSlips`, asked only for a number that is no slip's own and
   not cancelled); every order of the parcel is fulfilled once with `trackingInfo.numbers`; a one-box parcel makes the same
   calls as before (`tests/dispatch-scan-boxes.test.ts` counts them). Next: Send again at the scan.
+- Send again at the scan (R5.6): the latest re-send's number replaces the tracking on the fulfilment each order of the parcel
+  left with (`fulfillmentTrackingInfoUpdate`, customer notified), the carrying order first, a re-read decides; one
+  `dispatch.sent_again` event (entity `dispatch_parcel`, entity_id null) per scan is the day's count. `tests/dispatch-scan-again.test.ts`.
+  Next: the owner's card on Print slips.
 
 ---
 

@@ -30,7 +30,8 @@ describe('a parcel of one box makes the same calls and gets the same answers as 
     expect(await scanParcel(X, by, deps, (await scanParcel(X, by, w.deps)).confirm)).toMatchObject({ title: 'Fulfilled', fulfilled: 3 })
     expect(count).toEqual({ liveSlips: 2, cancelledSlips: 2, openRowsWithNumber: 2, slipsListing: 4, slipsByNumbers: 2, ridersOf: 2, parcelRowsOf: 4, readOrder: 9, openParcel: 1, addRow: 2, now: 7, newId: 3, fulfil: 3,
       'store.claim': 3, 'store.finish': 3, 'store.markPushed': 1, 'store.record': 2 })
-    expect(w.fulfil.mock.calls.map(([input]) => input)).toEqual([1, 2, 3].map(n => ({ fulfillmentOrderIds: [`fo${n}`], company: 'DTDC', number: X })))
+    // the partners go side by side, in either order
+    expect(w.fulfil.mock.calls.map(([input]) => input).sort((a, b) => a.fulfillmentOrderIds[0].localeCompare(b.fulfillmentOrderIds[0]))).toEqual([1, 2, 3].map(n => ({ fulfillmentOrderIds: [`fo${n}`], company: 'DTDC', number: X })))
   })
   it('a number Loupe never assigned', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X })]), { deps, count } = counted(w.deps)

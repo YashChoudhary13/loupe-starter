@@ -102,6 +102,19 @@ export async function releaseHolds(client: ShopifyClient, holds: readonly { fulf
   }
 }
 
+/** R5.6 (D199): a parcel that came back went again with a new number: it replaces the tracking on the order's existing
+ * fulfilment, and the customer is told (`fulfillmentTrackingInfoUpdate`, Admin API 2026-07, needs
+ * write_merchant_managed_fulfillment_orders). Call with a single-attempt client; only a re-read says whether it landed. */
+export async function updateFulfilmentTracking(client: ShopifyClient, input: { fulfillmentId: string; company: Carrier; number: string }): Promise<void> {
+  const data = await client.graphql<{ fulfillmentTrackingInfoUpdate: { userErrors: { message: string }[] } | null }>(`
+    mutation LoupeDispatchSendAgain($id: ID!, $tracking: FulfillmentTrackingInput!) {
+      fulfillmentTrackingInfoUpdate(fulfillmentId: $id, trackingInfoInput: $tracking, notifyCustomer: true) { fulfillment { id } userErrors { field message } }
+    }`, { id: input.fulfillmentId, tracking: { company: input.company, number: input.number } })
+  const result = data.fulfillmentTrackingInfoUpdate
+  if (!result) throw new Error('Shopify did not answer the tracking change.')
+  if (result.userErrors.length) throw new Error(result.userErrors.map(error => error.message).join(' '))
+}
+
 /** A courier and its number, or (D196, R6.5) a hand-over: company "By hand" and no number. `numbers` (D199, R5.5): every
  * number of a parcel that went in more than one box, `number` first; Shopify takes `number` or `numbers`, never both
  * (FulfillmentTrackingInput, Admin API 2026-07). */

@@ -74,6 +74,14 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     if (behaviour.fulfil === 'lostResponse') throw new Error('The connection was reset.')
     return { id: 'f-new' }
   })
+  /** R5.6: the fulfilment's tracking replaced, as Shopify's fulfillmentTrackingInfoUpdate does. */
+  const updateTracking = vi.fn(async (input: { fulfillmentId: string; company: string; number: string }) => {
+    calls.push(`update ${input.fulfillmentId}`)
+    await tick()
+    const f = [...shop.values()].flatMap(order => order.fulfillments).find(item => item.id === input.fulfillmentId)
+    if (!f) throw new Error('Fulfillment does not exist.')
+    f.tracking = [{ company: input.company, number: input.number }]
+  })
   /** Staff lifting a hold by hand in Shopify, or Shopify releasing it: the held items read open again. */
   const lift = (n: number) => { const order = shop.get(gid(n))!; order.fulfillmentStatus = 'UNFULFILLED'; for (const fo of order.fulfillmentOrders) if (fo.status === 'ON_HOLD') Object.assign(fo, { status: 'OPEN', canFulfil: true, holds: [] }) }
   /** Releases only the named holds; a fulfilment with none left is open again (Shopify's answer). */
@@ -96,7 +104,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
   }
   const deps: ScanDeps = {
     readOrder: async id => { await tick(); const order = shop.get(id); if (!order) throw new OrderUnavailableError(); return structuredClone(order) }, // as Shopify: no order for the id
-    fulfil, releaseHolds, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
+    fulfil, releaseHolds, updateTracking, now: () => new Date('2026-12-07T08:00:00Z'), newId: () => next('req'),
     liveSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.number === number) },
     cancelledSlips: async number => { await tick(); return slips.filter(row => row.strip.tracking?.cancelled?.includes(number)) },
     extraSlips: async number => { await tick(); return slips.filter(row => [...(row.strip.tracking?.boxes ?? []), ...(row.strip.tracking?.resent ?? [])].some(item => item.number === number)) },
@@ -152,7 +160,7 @@ export function world(orders: DispatchOrderDetail[], slips: SlipPrintRow[]) {
     },
   }
   const gate = (n: number) => { gateSize = n }
-  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, behaviour, lift, gate, insertRow, stage: (number: string, orderIds: number[]) => {
+  return { deps, shop, parcels, rows, events, calls, fulfil, releaseHolds, updateTracking, behaviour, lift, gate, insertRow, stage: (number: string, orderIds: number[]) => {
     const parcel = { id: next('parcel'), tracking_number: number, carrier: 'DTDC' as const, carrier_source: 'auto' as const, staged_by: 'op', staged_at: '2026-12-07T07:00:00Z', pushed_by: null, pushed_at: null }
     parcels.push(parcel)
     for (const n of orderIds) insertRow(parcel.id, { id: gid(n), name: `Qimati${n}` })
