@@ -17,6 +17,31 @@ afterEach(async () => { vi.useRealTimers(); await rm(root, { recursive: true, fo
 const put = (url: string, body: string, headers: Record<string, string> = {}) => new Request(url, { method: 'PUT', body, headers: { 'Content-Type': 'image/jpeg', ...headers } })
 
 describe('private image HTTP capabilities', () => {
+  it.each(['original.png', 'original.webp', 'photo name.jpg'])('keeps the source filename in download URLs for Shopify: %s', async filename => {
+    const key = `manual/example/${filename}`
+    const url = new URL(await store.presignGet(key, 900))
+    expect(decodeURIComponent(url.pathname.split('/').at(-1)!)).toBe(filename)
+    expect(store.capabilities.verify(url, 'GET').key).toBe(key)
+    expect(store.capabilities.verify(url, 'HEAD').key).toBe(key)
+  })
+
+  it('keeps issued extensionless download links valid and rejects a renamed signed path', async () => {
+    await store.putImmutable('manual/photo.png', Buffer.from('image'), 'image/png')
+    const url = new URL(await store.presignGet('manual/photo.png', 900))
+    url.pathname = '/api/storage/object'
+    const legacy = await storageResponse(new Request(url), store)
+    expect(legacy.status).toBe(200)
+    expect(await legacy.text()).toBe('image')
+    url.pathname = '/api/storage/object/photo.webp'
+    expect((await storageResponse(new Request(url), store)).status).toBe(403)
+    url.pathname = '/api/storage/object/other.png'
+    expect((await storageResponse(new Request(url), store)).status).toBe(403)
+    const upload = new URL(await store.presignPut('manual/photo.png', 'image/png', 900))
+    expect(upload.pathname).toBe('/api/storage/object')
+    upload.pathname += '/photo.png'
+    expect((await storageResponse(new Request(upload, { method: 'PUT' }), store)).status).toBe(403)
+  })
+
   it('supports cookie-less upload, retry, GET and HEAD with exact bytes and private headers', async () => {
     const upload = await store.presignPut('manual/a.jpg', 'image/jpeg', 900, { maxBytes: 10, expectedBytes: 3 })
     expect((await storageResponse(put(upload, 'abc'), store)).status).toBe(200)

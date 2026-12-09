@@ -1418,13 +1418,13 @@ export function DraftEditor(props: DraftEditorProps) {
               title={
                 dirty
                   ? 'Draft it — saves in Loupe instantly and sends a Shopify draft in the background'
-                  : 'This product is drafted'
+                  : 'Saved in Loupe. Sending the draft to Shopify is a separate background step; press again to retry it.'
               }
               aria-live="polite"
               className="flex min-w-[108px] shrink-0 items-center justify-center gap-1.5 rounded-pill bg-chip px-4 text-[12px] font-medium text-ink-soft transition-colors hover:bg-[#ebebeb] disabled:opacity-60"
             >
               <span aria-hidden="true">{savingDraft ? '·' : dirty ? '◔' : '✓'}</span>
-              {savingDraft ? 'Drafting…' : dirty ? 'Draft' : 'Drafted'}
+              {savingDraft ? 'Drafting…' : dirty ? 'Draft' : 'Saved in Loupe'}
             </button>
           </>
         )}

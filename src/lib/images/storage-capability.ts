@@ -63,7 +63,9 @@ export class StorageCapabilities {
       ...(upload ? { contentType: upload.contentType, ...upload.limits } : {}),
     }
     const payload = Buffer.from(JSON.stringify(cap)).toString('base64url')
-    return `${this.origin}${STORAGE_ROUTE}?token=${payload}.${this.signature(payload).toString('base64url')}`
+    // Shopify compares the source URL's extension with the declared image filename.
+    const path = upload ? STORAGE_ROUTE : `${STORAGE_ROUTE}/${encodeURIComponent(key.split('/').at(-1)!)}`
+    return `${this.origin}${path}?token=${payload}.${this.signature(payload).toString('base64url')}`
   }
   verify(url: URL, method: string): Capability {
     const tokens = url.searchParams.getAll('token')
@@ -81,6 +83,10 @@ export class StorageCapabilities {
       throw new ObjectStoreError('Expired or wrong-method storage capability.', 403)
     }
     validateKey(cap.key)
+    const downloadPath = `${STORAGE_ROUTE}/${encodeURIComponent(cap.key.split('/').at(-1)!)}`
+    if (url.pathname !== STORAGE_ROUTE && (cap.method === 'PUT' || url.pathname !== downloadPath)) {
+      throw new ObjectStoreError('Storage filename does not match its capability.', 403)
+    }
     if (cap.method === 'PUT') {
       validateLimits({ maxBytes: cap.maxBytes!, expectedBytes: cap.expectedBytes })
       if (!IMAGE_TYPES.has(cap.contentType!)) throw new ObjectStoreError('Invalid upload content type.', 403)

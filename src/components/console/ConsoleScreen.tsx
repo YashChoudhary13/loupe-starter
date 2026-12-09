@@ -1343,7 +1343,7 @@ function errorTitle(error: ActionError): string {
     case 'blocked':
       return 'Not ready to publish — nothing was sent to Shopify'
     case 'conflict':
-      return 'Someone got there first'
+      return 'This action could not finish'
     default:
       return 'That did not work'
   }

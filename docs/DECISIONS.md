@@ -5102,3 +5102,18 @@ either would hide an incomplete copy and could resurrect a retained/deleted gene
 
 The operational contract and envelope layout are in `docs/IMAGE-STORAGE.md`. No claim of no additional cost is
 made from code alone: existing server/backup capacity and allowed transfer/request charges must be established.
+
+### D206 — Keep filenames in signed image download paths (2026-12-09)
+
+The local-storage cutover made every source URL end in `/object`. Four subsequent draft/publish attempts
+were rejected by Shopify with `input.files.0.filename: Provided filename extension must match original source`,
+although their stored bytes, MIME types and declared filenames agreed. New signed GET/HEAD URLs include the
+encoded storage-key basename and share the existing capability-checked handler. Verification binds the named
+path to the signed key; old extensionless links and PUT tickets remain valid. No image copy or database change
+is needed. The console's clean-form label is now `Saved in Loupe`, because that proves local persistence only;
+the generic conflict title no longer blames another operator. Optimistic concurrency remains enforced.
+
+Local evidence: three filename regressions failed before the fix; 84 focused tests, production build/typecheck,
+changed-file lint, independent read-only review and built-app synthetic HTTP checks passed. No live Shopify
+mutation or release was performed. The final Shopify acceptance check requires the separately authorized deploy
+and retry of the affected drafts. Automatic active-editor version refresh remains outside this patch.

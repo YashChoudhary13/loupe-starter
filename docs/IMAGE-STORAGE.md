@@ -66,7 +66,10 @@ restore verification. The snapshot manifest must cover objects that existed at i
 
 ## HTTP contract and privacy
 
-`/api/storage/object` implements signed GET/HEAD and PUT plus restricted OPTIONS. The read capability explicitly
+New downloads use `/api/storage/object/<encoded-filename>` so Shopify can match the source extension with
+the declared file name. The filename must match the signed key's basename. Existing extensionless GET/HEAD
+links remain valid; PUT stays on `/api/storage/object`. Both routes share the same private handler and restricted OPTIONS.
+The read capability explicitly
 grants GET and HEAD; an upload capability grants PUT only. HMAC covers key, operation, expiry and, for uploads,
 MIME, maximum bytes and optional exact bytes. No cookie is required, so Shopify, Enhance, parcel readers and
 the matcher can fetch their issued links. There is no listing or unsigned object route.

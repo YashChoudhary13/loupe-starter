@@ -29,6 +29,36 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 ---
 
+## 2026-12-09 — Diagnose failed Shopify drafts; named image download fix prepared
+
+**Goal this session:** explain why Draft shows success followed by a conflict while Shopify has no draft, and prepare the smallest safe correction.
+
+**Built:** isolated `codex/loupe-draft-image-fix` at `0b68652f3993a4c9ec9fc4b493d4c17dd96a725a`.
+- Signed downloads now include the source filename; the new named route reuses the existing handler and checks the basename against the signed key. Existing extensionless links and PUT remain supported.
+- Console copy says `Saved in Loupe` rather than claiming Shopify success; conflict heading is neutral. Concurrency checks are unchanged. D206 and IMAGE-STORAGE.md record the URL contract.
+- Parent was the sole writer. A read-only agent traced the UI failure and reviewed the candidate; its generic-conflict wording finding was incorporated.
+
+**Verified:** production remained release `20261208-181802-0b68652`, service active. Read-only PostgreSQL queries found ER1261, BK784, HC124 and HC123 failed, with no Shopify ID and the same error: `input.files.0.filename: Provided filename extension must match original source.` All four stored image formats matched their MIME/filename; public signed downloads for ER1261 and HC124 returned HTTP 200 with correct PNG/WebP bytes at extensionless `/api/storage/object`.
+
+The UI source trace explains both messages: local save clears dirty state before Shopify completes; the failed background push advances `updated_at`, but queue refresh leaves the active editor's token stale. The next save correctly fails concurrency without another operator being involved.
+
+```text
+Before fix: vitest run tests/storage-http.test.ts — 3 failed, 16 passed (filename was "object")
+After fix: 7 focused suites — 84 tests passed
+npm run build — passed, including TypeScript and /api/storage/object/[filename]
+Changed-file ESLint and git diff --check — passed
+Built app HTTP: named GET/HEAD exact PNG and MIME, private headers, legacy GET,
+unsigned/renamed refusal and original PUT — PASS (synthetic local storage only)
+```
+
+Source receipt: six changed source/test file SHA256 entries sorted by path and JSON-encoded with compact separators hash to `95aa8f248779a781e34be014c83ba5bffbe5a9412f49c78f8566f563881ab963`. Build ID `L7UFxsXXjgMLQqABoB0Sl`. No dependency or lockfile change; no live environment file copied. Test server and synthetic storage removed after checks.
+
+**Policy receipt / not finished:** the user's diagnostic request authorizes read-only investigation and a reversible isolated local fix. `/Users/yash/AGENTS.md:122` requires separate authorization for commit/push/release; none was performed. No product mutation, paid call, database repair or storage cutover was run. Final acceptance requires deployment and an authorized Shopify DRAFT retry. Automatic editor-token refresh and unrelated journal errors were not changed; reopen an affected draft before retrying to obtain its current version.
+
+**Next session should start with:** obtain release/retry authorization for this reviewed patch, verify the base still matches main/production, deploy through the normal path and retry the four existing reserved identities as DRAFT with readback. Do not create replacement Loupe drafts or publish ACTIVE to test.
+
+**Release authorization:** the owner subsequently instructed, "Go ahead deploy and fix", accepting the proposed deployment and retry of ER1261, BK784, HC124 and HC123 as Shopify drafts. Fresh preflight found origin/main and the active release still at `0b68652`; all four existing draft records retained the same reserved identities and filename error with no Shopify ID or publish lease. The candidate source/test hash still matches the tested receipt above. Commit/push/normal deployment and those four DRAFT retries are authorized; active publication, replacement drafts, storage migration and unrelated production repairs are outside this release.
+
 ## 2026-12-08 — D205: private server image storage candidate
 
 **Goal this session:** implement a complete private-files alternative to R2 on the existing Singapore server,
