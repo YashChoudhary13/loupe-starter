@@ -31,6 +31,11 @@ describe('DTDC booking: the consignment and the answers', () => {
     expect(c).toMatchObject({ customer_code: 'QO0000', service_type_id: 'PRIORITY', commodity_id: '17', weight: '0.35', declared_value: '1365.4', customer_reference_number: 'Qimati9453', cod_amount: '' })
     expect(c.destination_details).toMatchObject({ phone: '9000000053', pincode: '110030', name: 'Buyer 9453' }); expect(c.origin_details.phone).toBe('9000000000')
   })
+  it('sends a second address line with no letter or digit as empty (a lone "." made DTDC refuse a parcel, 10 Dec 2026)', () => {
+    const line2 = (address2: string | null) => (consignment(order(1, { shippingAddress: { ...order(1).shippingAddress!, address2 } }), config) as { destination_details: Record<string, string> }).destination_details.address_line_2
+    expect(line2('.')).toBe(''); expect(line2(' - ')).toBe(''); expect(line2(null)).toBe('')
+    expect(line2(' Near Gate 2 ')).toBe('Near Gate 2'); expect(line2('१२ मार्ग')).toBe('१२ मार्ग')
+  })
   it('refuses an order it cannot book rather than sending a half address', () => {
     expect(() => consignment(order(1, { shippingAddress: null }), config)).toThrow('no shipping address')
     expect(() => consignment(order(1, { phone: '123' }), config)).toThrow('no ten-digit phone')

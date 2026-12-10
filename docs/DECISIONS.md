@@ -5117,3 +5117,12 @@ Local evidence: three filename regressions failed before the fix; 84 focused tes
 changed-file lint, independent read-only review and built-app synthetic HTTP checks passed. No live Shopify
 mutation or release was performed. The final Shopify acceptance check requires the separately authorized deploy
 and retry of the affected drafts. Automatic active-editor version refresh remains outside this patch.
+
+
+### D207 — A second address line with no letter or digit goes to DTDC empty (2026-12-10)
+
+An order on 10 Dec 2026 stayed red after five tries: its buyer typed a lone "." as the second address line, and DTDC
+answered "The remaining characters are insufficient after removing non-ASCII characters" for the whole parcel. The
+consignment now sends `address_line_2` empty when it holds no letter or digit (any script), trimmed otherwise; an empty
+line two is what every order without one already sends. The first line, name and city are unchanged. Rejected: editing
+the order's address in Shopify each time (a live write per order, and the watcher reads it as an address change).

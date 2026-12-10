@@ -27,6 +27,17 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-10 — D207: a lone "." in address line 2 no longer stops a DTDC booking
+
+**Goal this session:** find why one order's slip stayed red at DTDC booking, and stop it recurring.
+
+**Built:**
+- `src/lib/slips/dtdc.ts` → `wording()`: `address_line_2` goes empty when it has no letter or digit.
+- `tests/slips-dtdc.test.ts` → one case: ".", " - ", null become empty; real words (Latin or Devanagari) stay, trimmed.
+
+**Verified:** `npx vitest run tests/slips-dtdc.test.ts` 32 passed (the new case fails on the old line); `tsc --noEmit` clean.
+Not deployed: local branch `claude/dtdc-dot-line`, the owner pushes it.
+
 ---
 
 ## 2026-12-09 — Diagnose failed Shopify drafts; named image download fix prepared

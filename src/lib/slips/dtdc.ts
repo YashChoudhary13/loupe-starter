@@ -39,6 +39,9 @@ export function addressKey(order: Pick<SlipOrder, 'shippingAddress' | 'phone'>):
   return [a?.name, a?.address1, a?.address2, a?.city, a?.zip, tenDigits(a?.phone ?? order.phone)].map(part => norm(part)).join('|')
 }
 const tenDigits = (raw: string | null | undefined): string => (raw ?? '').replace(/\D/g, '').slice(-10)
+/** A line with no letter or digit (a lone "." or "-") goes as empty: DTDC strips it to nothing and refuses the whole
+ * parcel ("The remaining characters are insufficient…", an order of 10 Dec 2026). */
+const wording = (raw: string | null | undefined): string => (/[\p{L}\p{N}]/u.test(raw ?? '') ? raw!.trim() : '')
 
 /** Nothing is weighed at the slip printer, so weight and box are guessed from the piece count; DTDC weighs the parcel
  * again at the counter and bills that.
@@ -61,7 +64,7 @@ export function consignment(order: SlipOrder, config: DtdcConfig, service: strin
     customer_code: config.customerCode, service_type_id: service, load_type: 'NON-DOCUMENT', description: 'Artificial jewellery', commodity_id: COMMODITY_ARTIFICIAL_JEWELLERY, num_pieces: '1',
     dimension_unit: 'cm', length: String(cm[0]), width: String(cm[1]), height: String(cm[2]), weight_unit: 'kg', weight: String(kg), declared_value: String(order.total),
     origin_details: origin, return_details: { ...origin, country: 'India', email: 'info@qimati.in' },
-    destination_details: { name: a.name, phone, alternate_phone: phone, address_line_1: a.address1, address_line_2: a.address2 ?? '', pincode: pin, city: a.city ?? '', state: a.provinceCode ?? '' },
+    destination_details: { name: a.name, phone, alternate_phone: phone, address_line_1: a.address1, address_line_2: wording(a.address2), pincode: pin, city: a.city ?? '', state: a.provinceCode ?? '' },
     customer_reference_number: reference, invoice_number: order.name, invoice_date: order.createdAt.slice(0, 10),
     cod_collection_mode: '', cod_amount: '', eway_bill: '', is_risk_surcharge_applicable: false, reference_number: '',
   }
