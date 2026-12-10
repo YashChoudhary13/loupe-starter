@@ -88,8 +88,8 @@ export function readCancel(json: unknown, number: string): void {
 }
 
 /** Reads DTDC's 4x6 label PDF for what the booking answer does not carry (D190). The label is a JasperReports page whose
- * text sits as plain `(…) Tj` strings in one deflated stream, so no PDF library is needed. The two letter-and-two-digit
- * codes are the origin and destination branches, in that order; the mode is the last two-letter word (an address can
+ * text sits as plain `(…) Tj` strings in one deflated stream, so no PDF library is needed. The two codes after the words
+ * ORG and DST (a letter and two or three digits: Q01, K119, D208) are the origin and destination branches, in that order; the mode is the last two-letter word (an address can
  * wrap a lone "IN" earlier on the page). Throws when the codes are not there: the slip then keeps its old header.
  * ponytail: reads text order, not positions; if DTDC redraws its label and the codes move, read positions instead. */
 export function readLabel(pdf: Uint8Array): SlipLabel {
@@ -101,7 +101,7 @@ export function readLabel(pdf: Uint8Array): SlipLabel {
     try { page = inflateSync(bytes.subarray(start, end)).toString('latin1') } catch { continue } // not a deflated stream (or the word inside one)
     for (const match of page.matchAll(/\(((?:[^()\\]|\\.)*)\)\s*Tj/g)) texts.push(match[1]!.replace(/\\(.)/g, '$1').trim())
   }
-  const codes = texts.filter(text => /^[A-Z]\d{2}$/.test(text))
+  const codes = texts.slice(texts.indexOf('DST') + 1).filter(text => /^[A-Z]\d{2,3}$/.test(text))
   if (codes.length < 2) throw new Error('DTDC label without its ORG and DST codes')
   return {
     org: codes[0]!, dst: codes[1]!, mode: texts.filter(text => /^[A-Z]{2}$/.test(text)).pop() ?? '',

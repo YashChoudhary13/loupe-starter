@@ -249,6 +249,10 @@ describe('the slip carries the content of DTDC\'s label (D190)', () => {
     expect(readLabel(labelPdf(LABEL_TEXTS.filter(text => text !== 'AR' && !text.startsWith('Weight'))))).toMatchObject({ dst: 'C48', mode: 'IN', weight: '', date: '' })
     expect(() => readLabel(labelPdf(['TO :', 'Q01']))).toThrow('ORG and DST'); expect(() => readLabel(new Uint8Array([1, 2, 3]))).toThrow('ORG and DST')
   })
+  it('reads a destination branch with three digits, and never takes an address line for a branch (10019, 10 Dec: K119)', () => {
+    const texts = LABEL_TEXTS.map(text => (text === '9 Main St' ? 'B101' : text === 'C48' ? 'K119' : text))
+    expect(readLabel(labelPdf(texts))).toEqual({ ...LABEL, dst: 'K119' })
+  })
   it('asks DTDC for the label of the number with the account key', async () => {
     const asked: { url: string; key: string }[] = []
     const send = (async (url: string, init: RequestInit) => { asked.push({ url, key: (init.headers as Record<string, string>)['api-key']! }); return new Response(labelPdf(LABEL_TEXTS) as unknown as BodyInit) }) as unknown as typeof fetch
