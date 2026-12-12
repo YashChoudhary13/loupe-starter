@@ -23,7 +23,7 @@ vi.mock('@/lib/images/image', () => ({ readImageDimensions: async () => ({ width
 vi.mock('@/lib/duplicates/phash', () => ({ perceptualHash: async () => 'fedcba9876543210' }))
 vi.mock('@/lib/console/shopify-push', () => ({ pushDraftToShopifyInBackground: mocks.push }))
 vi.mock('@/lib/agent-jobs/tracking-server', () => ({ markPhotoDelivered: mocks.delivered, markJobPhotosDelivered: mocks.jobDelivered }))
-vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: mocks.gst }))
+vi.mock('@/lib/shopify/gst-switch', async (actual) => ({ ...(await actual<typeof import('@/lib/shopify/gst-switch')>()), readGstInclusive: mocks.gst }))
 
 import { GET, POST } from '@/app/api/agent/images/route'
 import { AgentInputError, parseAgentSuggest, parseReplaces, parseRestockSku, parseSourceFilename } from '@/lib/agent-intake/suggest'
@@ -173,6 +173,19 @@ describe('Agent images endpoint', () => {
     mocks.gst.mockClear()
     await POST(request({ file: file(), tag: 'ready' }))
     expect(mocks.gst).not.toHaveBeenCalled()
+  })
+
+  it('D211: a switch it cannot read never refuses the upload; the suggested price is stored empty, the rest kept', async () => {
+    mocks.gst.mockRejectedValue(new Error('ACCESS_DENIED'))
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    happyDatabase()
+    const response = await POST(request({ file: file(), tag: 'restock', restock_sku: 'NK951', suggest: JSON.stringify({ price_paise: 12360, material: '316L', archive_old: true }) }))
+    expect(response.status).toBe(200)
+    expect(mocks.rpc).toHaveBeenLastCalledWith('finalize_agent_image_upload', expect.objectContaining({
+      p_restock_sku: 'NK951', p_suggest: expect.objectContaining({ pricePaise: null, material: '316L', archiveOld: true }),
+    }))
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('GST switch unreadable'), 'ACCESS_DENIED')
+    errors.mockRestore()
   })
 
   it('answers a repeated file with the first row and uploads nothing', async () => {

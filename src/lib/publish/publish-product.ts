@@ -520,9 +520,6 @@ export async function publishProduct(
   }
   const weightG = resolvedWeightG ?? 0
 
-  // D211: read per publish, before anything is reserved, so a failed read burns no number.
-  const gstInclusive = await readGstInclusive(shopify)
-
   // Step the counter past any number Shopify already uses, before reserving —
   // D97, extracted into stepCounterPastShopifyNumbers so the save-time
   // reservation (reserveIdentityForSave) runs the identical guard.
@@ -531,6 +528,9 @@ export async function publishProduct(
   const identity = await reserveIdentity(db, draftId, options.actor, !asDraft)
 
   try {
+    // D211: read per publish, inside the try: a failed read marks the draft `failed` (retryable as
+    // the Shopify error says) like any other Shopify failure, and nothing has been sent to Shopify.
+    const gstInclusive = await readGstInclusive(shopify)
     const locationId = await primaryLocationId(shopify)
     // A draft with no price yet goes to Shopify at 0.00 — Shopify requires a
     // number. It is never published at that figure: hard rule 8 blocks an

@@ -1,7 +1,7 @@
 import { postRestockCandidate } from '@/lib/agent-intake/restock'
 import { AgentInputError, parseBatch, parseRestockPayload, parseSourceFilename, restockPayloadExGst } from '@/lib/agent-intake/suggest'
 import { JOB_HEADERS as headers, authorized, failure, readBody } from '@/lib/agent-jobs/http'
-import { readGstInclusive } from '@/lib/shopify/gst-switch'
+import { readGstInclusive, switchUnknown } from '@/lib/shopify/gst-switch'
 
 /**
  * D148: Claude says a phone photograph is (kind old) or may be (kind unsure) a piece the shop
@@ -23,8 +23,10 @@ export async function POST(request: Request) {
     if (!batch || !sourceFilename) throw new AgentInputError('batch and source_filename are required.')
     let payload = parseRestockPayload(body)
     // D211: the prices are Shopify's; with the shop switch on they include GST, Loupe stores them without.
-    const priced = payload.candidates.some((c) => c.pricePaise !== null || c.suggest?.pricePaise != null)
-    if (priced && await readGstInclusive()) payload = restockPayloadExGst(payload)
+    // A switch that cannot be read never refuses the candidate: its prices are stored empty instead.
+    if (payload.candidates.some((c) => c.pricePaise !== null || c.suggest?.pricePaise != null)) {
+      payload = restockPayloadExGst(payload, await readGstInclusive().catch(switchUnknown))
+    }
     const result = await postRestockCandidate(batch, sourceFilename, payload)
     return Response.json({ ok: true, photo_id: result.photoId, state: result.state }, { headers })
   } catch (error) {

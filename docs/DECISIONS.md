@@ -5151,22 +5151,30 @@ by hand). Read only. Rejected: re-claiming the old job to get its links (it chan
 
 Owner's decision, 12 Dec 2026: on a day he picks, Shopify prices include GST (3 %, 5 % on Jaipur Bags `JBG`) and the
 checkout stops adding it. Staff still type the ex-GST price; `product_drafts.price_paise` stays ex-GST. The day is one
-switch the storefront theme reads too: the shop metafield `qimati.gst_inclusive` (boolean). Not set or false = the
-behaviour before D211, unchanged; true = `publishProduct` sends `inclusivePaise(price_paise, category prefix)`
-(`src/lib/publish/identity.ts`, whole paise, `Math.round`). Every price write goes through that one line: Publish, Save
-draft, the D158 picture replace and the draft scripts. `src/lib/shopify/gst-switch.ts` reads the switch on every publish,
-before anything is reserved, never cached, so this ships dormant and the owner turns it on in Shopify admin; a read that
-fails, or a value other than true/false, throws and the publish stops with nothing burnt. The two agent endpoints that
-receive a live Shopify price from the enhancer (`/api/agent/restocks`, `/api/agent/images`) read the switch when a price
-came and store it ex-GST (`exclusivePaise`, the SKU's prefix), so "Use suggestion" never adds GST twice; a suggested price
-with no restock SKU is dropped, its rate unknown. Inclusive then exclusive returns every price unchanged. Rejected: an env
-flag (a restart on the day, and it can disagree with the theme); caching the switch (a running script would keep the old rule).
+switch the storefront theme reads too: the shop metafield `qimati.gst_inclusive` (boolean), written by `switch.py`
+(`metafieldsSet`, namespace `qimati`, key `gst_inclusive`, type boolean) in the Qimati SEO folder
+`implementation/gst-inclusive-2026-12-12`, not by Loupe and not in Shopify admin. Not set or false = the behaviour before
+D211, unchanged; true = `publishProduct` sends `inclusivePaise(price_paise, category prefix)` (`src/lib/publish/identity.ts`,
+whole paise, rounded half up as `lift.py` does). Every price write goes through that one line: Publish, Save draft, the
+D158 picture replace and the draft scripts. `src/lib/shopify/gst-switch.ts` reads the switch on every publish, never
+cached, so this ships dormant. A read that fails, or a value other than true/false, throws a `GstSwitchError` inside the
+publish: nothing goes to Shopify, a reserved draft is marked `failed` as for any Shopify failure, and the console says
+"Could not read the GST switch (qimati.gst_inclusive); nothing was sent to Shopify. Try again." (a `ConsoleError`, from
+`src/lib/console/publish.ts`). The two agent endpoints that receive a live Shopify price from the enhancer
+(`/api/agent/restocks`, `/api/agent/images`) read the switch when a price came and store it ex-GST (`exclusivePaise`, the
+SKU's prefix), so "Use suggestion" never adds GST twice. They never refuse an upload over the switch: unreadable, or a
+suggested price with no restock SKU, stores the price empty (a missing price is not a guessed rule). Inclusive then
+exclusive returns every price unchanged. Not set reads as off, and Loupe cannot tell that from a metafield its token
+cannot see. Rejected: an env flag (a restart on the day, and it can disagree with the theme); caching the switch (a
+running script would keep the old rule).
 
-Rollout: lifting the prices already on Shopify is a separate script outside Loupe; it must cover Shopify DRAFT products
-too and be safe to run twice. Lift, turn the switch on and change the checkout tax in one short window with Publish, Save
-draft and enhance pushes idle: a push between switch and lift stores a converted price that was never lifted. Branch
-scripts not on main (`change-draft-colour.ts`, `resync-draft-pictures.ts`, `set-draft-colour-pictures.ts`, `bag-draft.ts`)
-use the `src` of the worktree they run from: rebase them on this first. `bag-restock.ts` writes prices itself and needs
-its own change. An armed `publish-category-at --apply` reads the switch at each publish, but only once it runs this code:
-restart any run armed before the release. Before the release, one read of the switch with the app's token must succeed
-(not checked here): with this code a failed read blocks every publish, switch off or not.
+Rollout: lifting the prices already on Shopify is a separate script outside Loupe (`lift.py`); it must cover Shopify DRAFT
+products too and be safe to run twice. On the day: freeze Loupe publishing (stop the Canada runner, no armed
+`publish-category-at --apply`, no Publish, Save draft or enhance push), lift, `switch.py inclusive on`, change the checkout
+tax, then one read of `readGstInclusive()` with Loupe's own token must return true, then unfreeze. A write in that window
+strands a product at the ex-GST price or lifts it twice; a restock posted between lift and switch keeps Shopify's new
+price as if it were ex-GST, and "Use suggestion" adds GST again. After the switch, run scripts only from a worktree that
+contains D211 (`git merge-base --is-ancestor <D211 commit>
+HEAD`): every older worktree publishes through its own old `publish-product.ts`, the bag scripts included (their D211
+version is branch `claude/bag-draft-scripts-gst`). An armed `publish-category-at --apply` reads the switch at each
+publish, but only once it runs this code.

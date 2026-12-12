@@ -3,12 +3,13 @@ import { isCronAuthorized } from '@/lib/cron/auth'
 import { ConsoleError } from '@/lib/console/mutations'
 import { AGENT_IMAGE_MAX_BYTES, ingestAgentImage, listAgentBatch, replaceAgentImage } from '@/lib/agent-intake/server'
 import { AgentInputError, parseAgentSuggest, parseAgentTag, parseBatch, parseDescription, parseNote, parseReplaces, parseRestockSku, parseSourceFilename, suggestExGst } from '@/lib/agent-intake/suggest'
-import { readGstInclusive } from '@/lib/shopify/gst-switch'
+import { readGstInclusive, switchUnknown } from '@/lib/shopify/gst-switch'
 
 /**
  * D142: machine endpoint for Claude, the enhancer. Bearer AGENT_SECRET only; no operator
  * session, no browser origin. POST one finished image as multipart/form-data; GET a batch.
- * Writes nothing to Shopify; reads only the GST switch, when a suggestion carries a price (D211).
+ * Writes nothing to Shopify; reads only the GST switch, when a suggestion carries a price (D211),
+ * and an unreadable switch never refuses an upload.
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -51,7 +52,8 @@ export async function POST(request: Request) {
     const restockSku = parseRestockSku(form.get('restock_sku'), tag)
     let suggest = parseAgentSuggest(form.get('suggest'))
     // D211: the suggested price is Shopify's; with the shop switch on it includes GST, Loupe stores it without.
-    if (suggest?.pricePaise != null && await readGstInclusive()) suggest = suggestExGst(suggest, restockSku)
+    // A switch that cannot be read never refuses the upload: the price is stored empty instead.
+    if (suggest?.pricePaise != null) suggest = suggestExGst(suggest, restockSku, await readGstInclusive().catch(switchUnknown))
     const result = await ingestAgentImage({
       bytes,
       filename,

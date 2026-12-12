@@ -27,6 +27,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-12 — D211 follow-up: review fixes (unreadable switch, rounding tests, operator message)
+
+**Goal this session:** apply the independent review of 42a9845, reviewed as 3421283 before the 14 Dec rebase (Qimati SEO `gst-inclusive-2026-12-12/reports/loupe-review.md`).
+
+**Built:**
+- `/api/agent/restocks`, `/api/agent/images` → an unreadable switch no longer refuses the upload: prices stored empty,
+  one log line (`switchUnknown`).
+- `src/lib/shopify/gst-switch.ts` → every read failure is a `GstSwitchError` (a `ShopifyError`, retryable kept).
+- `publish-product.ts` → the read moved inside the publish's `try`: a reserved draft is marked `failed` as for any
+  Shopify failure; `src/lib/console/publish.ts` turns it into the operator sentence (a `ConsoleError`).
+- `PublishResult.priceRupees` documented as the price sent to Shopify. D211 text: `switch.py`, the day's freeze, the
+  merge-base rule for worktrees.
+
+**Verified:** 13 pure vitest files, 137 passed, no `.env` in the worktree. New: half-up rounding (9,950 → 10,249,
+`102.49`), a sized product and a Shopify DRAFT push with the switch on, the publish's own client, read failure on both
+routes, the reserved draft marked failed. Mutations caught: floor for round, a swallowed read on either route, the read
+without the publish's client, no operator sentence. `tsc --noEmit` and eslint on touched files clean.
+
+**Not finished / known broken:** no live read of the switch yet; nothing released.
+
+**Next session should start with:** one read of `qimati.gst_inclusive` with Loupe's token, then release.
+
 ## 2026-12-12 — D211: Shopify prices with GST behind the shop switch `qimati.gst_inclusive` (dormant)
 
 **Goal this session:** let Shopify prices include GST (3 %, JBG 5 %) from a day the owner picks, by one shop switch, with

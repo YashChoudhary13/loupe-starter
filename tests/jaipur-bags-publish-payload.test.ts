@@ -19,17 +19,22 @@ vi.mock('@/lib/shopify/barcode-lookup', () => ({ assertVariantCodesAvailable: as
 vi.mock('@/lib/match/register', () => ({ registerAfterPublish: async () => undefined }))
 vi.mock('@/lib/match/supersede', () => ({ supersedeAfterPublish: async () => undefined }))
 // D211: the shop switch qimati.gst_inclusive; off unless a test turns it on.
-const gstInclusive = vi.fn(async () => false)
-vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: () => gstInclusive() }))
+const gstInclusive = vi.fn<(client?: unknown) => Promise<boolean>>(async () => false)
+vi.mock('@/lib/shopify/gst-switch', async (actual) => ({
+  ...(await actual<typeof import('@/lib/shopify/gst-switch')>()),
+  readGstInclusive: (client?: unknown) => gstInclusive(client),
+}))
 
 import { publishProduct } from '@/lib/publish/publish-product'
 import type { ShopifyClient } from '@/lib/shopify/client'
+import { GstSwitchError } from '@/lib/shopify/gst-switch'
 
 const TOTE_TEXT = 'Quilted cotton tote bag, 12 x 12 inches\n{print}\n250 GSM cotton, soft and padded'
 
 /** Answers each table the way PostgREST would for publishProduct's reads; records the rpc calls. */
 function fakeDb(tables: Record<string, unknown>, identity: Record<string, unknown>) {
   const calls: string[] = []
+  const args: Record<string, unknown> = {}
   const builder = (data: unknown) => {
     const q = {
       select: () => q, eq: () => q, order: () => q,
@@ -40,12 +45,13 @@ function fakeDb(tables: Record<string, unknown>, identity: Record<string, unknow
   }
   const db = {
     from: (table: string) => builder(tables[table] ?? []),
-    rpc: (name: string) => {
+    rpc: (name: string, values?: unknown) => {
       calls.push(name)
+      args[name] = values
       return name === 'reserve_draft_identity' ? builder(identity) : Promise.resolve({ data: null, error: null })
     },
   }
-  return { db: db as unknown as SupabaseClient, calls }
+  return { db: db as unknown as SupabaseClient, calls, args }
 }
 
 const draft = (patch: Record<string, unknown>) => ({
@@ -107,6 +113,8 @@ describe('publishProduct for a bag', () => {
 })
 
 describe('the price Shopify gets follows the shop switch qimati.gst_inclusive (D211)', () => {
+  const NK_IDENTITY = { draft_id: 'draft-1', sku: 'NK001', sku_number: 1, handle: 'x-001', title: 'X 001', shopify_tag: 'X', reused: true }
+  const sent = () => productSet.mock.calls.at(-1)![1] as { variants: { price: string; optionValue?: string }[]; status?: string }
   const sentPrices = async (prefix: 'JBG' | 'NK', pricePaise: number) => {
     const bag = prefix === 'JBG'
     const { db } = fakeDb({
@@ -115,9 +123,9 @@ describe('the price Shopify gets follows the shop switch qimati.gst_inclusive (D
         ? category({ name: 'Jaipur Bags', sku_prefix: 'JBG', title_pattern: 'Jaipur Bags {n}', shopify_tag: 'JBG', product_type: 'Bags', material_choices: ['Block Print'], material_label: 'Print' })
         : category({}),
       category_subcategories: bag ? [{ id: 'sub-tote', name: 'Tote Bags', title_label: 'Tote Bag', shopify_tag: 'JBG-Tote', default_description: TOTE_TEXT }] : [],
-    }, { draft_id: 'draft-1', sku: `${prefix}001`, sku_number: 1, handle: 'x-001', title: 'X 001', shopify_tag: 'X', reused: true })
+    }, { ...NK_IDENTITY, sku: `${prefix}001` })
     await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
-    return (productSet.mock.calls.at(-1)![1].variants as { price: string }[]).map((v) => v.price)
+    return sent().variants.map((v) => v.price)
   }
 
   it('off (not set or false): the ex-GST price, exactly as before', async () => {
@@ -127,18 +135,48 @@ describe('the price Shopify gets follows the shop switch qimati.gst_inclusive (D
     expect(gstInclusive).toHaveBeenCalledTimes(3)
   })
 
-  it('on: a bag goes with 5 %, jewellery with 3 %, in whole paise', async () => {
+  it('on: a bag goes with 5 %, jewellery with 3 %, in whole paise rounded half up', async () => {
     gstInclusive.mockResolvedValue(true)
     expect(await sentPrices('JBG', 45_000)).toEqual(['472.50'])
     expect(await sentPrices('NK', 45_000)).toEqual(['463.50'])
     expect(await sentPrices('NK', 12_345)).toEqual(['127.15']) // 12,715.35 paise rounds to 12,715
+    expect(await sentPrices('NK', 9_950)).toEqual(['102.49']) // 10,248.5 paise rounds up, as lift.py does
   })
 
-  it('a switch that cannot be read stops the publish before anything is reserved', async () => {
-    gstInclusive.mockRejectedValue(new Error('Shopify is down'))
-    const { db, calls } = fakeDb({ product_drafts: draft({ custom_material: '316L' }), categories: category({}), category_subcategories: [] }, {})
-    await expect(publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })).rejects.toThrow('Shopify is down')
-    expect(calls).toEqual([])
+  it('reads the switch with the publish\'s own Shopify client', async () => {
+    const client = { marker: 'this publish' } as unknown as ShopifyClient
+    const { db } = fakeDb({ product_drafts: draft({ custom_material: '316L' }), categories: category({}), category_subcategories: [] }, NK_IDENTITY)
+    await publishProduct(db, client, 'draft-1', { requireImages: false })
+    expect(gstInclusive).toHaveBeenCalledWith(client)
+  })
+
+  it('on: every variant of a sized product goes with GST', async () => {
+    gstInclusive.mockResolvedValue(true)
+    const { db } = fakeDb({
+      product_drafts: draft({ custom_material: '316L', price_paise: 9_950, variant_kind: 'size' }),
+      categories: category({}), category_subcategories: [],
+      product_draft_variants: [{ position: 0, option_value: '6', size_value: null, stock: 2 }, { position: 1, option_value: '7', size_value: null, stock: 3 }],
+    }, NK_IDENTITY)
+    await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
+    expect(sent().variants.map((v) => [v.optionValue, v.price])).toEqual([['6', '102.49'], ['7', '102.49']])
+  })
+
+  it('on: a Save draft push (Shopify DRAFT) sends GST too, and an empty price still goes as 0.00', async () => {
+    gstInclusive.mockResolvedValue(true)
+    for (const [pricePaise, expected] of [[45_000, '463.50'], [null, '0.00']] as const) {
+      const { db } = fakeDb({ product_drafts: draft({ custom_material: '316L', price_paise: pricePaise, status: 'assembling' }), categories: category({}), category_subcategories: [] }, NK_IDENTITY)
+      await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false, shopifyStatus: 'DRAFT' })
+      expect(sent().status).toBe('DRAFT')
+      expect(sent().variants.map((v) => v.price)).toEqual([expected])
+    }
+  })
+
+  it('a switch that cannot be read sends nothing, and the reserved draft is marked failed as any Shopify failure is', async () => {
+    gstInclusive.mockRejectedValue(new GstSwitchError('Could not read the GST switch (qimati.gst_inclusive): ACCESS_DENIED', { kind: 'graphql', retryable: false }))
+    const { db, calls, args } = fakeDb({ product_drafts: draft({ custom_material: '316L' }), categories: category({}), category_subcategories: [] }, NK_IDENTITY)
+    await expect(publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })).rejects.toBeInstanceOf(GstSwitchError)
     expect(productSet).not.toHaveBeenCalled()
+    expect(calls).toEqual(['reserve_draft_identity', 'mark_draft_failed'])
+    expect(args.mark_draft_failed).toMatchObject({ p_draft_id: 'draft-1', p_retryable: false, p_error: expect.stringContaining('qimati.gst_inclusive') })
   })
 })

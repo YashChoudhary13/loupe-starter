@@ -5,9 +5,11 @@ import { loadPublishInput, reserveIdentityForSave } from '@/lib/publish/publish-
 import { PublishBlockedError, validateDraftForPublish } from '@/lib/publish/validate'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { shopifyConfig } from '@/lib/shopify/config'
+import { GstSwitchError } from '@/lib/shopify/gst-switch'
 import { supabaseServer } from '@/lib/supabase/server'
 
 import { signKey } from './images'
+import { ConsoleError } from './mutations'
 import {
   publishDraftForOperator as runPublish,
   PublishInProgressError,
@@ -58,6 +60,12 @@ export async function publishDraftForOperator(
     db: supabaseServer(),
     shopify: new ShopifyClient({ config: shopifyConfig() }),
     signImageUrl: signForShopify,
+  }).catch((cause: unknown) => {
+    // D211: publishProduct has already marked a reserved draft failed; the operator gets a plain sentence.
+    if (cause instanceof GstSwitchError) {
+      throw new ConsoleError('Could not read the GST switch (qimati.gst_inclusive); nothing was sent to Shopify. Try again.', cause.message, true)
+    }
+    throw cause
   })
 }
 

@@ -128,6 +128,7 @@ export interface PublishResult {
   readonly title: string
   readonly shopifyTag: string
   readonly productType: string
+  /** The price as sent to Shopify, not `price_paise`: GST inside once the shop switch is on (D211). */
   readonly priceRupees: string
   readonly weightG: number
   readonly stock: number

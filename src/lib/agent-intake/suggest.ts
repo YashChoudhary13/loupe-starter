@@ -244,22 +244,24 @@ export function parseRestockPayload(body: Record<string, unknown>): RestockPaylo
 const prefixOf = (sku: string) => /^[A-Z]*/.exec(sku)![0]
 
 /**
- * D211: a price the enhancer read from Shopify while the shop switch says Shopify prices include
- * GST, back to the ex-GST figure Loupe stores, so "Use suggestion" never adds GST twice. Without
- * the restock SKU the rate (JBG 5 %, else 3 %) is unknown, so the price is dropped, not guessed.
+ * D211: a price the enhancer read from Shopify, stored the way Loupe keeps prices (ex-GST), so "Use
+ * suggestion" never adds GST twice. `on` is the shop switch: false keeps the price, true takes the GST
+ * out (the SKU's rate, JBG 5 %, else 3 %), null (the switch could not be read) drops it. A price with
+ * no SKU, its rate unknown, is dropped too. A missing price is never a guessed rule.
  */
-export function suggestExGst(suggest: AgentSuggest, sku: string | null): AgentSuggest {
-  const { pricePaise } = suggest
-  return { ...suggest, pricePaise: pricePaise === null || !sku ? null : exclusivePaise(pricePaise, prefixOf(sku)) }
+export function suggestExGst(suggest: AgentSuggest, sku: string | null, on: boolean | null): AgentSuggest {
+  if (on === false || suggest.pricePaise === null) return suggest
+  return { ...suggest, pricePaise: on && sku ? exclusivePaise(suggest.pricePaise, prefixOf(sku)) : null }
 }
 
-export function restockPayloadExGst(payload: RestockPayload): RestockPayload {
+export function restockPayloadExGst(payload: RestockPayload, on: boolean | null): RestockPayload {
+  if (on === false) return payload
   return {
     ...payload,
     candidates: payload.candidates.map((c) => ({
       ...c,
-      pricePaise: c.pricePaise === null ? null : exclusivePaise(c.pricePaise, prefixOf(c.sku)),
-      suggest: c.suggest && suggestExGst(c.suggest, c.sku),
+      pricePaise: c.pricePaise === null || !on ? null : exclusivePaise(c.pricePaise, prefixOf(c.sku)),
+      suggest: c.suggest && suggestExGst(c.suggest, c.sku, on),
     })),
   }
 }

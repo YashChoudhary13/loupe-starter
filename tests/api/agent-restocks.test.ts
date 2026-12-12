@@ -5,7 +5,7 @@ vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({ serverEnv: { agentSecret: 'a'.repeat(64) } }))
 vi.mock('@/lib/agent-intake/restock', () => ({ postRestockCandidate: mocks.post, listBatchPhotos: mocks.list, registerAgentPhoto: mocks.register }))
 vi.mock('@/lib/agent-intake/server', () => ({ AGENT_IMAGE_MAX_BYTES: 25_000_000 }))
-vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: mocks.gst }))
+vi.mock('@/lib/shopify/gst-switch', async (actual) => ({ ...(await actual<typeof import('@/lib/shopify/gst-switch')>()), readGstInclusive: mocks.gst }))
 
 import { GET as listPhotos, POST as registerPhoto } from '@/app/api/agent/photos/route'
 import { POST as postRestock } from '@/app/api/agent/restocks/route'
@@ -106,14 +106,17 @@ describe('Agent restocks and photos endpoints (D148)', () => {
     expect(stored.find((c: { sku: string }) => c.sku === 'JBG001')).toMatchObject({ pricePaise: 45000, suggest: { pricePaise: 45000 } })
   })
 
-  it('reads the switch only when a price came, and a switch it cannot read stores nothing', async () => {
+  it('reads the switch only when a price came; a switch it cannot read still stores the candidate, its prices empty', async () => {
     mocks.post.mockResolvedValue({ photoId: 'p1', state: 'pending' })
     await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'unsure', candidates: [candidate('CB554', { price_paise: null, suggest: null })] }))
     expect(mocks.gst).not.toHaveBeenCalled()
     mocks.post.mockClear()
     mocks.gst.mockRejectedValue(new Error('Shopify did not answer'))
-    expect((await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'old', candidates: [candidate('CB554')] }))).status).toBe(500)
-    expect(mocks.post).not.toHaveBeenCalled()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect((await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'old', candidates: [candidate('CB554')] }))).status).toBe(200)
+    expect(mocks.post.mock.calls[0][2].candidates[0]).toMatchObject({ sku: 'CB554', available: 0, pricePaise: null, suggest: { pricePaise: null, archiveOld: true } })
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('GST switch unreadable'), 'Shopify did not answer')
+    errors.mockRestore()
   })
 
   it('lists the photographs a batch holds and registers one from outside', async () => {
