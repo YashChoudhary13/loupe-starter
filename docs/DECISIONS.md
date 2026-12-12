@@ -5126,3 +5126,14 @@ answered "The remaining characters are insufficient after removing non-ASCII cha
 consignment now sends `address_line_2` empty when it holds no letter or digit (any script), trimmed otherwise; an empty
 line two is what every order without one already sends. The first line, name and city are unchanged. Rejected: editing
 the order's address in Shopify each time (a live write per order, and the watcher reads it as an address change).
+
+
+### D209 — Claude can look up any draft's pictures by SKU or handle (2026-12-12)
+
+On 12 Dec 2026 Claude was asked to replace 27 pictures on twelve drafted bracelets and could replace only 15. The other
+12 were pictures an operator had added in Loupe by hand: the agent could list pictures only by its own batch label
+(`GET /api/agent/images?batch=`), so those pictures had no id it could name, although `replaces=<intake_id>` itself
+works on any picture. `GET /api/agent/drafts?sku=<SKU>` (or `?handle=`) now returns the draft with every picture's
+intake id, colour, position, version and Shopify media id, plus its variants and stock. A variant SKU such as
+`BK820-C-BLACK` names its draft. Bearer AGENT_SECRET only, read only, no Shopify call. Rejected: a wider write
+surface in the same change (stock, price, publish); each of those re-pushes to Shopify and needs its own rule.
