@@ -5137,3 +5137,12 @@ works on any picture. `GET /api/agent/drafts?sku=<SKU>` (or `?handle=`) now retu
 intake id, colour, position, version and Shopify media id, plus its variants and stock. A variant SKU such as
 `BK820-C-BLACK` names its draft. Bearer AGENT_SECRET only, read only, no Shopify call. Rejected: a wider write
 surface in the same change (stock, price, publish); each of those re-pushes to Shopify and needs its own rule.
+
+
+### D210 — The draft lookup also hands Claude the phone photograph behind each picture (2026-12-13)
+
+On 13 Dec 2026 a kada redo was drawn from the enhanced picture alone and came back as a finger ring: the enhanced
+picture had lost the piece's true proportions, and the phone photograph could only be downloaded by the runner that
+claimed its job. `GET /api/agent/drafts` now returns `raw_filename` and `raw_url` on each picture: a 20-minute signed
+link to the photograph named by `intake_files.agent_source_photo_id`, or null when Loupe holds none (pictures uploaded
+by hand). Read only. Rejected: re-claiming the old job to get its links (it changes the job's state).

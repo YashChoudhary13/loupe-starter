@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({ find: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({ serverEnv: { agentSecret: 'a'.repeat(64) } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: vi.fn() }))
+vi.mock('@/lib/console/images', () => ({ consoleObjectStore: vi.fn() }))
 vi.mock('@/lib/agent-intake/drafts', async (original) => ({ ...(await original<typeof import('@/lib/agent-intake/drafts')>()), findAgentDraft: mocks.find }))
 
 import { GET } from '@/app/api/agent/drafts/route'
@@ -32,14 +33,14 @@ describe('agent draft lookup (D209)', () => {
   it('returns every picture with the intake id that replaces= takes, also one with no agent batch', async () => {
     mocks.find.mockResolvedValue({
       id: 'd1', sku: 'BK820', handle: 'bracelet-kada-820', status: 'published', shopifyProductId: 'gid://shopify/Product/1', publishedAt: null, pricePaise: 15000, stock: 0,
-      images: [{ intakeId: 'f1', filename: 'by-hand.jpeg', position: 1, colour: 'Black', versionNo: 0, shopifyMediaId: 'gid://shopify/MediaImage/9', agentBatch: null }],
+      images: [{ intakeId: 'f1', filename: 'by-hand.jpeg', position: 1, colour: 'Black', versionNo: 0, shopifyMediaId: 'gid://shopify/MediaImage/9', agentBatch: null, rawFilename: 'IMG1.jpeg', rawUrl: 'https://store.example/raw' }],
       variants: [{ position: 0, option: 'Black', size: null, stock: 3 }],
     })
     const response = await get('sku=BK820-C-BLACK')
     expect(response.status).toBe(200)
     expect(mocks.find).toHaveBeenCalledWith({ column: 'reserved_sku', value: 'BK820' })
     const body = await response.json()
-    expect(body.draft.images).toEqual([{ intake_id: 'f1', filename: 'by-hand.jpeg', position: 1, colour: 'Black', version_no: 0, shopify_media_id: 'gid://shopify/MediaImage/9', agent_batch: null }])
+    expect(body.draft.images).toEqual([{ intake_id: 'f1', filename: 'by-hand.jpeg', position: 1, colour: 'Black', version_no: 0, shopify_media_id: 'gid://shopify/MediaImage/9', agent_batch: null, raw_filename: 'IMG1.jpeg', raw_url: 'https://store.example/raw' }])
     expect(body.draft.variants[0]).toMatchObject({ option: 'Black', stock: 3 })
   })
 
