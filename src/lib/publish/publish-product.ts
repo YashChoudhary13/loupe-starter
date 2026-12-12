@@ -50,7 +50,8 @@ import { buildSeo } from './seo'
 import { variantSkus } from './variant-sku'
 import { assertVariantCodesAvailable } from '@/lib/shopify/barcode-lookup'
 import { assertHandleIsWritable, classifyHandleOwnership } from './handle-ownership'
-import { paiseToShopifyPrice } from './identity'
+import { inclusivePaise, paiseToShopifyPrice } from './identity'
+import { readGstInclusive } from '@/lib/shopify/gst-switch'
 import { clearCounterOfShopifyNumbers } from './shopify-numbering'
 import type {
   CategoryRow,
@@ -519,6 +520,9 @@ export async function publishProduct(
   }
   const weightG = resolvedWeightG ?? 0
 
+  // D211: read per publish, before anything is reserved, so a failed read burns no number.
+  const gstInclusive = await readGstInclusive(shopify)
+
   // Step the counter past any number Shopify already uses, before reserving —
   // D97, extracted into stepCounterPastShopifyNumbers so the save-time
   // reservation (reserveIdentityForSave) runs the identical guard.
@@ -532,7 +536,9 @@ export async function publishProduct(
     // number. It is never published at that figure: hard rule 8 blocks an
     // empty or zero price on the ACTIVE path, so this can only ever be a
     // placeholder the operator must replace before the product goes live.
-    const price = paiseToShopifyPrice(input.draft.price_paise ?? 0)
+    // D211: price_paise is ex-GST; with the shop switch on, Shopify gets it with GST.
+    const paise = input.draft.price_paise ?? 0
+    const price = paiseToShopifyPrice(gstInclusive ? inclusivePaise(paise, input.category.sku_prefix) : paise)
     const subcategory = chosenSubcategory(input)
     // D185: the sub-category's own text, else the category's (D183).
     const descriptionHtml = buildDescriptionHtml(

@@ -27,6 +27,33 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-12 — D211: Shopify prices with GST behind the shop switch `qimati.gst_inclusive` (dormant)
+
+**Goal this session:** let Shopify prices include GST (3 %, JBG 5 %) from a day the owner picks, by one shop switch, with
+Loupe's stored prices staying ex-GST.
+
+**Built:**
+- `src/lib/publish/identity.ts` → `inclusivePaise` / `exclusivePaise` (whole paise, `Math.round`).
+- `src/lib/shopify/gst-switch.ts` → `readGstInclusive()`: the shop metafield, every call, throws if it cannot read it.
+- `src/lib/publish/publish-product.ts` → reads the switch before reserving; the one price line sends the inclusive figure when on.
+- `src/lib/agent-intake/suggest.ts` + `/api/agent/restocks`, `/api/agent/images` → an incoming Shopify price is stored
+  ex-GST when the switch is on (read only when a price came); no restock SKU = no suggested price.
+- `scripts/verify-publish.ts` → expects the price for the switch as it stands (not run).
+
+**Verified:** `npx vitest run` on 11 pure files (payload, restocks, images, restock-decide, console-money, gst-inclusive,
+variant/colour-size barcodes, product images, jewellery-output, bag sub-category): 122 passed, with no `.env` in the
+worktree. Switch-off payload cases send `450.00` / `999.99` as before; switch on sends JBG 45,000 → `472.50`, NK → `463.50`;
+every whole rupee Rs 1 to Rs 30,000 round-trips at both rates. Each switch-on case fails with its conversion removed.
+`tsc --noEmit` clean; eslint on the touched files clean.
+
+**Not finished / known broken:**
+- Not released. No read of the real switch was made: the app token's right to read a shop metafield is unproven, and
+  with this code a failed read blocks every publish. One read before release.
+- The price lift of existing Shopify products, the switch itself and the checkout tax change are outside Loupe (D211 rollout).
+- `bag-restock.ts` (branch `claude/bag-draft-scripts`) still writes ex-GST prices; branch scripts need a rebase.
+
+**Next session should start with:** one read of `qimati.gst_inclusive` with the app's token (`readGstInclusive()`), then release.
+
 ## 2026-12-10 — D207: a lone "." in address line 2 no longer stops a DTDC booking
 
 **Goal this session:** find why one order's slip stayed red at DTDC booking, and stop it recurring.

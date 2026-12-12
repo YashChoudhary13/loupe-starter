@@ -112,3 +112,12 @@ export function paiseToShopifyPrice(paise: number): string {
   const abs = Math.abs(paise)
   return `${sign}${Math.trunc(abs / 100)}.${String(abs % 100).padStart(2, '0')}`
 }
+
+/**
+ * D211: GST in whole paise. 5 % on Jaipur Bags (`JBG`), 3 % on everything else. `price_paise`
+ * stays ex-GST; Shopify gets `inclusivePaise` once the shop switch `qimati.gst_inclusive` is on.
+ * Inclusive then exclusive always returns the number it started from.
+ */
+const gstPercent = (prefix: string) => (prefix === 'JBG' ? 5 : 3)
+export const inclusivePaise = (paise: number, prefix: string) => Math.round((paise * (100 + gstPercent(prefix))) / 100)
+export const exclusivePaise = (paise: number, prefix: string) => Math.round((paise * 100) / (100 + gstPercent(prefix)))

@@ -1,4 +1,5 @@
 import type { AgentSuggest, AgentTag, VariantKind } from '@/lib/console/types'
+import { exclusivePaise } from '@/lib/publish/identity'
 
 /**
  * D142: what Claude may say about an image it delivers. Pure validation, no server
@@ -237,6 +238,30 @@ export function parseRestockPayload(body: Record<string, unknown>): RestockPaylo
   // Latest listing first: that is the one whose image is reused when the same design has several SKUs.
   candidates.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
   return { kind: body.kind, note: parseNote(body.note), candidates }
+}
+
+/** SKU_PATTERN makes the leading capitals the category prefix: JBG038 → JBG, RS391-S-7 → RS. */
+const prefixOf = (sku: string) => /^[A-Z]*/.exec(sku)![0]
+
+/**
+ * D211: a price the enhancer read from Shopify while the shop switch says Shopify prices include
+ * GST, back to the ex-GST figure Loupe stores, so "Use suggestion" never adds GST twice. Without
+ * the restock SKU the rate (JBG 5 %, else 3 %) is unknown, so the price is dropped, not guessed.
+ */
+export function suggestExGst(suggest: AgentSuggest, sku: string | null): AgentSuggest {
+  const { pricePaise } = suggest
+  return { ...suggest, pricePaise: pricePaise === null || !sku ? null : exclusivePaise(pricePaise, prefixOf(sku)) }
+}
+
+export function restockPayloadExGst(payload: RestockPayload): RestockPayload {
+  return {
+    ...payload,
+    candidates: payload.candidates.map((c) => ({
+      ...c,
+      pricePaise: c.pricePaise === null ? null : exclusivePaise(c.pricePaise, prefixOf(c.sku)),
+      suggest: c.suggest && suggestExGst(c.suggest, c.sku),
+    })),
+  }
 }
 
 /** The jsonb column holds the shape above, exactly as validated; anything else reads as no candidate. */

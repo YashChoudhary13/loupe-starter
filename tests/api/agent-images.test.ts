@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   delivered: vi.fn(),
   jobDelivered: vi.fn(),
+  gst: vi.fn(),
 }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({
@@ -22,6 +23,7 @@ vi.mock('@/lib/images/image', () => ({ readImageDimensions: async () => ({ width
 vi.mock('@/lib/duplicates/phash', () => ({ perceptualHash: async () => 'fedcba9876543210' }))
 vi.mock('@/lib/console/shopify-push', () => ({ pushDraftToShopifyInBackground: mocks.push }))
 vi.mock('@/lib/agent-jobs/tracking-server', () => ({ markPhotoDelivered: mocks.delivered, markJobPhotosDelivered: mocks.jobDelivered }))
+vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: mocks.gst }))
 
 import { GET, POST } from '@/app/api/agent/images/route'
 import { AgentInputError, parseAgentSuggest, parseReplaces, parseRestockSku, parseSourceFilename } from '@/lib/agent-intake/suggest'
@@ -116,7 +118,7 @@ describe('suggest validator', () => {
 })
 
 describe('Agent images endpoint', () => {
-  beforeEach(() => { vi.resetAllMocks() })
+  beforeEach(() => { vi.resetAllMocks(); mocks.gst.mockResolvedValue(false) })
 
   it('fails closed without the agent secret and never reaches the database', async () => {
     expect((await POST(request({ file: file(), tag: 'ready' }, null))).status).toBe(401)
@@ -157,6 +159,20 @@ describe('Agent images endpoint', () => {
       p_suggest: expect.objectContaining({ pricePaise: 12000, material: '316L', archiveOld: true }),
       p_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     }))
+  })
+
+  it('D211: with the shop switch on, the suggested Shopify price is stored without GST; with no restock SKU it is dropped', async () => {
+    mocks.gst.mockResolvedValue(true)
+    happyDatabase()
+    const suggest = JSON.stringify({ price_paise: 12360, material: '316L' })
+    expect((await POST(request({ file: file(), tag: 'restock', restock_sku: 'NK951', suggest }))).status).toBe(200)
+    expect(mocks.rpc).toHaveBeenLastCalledWith('finalize_agent_image_upload', expect.objectContaining({ p_suggest: expect.objectContaining({ pricePaise: 12000, material: '316L' }) }))
+    expect((await POST(request({ file: file(), tag: 'ready', suggest }))).status).toBe(200)
+    expect(mocks.rpc).toHaveBeenLastCalledWith('finalize_agent_image_upload', expect.objectContaining({ p_suggest: expect.objectContaining({ pricePaise: null, material: '316L' }) }))
+    // No price, no read.
+    mocks.gst.mockClear()
+    await POST(request({ file: file(), tag: 'ready' }))
+    expect(mocks.gst).not.toHaveBeenCalled()
   })
 
   it('answers a repeated file with the first row and uploads nothing', async () => {

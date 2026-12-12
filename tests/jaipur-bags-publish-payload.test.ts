@@ -18,6 +18,9 @@ vi.mock('@/lib/shopify/publications', () => ({ publishToSalesChannels: async () 
 vi.mock('@/lib/shopify/barcode-lookup', () => ({ assertVariantCodesAvailable: async () => undefined }))
 vi.mock('@/lib/match/register', () => ({ registerAfterPublish: async () => undefined }))
 vi.mock('@/lib/match/supersede', () => ({ supersedeAfterPublish: async () => undefined }))
+// D211: the shop switch qimati.gst_inclusive; off unless a test turns it on.
+const gstInclusive = vi.fn(async () => false)
+vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: () => gstInclusive() }))
 
 import { publishProduct } from '@/lib/publish/publish-product'
 import type { ShopifyClient } from '@/lib/shopify/client'
@@ -57,7 +60,7 @@ const category = (patch: Record<string, unknown>) => ({
   material_choices: null, material_label: null, ...patch,
 })
 
-beforeEach(() => productSet.mockClear())
+beforeEach(() => { productSet.mockClear(); gstInclusive.mockReset(); gstInclusive.mockResolvedValue(false) })
 
 describe('publishProduct for a bag', () => {
   it('sends the sub-category text with the print, no custom.material, the print in the SEO title and no print tag', async () => {
@@ -100,5 +103,42 @@ describe('publishProduct for a bag', () => {
     expect(sent.tags).toEqual(['Necklace', 'NEWEST', '316L'])
     expect(sent.descriptionHtml).toMatch(/^<ul><li>Premium 316L Stainless Steel/)
     expect((sent.seo as { title: string }).title).toBe('Wholesale 316L Stainless Steel Necklace — 976 | Qimati')
+  })
+})
+
+describe('the price Shopify gets follows the shop switch qimati.gst_inclusive (D211)', () => {
+  const sentPrices = async (prefix: 'JBG' | 'NK', pricePaise: number) => {
+    const bag = prefix === 'JBG'
+    const { db } = fakeDb({
+      product_drafts: draft({ price_paise: pricePaise, custom_material: bag ? 'Block Print' : '316L', subcategory_id: bag ? 'sub-tote' : null }),
+      categories: bag
+        ? category({ name: 'Jaipur Bags', sku_prefix: 'JBG', title_pattern: 'Jaipur Bags {n}', shopify_tag: 'JBG', product_type: 'Bags', material_choices: ['Block Print'], material_label: 'Print' })
+        : category({}),
+      category_subcategories: bag ? [{ id: 'sub-tote', name: 'Tote Bags', title_label: 'Tote Bag', shopify_tag: 'JBG-Tote', default_description: TOTE_TEXT }] : [],
+    }, { draft_id: 'draft-1', sku: `${prefix}001`, sku_number: 1, handle: 'x-001', title: 'X 001', shopify_tag: 'X', reused: true })
+    await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
+    return (productSet.mock.calls.at(-1)![1].variants as { price: string }[]).map((v) => v.price)
+  }
+
+  it('off (not set or false): the ex-GST price, exactly as before', async () => {
+    expect(await sentPrices('JBG', 45_000)).toEqual(['450.00'])
+    expect(await sentPrices('NK', 45_000)).toEqual(['450.00'])
+    expect(await sentPrices('NK', 99_999)).toEqual(['999.99'])
+    expect(gstInclusive).toHaveBeenCalledTimes(3)
+  })
+
+  it('on: a bag goes with 5 %, jewellery with 3 %, in whole paise', async () => {
+    gstInclusive.mockResolvedValue(true)
+    expect(await sentPrices('JBG', 45_000)).toEqual(['472.50'])
+    expect(await sentPrices('NK', 45_000)).toEqual(['463.50'])
+    expect(await sentPrices('NK', 12_345)).toEqual(['127.15']) // 12,715.35 paise rounds to 12,715
+  })
+
+  it('a switch that cannot be read stops the publish before anything is reserved', async () => {
+    gstInclusive.mockRejectedValue(new Error('Shopify is down'))
+    const { db, calls } = fakeDb({ product_drafts: draft({ custom_material: '316L' }), categories: category({}), category_subcategories: [] }, {})
+    await expect(publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })).rejects.toThrow('Shopify is down')
+    expect(calls).toEqual([])
+    expect(productSet).not.toHaveBeenCalled()
   })
 })

@@ -2,12 +2,13 @@ import { serverEnv } from '@/lib/env'
 import { isCronAuthorized } from '@/lib/cron/auth'
 import { ConsoleError } from '@/lib/console/mutations'
 import { AGENT_IMAGE_MAX_BYTES, ingestAgentImage, listAgentBatch, replaceAgentImage } from '@/lib/agent-intake/server'
-import { AgentInputError, parseAgentSuggest, parseAgentTag, parseBatch, parseDescription, parseNote, parseReplaces, parseRestockSku, parseSourceFilename } from '@/lib/agent-intake/suggest'
+import { AgentInputError, parseAgentSuggest, parseAgentTag, parseBatch, parseDescription, parseNote, parseReplaces, parseRestockSku, parseSourceFilename, suggestExGst } from '@/lib/agent-intake/suggest'
+import { readGstInclusive } from '@/lib/shopify/gst-switch'
 
 /**
  * D142: machine endpoint for Claude, the enhancer. Bearer AGENT_SECRET only; no operator
  * session, no browser origin. POST one finished image as multipart/form-data; GET a batch.
- * Never touches Shopify.
+ * Writes nothing to Shopify; reads only the GST switch, when a suggestion carries a price (D211).
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -47,6 +48,10 @@ export async function POST(request: Request) {
       const result = await replaceAgentImage({ intakeId: replaces, bytes, mimeType: file.type, tag, note, description, batch })
       return Response.json({ ok: true, intake_id: result.intakeId, status: result.status, duplicate: result.duplicate, replaced: result.replaced, version_no: result.versionNo, drafts_synced: result.draftsSynced }, { headers })
     }
+    const restockSku = parseRestockSku(form.get('restock_sku'), tag)
+    let suggest = parseAgentSuggest(form.get('suggest'))
+    // D211: the suggested price is Shopify's; with the shop switch on it includes GST, Loupe stores it without.
+    if (suggest?.pricePaise != null && await readGstInclusive()) suggest = suggestExGst(suggest, restockSku)
     const result = await ingestAgentImage({
       bytes,
       filename,
@@ -54,8 +59,8 @@ export async function POST(request: Request) {
       tag,
       note,
       description,
-      restockSku: parseRestockSku(form.get('restock_sku'), tag),
-      suggest: parseAgentSuggest(form.get('suggest')),
+      restockSku,
+      suggest,
       batch,
       sourceFilename: parseSourceFilename(form.get('source_filename')),
     })

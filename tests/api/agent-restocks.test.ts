@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ post: vi.fn(), list: vi.fn(), register: vi.fn() }))
+const mocks = vi.hoisted(() => ({ post: vi.fn(), list: vi.fn(), register: vi.fn(), gst: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({ serverEnv: { agentSecret: 'a'.repeat(64) } }))
 vi.mock('@/lib/agent-intake/restock', () => ({ postRestockCandidate: mocks.post, listBatchPhotos: mocks.list, registerAgentPhoto: mocks.register }))
 vi.mock('@/lib/agent-intake/server', () => ({ AGENT_IMAGE_MAX_BYTES: 25_000_000 }))
+vi.mock('@/lib/shopify/gst-switch', () => ({ readGstInclusive: mocks.gst }))
 
 import { GET as listPhotos, POST as registerPhoto } from '@/app/api/agent/photos/route'
 import { POST as postRestock } from '@/app/api/agent/restocks/route'
@@ -21,7 +22,7 @@ const json = (body: unknown, token: string | null = TOKEN) => new Request('http:
   method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body),
 })
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => { vi.clearAllMocks(); mocks.gst.mockResolvedValue(false) })
 
 describe('restock candidate validator (D148)', () => {
   it('keeps what the Restock card shows, latest listing first', () => {
@@ -89,8 +90,30 @@ describe('Agent restocks and photos endpoints (D148)', () => {
     const response = await postRestock(json({ batch: '2026-10-12 14.30', source_filename: '1000168359.jpg', kind: 'old', note: 'same clasp', candidates: [candidate('CB554')] }))
     expect(await response.json()).toEqual({ ok: true, photo_id: 'p1', state: 'pending' })
     expect(mocks.post).toHaveBeenCalledWith('2026-10-12 14.30', '1000168359.jpg', expect.objectContaining({ kind: 'old', note: 'same clasp' }))
+    // D211: switch off, Shopify's price is stored as it came.
+    expect(mocks.post.mock.calls[0][2].candidates[0]).toMatchObject({ pricePaise: 15000, suggest: { pricePaise: 15000 } })
     expect((await postRestock(json({ batch: 'b12', kind: 'old', candidates: [candidate('CB554')] }))).status).toBe(400)
     expect((await postRestock(json({ batch: 'b12', source_filename: 'a.jpg', kind: 'old', candidates: [candidate('CB554', { image_url: 'http://x' })] }))).status).toBe(400)
+  })
+
+  it('with the shop switch on (D211), Shopify prices are stored without GST: 3 %, or 5 % for a bag', async () => {
+    mocks.gst.mockResolvedValue(true)
+    mocks.post.mockResolvedValue({ photoId: 'p1', state: 'pending' })
+    const bag = candidate('JBG001', { handle: 'jaipur-bags-001', price_paise: 47250, suggest: { price_paise: 47250 } })
+    expect((await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'old', candidates: [candidate('CB554'), bag] }))).status).toBe(200)
+    const stored = mocks.post.mock.calls[0][2].candidates
+    expect(stored.find((c: { sku: string }) => c.sku === 'CB554')).toMatchObject({ pricePaise: 14563, suggest: { pricePaise: 14563 } })
+    expect(stored.find((c: { sku: string }) => c.sku === 'JBG001')).toMatchObject({ pricePaise: 45000, suggest: { pricePaise: 45000 } })
+  })
+
+  it('reads the switch only when a price came, and a switch it cannot read stores nothing', async () => {
+    mocks.post.mockResolvedValue({ photoId: 'p1', state: 'pending' })
+    await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'unsure', candidates: [candidate('CB554', { price_paise: null, suggest: null })] }))
+    expect(mocks.gst).not.toHaveBeenCalled()
+    mocks.post.mockClear()
+    mocks.gst.mockRejectedValue(new Error('Shopify did not answer'))
+    expect((await postRestock(json({ batch: 'b', source_filename: 'a.jpg', kind: 'old', candidates: [candidate('CB554')] }))).status).toBe(500)
+    expect(mocks.post).not.toHaveBeenCalled()
   })
 
   it('lists the photographs a batch holds and registers one from outside', async () => {

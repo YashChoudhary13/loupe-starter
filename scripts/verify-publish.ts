@@ -39,7 +39,8 @@ import {
   readProductByHandle,
   type ProductReadback,
 } from '../src/lib/shopify/product-set'
-import { paiseToShopifyPrice } from '../src/lib/publish/identity'
+import { inclusivePaise, paiseToShopifyPrice } from '../src/lib/publish/identity'
+import { readGstInclusive } from '../src/lib/shopify/gst-switch'
 import {
   NEWEST_TAG,
   publishProduct,
@@ -390,7 +391,8 @@ async function main(): Promise<void> {
     check(
       'price',
       variants.map((v) => v.price),
-      [paiseToShopifyPrice(75_000), paiseToShopifyPrice(75_000)],
+      // D211: what Shopify holds follows the shop switch at the moment of the publish.
+      Array(2).fill(paiseToShopifyPrice((await readGstInclusive(shopify)) ? inclusivePaise(75_000, 'NK') : 75_000)),
     )
     check(
       'weight',
