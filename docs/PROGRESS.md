@@ -30,33 +30,78 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
-In progress mean the office PC's paper watch saw the printer print the job, behind `PAPER_WATCH=on`.
+In progress mean the office PC's paper watch saw the printer print the job, behind `PAPER_WATCH=on`, and have it reviewed
+until nothing it does can put a batch on paper twice by itself.
 
-**Built:**
-- `supabase/migrations/20261214170000_paper_watch.sql` → `slip_batches.handed_at`, `handed_count`, `paper`; `slip_hand()`;
-  alert kind `not_on_paper`. Additive.
-- `src/lib/print-relay/client.ts` → `relayPrinter(since)` (the watcher's lines, validated), `paperWatchOn()`.
-- `src/lib/slips/paper-watch.ts` → `decide` / `reconcilePaper` (the settle), `confirmPaper` (ack, then `markRecovered`),
-  `mayReprint`, `paperAnswer`.
-- `src/lib/slips/store.ts` → `handBatch`, `paperBatches`, `savePaper`; the batch lists read the new columns only when on.
-- `printSlips` (`paperWatch` dep), `GET /api/slips/<batch>`: no In progress at print or reprint when on.
-- `POST /api/slips/<batch>/ack` → 202 hand-off when on (204 and the old meaning without `X-Loupe-Named`);
-  new `GET|POST /api/slips/<batch>/paper`.
-- `printer.ts`, `PrintScreen.tsx`, the Print slips page → job named `Qimati slips <id>`, the wait for the printer's
-  word, Not on paper states and "Paper came out", Printed batches on paper / sent to the printer.
+**Built:** (rules in D212; branch `claude/paper-watch`, local only, never pushed)
+- `supabase/migrations/20261214170000_paper_watch.sql` → `slip_batches.handed_at`, `handed_count`, `hands`, `paper`,
+  `left_out`; `slip_hand()` (idempotent per hand-off id, dated at the hand-off's own moment), `slip_confirm()` (on paper
+  and pending marks in one statement), `slip_left_out()`; alert kind `not_on_paper`. Additive.
+- `src/lib/slips/paper-watch.ts` → the settle (`decide`, `reconcilePaper`), `mayReprint`, `paperAnswer`, `confirmPaper`.
+- `src/lib/slips/store.ts` → the hand-off, confirm, left-out, close and slip-paper reads and writes; every batch read
+  names the D212 columns with the switch on.
+- Routes: `POST /api/slips/<batch>/ack` (202 hand-off), `GET|POST /api/slips/<batch>/paper`, the batch reprint
+  (settles first; `X-Loupe-Auto`), the one-order reprint (the order's own slip on paper), `printSlips` (no In progress at
+  the request), the quiet release (waits for its carrying slip's paper), the 3-minute order-watch timed job (settles after
+  the watch), the Print slips page (settles for an operator first).
+- `printer.ts`, `PrintScreen.tsx` → job names (`Qimati slips <batch>`, `Qimati hold list`, `Qimati reprint <n>`), one
+  hand-off id per hand-off, the wait for the printer's word (10 minutes from the hand-off), Not on paper states, "Paper
+  came out", buttons off while a job may be on its way.
+- Commits, oldest first: 5cacf8e, fc96f50, a0cf531, bcb6ef8, 1a14c06, b9b6539, ec78ba1, 092019a, 823132a, bc7ffe9,
+  c4d3f06, 1489b9a, f4fcf4b, 57548ab, cc451bc, 2e72fec, 9afbd33, 3baeb91, ff71486, 19f016e, and the commit that brings
+  this entry.
 
-**Verified:** `npx vitest run`: 2346 passed, 2 failed, 69 skipped; the 23 failing files are the 23 that fail on
-`origin/main` (dccdc3e) in this worktree without a `.env` (SQL tests, webhook HMAC), baseline 2300 passed. New:
-`tests/slips-paper-watch.test.ts` (32), `tests/slips-printer-paper.test.ts` (13), one case in
-`tests/slips-release-ride.test.ts`. 19 hand mutations of the new logic each fail a test. Switch off is proven by the
-unchanged `slips-printer`, `slips-paper`, `slips-print`, `slips-queue-*`, `slips-screen-render` tests plus explicit
-off cases. `tsc --noEmit` clean; `eslint .` 0 errors (5 warnings, all in untouched test files).
+**Verified:**
+- `npx vitest run tests/slips-*.test.ts tests/cron-handler.test.ts tests/flow-watch.test.ts`: 37 files, 646 passed,
+  4 skipped (the flow-watch database tests, as on `origin/main`). D212's own files: `slips-paper-watch`,
+  `slips-paper-reads` (every D212 read on a stand-in that answers like PostgREST), `slips-printer-paper`,
+  `slips-paper-clock`, `slips-paper-title`, `slips-print-wiring`, `slips-paper-14dec` (the third review's whole-flow test
+  of the 14 Dec case), and cases in `slips-release-ride`.
+- Full `npx vitest run`: 2423 passed, 2 failed, 69 skipped. The 23 failing files are the ones that fail on `origin/main`
+  (dccdc3e) in this worktree without a `.env` (SQL tests needing a database, webhook HMAC). `tsc --noEmit` clean;
+  `eslint` clean on every changed file.
+- Every fix has a test that fails when it is reverted (hand mutations, about 90 over the rounds). The switch-off paths are
+  covered by the unchanged pre-D212 slips tests plus explicit off cases.
+- The migration was run on a throwaway local Postgres 17 (scratchpad cluster, removed): defaults, `slip_hand` (same id
+  twice, an older hand-off landing late, the floor at the batch, null on paper), `slip_confirm` (once, pending marks),
+  grants (service role only), the alert kind check.
+- Four independent reviews:
+  1. `origin/main..1a14c06`: a batch called missing although it printed (unnamed log jobs, a watcher down at the hand-off),
+     a stale read's list printed after long waits, other computers' prints reprinted at the office, orders marked with no
+     paper (left out of a reprint), the wait counted in polls, a failed acknowledgement handing the next job, partial jobs
+     reprinted, "printing" kept forever, Print now offered at the printer, quiet releases, clock filter and list limits.
+  2. `1a14c06..bc7ffe9`: `loadBatch` not reading the D212 columns (three fixes off in production), a retried
+     acknowledgement filing its own job under earlier hand-offs, address / courier / club pages never marked, the
+     one-order reprint ignoring paper, one failed relay read making hand-offs blind for good, landings counted as
+     hand-offs, no alert without a recorded hand-off, the wait running over, marks lost to a restart.
+  3. `bc7ffe9..2e72fec`: the hold list and the one-order reprint printing under the page's title, a relay that was down
+     (closed by the watcher's resend), the 5 s slack measured late, a waiting release marked through its Order edited
+     page, held judged by the current mark, lesser points, and a never-handed batch with no clock. The 14 Dec case behaved
+     as expected at every step.
+  4. `2e72fec..ff71486`: no new defect; three wirings without a test (covered in 19f016e).
 
-**Not finished / known broken:** nothing run against a database, the relay or the office PC; the migration is unapplied.
-Not merged, not deployed, switch not set.
+**Not finished / known broken:**
+- Never run against the live database (the migration is unapplied), the office print relay, Shopify, or the office PC
+  (kiosk Chrome naming the job after the page's title is the lead's finding there, not tested here).
+- Not merged, not deployed, the switch not set.
+- Known limits, written in D212: a relay outage during which the watcher also restarts and more than ten minutes pass can
+  lose a job's line; the relay answers at most 500 lines with no sign of truncation; any `?auto` page counts as the office
+  PC; a pending mark under a batch past the twelve listed shows in Dispatch's red list but has no Retry on Print slips.
 
-**Next session should start with:** review, then the rollout order in D212 (migration, deploy, reload the office PC's
-Print slips page, `PAPER_WATCH=on`, restart), and one real batch watched end to end.
+**Surprises:** a Next.js route file may export only handlers and config, so constants of the timed job stay private;
+`JSON.stringify` with a key list drops nested keys, which hid changes to `paper.first` until the comparison went deep.
+
+**Next session should start with:** the go-live order, each step on the owner's word:
+(a) the migration, additive, safe before or after the code;
+(b) the code to `main` with the switch off;
+(c) reload the office PC's Print slips page;
+(d) at least one working day with the switch off, comparing the watcher's lines (jobs now named `Qimati slips <batch>`)
+with the paper;
+(e) before the switch: the Windows print log and its job names on at the office PC, the watcher reporting to the relay,
+and no old batch left under Not on paper (each would raise one alert at the first settle);
+(f) `PAPER_WATCH=on` and a restart, with someone at the office PC, checking the tray at every automatic reprint on the
+first day;
+(g) turning it off again: confirm by hand every batch handed and not on paper first.
 
 ## 2026-12-12 — D211 follow-up: review fixes (unreadable switch, rounding tests, operator message)
 
