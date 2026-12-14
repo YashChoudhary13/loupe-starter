@@ -3,10 +3,11 @@ import type { LinedSlipRow } from '@/lib/dispatch/scan-plan'
 import { ridersOf } from '@/lib/dispatch/scan-slips'
 import { requestCancel } from '@/lib/flow/cancels'
 import { followPage, queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
+import { paperWatchOn } from '@/lib/print-relay/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { firstPrintedOf, HEALTHY, type CourierHealth, type PrintStore, type StoredRow } from './print'
-import type { Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
+import type { Paper, Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
 /** ED2 (lead): a row as the doors read it, with the lines its last first slip or Order edited page stored. */
@@ -14,6 +15,9 @@ const LINED_FIELDS = `${ROW_FIELDS},lines`
 /** slip_pages points at slip_batches and at slip_prints, so the batch's own rows are named by their key (D192). */
 const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
 const READ_FAILED = 'Printed slips could not be read. Reload and try again.'
+/** D212: the hand-off and the printer's word, read only with the paper watch on (a server before its migration reads as before). */
+const PAPER_FIELDS = 'handed_at,handed_count,paper'
+const batchFields = () => (paperWatchOn() ? `${BATCH_FIELDS},${PAPER_FIELDS}` : BATCH_FIELDS)
 const shop = () => new ShopifyClient().config.storeDomain
 const db = () => supabaseServer()
 const sorted = (batch: SlipBatchRow): SlipBatchRow => ({ ...batch, rows: [...batch.rows].sort((a, b) => a.order_number - b.order_number), pages: [...(batch.pages ?? [])].sort((a, b) => a.order_number - b.order_number) })
@@ -50,7 +54,7 @@ export async function record(batchId: string | null, event: string, detail: Reco
 export async function listBatches(limit: number): Promise<SlipBatchRow[]> {
   // A batch counts its printed pages as they settle (a trigger); one whose every page went red has none and no paper. Only
   // batches with slips, or with a "from" number (baseline rows), are read, so a day of red requests never hides the list.
-  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).or('order_count.gt.0,from_number.not.is.null').order('printed_at', { ascending: false }).limit(limit * 2)
+  const { data, error } = await db().from('slip_batches').select(batchFields()).eq('shop_domain', shop()).or('order_count.gt.0,from_number.not.is.null').order('printed_at', { ascending: false }).limit(limit * 2)
   if (error) throw new Error(READ_FAILED)
   return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted).filter(batch => batch.order_count > 0 || batch.rows.some(row => row.mark === 'BASELINE')).slice(0, limit)
 }
@@ -66,12 +70,35 @@ export async function ackBatch(batchId: string, by: string): Promise<boolean> {
   if ((data ?? []).length) await record(batchId, 'slips.acked', {}, by)
   return (data ?? []).length === 1
 }
+/** D212: the page handed this batch to the browser's print (paper watch on): `slip_hand` counts it and moves the jobs seen
+ * so far to the earlier hand-offs. The new count, or null when the batch is on paper already or unknown. */
+export async function handBatch(batchId: string): Promise<number | null> {
+  const { data, error } = await db().rpc('slip_hand', { p_shop: shop(), p_batch: batchId })
+  if (error) throw new Error('The hand-off to the printer could not be recorded.')
+  return typeof data === 'number' ? data : null
+}
+export type PaperBatch = Pick<SlipBatchRow, 'id' | 'printed_by' | 'printed_at' | 'order_count'> & { handed_at: string; handed_count: number; paper: Paper | null; pages?: { order_number: number }[] }
+/** D212: batches handed to the print and not on paper (one, or the 20 oldest), with their pages' order numbers. */
+export async function paperBatches(batchId?: string): Promise<PaperBatch[]> {
+  let query = db().from('slip_batches').select(`id,printed_by,printed_at,order_count,${PAPER_FIELDS},pages:slip_pages!slip_pages_batch_id_fkey(order_number)`).eq('shop_domain', shop()).is('acked_at', null).not('handed_at', 'is', null)
+  if (batchId) query = query.eq('id', batchId)
+  const { data, error } = await query.order('printed_at').limit(20)
+  if (error) throw new Error(READ_FAILED)
+  return (data ?? []) as unknown as PaperBatch[]
+}
+/** D212: what the printer said, kept only while the batch is still at the hand-off it was read for and not on paper, so a
+ * read that raced a new hand-off or a confirmation never writes over it. */
+export async function savePaper(batch: Pick<PaperBatch, 'id' | 'handed_count'>, paper: Paper): Promise<boolean> {
+  const { data, error } = await db().from('slip_batches').update({ paper }).eq('shop_domain', shop()).eq('id', batch.id).eq('handed_count', batch.handed_count).is('acked_at', null).select('id')
+  if (error) { console.error('paper state not saved', batch.id, error.message); return false }
+  return (data ?? []).length === 1
+}
 /** Point 37: batches with slips never acknowledged: two minutes after their request finished, or 10 minutes after they
  * were made when a restart stopped the request (review-b round 4: never a batch whose pages are still settling, so the
  * office PC can never acknowledge part of a batch and lose the rest). */
 export async function unackedBatches(now = new Date()): Promise<SlipBatchRow[]> {
   const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
-  const { data, error } = await db().from('slip_batches').select(BATCH_FIELDS).eq('shop_domain', shop()).is('acked_at', null).gt('order_count', 0)
+  const { data, error } = await db().from('slip_batches').select(batchFields()).eq('shop_domain', shop()).is('acked_at', null).gt('order_count', 0)
     .or(`finished_at.lt.${ago(2)},printed_at.lt.${ago(10)}`).order('printed_at').limit(10)
   if (error) throw new Error(READ_FAILED)
   return ((data ?? []) as unknown as SlipBatchRow[]).map(sorted)

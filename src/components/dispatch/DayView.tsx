@@ -17,6 +17,7 @@ const TITLE: Readonly<Record<RedRowKind, string>> = {
   address: 'Address changed', different_address: 'Different address in one parcel', courier_down: 'Courier not booking', wallet_low: 'Courier wallet low', cancel_failed: 'Cancel failed',
   picked_up_while_cancelling: 'Picked up while cancelling', hold_after_cutoff: 'Hold after 4:30 pm', hold_list_none: 'Hold list: none today', hold_list_unchecked: 'Hold list not checked',
   still_in_office: 'Booked, still in the office', mismatch: 'Number does not match', left_without_scan: 'Left without the scan', fulfilled_still_here: 'Fulfilled, still here', no_pickup: 'No pickup',
+  not_on_paper: 'Slips not confirmed on paper',
 }
 const ink = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40'
 const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())

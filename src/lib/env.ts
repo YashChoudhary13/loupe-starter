@@ -58,6 +58,11 @@ export const serverEnv = {
   get printRelayToken(): string {
     return (process.env.PRINT_RELAY_TOKEN ?? '').trim()
   },
+  /** D212: on only for exactly `on` (and the relay above set): a batch is printed, and its orders In progress, once the
+   * office PC's watcher says the printer printed it, not when the page hands it to the browser's print. */
+  get paperWatch(): boolean {
+    return process.env.PAPER_WATCH === 'on'
+  },
 
   /** Delhivery's API token, asked for pin-code serviceability on packing slips (D162). Empty = Delhivery is not
    * asked: a pin DTDC flags still prints DTDC and a pin DTDC does not serve prints CHECK COURIER. */
