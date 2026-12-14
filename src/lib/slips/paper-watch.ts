@@ -59,16 +59,34 @@ export interface PaperDeps {
   now(): Date
 }
 
-/** What the printer said of a batch's last hand-off, from the relay's read (null: the relay could not be read). */
-export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Paper {
-  const old = batch.paper, before = new Set(old?.before ?? []), made = Date.parse(batch.printed_at) / 1000
+/** NTP assumption: the relay's clock (`seen`, `watch_seen`), the database's (`handed_at`) and Loupe's own agree within
+ * seconds. Each comparison across them leans this far to the safe side: "missing" later, more unnamed lines counted. */
+export const CLOCK_MARGIN_S = 30
+/** A job the watcher found only in the Windows log is keyed `log#…`; Windows writes the job's name there only when its
+ * policy allows, so such a line without a batch's name may be any batch's job (review, 14 Dec). */
+const NAMED = /Qimati slips [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+export const watcherAlive = (read: WatchRead | null, now: Date): boolean => !!read && read.watch_seen > 0 && now.getTime() / 1000 - read.watch_seen <= WATCH_ALIVE_S
+
+/**
+ * What the printer said of a batch's last hand-off, from the relay's read (null: the relay could not be read). The rule
+ * (lead, 14 Dec): Loupe prints a batch again by itself only when it positively knows no paper exists (`missing`, or a
+ * named job that failed or was cancelled with no page out, on the office PC's own hand-off); every doubtful case is
+ * `unchecked` and a person decides. Null: a batch never handed with no line naming it (nothing to say).
+ */
+export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Paper | null {
+  const old = batch.paper, before = new Set(old?.before ?? []), alive = watcherAlive(read, now), at = now.getTime() / 1000
   const latest = new Map<string, PrinterLine>() // one line per job; the relay answers oldest first, so the later one stays
-  for (const line of read?.jobs ?? []) if (line.document.includes(jobName(batch.id)) && line.seen >= made) latest.set(line.key, line)
+  for (const line of read?.jobs ?? []) if (line.document.includes(jobName(batch.id))) latest.set(line.key, line) // the id is unique: no clock filter
   const mine = [...latest.values()].sort((a, b) => a.seen - b.seen)
-  const keep: Pick<Paper, 'jobs' | 'before' | 'alerted' | 'aged'> = { jobs: [...new Set([...(old?.jobs ?? old?.before ?? []), ...mine.map(line => line.key)])], before: [...before], ...(old?.alerted ? { alerted: true } : {}), ...(old?.aged ? { aged: true } : {}) }
+  const handed = batch.handed_count && batch.handed_at ? Date.parse(batch.handed_at) / 1000 : null
+  const jobs = [...new Set([...(old?.jobs ?? old?.before ?? []), ...mine.map(line => line.key)])]
+  // `blind` is sticky for the hand-off: a watcher off at or after it can have missed its job (lead's ruling 1b).
+  const keep: Pick<Paper, 'jobs' | 'before' | 'office' | 'blind' | 'alerted' | 'aged'> = { jobs, before: [...before], ...(old?.office !== undefined ? { office: old.office } : {}),
+    ...(handed !== null ? { blind: old?.blind === true || !alive } : {}), ...(old?.alerted ? { alerted: true } : {}), ...(old?.aged ? { aged: true } : {}) }
   const slips = plural(batch.order_count, 'slip'), stop = batch.handed_count > AUTO_TRIES
   const again = stop ? `Sent to the printer ${batch.handed_count} times, so Loupe stops: press Print now once the printer is ready, or "Paper came out" once you hold the slips.` : 'Prints again by itself.'
   const job = (line: PrinterLine, state: PaperState, note: string): Paper => ({ state, note, job: line.job, pages: line.pages, by: line.by, key: line.key, ...keep })
+  const unchecked = (note: string): Paper => ({ ...(old?.key && !before.has(old.key) ? { job: old.job, pages: old.pages, by: old.by, key: old.key } : {}), state: 'unchecked', note, ...keep })
   // Paper exists once any job of the batch printed every page, an earlier hand-off's too.
   const printed = mine.find(line => line.outcome === 'printed')
   if (printed) return job(printed, 'printed', `${slips} came out of the printer.`)
@@ -76,20 +94,38 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   const queued = mine.filter(line => line.outcome === 'printing' || line.outcome === 'stuck').at(-1)
   if (queued?.outcome === 'stuck') return job(queued, 'stuck', `Printer needs attention: ${queued.last.join(', ') || 'it stopped'}. ${slips} wait in its queue and print once it is fixed.`)
   if (queued) return job(queued, 'printing', `${slips} at the printer.`)
-  const alive = !!read && read.watch_seen > 0 && now.getTime() / 1000 - read.watch_seen <= WATCH_ALIVE_S
-  const blind = (note: string): Paper => ({ ...(old?.key && !before.has(old.key) ? { job: old.job, pages: old.pages, by: old.by, key: old.key } : {}), state: 'unchecked', note, ...keep })
-  if (!alive) return blind(`Printer watch is off: ${PERSON}`)
+  /** A named job that left the queue without printing every page. Only no page out, on a hand-off of the office PC's own
+   * page (or a batch never handed, as before D212), may print again by itself. */
+  const ended = (line: PrinterLine): Paper => {
+    if (line.outcome !== 'failed' && line.outcome !== 'cancelled') return job(line, 'unchecked', `Windows did not say whether the ${slips} printed: ${PERSON}`)
+    const what = line.outcome === 'failed' ? 'failed' : 'was cancelled at the printer', out = typeof line.printed === 'number' ? line.printed : null
+    if (out !== 0) return job(line, 'unchecked', `${out === null ? 'Some' : `${out} of ${line.pages}`} pages came out before the print ${what}: press "Paper came out" if you hold every slip, or Print now.`)
+    if (handed !== null && old?.office !== true) return job(line, 'unchecked', `The print of ${slips} ${what}. It was sent from another computer, so Loupe does not print it again by itself: press Print now once the printer is ready.`)
+    return job(line, line.outcome, `The print of ${slips} ${what}. ${again}`)
+  }
+  if (handed === null) { const last = mine.at(-1); return last ? ended(last) : null } // never handed: only a named line speaks
   const fresh = mine.filter(line => !before.has(line.key)).at(-1) // this hand-off's job
-  if (fresh?.outcome === 'failed') return job(fresh, 'failed', `The printer said the print of ${slips} failed. ${again}`)
-  if (fresh?.outcome === 'cancelled') return job(fresh, 'cancelled', `The print of ${slips} was cancelled at the printer. ${again}`)
-  if (fresh) return job(fresh, 'unchecked', `Windows did not say whether the ${slips} printed: ${PERSON}`) // `unknown`: never printed again by itself
-  // No line of this hand-off's job in the read: a word already given for it stands (its line has left the 30 minutes).
-  if (old?.key && !before.has(old.key)) return old.state === 'unchecked' ? blind(`Loupe cannot tell whether the ${slips} printed: ${PERSON}`) : { ...old, ...keep }
-  const handed = Date.parse(batch.handed_at) / 1000
-  if (handed - ACK_LATE_S < now.getTime() / 1000 - WINDOW_S) return blind(`Sent to the printer too long ago for Loupe to check: ${PERSON}`)
-  // The watcher spoke the whole window after the hand-off and never saw the job; inside it the batch is waiting.
-  if (read!.watch_seen - handed >= missingAfter(batch.order_count)) return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
-  return { state: 'waiting', note: `${slips} sent to the printer; Loupe waits for the printer before it prints anything else.`, ...keep }
+  if (fresh) {
+    // A hand-off whose job never showed (fewer jobs than hand-offs): a late job of it cannot be told from this one's.
+    if (jobs.length < batch.handed_count && (fresh.outcome === 'failed' || fresh.outcome === 'cancelled')) return job(fresh, 'unchecked', `A print of ${slips} ended without paper, and Loupe cannot tell whether it was the last one sent or an earlier one: ${PERSON}`)
+    return ended(fresh)
+  }
+  if (!alive) return unchecked(`Printer watch is off: ${PERSON}`)
+  // Too old to check comes before a word already given (finding 8): a job in the queue whose line left the window was lost.
+  if (handed - ACK_LATE_S < at - WINDOW_S) {
+    if (old?.state === 'unchecked') return { ...old, ...keep }
+    return unchecked(old?.state === 'printing' || old?.state === 'stuck' ? `Loupe lost sight of this print job (no word from the printer for 30 minutes): ${PERSON}` : `Sent to the printer too long ago for Loupe to check: ${PERSON}`)
+  }
+  if (old?.key && !before.has(old.key)) return { ...old, ...keep } // a word already given for this hand-off stands
+  if (old?.blind) return unchecked(`The printer watch was off when these were sent or since, so Loupe cannot tell whether they printed: ${PERSON}`)
+  const inWindow = read!.watch_seen - handed < missingAfter(batch.order_count) + CLOCK_MARGIN_S
+  const waiting: Paper = { state: 'waiting', note: `${slips} sent to the printer; Loupe waits for the printer before it prints anything else.`, ...keep }
+  // Only the office PC's own page is in front of the watched printer (lead's ruling 2): another computer's print is never missing.
+  if (old?.office !== true) return inWindow ? waiting : unchecked(`Sent from a computer other than the office PC, whose printer Loupe cannot see: press "Paper came out" once you hold the slips.`)
+  if (inWindow) return waiting
+  // A job Windows logged without a name since the hand-off could be this one (ruling 1c): a person decides.
+  if (read!.jobs.some(line => line.key.startsWith('log#') && !NAMED.test(line.document) && line.seen >= handed - CLOCK_MARGIN_S)) return unchecked(`A print job Windows logged without its name came out after these were sent, so Loupe cannot tell whether it was these slips: ${PERSON}`)
+  return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
 }
 
 /** jsonb keeps its own key order, so two words are compared key by key. */
@@ -103,10 +139,12 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
   const now = deps.now()
   let read: WatchRead | null = null
   try { read = await deps.read(Math.floor(now.getTime() / 1000 - WINDOW_S)) } catch (cause) { console.error('paper watch: the relay could not be read', cause instanceof Error ? cause.message : String(cause)) }
-  const alive = !!read && read.watch_seen > 0 && now.getTime() / 1000 - read.watch_seen <= WATCH_ALIVE_S
-  let blind = 0
+  const alive = watcherAlive(read, now)
+  let dark = 0
   for (const batch of batches) {
-    let paper = decide(batch, read, now)
+    const word = decide(batch, read, now)
+    if (!word) continue
+    let paper = word
     const orders = (batch.pages ?? []).map(page => page.order_number)
     if (paper.state === 'printed') {
       await deps.save(batch, paper) // kept for the page's word; the confirmation below is what counts
@@ -120,20 +158,20 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
       // Hard rule 5: one alert for this hand-off 15 minutes on, whatever the state; none while the three-tries alert or the
       // watcher-off alert covers the batch (that one is raised as the batch turns unchecked below). The key holds the
       // hand-off, so a lost save never sends it twice.
-      const since = now.getTime() / 1000 - Date.parse(batch.handed_at) / 1000
+      const since = batch.handed_at && batch.handed_count ? now.getTime() / 1000 - Date.parse(batch.handed_at) / 1000 : 0
       if (!paper.aged && since >= NOT_ON_PAPER_ALERT_S && !stop && !(!alive && paper.state === 'unchecked')) {
         paper = { ...paper, aged: true }
         void deps.alert({ kind: 'not_on_paper', key: `age:${batch.id}:${batch.handed_count}`, headline: `${plural(batch.order_count, 'slip')} sent to the printer ${Math.floor(since / 60)} minutes ago are still not on paper.`, lines: [paper.note, 'Print slips shows them under Not on paper.'], orders })
       }
       if (!same(paper, batch.paper)) {
-        if (!alive && paper.state === 'unchecked') blind += batch.order_count
+        if (!alive && paper.state === 'unchecked') dark += batch.order_count
         await deps.save(batch, paper)
       }
     }
     papers.set(batch.id, paper)
   }
   // One alert per outage of the watcher (its last post names it), or per day the relay cannot be read; only when slips wait.
-  if (blind) void deps.alert({ kind: 'not_on_paper', key: `watch:${read ? `w${Math.floor(read.watch_seen)}` : 'relay'}:${istDay(now)}`, headline: `The printer watch is off with ${plural(blind, 'slip')} not confirmed on paper.`,
+  if (dark) void deps.alert({ kind: 'not_on_paper', key: `watch:${read ? `w${Math.floor(read.watch_seen)}` : 'relay'}:${istDay(now)}`, headline: `The printer watch is off with ${plural(dark, 'slip')} not confirmed on paper.`,
     lines: [read ? (read.watch_seen ? `The office PC's watcher last spoke at ${istClock(new Date(read.watch_seen * 1000))} IST.` : 'The office PC\'s watcher has never spoken.') : 'The office print relay could not be read.', 'Nothing prints again by itself meanwhile; press "Paper came out" on Print slips for slips in hand.'] })
   return { alive, papers }
 }
@@ -144,15 +182,17 @@ export async function paperAnswer(batchId: string, deps: PaperDeps, load: (batch
   if (paper) return { state: paper.state, note: paper.note }
   const batch = await load(batchId)
   if (!batch) return null
-  if (batch.acked_at) return { state: 'printed', note: batch.paper?.state === 'printed' ? batch.paper.note : `${plural(batch.order_count, 'slip')} on paper.` }
+  if (batch.acked_at) return batch.paper?.state === 'closed' ? { state: 'closed', note: batch.paper.note } : { state: 'printed', note: batch.paper?.state === 'printed' ? batch.paper.note : `${plural(batch.order_count, 'slip')} on paper.` }
   return { state: 'waiting', note: 'Not handed to the printer yet.' }
 }
 
-/** Whether the office PC's page may print this not-on-paper batch again by itself: never handed (as before D212); else only
- * missing, failed or cancelled, while the watcher is alive, at most AUTO_TRIES times after the first hand-off. */
+/** Whether the office PC's page may print this not-on-paper batch again by itself. Never handed: yes, as before D212,
+ * unless a job of it named by the watcher is in the queue, printed some pages or ended unsaid. Handed: only missing,
+ * failed or cancelled (no page out) of the office PC's own hand-off, while the watcher is alive, at most AUTO_TRIES times
+ * after the first hand-off. */
 export function mayReprint(batch: Pick<SlipBatchRow, 'handed_count' | 'paper'>, alive: boolean): boolean {
-  if (!batch.handed_count) return true
-  return alive && !!batch.paper && AGAIN.has(batch.paper.state) && batch.handed_count <= AUTO_TRIES
+  if (!batch.handed_count) return !batch.paper || AGAIN.has(batch.paper.state)
+  return alive && !!batch.paper && AGAIN.has(batch.paper.state) && batch.paper.office === true && batch.handed_count <= AUTO_TRIES
 }
 
 export interface ConfirmDeps {
@@ -171,8 +211,11 @@ export interface ConfirmDeps {
 export async function confirmPaper(batchId: string, by: string, event: string, detail: Record<string, unknown>, deps: ConfirmDeps): Promise<boolean> {
   const batch = await deps.load(batchId)
   const pages = batch?.pages ?? [], stored = new Map((pages.length ? await deps.rows([...new Set(pages.map(page => page.order_id))]) : []).map(row => [row.order_id, row]))
-  // The pages whose print marks an order (as printSlips), one per order: a release and its Order edited page print together (ED-L).
-  const marking = [...new Map(pages.filter(page => MARKING.includes(page.kind)).map(page => [page.order_id, page])).values()]
+  // The pages whose print marks an order (as printSlips), one per order: a release and its Order edited page print together
+  // (ED-L). Never an order some reprint document left out (finding 4): which document came out cannot be told once there
+  // were two, and such an order has, or will get, its own newer page, which marks it when that is on paper.
+  const out = new Set(batch?.left_out ?? [])
+  const marking = [...new Map(pages.filter(page => MARKING.includes(page.kind) && !out.has(page.order_id)).map(page => [page.order_id, page])).values()]
   const rows = marking.flatMap(page => { const row = stored.get(page.order_id); return row ? [{ ...row, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }] : [] })
   if (!(await deps.ack(batchId, by))) return false
   let result: { marked: string[]; failed: { name: string; error: string }[] }
@@ -183,7 +226,7 @@ export async function confirmPaper(batchId: string, by: string, event: string, d
     for (const row of todo) await deps.setProgress(row.order_id, 'failed', error)
     result = { marked: [], failed: todo.map(row => ({ name: row.order_name, error })) }
   }
-  await deps.record(batchId, event, { ...detail, marked: result.marked, failed: result.failed.map(item => item.name) }, by)
+  await deps.record(batchId, event, { ...detail, marked: result.marked, failed: result.failed.map(item => item.name), ...(out.size ? { leftOut: pages.filter(page => out.has(page.order_id)).map(page => page.order_number) } : {}) }, by)
   return true
 }
 

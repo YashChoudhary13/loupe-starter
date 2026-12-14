@@ -8,7 +8,7 @@ import { gid, order, printWorld } from './helpers/print-world'
 
 /** D212, the paper watch: "printed" and In progress once the printer confirmed the job. The settle runs with a pretend relay
  * and store; the routes with the sign-in, Shopify and a pretend database, the switch flipped per test. */
-const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
+const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown; count?: number }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 const env = vi.hoisted(() => ({ delhiveryPhones: '', delhiveryApiKey: '', paperWatch: false, printRelayUrl: '', printRelayToken: '' }))
 const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS'), raiseAlert: vi.fn(async () => 'raised'), relayPrinter: vi.fn() }))
 vi.mock('server-only', () => ({}))
@@ -34,20 +34,21 @@ import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as paperRoute, POST as paperByHand } from '@/app/api/slips/[batch]/paper/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
-import { AUTO_TRIES, confirmPaper, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, NOT_ON_PAPER_ALERT_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
-import { handBatch, listBatches, paperBatches, savePaper, unackedBatches } from '@/lib/slips/store'
+import { AUTO_TRIES, CLOCK_MARGIN_S, confirmPaper, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, NOT_ON_PAPER_ALERT_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
+import { closeUnprintable, handBatch, listBatches, paperBatches, recordLeftOut, savePaper, unackedBatches } from '@/lib/slips/store'
 const realPrintSlips: typeof import('@/lib/slips/print').printSlips = (...args) => vi.importActual<typeof import('@/lib/slips/print')>('@/lib/slips/print').then(actual => actual.printSlips(...args))
 
 const BATCH = '7bd652e5-ca86-42ea-85c1-24017d50dde4', OTHER = '11111111-2222-4333-8444-555555555555'
-const MADE = '2026-12-14T11:00:00Z', HANDED = '2026-12-14T11:01:00Z', NOW = '2026-12-14T11:03:50Z'
+const MADE = '2026-12-14T11:00:00Z', HANDED = '2026-12-14T11:01:00Z', NOW = '2026-12-14T11:04:20Z'
 const at = (iso: string, seconds = 0) => Date.parse(iso) / 1000 + seconds
-/** The watcher's last post past the missing window of a 16-slip batch (90 s + 4 s a slip = 154 s), NOW 10 s later. */
-const PAST = 160
+/** The watcher's last post past the missing window of a 16-slip batch (90 s + 4 s a slip = 154 s, plus the 30 s clock
+ * margin), NOW 10 s later. */
+const PAST = 190
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
 const params = (batch: string) => ({ params: Promise.resolve({ batch }) })
 const on = () => { Object.assign(env, { paperWatch: true, printRelayUrl: 'https://print.example.test', printRelayToken: 'token' }) }
 const line = (outcome: string, changes: Partial<PrinterLine> = {}): PrinterLine => ({ key: '2026-12-14 11:01:01.111000+00:00#31', job: 31, document: jobName(BATCH), pages: 16, printed: outcome === 'printed' ? 16 : 0, statuses: [], last: [], outcome, by: 'windows log', seconds: 41.5, at: '2026-12-14T16:31:41+0530', seen: at(HANDED, 5), ...changes })
-const batch = (changes: Partial<PaperBatch> = {}): PaperBatch => ({ id: BATCH, printed_by: 'office@example.test', printed_at: MADE, order_count: 16, handed_at: HANDED, handed_count: 1, paper: { state: 'waiting', note: '', before: [] }, pages: [{ order_number: 6201 }], ...changes })
+const batch = (changes: Partial<PaperBatch> = {}): PaperBatch => ({ id: BATCH, printed_by: 'office@example.test', printed_at: MADE, order_count: 16, handed_at: HANDED, handed_count: 1, paper: { state: 'waiting', note: '', before: [], office: true, blind: false }, pages: [{ order_number: 6201 }], ...changes })
 /** A pretend relay and store: `pending` drops a batch once confirmed, as `acked_at` does. */
 function world(options: { batches?: PaperBatch[]; read?: WatchRead | 'down'; now?: string } = {}) {
   const batches = options.batches ?? [batch()], saved: Paper[] = [], confirmed: { id: string; by: string; event: string; detail: Record<string, unknown> }[] = [], alerts: AlertInput[] = []
@@ -106,8 +107,8 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false); expect(w.alerts).toEqual([])
   })
   it('no job: waiting inside 90 s plus 4 s a slip from the last hand-off, never reached the printer once the watcher spoke past it', async () => {
-    expect([MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter(16), missingAfter(1)]).toEqual([90, 4, 154, 94])
-    const MISSING_S = missingAfter(16) // the batch has 16 slips
+    expect([MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter(16), missingAfter(1), CLOCK_MARGIN_S]).toEqual([90, 4, 154, 94, 30])
+    const MISSING_S = missingAfter(16) + CLOCK_MARGIN_S // the batch has 16 slips; the relay's and the database's clocks may differ
     const early = world({ read: { watch_seen: at(HANDED, MISSING_S - 1), jobs: [] }, now: new Date((at(HANDED) + MISSING_S + 30) * 1000).toISOString() })
     expect((await settle(early)).papers.get(BATCH)).toMatchObject({ state: 'waiting', note: '16 slips sent to the printer; Loupe waits for the printer before it prints anything else.' })
     const late = world({ read: { watch_seen: at(HANDED, MISSING_S), jobs: [] }, now: new Date((at(HANDED) + MISSING_S + 30) * 1000).toISOString() })
@@ -115,9 +116,12 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(papers.get(BATCH)).toMatchObject({ state: 'missing', note: '16 slips never reached the printer. Prints again by itself.' })
     expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(true)
   })
-  it('only lines of this batch made after it count: another batch\'s job and an older line are not its paper', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printed', { document: jobName(OTHER) }), line('printed', { key: 'old#7', seen: at(MADE, -1) })] } })
-    expect((await settle(w)).papers.get(BATCH)?.state).toBe('missing'); expect(w.confirmed).toEqual([])
+  it('only a line naming this batch is its paper, whenever the relay stamped it (finding 11: no clock filter; the id is unique)', async () => {
+    const other = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printed', { document: jobName(OTHER) })] } })
+    expect((await settle(other)).papers.get(BATCH)?.state).toBe('missing'); expect(other.confirmed).toEqual([])
+    // the relay's clock 61 s behind the database's: its own printed job, stamped "before" the batch was made, still counts
+    const skewed = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printed', { seen: at(MADE, -1) })] } })
+    expect((await settle(skewed)).papers.get(BATCH)?.state).toBe('printed'); expect(skewed.confirmed).toHaveLength(1)
   })
   it('the watcher off, or the relay down: not checked, never printed again by itself, and one alert however many reads', async () => {
     const off = world({ read: { watch_seen: at(NOW, -WATCH_ALIVE_S - 1), jobs: [] } })
@@ -130,9 +134,10 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     const down = world({ read: 'down' })
     expect((await settle(down)).papers.get(BATCH)?.state).toBe('unchecked')
     expect(down.alerts).toEqual([expect.objectContaining({ key: 'watch:relay:2026-12-14', lines: expect.arrayContaining(['The office print relay could not be read.']) })])
-    // a batch the relay said failed turns unchecked while the watcher is off: the office PC waits for a person
+    // a named job that failed with no page out settles it even with the watcher off now, but nothing prints by itself meanwhile
     const failedThenOff = world({ read: { watch_seen: at(NOW, -WATCH_ALIVE_S - 1), jobs: [line('failed')] } })
-    expect((await settle(failedThenOff)).papers.get(BATCH)?.state).toBe('unchecked')
+    const failed = await settle(failedThenOff)
+    expect(failed.papers.get(BATCH)?.state).toBe('failed'); expect(mayReprint({ handed_count: 1, paper: failed.papers.get(BATCH)! }, failed.alive)).toBe(false)
   })
   it('running it twice changes nothing the second time', async () => {
     const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
@@ -212,10 +217,19 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
       expect(aged(off).map(alert => alert.headline)).toEqual(['16 slips sent to the printer 20 minutes ago are still not on paper.'])
     })
   })
-  it('a word given for this hand-off stands once its line has left the 30 minutes; a hand-off too old to check waits for a person', async () => {
-    const kept = batch({ paper: { state: 'printing', note: '16 slips at the printer.', key: 'k#31', job: 31, jobs: ['k#31'], before: [] } })
-    const w = world({ batches: [kept], read: { watch_seen: at(HANDED, 3000), jobs: [] }, now: '2026-12-14T11:51:00Z' })
+  it('a word given for this hand-off stands while the hand-off is inside the window, even when a read lacks its line', async () => {
+    const kept = batch({ paper: { state: 'printing', note: '16 slips at the printer.', key: 'k#31', job: 31, jobs: ['k#31'], before: [], office: true, blind: false } })
+    const w = world({ batches: [kept], read: { watch_seen: at(HANDED, PAST), jobs: [] } })
     expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'printing', key: 'k#31' })
+  })
+  it('finding 8: too old to check comes first: "printing" whose line left the window is lost sight of, and the owner hears (R3)', async () => {
+    const kept = batch({ paper: { state: 'printing', note: '16 slips at the printer.', key: 'k#31', job: 31, jobs: ['k#31'], before: [], office: true, blind: false } })
+    const sixHours = new Date((at(HANDED) + 6 * 3600 + 5) * 1000).toISOString()
+    const w = world({ batches: [kept], read: { watch_seen: at(HANDED, 6 * 3600), jobs: [] }, now: sixHours })
+    const { papers, alive } = await settle(w)
+    expect(papers.get(BATCH)).toMatchObject({ state: 'unchecked', key: 'k#31', note: 'Loupe lost sight of this print job (no word from the printer for 30 minutes): press "Paper came out" once you hold the slips, or Print now.' })
+    expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false)
+    expect(w.alerts).toEqual([expect.objectContaining({ key: `age:${BATCH}:1`, headline: '16 slips sent to the printer 360 minutes ago are still not on paper.' })])
     const old = world({ batches: [batch()], read: { watch_seen: at(HANDED, WINDOW_S + 60), jobs: [] }, now: new Date((at(HANDED) + WINDOW_S + 60) * 1000).toISOString() })
     expect((await settle(old)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('too long ago') })
   })
@@ -233,7 +247,7 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
   })
   it('decide reads the relay\'s lines one per job, the later line of a job replacing the earlier', () => {
     const read = { watch_seen: at(HANDED, PAST), jobs: [line('printing'), line('failed', { seen: at(HANDED, 30) })] }
-    expect(decide(batch(), read, new Date(NOW)).state).toBe('failed')
+    expect(decide(batch(), read, new Date(NOW))?.state).toBe('failed')
   })
 })
 
@@ -317,10 +331,11 @@ describe('the routes, by the switch', () => {
   })
   it('ack, switch on: a hand-off (count, event slips.handed), never acked_at, 202 so the page waits; on paper already 204', async () => {
     on()
+    mocks.relayPrinter.mockResolvedValue({ watch_seen: Date.now() / 1000 - 20, jobs: [] })
     db.queue.push({ data: 2 })
     expect((await post({ 'x-loupe-named': '1' })).status).toBe(202)
-    expect(did('rpc', 'slip_hand').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_batch: BATCH }])
-    expect(did('slip_batches', 'update')).toEqual([]); expect(mocks.record).toHaveBeenCalledWith(BATCH, 'slips.handed', { count: 2 }, 'op@example.test')
+    expect(did('rpc', 'slip_hand').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_batch: BATCH, p_office: false, p_blind: false }])
+    expect(did('slip_batches', 'update')).toEqual([]); expect(mocks.record).toHaveBeenCalledWith(BATCH, 'slips.handed', { count: 2, office: false, blind: false }, 'op@example.test')
     db.queue.push({ data: null })
     expect((await post({ 'x-loupe-named': '1' })).status).toBe(204)
     expect((await post({ 'x-loupe-named': '1' }, 'not-a-batch')).status).toBe(404); expect((await ack(new Request('https://x/', { method: 'POST', headers: { origin: 'https://evil.example' } }), params(BATCH))).status).toBe(403)
@@ -343,7 +358,7 @@ describe('the routes, by the switch', () => {
     db.queue.push({ data: [batch()] })
     mocks.relayPrinter.mockResolvedValue({ watch_seen: Date.now() / 1000, jobs: [line('printing')] })
     expect(await (await paperRoute(new Request('https://x/'), params(BATCH))).json()).toEqual({ state: 'printing', note: '16 slips at the printer.' })
-    expect(did('slip_batches', 'is').map(call => call.args)).toContainEqual(['acked_at', null]); expect(did('slip_batches', 'not').map(call => call.args)).toEqual([['handed_at', 'is', null]])
+    expect(did('slip_batches', 'is').map(call => call.args)).toContainEqual(['acked_at', null]); expect(did('slip_batches', 'gt').map(call => call.args)).toEqual([['order_count', 0]]); expect(did('slip_batches', 'not')).toEqual([])
     const byHand = (origin: string) => paperByHand(new Request('https://x/', { method: 'POST', headers: { origin } }), params(BATCH))
     expect((await byHand('https://evil.example')).status).toBe(403)
     mocks.loadBatch.mockResolvedValue({ id: BATCH, printed_by: 'office@example.test', printed_at: MADE, order_count: 0, from_number: null, rows: [], pages: [] })
@@ -371,6 +386,176 @@ describe('the routes, by the switch', () => {
   })
 })
 
+describe('review of 1a14c06: Loupe prints again by itself only when it knows no paper exists', () => {
+  const office = { office: true, blind: false }
+  const stored = (n: number): StoredRow => ({ id: `row${n}`, batch_id: BATCH, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number: `X900000000${n}`, addressKey: 'k', courier: 'DTDC' } }, progress: 'not_needed', progress_error: null, printed_at: MADE, firstPrinted: MADE, held_at: null, lines: null })
+  const batchRow = (changes: Partial<SlipBatchRow> = {}): SlipBatchRow => ({ id: BATCH, printed_by: 'office@example.test', printed_at: MADE, order_count: 2, from_number: null, acked_at: null, rows: [], handed_at: HANDED, handed_count: 1, paper: null,
+    pages: [1, 2].map(n => ({ id: `page${n}`, order_id: gid(n), order_number: n, kind: 'slip' as const, detail: {}, booked_number: `X900000000${n}`, printed_at: MADE })), ...changes })
+  it('1a: a hand-off made while the watcher was not alive is never missing; a named line still settles it', async () => {
+    const w = world({ batches: [batch({ paper: { state: 'waiting', note: '', before: [], office: true, blind: true } })] })
+    const { papers, alive } = await settle(w)
+    expect(alive).toBe(true); expect(papers.get(BATCH)).toMatchObject({ state: 'unchecked', blind: true, note: 'The printer watch was off when these were sent or since, so Loupe cannot tell whether they printed: press "Paper came out" once you hold the slips, or Print now.' })
+    expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false)
+    w.setRead({ watch_seen: at(HANDED, PAST), jobs: [line('printed')] })
+    expect((await settle(w)).papers.get(BATCH)?.state).toBe('printed'); expect(w.confirmed).toHaveLength(1)
+  })
+  it('1b (R2): judged unchecked while the watcher was off, it stays so when the watcher comes back (sticky)', async () => {
+    const w = world({ read: { watch_seen: at(HANDED, -400), jobs: [] }, now: new Date(at(HANDED, 60) * 1000).toISOString() })
+    expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', blind: true })
+    w.setRead({ watch_seen: at(HANDED, 250), jobs: [] }); w.setNow(new Date(at(HANDED, 260) * 1000).toISOString()) // the watcher restarted
+    const back = await settle(w)
+    expect(back.alive).toBe(true); expect(back.papers.get(BATCH)?.state).toBe('unchecked'); expect(mayReprint({ handed_count: 1, paper: w.batches[0]!.paper }, back.alive)).toBe(false)
+  })
+  it('1c (R1): a job Windows logged without a name since the hand-off makes it unchecked, never missing; one before it, or a named one, does not', async () => {
+    const unnamed = (seen: number) => line('printed', { key: `log#${seen}`, document: 'Print Document', by: 'windows log', seen })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [unnamed(at(HANDED, 30))] } })
+    const { papers, alive } = await settle(w)
+    expect(papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('Windows logged without its name') }); expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false)
+    const before = world({ read: { watch_seen: at(HANDED, PAST), jobs: [unnamed(at(HANDED, -CLOCK_MARGIN_S - 1))] } })
+    expect((await settle(before)).papers.get(BATCH)?.state).toBe('missing')
+    const named = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printed', { key: 'log#9', document: jobName(OTHER), seen: at(HANDED, 30) })] } })
+    expect((await settle(named)).papers.get(BATCH)?.state).toBe('missing')
+  })
+  it('a late job of an earlier hand-off that never showed cannot be told from this one\'s: unchecked, not failed', async () => {
+    const neverSeen = world({ batches: [batch({ handed_count: 2, paper: { state: 'waiting', note: '', before: [], ...office } })], read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
+    expect((await settle(neverSeen)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('cannot tell whether it was the last one sent or an earlier one') })
+    const bothSeen = world({ batches: [batch({ handed_count: 2, paper: { state: 'waiting', note: '', before: ['k#30'], jobs: ['k#30'], ...office } })], read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
+    expect((await settle(bothSeen)).papers.get(BATCH)?.state).toBe('failed')
+  })
+  it('3: a hand-off from any other computer is never missing and never prints again by itself; a named line still confirms it', async () => {
+    const other = { state: 'waiting' as const, note: '', before: [], office: false, blind: false }
+    const early = world({ batches: [batch({ paper: other })], read: { watch_seen: at(HANDED, 60), jobs: [] } })
+    expect((await settle(early)).papers.get(BATCH)?.state).toBe('waiting')
+    const late = world({ batches: [batch({ paper: other })] })
+    const { papers, alive } = await settle(late)
+    expect(papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: 'Sent from a computer other than the office PC, whose printer Loupe cannot see: press "Paper came out" once you hold the slips.' })
+    expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false)
+    const failed = world({ batches: [batch({ paper: other })], read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
+    expect((await settle(failed)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('sent from another computer') })
+    expect(mayReprint({ handed_count: 1, paper: { state: 'failed', note: '', office: false } }, true)).toBe(false)
+    const printed = world({ batches: [batch({ paper: other })], read: { watch_seen: at(HANDED, PAST), jobs: [line('printed')] } })
+    expect((await settle(printed)).papers.get(BATCH)?.state).toBe('printed')
+  })
+  it('6 (R8): a failed or cancelled job with any page out is never printed again by itself; only no page out is', async () => {
+    for (const outcome of ['failed', 'cancelled']) {
+      const partial = await settle(world({ read: { watch_seen: at(HANDED, PAST), jobs: [line(outcome, { printed: 9 })] } }))
+      expect(partial.papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringMatching(/^9 of 16 pages came out before the print (failed|was cancelled at the printer): press "Paper came out" if you hold every slip, or Print now\.$/) })
+      expect(mayReprint({ handed_count: 1, paper: partial.papers.get(BATCH)! }, partial.alive)).toBe(false)
+      const unsaid = await settle(world({ read: { watch_seen: at(HANDED, PAST), jobs: [line(outcome, { printed: undefined as unknown as number })] } }))
+      expect(unsaid.papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringMatching(/^Some pages came out/) })
+      const none = await settle(world({ read: { watch_seen: at(HANDED, PAST), jobs: [line(outcome, { printed: 0 })] } }))
+      expect(mayReprint({ handed_count: 1, paper: none.papers.get(BATCH)! }, none.alive)).toBe(true)
+    }
+  })
+  it('7c: a batch whose hand-off was never recorded is settled by a named line: in the queue stops a reprint, printed confirms', async () => {
+    const never = (jobs: PrinterLine[]) => world({ batches: [batch({ handed_at: null, handed_count: 0, paper: null })], read: { watch_seen: at(HANDED, PAST), jobs } })
+    const quiet = never([])
+    expect((await settle(quiet)).papers.size).toBe(0); expect(quiet.saved).toEqual([]); expect(mayReprint({ handed_count: 0, paper: null }, true)).toBe(true)
+    const printing = never([line('printing')])
+    const queued = await settle(printing)
+    expect(queued.papers.get(BATCH)?.state).toBe('printing'); expect(mayReprint({ handed_count: 0, paper: queued.papers.get(BATCH)! }, true)).toBe(false)
+    const printed = never([line('printed')])
+    await settle(printed); expect(printed.confirmed).toHaveLength(1)
+    const partial = await settle(never([line('failed', { printed: 3 })]))
+    expect(mayReprint({ handed_count: 0, paper: partial.papers.get(BATCH)! }, true)).toBe(false)
+    const failed = await settle(never([line('failed')]))
+    expect(mayReprint({ handed_count: 0, paper: failed.papers.get(BATCH)! }, false)).toBe(true) // as before D212, even with the watcher off
+    expect(printing.alerts).toEqual([]) // no hand-off, no 15-minute clock
+  })
+  it('4 (R7): the confirmation never marks an order a reprint document left out; the event names it', async () => {
+    const reported: string[] = [], events: Record<string, unknown>[] = []
+    await confirmPaper(BATCH, 'paper-watch', 'slips.paper', {}, {
+      ack: async () => true, load: async () => batchRow({ left_out: [gid(2)] }), rows: async () => [stored(1), stored(2)], readOrders: async ids => ids.map(id => order(Number(id.split('/').pop()))),
+      reportProgress: async id => { reported.push(id) }, setProgress: async () => undefined, record: async (_b, _e, detail) => { events.push(detail) },
+    })
+    expect(reported).toEqual(['fo1']); expect(events).toEqual([{ marked: ['Qimati1'], failed: [], leftOut: [2] }])
+  })
+  describe('the batch reprint route, switch on', () => {
+    const get = (headers: Record<string, string> = {}) => reprint(new Request('https://ship.qimati-eng.site/api/slips/x', { headers }), params(BATCH))
+    const pending = (paper: Paper | null, handed = 1) => ({ data: [batch({ order_count: 2, handed_count: handed, handed_at: handed ? HANDED : null, paper })] })
+    beforeEach(() => { on(); mocks.rowsOf.mockResolvedValue([stored(1), stored(2)]); mocks.relayPrinter.mockResolvedValue({ watch_seen: Date.now() / 1000 - 10, jobs: [] }) })
+    it('2: the office PC\'s own reprint goes only if it may print again by itself now: on paper, at the printer or for a person = 409', async () => {
+      mocks.loadBatch.mockResolvedValue(batchRow({ acked_at: HANDED }))
+      db.queue.push({ data: [] })
+      const onPaper = await get({ 'x-loupe-auto': '1' })
+      expect(onPaper.status).toBe(409); expect(await onPaper.text()).toBe('Not printed again: it is on paper already.')
+      for (const paper of [{ state: 'stuck', note: 'Printer needs attention: paper out.' }, { state: 'unchecked', note: 'Windows did not say whether the 2 slips printed.' }] as Paper[]) {
+        mocks.loadBatch.mockResolvedValue(batchRow({ paper: { ...paper, office: true } }))
+        db.queue.push(pending({ ...paper, office: true }))
+        const refused = await get({ 'x-loupe-auto': '1' })
+        expect(refused.status).toBe(409); expect(await refused.text()).toBe(`Not printed again: ${paper.note}`)
+      }
+      expect(mocks.readOrders).not.toHaveBeenCalled()
+      mocks.loadBatch.mockResolvedValue(batchRow({ paper: { state: 'missing', note: '2 slips never reached the printer.', office: true } }))
+      db.queue.push(pending({ state: 'missing', note: '', office: true, before: [] }), { data: null }, { data: [] })
+      const missing = await get({ 'x-loupe-auto': '1' })
+      expect(missing.status).toBe(200); expect(missing.headers.get('x-loupe-batch')).toBe(BATCH)
+    })
+    it('4: a person\'s Print now is refused while a job may be on its way (printing, stuck, waiting); a missing or unchecked one prints', async () => {
+      for (const state of ['printing', 'stuck', 'waiting'] as const) {
+        mocks.loadBatch.mockResolvedValue(batchRow({ paper: { state, note: `${state} note`, office: true } }))
+        db.queue.push(pending({ state, note: `${state} note`, office: true }))
+        const refused = await get()
+        expect(refused.status).toBe(409); expect(await refused.text()).toBe(`Not printed again: ${state} note`)
+      }
+      mocks.loadBatch.mockResolvedValue(batchRow({ paper: { state: 'unchecked', note: '', office: true } }))
+      db.queue.push(pending({ state: 'unchecked', note: '', office: true }), { data: null }, { data: [] })
+      expect((await get()).status).toBe(200)
+    })
+    it('4 (second path): a reprint that leaves orders out records them; one that can print nothing closes the batch with no paper, nothing marked', async () => {
+      mocks.loadBatch.mockResolvedValue(batchRow({ handed_count: 0, handed_at: null }))
+      db.queue.push({ data: [] }, { data: [{ order_id: gid(2) }] }) // nothing to settle; Qimati2 has a new slip waiting
+      expect((await get({ 'x-loupe-auto': '1' })).status).toBe(200)
+      expect(did('rpc', 'slip_left_out').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_batch: BATCH, p_orders: [gid(2)] }])
+      db.calls.length = 0
+      db.queue.push({ data: [] }, { data: [{ order_id: gid(1) }, { order_id: gid(2) }] }, { data: [{ id: BATCH }] })
+      const nothing = await get({ 'x-loupe-auto': '1' })
+      expect(nothing.status).toBe(409)
+      expect(did('slip_batches', 'update')[0]!.args[0]).toEqual({ acked_at: expect.any(String), paper: { state: 'closed', note: 'Closed with no paper: nothing of it could print again, each order has a newer slip or no live number.' } })
+      expect(did('events', 'insert').map(call => (call.args[0] as { event: string }).event)).toEqual(['slips.closed']); expect(mocks.reportProgress).not.toHaveBeenCalled()
+    })
+    it('switch off: no settle, no left-out record, a batch with nothing to reprint is acknowledged as before', async () => {
+      Object.assign(env, { paperWatch: false })
+      mocks.loadBatch.mockResolvedValue(batchRow({ acked_at: null }))
+      db.queue.push({ data: [{ order_id: gid(1) }, { order_id: gid(2) }] }, { data: [{ id: BATCH }] })
+      expect((await get({ 'x-loupe-auto': '1' })).status).toBe(409)
+      expect(did('slip_batches', 'update')[0]!.args[0]).toEqual({ acked_at: expect.any(String) }); expect(did('rpc', 'slip_left_out')).toEqual([]); expect(mocks.relayPrinter).not.toHaveBeenCalled()
+    })
+  })
+  it('a closed batch answers closed, never printed', async () => {
+    const none = world({ batches: [] })
+    const closed = { ...batchRow(), acked_at: HANDED, paper: { state: 'closed' as const, note: 'Closed with no paper.' } }
+    expect(await paperAnswer(BATCH, none.deps, async () => closed)).toEqual({ state: 'closed', note: 'Closed with no paper.' })
+  })
+  it('1a at the hand-off: the ack records whether the office PC\'s page sent it and whether the watcher was alive then', async () => {
+    on()
+    const post = (headers: Record<string, string>) => ack(new Request(`https://ship.qimati-eng.site/api/slips/${BATCH}/ack`, { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'x-loupe-named': '1', ...headers } }), params(BATCH))
+    mocks.relayPrinter.mockResolvedValueOnce({ watch_seen: Date.now() / 1000 - 30, jobs: [] })
+    mocks.relayPrinter.mockResolvedValueOnce({ watch_seen: Date.now() / 1000 - WATCH_ALIVE_S - 5, jobs: [] })
+    mocks.relayPrinter.mockRejectedValueOnce(new Error('The office print relay did not answer.'))
+    db.queue.push({ data: 1 }, { data: 2 }, { data: 3 })
+    for (const headers of [{ 'x-loupe-office': '1' }, { 'x-loupe-office': '1' }, {}] as Record<string, string>[]) expect((await post(headers)).status).toBe(202)
+    expect(did('rpc', 'slip_hand').map(call => [(call.args[0] as { p_office: boolean }).p_office, (call.args[0] as { p_blind: boolean }).p_blind])).toEqual([[true, false], [true, true], [false, true]])
+  })
+  it('10: every batch not on paper is settled (no cut-off); the Not on paper list counts the ones it does not show', async () => {
+    on()
+    db.queue.push({ data: [] }, { data: [], count: 14 })
+    await paperBatches()
+    expect(did('slip_batches', 'limit')).toEqual([])
+    const listed = await unackedBatches()
+    expect(listed.total).toBe(14); expect(did('slip_batches', 'select').at(-1)!.args[1]).toEqual({ count: 'exact' })
+    Object.assign(env, { paperWatch: false }); db.calls.length = 0; db.queue.push({ data: [], count: 14 })
+    expect((await unackedBatches()).total).toBeUndefined(); expect(did('slip_batches', 'select')[0]!.args).toHaveLength(1)
+  })
+  it('the store records left-out orders in one statement and closes a batch only while it is not settled', async () => {
+    await recordLeftOut(BATCH, [gid(2)])
+    expect(did('rpc', 'slip_left_out').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_batch: BATCH, p_orders: [gid(2)] }])
+    db.queue.push({ data: [] })
+    await expect(closeUnprintable(BATCH, 'op', [])).resolves.toBe(false)
+    expect(did('slip_batches', 'is').map(call => call.args)).toEqual([['acked_at', null]]); expect(did('events', 'insert')).toEqual([])
+  })
+})
+
 describe('the relay read (the trust boundary)', () => {
   it('asks for the lines since a time with the system token, keeps only lines of the contract\'s shape, and refuses any other answer', async () => {
     on()
@@ -391,9 +576,10 @@ describe('the relay read (the trust boundary)', () => {
 describe('the store', () => {
   it('a hand-off goes through slip_hand and answers its count, or null when on paper already', async () => {
     db.queue.push({ data: 3 }, { data: null })
-    await expect(handBatch(BATCH)).resolves.toBe(3); await expect(handBatch(BATCH)).resolves.toBeNull()
+    await expect(handBatch(BATCH, { office: true, blind: false })).resolves.toBe(3); await expect(handBatch(BATCH, { office: false, blind: true })).resolves.toBeNull()
+    expect(did('rpc', 'slip_hand').map(call => call.args[0])).toEqual([{ p_shop: 'slips-test.myshopify.com', p_batch: BATCH, p_office: true, p_blind: false }, { p_shop: 'slips-test.myshopify.com', p_batch: BATCH, p_office: false, p_blind: true }])
     db.queue.push({ error: new Error('down') })
-    await expect(handBatch(BATCH)).rejects.toThrow('The hand-off to the printer could not be recorded.')
+    await expect(handBatch(BATCH, { office: true, blind: false })).rejects.toThrow('The hand-off to the printer could not be recorded.')
   })
   it('the printer\'s word is kept only at the hand-off it was read for, and only while not on paper', async () => {
     db.queue.push({ data: [] })
@@ -412,6 +598,6 @@ describe('the store', () => {
     expect(did('slip_batches', 'select').map(call => String(call.args[0]).includes('handed_count'))).toEqual([false, false])
     on(); db.calls.length = 0; db.queue.push({ data: [] }, { data: [] })
     await listBatches(12); await unackedBatches()
-    expect(did('slip_batches', 'select').map(call => String(call.args[0]).endsWith(',handed_at,handed_count,paper'))).toEqual([true, true])
+    expect(did('slip_batches', 'select').map(call => String(call.args[0]).endsWith(',handed_at,handed_count,paper,left_out'))).toEqual([true, true])
   })
 })
