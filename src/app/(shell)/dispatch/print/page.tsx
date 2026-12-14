@@ -12,7 +12,7 @@ import { autoDue, istClock, istMinutes } from '@/lib/slips/auto'
 import { listBatches, printedOrderIds, unackedBatches } from '@/lib/slips/store'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
-import type { SlipBatchRow } from '@/lib/slips/types'
+import { AT_PRINTER, type SlipBatchRow } from '@/lib/slips/types'
 import { PrintScreen, type PreviewRow, type PrintBatch, type UnackedBatch, type WaitingPage } from '@/components/slips/PrintScreen'
 import { ParcelActions } from '@/components/dispatch/ParcelActions'
 
@@ -25,7 +25,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   const auto = (await searchParams).auto !== undefined ? { due: autoDue(istMinutes()), readAt: istClock() } : null // ?auto: print new orders as they come, the server's clock decides (lib/slips/auto.ts)
   const problems: string[] = []
   let rows: PreviewRow[] = [], leftOut: string[] = [], unprinted = 0, truncated = false, oldest: number | null = null, batches: PrintBatch[] = [], waiting: WaitingPage[] = [], due = 0
-  let needAddress: string[] = [], pairs: string[][] = [], unacked: UnackedBatch[] = []
+  let needAddress: string[] = [], pairs: string[][] = [], unacked: UnackedBatch[] = [], unackedMore = 0
   // D212: with the paper watch on, what the printer said is settled first, so both batch lists show it; off, nothing waits.
   // The settle writes (on paper, In progress in Shopify), so it waits for the app_users check: `currentOperator` is the
   // check requireOperatorWith awaits, memoised per request, so this adds no round trip; a non-operator settles nothing.
@@ -34,7 +34,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   // The orders to print, the batches already printed and the waiting pages do not depend on each other: read together, with the sign-in check (D174).
   const [picked, printed, open, dueCount, notOnPaper] = await requireOperatorWith(() => {
     const reconciled = watched ? currentOperator().then(operator => (operator ? reconcilePaper(livePaperDeps()) : null)).then(result => { alive = result?.alive ?? false }, cause => console.error('paper watch: not settled', cause instanceof Error ? cause.message : String(cause))) : null
-    const after = (read: () => Promise<SlipBatchRow[]>) => (reconciled ? reconciled.then(read) : read())
+    const after = <T,>(read: () => Promise<T>) => (reconciled ? reconciled.then(read) : read())
     return Promise.allSettled([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), after(() => listBatches(12)), openPages(), duePageCount(), after(() => unackedBatches())])
   }, auto ? '/dispatch/print?auto' : undefined) // the office PC signs in each morning and must land back here
   const admin = (await currentOperator())?.role === 'admin'
@@ -52,18 +52,21 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
       const printedIds = new Set(batch.pages?.length ? batch.pages.map(page => page.order_id) : batch.rows.map(row => row.order_id))
       return { id: batch.id, printedBy: batch.printed_by, printedAt: batch.printed_at, count: batch.order_count, fromNumber: batch.from_number, first: numbers[0] ?? null, last: numbers.at(-1) ?? null,
         baseline: batch.rows.filter(row => row.mark === 'BASELINE').length, failed: batch.rows.filter(row => row.progress === 'failed' && printedIds.has(row.order_id)).map(row => ({ name: row.order_name, error: row.progress_error ?? '' })),
-        ...(watched ? { paper: batch.acked_at ? 'on paper' : batch.handed_count ? 'sent to the printer, not on paper yet' : 'not on paper yet' } : {}) }
+        ...(watched ? { paper: batch.acked_at ? (batch.paper?.state === 'closed' ? 'closed with no paper: each order has a newer slip' : 'on paper') : batch.handed_count ? 'sent to the printer, not on paper yet' : 'not on paper yet',
+          atPrinter: !batch.acked_at && AT_PRINTER.has(batch.paper?.state ?? '') } : {}) }
     })
   } else problems.push(printed.reason instanceof Error ? printed.reason.message : 'Printed batches could not be loaded.')
   if (open.status === 'fulfilled') {
     waiting = open.value.map(page => ({ id: page.id, name: `Qimati${page.order_number}`, kind: page.kind, state: page.state as WaitingPage['state'], red: page.red_kind, reason: page.state === 'working' ? 'The print stopped while this page was being made.' : page.red_reason ?? '', since: page.red_since ?? page.claimed_at, older: page.detail.older ?? null, stopped: givenUp(page) }))
   } else problems.push(open.reason instanceof Error ? open.reason.message : 'The waiting pages could not be loaded.')
   if (dueCount.status === 'fulfilled') due = dueCount.value
-  if (notOnPaper.status === 'fulfilled') unacked = notOnPaper.value.map(batch => { const numbers = numbersOf(batch); return { id: batch.id, count: batch.order_count, printedAt: batch.printed_at, first: numbers[0] ?? null, last: numbers.at(-1) ?? null,
+  if (notOnPaper.status === 'fulfilled') {
+    unacked = notOnPaper.value.map(batch => { const numbers = numbersOf(batch); return { id: batch.id, count: batch.order_count, printedAt: batch.printed_at, first: numbers[0] ?? null, last: numbers.at(-1) ?? null,
     // D212: a batch handed to the print carries what the printer said, and whether the office PC may print it again by itself.
-    ...(watched ? { auto: mayReprint(batch, alive), paper: batch.handed_count ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
-  else problems.push('The batches not yet on paper could not be read.')
-  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} holdDue={holdDue} />
+    ...(watched ? { auto: mayReprint(batch, alive), paper: batch.handed_count || batch.paper ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
+    unackedMore = Math.max(0, (notOnPaper.value.total ?? 0) - unacked.length)
+  } else problems.push('The batches not yet on paper could not be read.')
+  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} />
   // D199: the owner's parcel actions, owner only, never on the office PC's auto page; pinned under the screen, which scrolls itself.
   const mark = pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} /> // D200
   return admin && !auto ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>

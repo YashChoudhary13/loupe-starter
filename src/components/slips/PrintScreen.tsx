@@ -7,12 +7,13 @@ import { answerStillHereAction, printWithRollStickerAction, retryPageAction, ret
 import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
-import type { Mark } from '@/lib/slips/types'
+import { AT_PRINTER, type Mark } from '@/lib/slips/types'
 import { autoWork, PRINTED_NOT_RECORDED, printer, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
-/** `paper` (D212, paper watch on only): on paper, or only sent to the printer. */
-export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[]; paper?: string }
+/** `paper` (D212, paper watch on only): on paper, only sent to the printer, or closed; `atPrinter`: a job of it may still be
+ * on its way, so Reprint is off. */
+export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[]; paper?: string; atPrinter?: boolean }
 /** Auto print (?auto): whether the server's clock is before the dispatch cutoff, and when it read the orders. */
 export interface AutoPrint { due: boolean; readAt: string }
 /** A page that did not print (D192): red (its booking or courier check failed, tried again by itself), a question (R3.6),
@@ -27,6 +28,8 @@ export interface PrintScreenProps {
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
   /** The office PC's copy of the day's hold list is due on this read (D197): `useHoldListPrint` prints it once. */
   holdDue?: boolean
+  /** D212: batches not on paper beyond the ones listed (the list shows the 10 oldest). */
+  unackedMore?: number
 }
 
 const pill = 'rounded-pill px-4 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40'
@@ -39,6 +42,11 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
  * after the print returns; a print started meanwhile keeps the page's own title to come back to. */
 export const TITLE_BACK_MS = 3_000
 let titleBack: { title: string; cancel: () => void } | null = null
+/** A print with no job name (the hold list) prints under the page's own title, even within 3 s of a batch's print. */
+function pageTitle(): null {
+  if (titleBack) { titleBack.cancel(); document.title = titleBack.title; titleBack = null }
+  return null
+}
 function nameJob(name: string): () => void {
   titleBack?.cancel()
   const title = titleBack?.title ?? document.title
@@ -69,7 +77,7 @@ export function printDocument(html: string, handed?: () => void, jobName?: strin
       const win = frame.isConnected ? frame.contentWindow : null
       if (win) {
         win.focus(); handed?.()
-        const back = jobName ? nameJob(jobName) : null
+        const back = jobName ? nameJob(jobName) : pageTitle()
         try { win.print() } finally { back?.() }
       }
       resolve()
@@ -82,7 +90,7 @@ export function printDocument(html: string, handed?: () => void, jobName?: strin
 }
 
 /** D212, "Paper came out": a person holds the slips of a batch the printer has not confirmed. */
-async function paperCameOut(batchId: string): Promise<{ ok: boolean; message: string }> {
+export async function paperCameOut(batchId: string): Promise<{ ok: boolean; message: string }> {
   const response = await fetch(`/api/slips/${batchId}/paper`, { method: 'POST', credentials: 'same-origin' })
   return { ok: response.ok, message: (await response.text()) || (response.ok ? 'Recorded as on paper.' : 'Not recorded. Try again.') }
 }
@@ -90,7 +98,7 @@ async function paperCameOut(batchId: string): Promise<{ ok: boolean; message: st
 const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
 const RED_WORD: Record<NonNullable<WaitingPage['red']>, string> = { account: 'Courier not booking', check: 'No courier yet', answer_lost: 'Answer lost', wait: 'Waits for its parcel' }
 
-export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false }: PrintScreenProps) {
+export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false, unackedMore = 0 }: PrintScreenProps) {
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
@@ -107,7 +115,8 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const toPack = printing.filter(row => row.mark === 'PACK' || row.mark === 'CLUB').reduce((sum, row) => sum + row.units, 0)
   // The page's printing (printer.ts): one print at a time across every caller (the buttons, the office PC's read, the hold
   // list), each document acknowledged as it is handed to the print (point 37), posted again while pages are left (point 36).
-  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, unrecorded: setUnrecorded, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) }), [router])
+  const office = !!auto // D212: only the office PC's own page is in front of the watched printer
+  const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, unrecorded: setUnrecorded, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), office }), [router, office])
   const printFrom = run.printFrom, printBatch = run.printBatch
   useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', printFrom)
   const printAll = () => run.printAll(from)
@@ -152,10 +161,11 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
         <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, {unrecorded.includes(batch.id) ? <b>{PRINTED_NOT_RECORDED}</b> : batch.paper ? batch.paper.note : 'never handed to the printer'}</span>
         <span className="flex flex-wrap gap-2">
           {batch.paper && <button type="button" className={`${pill} bg-chip text-ink`} disabled={busy === batch.id} onClick={() => act(batch.id, () => paperCameOut(batch.id))}>Paper came out</button>}
-          <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle'} onClick={() => printBatch(batch.id)}>Print now</button>
+          <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle' || AT_PRINTER.has(batch.paper?.state ?? '')} onClick={() => printBatch(batch.id)}>Print now</button>
         </span>
         {messages[batch.id] && <p role="status" className="w-full text-ink">{messages[batch.id]}</p>}
       </li>)}</ul>
+      {unackedMore > 0 && <p className="mt-2">And {unackedMore} more {unackedMore === 1 ? 'batch' : 'batches'} not on paper, shown once these are settled.</p>}
     </section>}
     {error && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">{error}</p>}
     {truncated && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">Shopify has more open orders than Loupe reads in one go, so this list is incomplete and Print is off. Archive old fulfilled orders in Shopify.</p>}
@@ -244,7 +254,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
           <div className="text-[13px]"><span className="font-medium">{plural(batch.count, 'slip')}</span>{batch.first !== null && <span className="text-ink-soft"> · Qimati{batch.first}{batch.last !== batch.first && ` to Qimati${batch.last}`}</span>}<span className="text-ink-soft"> · {fmtWhen(batch.printedAt)} IST · {batch.printedBy}</span>{batch.paper && <span className={batch.paper === 'on paper' ? 'text-ink-soft' : 'text-amber'}> · {batch.paper}</span>}{batch.baseline > 0 && <span className="text-ink-soft"> · {plural(batch.baseline, 'older order')} recorded as printed before Loupe</span>}</div>
           <div className="flex flex-wrap gap-2">
             {batch.failed.length > 0 && <button type="button" className={`${pill} bg-chip`} disabled={busy === batch.id} onClick={() => retry(batch.id)}>{busy === batch.id ? 'Marking…' : `Retry marking ${plural(batch.failed.length, 'order')}`}</button>}
-            {batch.count > 0 && <button type="button" className={`${pill} bg-chip`} disabled={stage !== 'idle'} onClick={() => printFrom(`/api/slips/${batch.id}`)}>Reprint</button>}
+            {batch.count > 0 && <button type="button" className={`${pill} bg-chip`} disabled={stage !== 'idle' || batch.atPrinter} onClick={() => printFrom(`/api/slips/${batch.id}`)}>Reprint</button>}
           </div>
         </div>
         {batch.failed.length > 0 && <p className="mt-2 text-[13px] text-amber">Not marked In progress in Shopify: {batch.failed.map(item => `${item.name} (${item.error})`).join('; ')}</p>}

@@ -5,11 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const SECRET = 'ab'.repeat(32)
 const env = vi.hoisted(() => ({ cronSecret: '', paperWatch: false, printRelayUrl: '', printRelayToken: '', delhiveryBooking: false }))
 const steps = vi.hoisted(() => [] as string[])
-const mocks = vi.hoisted(() => ({ runWatch: vi.fn(), reconcilePaper: vi.fn(), currentOperator: vi.fn(), listBatches: vi.fn(), unackedBatches: vi.fn() }))
+const mocks = vi.hoisted(() => ({ runWatch: vi.fn(), reconcilePaper: vi.fn(), currentOperator: vi.fn(), listBatches: vi.fn(), unackedBatches: vi.fn(), screen: { props: null as unknown } }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({ serverEnv: env }))
 vi.mock('@/lib/flow/watch', () => ({ runWatch: mocks.runWatch }))
-vi.mock('@/lib/slips/paper-watch', () => ({ reconcilePaper: mocks.reconcilePaper, livePaperDeps: () => ({}), mayReprint: () => false }))
+vi.mock('@/lib/slips/paper-watch', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/paper-watch')>()), reconcilePaper: mocks.reconcilePaper, livePaperDeps: () => ({}) }))
 vi.mock('@/lib/auth/authorize', () => ({
   currentOperator: mocks.currentOperator,
   // As the real one: the page's reads start, then the app_users check (memoised per request) is awaited.
@@ -23,8 +23,11 @@ vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {} }))
 vi.mock('@/lib/shopify/slip-orders', () => ({ listOpenOrders: async () => ({ orders: [], truncated: false }), slipShopifyError: () => 'Shopify' }))
 vi.mock('@/lib/slips/print', () => ({ select: async () => ({ rows: [], baseline: [], leftOut: [], truncated: false, unprinted: 0, orders: [], needAddress: [], pairs: [] }) }))
 vi.mock('@/lib/slips/store', () => ({ listBatches: mocks.listBatches, printedOrderIds: async () => new Set(), unackedBatches: mocks.unackedBatches }))
-vi.mock('@/components/slips/PrintScreen', () => ({ PrintScreen: () => null }))
+vi.mock('@/components/slips/PrintScreen', () => ({ PrintScreen: (props: unknown) => { mocks.screen.props = props; return null } }))
 vi.mock('@/components/dispatch/ParcelActions', () => ({ ParcelActions: () => null }))
+import { renderToString } from 'react-dom/server'
+import { autoWork } from '@/components/slips/printer'
+import type { PrintScreenProps } from '@/components/slips/PrintScreen'
 import { POST as orderWatch } from '@/app/api/cron/order-watch/route'
 import PrintSlipsPage from '@/app/(shell)/dispatch/print/page'
 
@@ -100,6 +103,19 @@ describe('Print slips settles the paper only for an operator (D212)', () => {
     on(); mocks.currentOperator.mockResolvedValue(null)
     await read()
     expect(mocks.reconcilePaper).not.toHaveBeenCalled()
+  })
+  it('the wiring: the settle\'s watcher, then each batch\'s word, decide what the office PC\'s read prints again by itself', async () => {
+    on(); mocks.currentOperator.mockResolvedValue({ email: 'office@example.test', role: 'operator' })
+    const listed = (id: string, handed: number, paper: object | null) => ({ id, printed_by: 'office', printed_at: '2026-12-14T05:00:00Z', order_count: 2, from_number: null, acked_at: null, rows: [], pages: [], handed_at: handed ? '2026-12-14T05:01:00Z' : null, handed_count: handed, paper })
+    mocks.unackedBatches.mockResolvedValue([listed('missing', 1, { state: 'missing', note: 'never reached', office: true }), listed('stuck', 1, { state: 'stuck', note: 'paper out', office: true }), listed('never', 0, null), listed('laptop', 1, { state: 'missing', note: '', office: false })])
+    const officeRead = async (alive: boolean) => {
+      mocks.reconcilePaper.mockResolvedValue({ alive, papers: new Map() })
+      renderToString(await PrintSlipsPage({ searchParams: Promise.resolve({ auto: '' }) }))
+      const props = mocks.screen.props as PrintScreenProps
+      return { auto: props.unacked!.map(batch => [batch.id, batch.auto]), work: autoWork({ auto: { due: false }, truncated: false, rows: 0, due: 0, unacked: props.unacked! }) }
+    }
+    expect(await officeRead(true)).toEqual({ auto: [['missing', true], ['stuck', false], ['never', true], ['laptop', false]], work: { batches: ['missing', 'never'], fresh: false } })
+    expect((await officeRead(false)).work).toEqual({ batches: ['never'], fresh: false }) // the watcher off: only a batch never handed, as before D212
   })
   it('switch off: no settle and no wait, as before', async () => {
     mocks.currentOperator.mockResolvedValue({ email: 'op@example.test', role: 'operator' })

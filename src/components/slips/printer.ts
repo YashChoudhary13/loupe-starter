@@ -21,6 +21,10 @@ export interface PrinterIO {
   /** Runs `then` after `ms`; answers a function that cancels it. The browser's own timer unless given, so tests drive
    * the time limits with a fake one. */
   timer?(then: () => void, ms: number): () => void
+  /** The page's clock in ms (`Date.now` unless given): D212's 10-minute wait is measured on it, so tests drive it. */
+  now?(): number
+  /** D212: this is the office PC's own page (?auto), the one in front of the printer the paper watch sees. */
+  office?: boolean
 }
 /** Point 36: a request works at most 60 s; the page posts again while pages are left, at most this many times in a row. */
 export const ROUNDS = 20
@@ -36,12 +40,14 @@ const BUSY = 'One print at a time: another print was already on its way. Try aga
 /** Any other answer that printed nothing (an HTML 503, an empty 500). Never "reload": the page keeps the batches it printed
  * and could not record, and the office PC tries again by itself (flow-c on the twin, 7 Dec). */
 const FAILED = 'Loupe could not print. Try the click again, or wait: the office PC tries again by itself at its next read.'
-/** D212: after a hand-off the page asks for the printer's word every 2 s, about 10 minutes at most, before anything else is
- * handed; these words are final for now (the office PC's read decides what prints again). */
+/** D212: after a hand-off the page asks for the printer's word every 2 s, 10 minutes at most on the page's clock however
+ * slow each answer is, before anything else is handed; these words are final for now (the office PC's read decides what
+ * prints again). */
 export const PAPER_EVERY_MS = 2_000
-export const PAPER_POLLS = 300
-const PAPER_FINAL: ReadonlySet<string> = new Set(['printed', 'failed', 'cancelled', 'missing', 'unchecked', 'off'])
-const PAPER_LATE = 'The printer has not answered for 10 minutes. Press "Paper came out" under Not on paper once you hold the slips, or Print now.'
+export const PAPER_WAIT_MS = 10 * 60_000
+const PAPER_FINAL: ReadonlySet<string> = new Set(['printed', 'failed', 'cancelled', 'missing', 'unchecked', 'closed', 'off'])
+/** The wait ends without a final word only while the job may still be on its way, when Print now is refused: never offer it. */
+export const PAPER_LATE = 'Not confirmed by the printer after 10 minutes; nothing else waited longer for it. Press "Paper came out" under Not on paper once you hold the slips.'
 /** Shown for a batch printed on this page whose acknowledgement failed. */
 export const PRINTED_NOT_RECORDED = 'Printed here, not recorded. Press Print now only if the paper did not come out.'
 
@@ -88,30 +94,54 @@ export function printer(io: PrinterIO) {
   /** Point 37: awaited with bounded tries, so the next read never prints a batch twice because one post was lost. D212:
    * `X-Loupe-Named` says this page named the print job after the batch; 'handed' (202) = the paper watch is on and the
    * printer's word is still to come. */
-  const ack = async (batch: string, tries = ACK_TRIES): Promise<boolean | 'handed'> => {
+  const clock = () => (io.now ? io.now() : Date.now())
+  /** A call's limit inside the 10-minute wait: never past its end. */
+  const within = (until?: number) => (until === undefined ? ACK_LIMIT_MS : Math.max(1, Math.min(ACK_LIMIT_MS, until - clock())))
+  const ack = async (batch: string, tries = ACK_TRIES, until?: number): Promise<boolean | 'handed'> => {
     for (let at = 1; at <= tries; at++) {
       try {
-        const response = await limited(ACK_LIMIT_MS, signal => io.fetch(`/api/slips/${batch}/ack`, { method: 'POST', credentials: 'same-origin', headers: { 'x-loupe-named': '1' }, signal }))
+        const response = await limited(within(until), signal => io.fetch(`/api/slips/${batch}/ack`, { method: 'POST', credentials: 'same-origin', headers: { 'x-loupe-named': '1', ...(io.office ? { 'x-loupe-office': '1' } : {}) }, signal }))
         if (response.ok) return response.status === 202 ? 'handed' : true
       } catch { /* tried again */ }
       if (at < tries) await io.sleep(1000 * at)
     }
     return false
   }
-  /** D212: the printer's word on a batch just handed, asked every 2 s until it is final for now or about 10 minutes passed;
-   * each word is shown as it comes, so the page says it waits for the printer. A call that fails is asked again. */
-  const paper = async (batch: string): Promise<string> => {
-    for (let poll = 0; ; poll++) {
-      try {
-        const answer = await limited(ACK_LIMIT_MS, async signal => {
-          const response = await io.fetch(`/api/slips/${batch}/paper`, { credentials: 'same-origin', signal })
-          return response.ok ? ((await response.json()) as { state?: unknown; note?: unknown }) : null
-        })
-        if (answer && typeof answer.note === 'string' && answer.note) io.note(answer.note)
-        if (answer && typeof answer.state === 'string' && PAPER_FINAL.has(answer.state)) return answer.state
-      } catch { /* asked again */ }
-      if (poll >= PAPER_POLLS) { io.note(PAPER_LATE); return 'waiting' }
+  /** D212: the printer's word on a batch: its state, 'none' from a Loupe without the paper route (404, or no word at all),
+   * or null when the call failed. Each word is shown as it comes, so the page says it waits for the printer. */
+  const ask = async (batch: string, until: number): Promise<string | 'none' | null> => {
+    try {
+      const answer = await limited(within(until), async signal => {
+        const response = await io.fetch(`/api/slips/${batch}/paper`, { credentials: 'same-origin', signal })
+        if (response.status === 404) return 'none' as const
+        if (!response.ok) return null
+        const body = (await response.json().catch(() => null)) as { state?: unknown; note?: unknown } | null
+        return body && typeof body.state === 'string' ? body : ('none' as const)
+      })
+      if (answer === null || answer === 'none') return answer
+      if (typeof answer.note === 'string' && answer.note) io.note(answer.note)
+      return answer.state as string
+    } catch { return null }
+  }
+  /** D212, after a hand-off that was not simply acknowledged as before (204): nothing else is handed until the printer has
+   * spoken or 10 minutes passed on the page's clock (finding 5). A failed acknowledgement does not let the next job go
+   * (finding 6): it is tried again inside the wait, and only `off`, or a Loupe without the paper route, goes on at once,
+   * as before D212. Answers whether the batch is on paper (or the watch is off). */
+  const waitPaper = async (batch: string, acked: false | 'handed'): Promise<boolean> => {
+    const until = clock() + PAPER_WAIT_MS
+    for (;;) {
+      const word = await ask(batch, until)
+      if (acked === false) {
+        if (word === 'off' || word === 'none') { keep(batch, false); return true } // as before D212: printed here, not recorded
+        if (word === 'printed') { keep(batch, true); return true } // on paper whatever happened to the acknowledgement
+      } else if (word !== null && word !== 'none' && PAPER_FINAL.has(word)) return word === 'printed' || word === 'off'
+      if (clock() >= until) { io.note(PAPER_LATE); if (acked === false) keep(batch, false); return false }
       await io.sleep(PAPER_EVERY_MS)
+      if (acked === false) {
+        const again = await ack(batch, 1, until)
+        if (again === true) { keep(batch, true); return true }
+        if (again === 'handed') { keep(batch, true); acked = 'handed' }
+      }
     }
   }
   /** One print at a time (the lead, after review-g): set before anything else and cleared at the end, so a click and an
@@ -134,10 +164,10 @@ export function printer(io: PrinterIO) {
       // A print that never ran (its frame gone before it loaded) is not paper: the batch is offered again at the next read.
       if (!pending.handed) return { left, printed: false }
       const acked = batch && pending.ack ? await pending.ack : true
-      if (batch && pending.ack) keep(batch, acked !== false)
+      if (!batch || acked === true) { if (batch) keep(batch, true); return { left, printed: true } }
       // D212: the next print of this run (or of this read) starts only once the printer has spoken; paper only when it printed.
-      if (batch && acked === 'handed') { const state = await paper(batch); return { left, printed: state === 'printed' || state === 'off' } }
-      return { left, printed: true }
+      if (acked === 'handed') keep(batch, true)
+      return { left, printed: await waitPaper(batch, acked) }
     } catch (cause) { io.note(cause instanceof Error && cause.message === LATE ? LATE : 'Loupe could not be reached. Try again.'); return { left: 0, printed: false } }
     finally { busy = false; io.stage('idle') }
   }
@@ -180,7 +210,9 @@ export function printer(io: PrinterIO) {
     let changed = false
     for (const id of work.batches) {
       if (unrecorded.has(id)) { const acked = (await ack(id, 1)) !== false; keep(id, acked); changed ||= acked; continue }
-      changed = (await once(`/api/slips/${id}`)).printed || changed
+      // D212: the server decides at this moment whether this batch may print again by itself (`X-Loupe-Auto`), never this
+      // read's list, which may be minutes old after the waits before it (finding 2); a refusal is "nothing printed".
+      changed = (await once(`/api/slips/${id}`, { headers: { 'x-loupe-auto': '1' } })).printed || changed
     }
     if (work.fresh) changed = (await postAll(from)) || changed
     if (changed) { ownRead = true; io.refresh() }

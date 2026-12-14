@@ -3,28 +3,33 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn(), retryPageAction: vi.fn(), printWithRollStickerAction: vi.fn(), answerStillHereAction: vi.fn() }))
-import { autoWork, PAPER_EVERY_MS, PAPER_POLLS, printer, type PrinterIO } from '@/components/slips/printer'
-import { PrintScreen, printDocument, TITLE_BACK_MS, type PrintScreenProps } from '@/components/slips/PrintScreen'
+import { ACK_LIMIT_MS, autoWork, PAPER_EVERY_MS, PAPER_LATE, PAPER_WAIT_MS, printer, type PrinterIO } from '@/components/slips/printer'
+import { paperCameOut, PrintScreen, printDocument, TITLE_BACK_MS, type PrintScreenProps } from '@/components/slips/PrintScreen'
 
 /** D212: the page waits for the printer's word after each hand-off, names the print job after the batch, and the office
  * PC prints again by itself only what the server allows. A pretend server and print, as in slips-printer.test.ts. */
 type Answer = { status?: number; body?: string; batch?: string; left?: number } | 'down'
-function page(answers: Record<string, Answer[]>) {
-  const posts: string[] = [], prints: { html: string; jobName?: string }[] = [], notes: (string | null)[] = [], slept: number[] = [], headers: Record<string, string>[] = []
+/** `answers` per path, or a function of the path (a server whose answers depend on what happened); `slow` ms a call takes
+ * on the page's clock, which `sleep` moves too; `office`: the office PC's own page. */
+function page(answers: Record<string, Answer[]> | ((path: string, init?: RequestInit) => Answer | undefined), options: { slow?: (path: string) => number; office?: boolean } = {}) {
+  const posts: string[] = [], prints: { html: string; jobName?: string }[] = [], notes: (string | null)[] = [], slept: number[] = [], headers: Record<string, string>[] = [], sent: { path: string; headers: Record<string, string> }[] = [], limits: number[] = []
   let refreshes = 0
+  const clock = { now: 0 }
   const io: PrinterIO = {
     fetch: async (path, init) => {
       posts.push(`${init?.method ?? 'GET'} ${path}`)
       if (path.endsWith('/ack')) headers.push({ ...(init?.headers as Record<string, string>) })
-      const answer = answers[path]?.shift() ?? { status: path.endsWith('/ack') ? 204 : 404 }
+      sent.push({ path, headers: { ...(init?.headers as Record<string, string>) } })
+      clock.now += options.slow?.(path) ?? 0
+      const answer = (typeof answers === 'function' ? answers(path, init) : answers[path]?.shift()) ?? { status: path.endsWith('/ack') ? 204 : 404 }
       if (answer === 'down') throw new TypeError('fetch failed')
-      return new Response(answer.status === 204 ? null : answer.body ?? '', { status: answer.status ?? 200, headers: { ...(answer.batch ? { 'x-loupe-batch': answer.batch } : {}), 'x-loupe-left': String(answer.left ?? 0) } })
+      return new Response(answer.status === 204 || answer.status === 202 ? null : answer.body ?? '', { status: answer.status ?? 200, headers: { ...(answer.batch ? { 'x-loupe-batch': answer.batch } : {}), 'x-loupe-left': String(answer.left ?? 0) } })
     },
     printDocument: async (html, handed, jobName) => { handed?.(); prints.push({ html, jobName }) },
-    stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => { refreshes++ }, sleep: async ms => { slept.push(ms) },
-    unrecorded: () => {}, timer: () => () => {},
+    stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => { refreshes++ }, sleep: async ms => { slept.push(ms); clock.now += ms },
+    unrecorded: () => {}, timer: (_then, ms) => { limits.push(ms); return () => {} }, now: () => clock.now, office: options.office,
   }
-  return { run: printer(io), posts, prints, notes, slept, headers, refreshes: () => refreshes }
+  return { run: printer(io), posts, prints, notes, slept, headers, sent, limits, clock, refreshes: () => refreshes }
 }
 const doc = (batch: string, left = 0): Answer => ({ body: `<html>${batch}</html>`, batch, left })
 const word = (state: string, note = `${state} note`): Answer => ({ body: JSON.stringify({ state, note }) })
@@ -39,10 +44,32 @@ describe('the page waits for the printer\'s word after a hand-off (paper watch o
     expect(p.notes).toEqual([null, '16 slips sent to the printer; Loupe waits for the printer before it prints anything else.', 'printing note', '16 slips came out of the printer.'])
     expect(p.refreshes()).toBe(1) // printed: the list is read again
   })
-  it('the acknowledgement says the page named the job, so a page from before D212 is told apart', async () => {
+  it('the acknowledgement says the page named the job, and whether it is the office PC\'s own page (finding 3)', async () => {
     const p = page({ '/api/slips/b1': [doc('b1')] })
     await p.run.printBatch('b1')
     expect(p.headers).toEqual([{ 'x-loupe-named': '1' }])
+    const office = page({ '/api/slips/b1': [doc('b1')] }, { office: true })
+    await office.run.printBatch('b1')
+    expect(office.headers).toEqual([{ 'x-loupe-named': '1', 'x-loupe-office': '1' }])
+  })
+  it('finding 2 (R4): the office PC asks the server before each reprint of its read, across the waits; a refusal prints nothing and the read goes on', async () => {
+    const server = { bOnPaper: false }
+    let aPolls = 0
+    const p = page(path => {
+      if (path === '/api/slips/a') return doc('a')
+      if (path === '/api/slips/b') return server.bOnPaper ? { status: 409, body: 'Not printed again: it is on paper already.' } : doc('b')
+      if (path === '/api/slips/c') return doc('c')
+      if (path.endsWith('/ack')) return HANDED
+      if (path === '/api/slips/a/paper') { aPolls++; if (aPolls === 30) server.bOnPaper = true; return word(aPolls < 60 ? 'printing' : 'printed') }
+      return word('printed')
+    })
+    await p.run.autoRun({ batches: ['a', 'b', 'c'], fresh: false }, '')
+    expect(server.bOnPaper).toBe(true); expect(p.prints.map(print => print.html)).toEqual(['<html>a</html>', '<html>c</html>'])
+    expect(p.sent.filter(call => /^\/api\/slips\/[abc]$/.test(call.path)).map(call => [call.path, call.headers['x-loupe-auto']])).toEqual([['/api/slips/a', '1'], ['/api/slips/b', '1'], ['/api/slips/c', '1']])
+    expect(p.notes).toContain('Not printed again: it is on paper already.')
+    const person = page({ '/api/slips/b': [doc('b')] })
+    await person.run.printBatch('b') // a person's Print now carries no flag: the server applies the person's rule
+    expect(person.sent[0]!.headers['x-loupe-auto']).toBeUndefined()
   })
   it('never two jobs handed back to back: the next pages of a run are asked for only after the printer spoke', async () => {
     const p = page({ '/api/slips': [doc('b1', 1), doc('b2', 0)], '/api/slips/b1/ack': [HANDED], '/api/slips/b1/paper': [word('waiting'), word('printed')], '/api/slips/b2/ack': [HANDED], '/api/slips/b2/paper': [word('printed')] })
@@ -59,12 +86,33 @@ describe('the page waits for the printer\'s word after a hand-off (paper watch o
       expect(p.prints).toHaveLength(1); expect(p.refreshes()).toBe(0); expect(p.notes.at(-1)).toBe(`${state} note`)
     }
   })
-  it('stops asking after about 10 minutes and says what to do; a call that fails is asked again', async () => {
-    const p = page({ '/api/slips/b1': [doc('b1')], '/api/slips/b1/ack': [HANDED], '/api/slips/b1/paper': ['down', ...Array.from({ length: PAPER_POLLS + 5 }, () => word('printing'))] })
-    await p.run.printBatch('b1')
-    expect(p.posts.filter(post => post.endsWith('/paper'))).toHaveLength(PAPER_POLLS + 1)
-    expect(p.slept).toEqual(Array(PAPER_POLLS).fill(PAPER_EVERY_MS)); expect(PAPER_POLLS * PAPER_EVERY_MS).toBe(600_000)
-    expect(p.notes.at(-1)).toBe('The printer has not answered for 10 minutes. Press "Paper came out" under Not on paper once you hold the slips, or Print now.')
+  it('finding 5 (R5): stops after 10 minutes on the page\'s clock however slow each answer is, never offering Print now', async () => {
+    for (const slow of [3_000, 14_900]) {
+      const p = page(path => (path === '/api/slips/b1' ? doc('b1') : path.endsWith('/ack') ? HANDED : path.endsWith('/paper') ? word('stuck') : undefined), { slow: path => (path.endsWith('/paper') ? slow : 0) })
+      await p.run.printBatch('b1')
+      expect(p.clock.now).toBeGreaterThanOrEqual(PAPER_WAIT_MS); expect(p.clock.now).toBeLessThanOrEqual(PAPER_WAIT_MS + ACK_LIMIT_MS)
+      expect(p.limits.at(-1)).toBeLessThanOrEqual(ACK_LIMIT_MS); expect(Math.min(...p.limits)).toBeLessThan(ACK_LIMIT_MS) // the last calls are cut to what is left
+      expect(p.notes.at(-1)).toBe(PAPER_LATE); expect(PAPER_LATE).not.toMatch(/Print now/)
+    }
+    const flaky = page({ '/api/slips/b1': [doc('b1')], '/api/slips/b1/ack': [HANDED], '/api/slips/b1/paper': ['down', word('printed')] })
+    await flaky.run.printBatch('b1')
+    expect(flaky.posts.filter(post => post.endsWith('/paper'))).toHaveLength(2) // a call that fails is asked again
+  })
+  it('finding 6 (R6): a failed acknowledgement never lets the next job go: it is tried again inside the wait until it lands', async () => {
+    const p = page({ '/api/slips': [doc('b1', 1), doc('b2')], '/api/slips/b1/ack': [{ status: 500 }, { status: 500 }, { status: 500 }, { status: 500 }, HANDED], '/api/slips/b1/paper': [{ status: 503 }, word('waiting'), word('printed')], '/api/slips/b2/ack': [HANDED], '/api/slips/b2/paper': [word('printed')] })
+    await p.run.printAll('')
+    expect(p.posts).toEqual(['POST /api/slips', 'POST /api/slips/b1/ack', 'POST /api/slips/b1/ack', 'POST /api/slips/b1/ack', 'GET /api/slips/b1/paper', 'POST /api/slips/b1/ack', 'GET /api/slips/b1/paper', 'POST /api/slips/b1/ack', 'GET /api/slips/b1/paper',
+      'POST /api/slips', 'POST /api/slips/b2/ack', 'GET /api/slips/b2/paper'])
+    // only `off`, or a Loupe without the paper route (404), goes on at once, as before D212
+    for (const answer of [word('off', ''), { status: 404 }] as Answer[]) {
+      const q = page({ '/api/slips': [doc('b1', 1), doc('b2')], '/api/slips/b1/ack': [{ status: 500 }, { status: 500 }, { status: 500 }], '/api/slips/b1/paper': [answer] })
+      await q.run.printAll('')
+      expect(q.posts).toEqual(['POST /api/slips', 'POST /api/slips/b1/ack', 'POST /api/slips/b1/ack', 'POST /api/slips/b1/ack', 'GET /api/slips/b1/paper', 'POST /api/slips', 'POST /api/slips/b2/ack'])
+    }
+    // never landing: the page gives up after 10 minutes, keeps the batch as printed here and not recorded, and goes on
+    const lost = page(path => (path === '/api/slips/b1' ? doc('b1') : path.endsWith('/ack') ? { status: 500 } : path.endsWith('/paper') ? 'down' : undefined))
+    await lost.run.printBatch('b1')
+    expect(lost.clock.now).toBeGreaterThanOrEqual(PAPER_WAIT_MS); expect(lost.notes.at(-1)).toBe(PAPER_LATE)
   })
   it('off (the switch turned off meanwhile) ends the wait at once as paper; without the switch the page never asks at all', async () => {
     const p = page({ '/api/slips/b1': [doc('b1')], '/api/slips/b1/ack': [HANDED], '/api/slips/b1/paper': [word('off', '')] })
@@ -130,11 +178,14 @@ describe('the job name on the page\'s title', () => {
       await vi.advanceTimersByTimeAsync(TITLE_BACK_MS); expect(two.document.title).toBe('Fulfilment')
     })
   })
-  it('a print without a job name leaves the title alone', async () => {
+  it('a print without a job name prints under the page\'s own title, even within 3 s of a batch\'s print (finding 11)', async () => {
     const dom = fakeDocument()
     await withDocument(dom, async () => {
-      const done = printDocument('<html>'); dom.frames[0]!.onload!(); await done
-      expect(dom.printedUnder).toEqual(['Fulfilment'])
+      const batch = printDocument('<html>', () => {}, 'Qimati slips b1'); dom.frames[0]!.onload!(); await batch
+      await vi.advanceTimersByTimeAsync(1000)
+      const hold = printDocument('<html>hold'); dom.frames[1]!.onload!(); await hold
+      expect(dom.printedUnder).toEqual(['Qimati slips b1', 'Fulfilment'])
+      await vi.advanceTimersByTimeAsync(TITLE_BACK_MS); expect(dom.document.title).toBe('Fulfilment')
     })
   })
 })
@@ -148,6 +199,32 @@ describe('the screen with the paper watch on', () => {
     expect(html).toMatch(/>Paper came out<\/button>/); expect(html).toMatch(/>Print now<\/button>/)
     const never = render(props({ unacked: [{ id: 'b3', count: 2, printedAt: '2026-12-14T05:00:00Z', first: 1, last: 2, paper: null, auto: true }] }))
     expect(never).toContain('never handed to the printer'); expect(never).not.toContain('Paper came out')
+  })
+  it('finding 9: Print now and Reprint are off while a job of the batch may be on its way; on for missing or not checked', () => {
+    const one = (state: string) => render(props({ unacked: [{ id: 'b2', count: 2, printedAt: '2026-12-14T05:00:00Z', first: 1, last: 2, paper: { state, note: `${state} note` }, auto: false }] }))
+    for (const state of ['printing', 'stuck', 'waiting']) expect(one(state)).toMatch(/<button type="button"[^>]*disabled=""[^>]*>Print now<\/button>/)
+    for (const state of ['missing', 'unchecked', 'failed']) expect(one(state)).not.toMatch(/disabled=""[^>]*>Print now/)
+    const batch = { id: 'b1', printedBy: 'office', printedAt: '2026-12-14T05:00:00Z', count: 16, fromNumber: null, first: 6201, last: 6216, baseline: 0, failed: [] }
+    expect(render(props({ batches: [{ ...batch, paper: 'sent to the printer, not on paper yet', atPrinter: true }] }))).toMatch(/<button type="button"[^>]*disabled=""[^>]*>Reprint<\/button>/)
+    expect(render(props({ batches: [{ ...batch, paper: 'on paper', atPrinter: false }] }))).not.toMatch(/<button type="button"[^>]*disabled=""[^>]*>Reprint<\/button>/)
+  })
+  it('finding 10: the Not on paper list says how many more batches it does not show', () => {
+    const listed = { id: 'b2', count: 2, printedAt: '2026-12-14T05:00:00Z', first: 1, last: 2, paper: { state: 'unchecked', note: 'n' }, auto: false }
+    expect(render(props({ unacked: [listed], unackedMore: 4 }))).toContain('And 4 more batches not on paper, shown once these are settled.')
+    expect(render(props({ unacked: [listed] }))).not.toContain('more batch')
+  })
+  it('"Paper came out" posts to the batch\'s paper route from this page and shows the answer', async () => {
+    const calls: { url: string; init: RequestInit }[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => { calls.push({ url, init }); return new Response('Recorded as on paper.', { status: 200 }) })
+    try {
+      expect(await paperCameOut('b2')).toEqual({ ok: true, message: 'Recorded as on paper.' })
+      expect(calls).toEqual([{ url: '/api/slips/b2/paper', init: { method: 'POST', credentials: 'same-origin' } }])
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('a closed batch says so among the printed batches, never "on paper"', () => {
+    const batch = { id: 'b1', printedBy: 'office', printedAt: '2026-12-14T05:00:00Z', count: 16, fromNumber: null, first: 6201, last: 6216, baseline: 0, failed: [], paper: 'closed with no paper: each order has a newer slip' }
+    const html = render(props({ batches: [batch] }))
+    expect(html).toContain(' · closed with no paper: each order has a newer slip'); expect(html).not.toContain(' · on paper')
   })
   it('the printed batches say whether each is on paper or only sent to the printer; without the switch, as before', () => {
     const batch = { id: 'b1', printedBy: 'office', printedAt: '2026-12-14T05:00:00Z', count: 16, fromNumber: null, first: 6201, last: 6216, baseline: 0, failed: [] }
