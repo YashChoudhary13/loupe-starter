@@ -5196,14 +5196,16 @@ A duplicate batch on paper is worse than a click.
 
 - **Job name:** while a batch's document prints, the top page's title is `Qimati slips <batch id>` (kiosk Chrome names
   the Windows job after it, proven on the office PC); the page's title comes back 3 s after `print()` returns, on every
-  path, and a print without a batch (the hold list, the one-order reprint) prints under the page's own title even within
-  those 3 s. The name is set with the switch off too, on purpose: the watcher's lines can be compared with the batches
-  before the switch is turned on.
+  path. Every other print of the page has its own name too, naming no batch: the hold list `Qimati hold list`, a one-order
+  reprint (Reprint, or Print one of a printed order) `Qimati reprint <order number>`; so a queue job under the page's own tab
+  title ("Fulfilment", the ship face's label, pinned by a test to the page's real title) can only be a Loupe print whose
+  name did not take. The name is set with the switch off too, on purpose: the watcher's lines can be compared with the
+  batches before the switch is turned on.
 - **Hand-off is not paper:** `POST /api/slips/<batch>/ack` (same URL) records the hand-off (`slip_hand`), `slips.handed`,
   answers 202 and leaves `acked_at`. A hand-off is one thing however often its acknowledgement is sent or lands: the page
   makes one id per hand-off (`X-Loupe-Hand`) and says how long ago it happened (`X-Loupe-Hand-Age`); `slip_hand` is
-  idempotent on the id and dates the hand-off at its own moment (Loupe's clock less the age, at most a day, never before
-  the batch was made), so the missing window, the unnamed-line cut-off and the 15-minute alert count from the real
+  idempotent on the id and dates the hand-off at its own moment (Loupe's clock when the acknowledgement arrives, taken
+  before the sign-in check and the relay read, less the age; at most a day, never before the batch was made), so the missing window, the unnamed-line cut-off and the 15-minute alert count from the real
   hand-off. Its first landing alone sets whether the office PC's own page sent it (`X-Loupe-Office`) and whether a relay
   read then (2 s at most) showed the watcher not alive; a read that fails is "not known yet", never blind. `acked_at` means settled:
   on paper by the printer's word (`slips.paper`) or a person's "Paper came out" (`slips.paper_by_hand`), or closed (below).
@@ -5216,9 +5218,15 @@ A duplicate batch on paper is worse than a click.
   marks leaves them under Retry marking, and two confirmations at once mark once. With the first slip no longer marking at
   the request, any page of the batch marks its order when that order is not In progress at all yet (an address, courier or
   club page whose first slip's batch was closed or left it out); a page that does not mark leaves an order already In
-  progress as it is, so an edit's added part stays OPEN until its own page (point 39). Never an order a reprint document of the batch left out
+  progress as it is, so an edit's added part stays OPEN until its own page (point 39). Held is judged by the mark the page
+  printed with (`slip_pages.printed_mark`): a page that printed HOLD never marks. An order Loupe still holds (`held_at` set:
+  its release has not printed) is never marked through another page, so a release that waits for its carrying slip's
+  paper keeps its order out of In progress even when its Order edited page prints. Never an order a reprint document of the batch left out
   (`slip_batches.left_out`, recorded when the document is served): which document came out cannot be told once there were
-  two, and such an order has, or will get, its own newer page. A reprint that can print nothing closes the batch with no
+  two, and such an order has, or will get, its own newer page. A pending or failed mark shows in Dispatch's red list ("In
+  progress mark failed", with its reason) whatever batch it belongs to, and on Print slips under Retry marking of the batch
+  that made the order's slip row while that batch is among the twelve listed; past them, mark it In progress in Shopify by
+  hand. A reprint that can print nothing closes the batch with no
   paper (`paper.state = closed`, `slips.closed`, shown as closed, nothing marked). A quiet release (R4.5) has no paper of
   its own and is marked at once only when the slip it rides on is on paper (its latest batch acknowledged and not closed,
   `onPaper`); otherwise it waits red `wait` ("Rides on Qimati…, whose slip is not on paper yet") and is decided again at a
@@ -5232,17 +5240,27 @@ A duplicate batch on paper is worse than a click.
   the hand-off was the office PC's own, the watcher was alive at it and never quiet since (`blind` is sticky), it spoke
   the whole window after the hand-off, and no job Windows logged without a name (`log#…`), nor a queue job under the page's
   own tab title (a Loupe print whose job name did not take), came out since. A job belongs to the hand-off before the
-  moment Loupe first saw it (`paper.first`), even when a settle saw it before that hand-off's acknowledgement landed. An
+  moment Loupe first saw it (`paper.first`), even when a settle saw it before that hand-off's acknowledgement landed; a job
+  first seen up to 20 s before a hand-off's recorded moment still belongs to it (`HAND_SLACK_S`: the acknowledgement's own
+  time makes the moment late, and wider errs safe: an earlier hand-off left without its job turns a failed job into a
+  person's call, never a reprint). An
   unreadable relay is not a watcher that is off: nothing sticks, a word already given stays, the batch waits inside its
-  window, and past it a person decides only for as long as the relay stays unreadable. A hand-off the
+  window, and past it a person decides only for as long as the relay stays unreadable (its word goes once the relay reads;
+  the owner hears at most once an hour). This rests on the watcher (lead, 14 Dec): it keeps the lines it could not post (the
+  last 500, in memory) and sends them again once the relay answers, the first good post carrying both the lines and the sign
+  of life; the relay keeps its lines across a restart; after a restart the watcher reads the Windows log ten minutes back.
+  Its ceiling: a relay outage during which the watcher also restarts and more than ten minutes pass can lose a job's line,
+  and that batch can then be called missing. A hand-off the
   watcher may have missed (blind, or the watcher off now) and one from another computer wait the same window on Loupe's
   own clock, so the page still never hands two jobs back to back, then a person decides, each with its own sentence. A hand-off whose job never showed
   makes a later failed job of the batch ambiguous: a person decides. A hand-off older than the window: a job in the queue
   whose line left it was lost sight of, everything else is too old to check; both = a person decides. "Lost sight of" rests
   on the watcher telling every job still in the queue again at least every 5 minutes (lead, 14 Dec), well inside the
   30-minute window, so a job still queued always has a line in the read. A batch never
-  handed is settled by a named line only (in the queue stops its automatic print, printed confirms it), and one whose named
-  job sits stuck, printing or unsaid for 15 minutes from Loupe's first sighting gets the 15-minute alert too. No line filter on
+  handed is settled by a named line only (in the queue stops its automatic print, printed confirms it); with no line, 15
+  minutes after it was made it reads "never reached the printer as far as Loupe knows" and the office PC still prints it
+  at its next read, as before D212. Either way it gets the 15-minute alert once (`age:<batch>:0`), counted from when it was
+  made, so a page that froze before its acknowledgement landed never leaves a batch without a clock. No line filter on
   time: the batch id is unique. The office PC prints a batch again by itself at most 3 times after the first hand-off,
   then the owner hears once. Hard rule 5: a batch still not on paper 15 minutes after its last hand-off
   (`NOT_ON_PAPER_ALERT_S`), whatever its state, raises one `not_on_paper` alert for that hand-off (key
@@ -5255,8 +5273,9 @@ A duplicate batch on paper is worse than a click.
   then and refuses (409, the batch's own sentence) unless it may print again by itself at that moment, so a read's list
   minutes old after the waits before it never prints a batch that came out meanwhile. A person's Print now and Reprint
   are refused, and their buttons off, while a job of the batch may be on its way (printing, stuck, waiting); a batch on
-  paper reprints as before. A one-order reprint is refused while the slip's batch is not confirmed on paper (its sentence
-  points to Not on paper). The Not on paper list says how many more batches it does not show. Every read the watch
+  paper reprints as before. A one-order reprint is refused while the order's own slip (its latest page that makes the
+  slip, never an add-on such as a second box) is not confirmed on paper (its sentence points to Not on paper), or names the
+  closed batch when that slip's batch was closed with no paper. The Not on paper list says how many more batches it does not show. Every read the watch
   depends on names its columns (`loadBatch` reads them too); tests run those reads on a stand-in that answers like PostgREST.
 - **The page waits:** after a hand-off the page asks for the printer's word every 2 s (shown as it comes) until it is
   final for now or 10 minutes pass on the page's clock from the hand-off, however slow each answer; a failed acknowledgement
