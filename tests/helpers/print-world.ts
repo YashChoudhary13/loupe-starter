@@ -87,8 +87,8 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       // slip_claim_one: the first slip while nothing printed and nothing else waits; or the waiting released page with its
       // Order edited page, while no page of another kind waits (migration 20261214190000).
       const first = !own.some(p => p.state === 'printed' || (p.kind !== 'slip' && waiting(p)))
-      const freed = own.some(p => p.kind === 'released' && ['queued', 'red', 'working'].includes(p.state)) && !own.some(p => p.kind !== 'released' && p.kind !== 'added' && waiting(p))
       const ready = (p: SlipPage) => (p.state === 'queued' || (p.state === 'red' && p.next_try_at !== null && Date.parse(p.next_try_at) <= now && Date.parse(p.red_since!) > now - 2 * 86_400_000) || (p.state === 'working' && Date.parse(p.claimed_at!) < now - 5 * 60_000 && (p.takeovers ?? 0) < 20))
+      const freed = own.some(p => p.kind === 'released' && ready(p)) && !own.some(p => p.kind !== 'released' && p.kind !== 'added' && waiting(p))
       const due = [...(first ? own.filter(p => p.kind === 'slip' && ready(p)).slice(0, 1) : []), ...(freed ? own.filter(p => (p.kind === 'released' || p.kind === 'added') && ready(p)) : [])]
       for (const p of due) Object.assign(p, { state: 'working', claim_token: token, claimed_at: state.now.toISOString(), tries: p.tries + 1, takeovers: (p.takeovers ?? 0) + (p.state === 'working' ? 1 : 0) })
       return due.map(p => structuredClone(p))

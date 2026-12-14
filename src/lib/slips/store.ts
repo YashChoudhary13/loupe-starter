@@ -96,11 +96,14 @@ export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow
 }
 
 /** Only a page that printed (or a legacy row with no queue history) is a reprint. A dropped-only first slip is not.
- * 'released': its "Hold -> In progress" page waits, so Print one prints that page and never the stored HOLD slip again. */
-export async function firstSlipState(orderId: string): Promise<'pending' | 'printed' | 'released' | 'blocked'> {
+ * 'released': its "Hold -> In progress" page waits, so Print one prints that page and never the stored HOLD slip again;
+ * 'bulk': it waits together with a page of another kind. */
+export async function firstSlipState(orderId: string): Promise<'pending' | 'printed' | 'released' | 'bulk' | 'blocked'> {
   const { data, error } = await db().from('slip_pages').select('kind,state').eq('shop_domain', shop()).eq('order_id', orderId)
   if (error) throw new Error(READ_FAILED)
-  if (data?.some(p => p.kind === 'released' && ['queued', 'red', 'working'].includes(p.state))) return 'released'
+  const waits = (p: { state: string }) => ['queued', 'red', 'working', 'question'].includes(p.state)
+  // 'bulk': a page of another kind (address, club, courier) waits with it, and only Print all prints those together.
+  if (data?.some(p => p.kind === 'released' && waits(p))) return data.some(p => p.kind !== 'released' && p.kind !== 'added' && waits(p)) ? 'bulk' : 'released'
   if (!data?.length || data.some(p => p.state === 'printed')) return 'printed'
   return data.some(p => p.kind === 'slip' && ['queued', 'red', 'working', 'question'].includes(p.state)) ? 'pending' : 'blocked'
 }

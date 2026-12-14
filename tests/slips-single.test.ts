@@ -112,6 +112,18 @@ describe('Print one order', () => {
     expect(bulkClaim).not.toHaveBeenCalled()
     await expect(printOne(w, 20)).rejects.toThrow(/not ready/) // nothing waits now: the route sends this to the stored reprint
   })
+  it('takes the Order edited page with the released page in one request, and never that page alone', async () => {
+    const w = await released()
+    await w.store.queuePage({ orderId: gid(20), orderNumber: 20, kind: 'added', by: 'order-watch', detail: { added: [], removed: [] } } as never)
+    const page = w.pagesOf(20).find(p => p.kind === 'released')!
+    Object.assign(w.state.pages.get(page.id)!, { state: 'red', red_kind: 'courier', red_since: w.state.now.toISOString(), next_try_at: null }) // waits for Retry
+    await expect(printOne(w, 20)).rejects.toThrow(/not ready/)
+    expect(w.pagesOf(20).find(p => p.kind === 'added')!.state).toBe('queued')
+    Object.assign(w.state.pages.get(page.id)!, { state: 'queued', red_kind: null, red_since: null })
+    const out = await printOne(w, 20)
+    // both pages were taken in the one request: the released page printed, the empty edit page closed (nothing had changed)
+    expect(out.printed).toBe(1); expect(w.pagesOf(20).map(p => [p.kind, p.state])).toEqual([['slip', 'printed'], ['released', 'printed'], ['added', 'dropped']])
+  })
   it('leaves a released hold to Print all when another page of the order waits, or when it clubs', async () => {
     const w = await released()
     await w.store.queuePage({ orderId: gid(20), orderNumber: 20, kind: 'address', by: 'order-watch' })

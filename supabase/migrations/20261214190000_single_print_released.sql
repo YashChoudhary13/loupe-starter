@@ -26,8 +26,11 @@ as $$
           and (d.state = 'queued'
             or (d.state = 'red' and d.next_try_at <= now() and d.red_since > now() - interval '2 days')
             or (d.state = 'working' and d.claimed_at < now() - interval '5 minutes' and d.takeovers < 20))
-          and exists (select 1 from public.slip_pages r
-            where r.shop_domain = p_shop and r.order_id = p_order_id and r.kind = 'released' and r.state in ('queued', 'red', 'working'))
+          and exists (select 1 from public.slip_pages r   -- the released page itself can be claimed now, so they print together
+            where r.shop_domain = p_shop and r.order_id = p_order_id and r.kind = 'released'
+              and (r.state = 'queued'
+                or (r.state = 'red' and r.next_try_at <= now() and r.red_since > now() - interval '2 days')
+                or (r.state = 'working' and r.claimed_at < now() - interval '5 minutes' and r.takeovers < 20)))
           and not exists (select 1 from public.slip_pages other
             where other.shop_domain = p_shop and other.order_id = p_order_id
               and other.kind not in ('released', 'added') and other.state in ('queued', 'red', 'working', 'question'))

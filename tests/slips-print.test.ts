@@ -398,6 +398,14 @@ describe('Reprint one order never books (D181, D192)', () => {
     const d = deps(stored({ detail: '', flags: ['Need Address'], how: [], heldWith: [], with: [] }))
     await expect(reprintOne(1, 'staff', d)).rejects.toThrow(/address arrived/); expect(d.requestCancel).not.toHaveBeenCalled()
   })
+  it('a HOLD slip whose hold was lifted is not printed again: its In progress page is queued (D212); still held, it reprints', async () => {
+    const hold = stored({ detail: '', flags: [], how: [], heldWith: [], with: [] }, 'HOLD')
+    const lifted = deps(hold) // order(1) is not on hold now
+    await expect(reprintOne(1, 'staff', lifted)).rejects.toThrow(/no longer on hold.*Print one/)
+    expect(lifted.queuePage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'released', orderNumber: 1 })); expect(lifted.requestCancel).not.toHaveBeenCalled()
+    const held = deps(hold, { ...order(1), fulfillmentStatus: 'ON_HOLD', fulfillmentOrders: [{ id: 'fo1', status: 'ON_HOLD', holdReasons: ['other'], holdCodes: ['OTHER'] }] })
+    expect((await reprintOne(1, 'staff', held)).row.mark).toBe('HOLD'); expect(held.queuePage).not.toHaveBeenCalled()
+  })
   it('refuses an order with no slip and a baseline row', async () => {
     await expect(reprintOne(1, 'staff', deps(null))).rejects.toBeInstanceOf(NoSuchSlip)
     await expect(reprintOne(1, 'staff', deps(stored({ detail: '', flags: [], how: [], heldWith: [], with: [] }, 'BASELINE')))).rejects.toThrow('has no slip printed from Loupe')

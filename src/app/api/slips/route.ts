@@ -50,6 +50,7 @@ export async function POST(request: Request) {
       if (existing) {
         const state = await firstSlipState(existing.order_id)
         if (state === 'printed') return new Response(null, { status: 303, headers: { Location: `/api/slips/order/${onlyNumber}`, 'Cache-Control': 'no-store' } })
+        if (state === 'bulk') return text(`Qimati${onlyNumber} has more than its In progress page waiting. Use Print all so its pages print together.`, 409)
         if (state === 'blocked') return text(`Qimati${onlyNumber} has no printable first slip. Check its order status and waiting pages.`, 409)
       }
     }
