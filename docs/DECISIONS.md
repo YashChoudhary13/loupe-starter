@@ -5186,38 +5186,63 @@ and its orders In progress when the page handed it to the browser's print, and n
 "printed" and In progress mean the printer confirmed the job, not Chrome's hand-off. A watcher on the office PC reports
 each Windows print job to the office print relay (`GET /system/printer?since=`, one line per job: `printing`, `stuck`,
 `printed`, `failed`, `cancelled`, `unknown`; `watch_seen` its last post). Behind `PAPER_WATCH=on` (and the relay set);
-off, every path is as before, and the code reads none of the new columns.
+off, every path is as before and the code reads none of the new columns, with two deliberate exceptions: the job name
+(below), and a page whose acknowledgement fails and whose server cannot be reached waits up to 10 minutes retrying it
+instead of handing the next job (an answer of `off`, or a server without the paper route, goes on at once as before).
+
+The rule behind every case (lead, after the review of 14 Dec): Loupe prints a batch again by itself only when it
+positively knows no paper exists; in every doubtful case a person decides, and the owner is told by the 15-minute alert.
+A duplicate batch on paper is worse than a click.
 
 - **Job name:** while a batch's document prints, the top page's title is `Qimati slips <batch id>` (kiosk Chrome names
   the Windows job after it, proven on the office PC); the page's title comes back 3 s after `print()` returns, on every
-  path. The hold list and the one-order reprint carry no batch and keep the title.
-- **Hand-off is not paper:** `POST /api/slips/<batch>/ack` (same URL) records `handed_at`, `handed_count` (SQL
-  `slip_hand`) and `slips.handed`, answers 202, and leaves `acked_at`, which now means on paper: set by the printer's word
-  (`slips.paper`) or a person's "Paper came out" (`slips.paper_by_hand`). An ack without `X-Loupe-Named` comes from a page
-  opened before this build, whose job the watcher cannot name: it keeps the old meaning (on paper and marked now,
-  `slips.paper_unwatched`), so a page left open across the deploy never prints a batch twice.
+  path, and a print without a batch (the hold list, the one-order reprint) prints under the page's own title even within
+  those 3 s. The name is set with the switch off too, on purpose: the watcher's lines can be compared with the batches
+  before the switch is turned on.
+- **Hand-off is not paper:** `POST /api/slips/<batch>/ack` (same URL) records the hand-off (`slip_hand`: `handed_at`,
+  `handed_count`, whether the office PC's own page sent it, `X-Loupe-Office`, and whether the watcher was alive at that
+  moment, read from the relay there and then), `slips.handed`, answers 202 and leaves `acked_at`, which means settled:
+  on paper by the printer's word (`slips.paper`) or a person's "Paper came out" (`slips.paper_by_hand`), or closed (below).
+  An ack without `X-Loupe-Named` comes from a page opened before this build: on paper and marked now
+  (`slips.paper_unwatched`), as before.
 - **No In progress before paper:** the print request and the batch reprint mark nothing; the confirmation marks the
   batch's first slips, releases and added parts through `markRecovered` (one report per order, the print's note, a failure
-  kept for Retry marking; Shopify unread = every one kept failed). A quiet release (R4.5) has no paper and is marked at once.
-- **Settle (`src/lib/slips/paper-watch.ts`):** every Print slips read and every `GET /api/slips/<batch>/paper` reads the
-  relay's last 30 minutes and settles each batch handed and not on paper: any job printed = on paper; a job in the queue
-  = printing or stuck (never printed again meanwhile); failed, cancelled, or no job 90 s plus 4 s a slip after the last
-  hand-off while the watcher spoke (`MISSING_BASE_S`, `MISSING_PER_SLIP_S`: Chrome renders the whole document before the
-  job reaches the Windows queue, and a wrong "missing" prints the batch twice; `waiting` inside it) = may print again; `unknown`, the watcher quiet 3 minutes or the relay down, or a hand-off older than the
-  window = a person decides, and the owner hears once (`not_on_paper` alert, one per watcher outage). Only lines seen after
-  the batch was made count; a new hand-off moves the jobs seen so far to `paper.before`, so an earlier hand-off's failure is
-  never read as the new one's; a write is kept only at the hand-off it was read for. The office PC prints a batch again by
-  itself at most 3 times after the first hand-off, then the owner hears once. Hard rule 5: a batch still not on paper 15
-  minutes after its last hand-off (`NOT_ON_PAPER_ALERT_S`), whatever its state, raises one `not_on_paper` alert for that
-  hand-off (key `age:<batch>:<hand-off count>`), none while the three-tries or the watcher-off alert covers it; a page
-  frozen inside print() leaves its batch "never reached the printer" with nobody to print it again, and this says so.
-  The settle runs on every Print slips read (only for an operator: it waits for the app_users check, which is memoised
-  per request, so no extra round trip), whenever a page waits on a batch, and on the 3-minute order-watch timed job after
-  the watch (at most 60 s, never past 110 s of the run; its failure only adds `paper.error` to the answer), so the alerts
-  and the In-progress marks never wait for somebody to have Print slips open. The 5-minute alerts job was not chosen: a
-  run may use most of its 285 s on slow doors, and its lease reasoning counts that time.
-- **The page waits:** after a 202 the page asks for the printer's word every 2 s (shown as it comes) until it is final
-  for now or 10 minutes pass; the next print of a run or read starts only then, so two jobs are never handed back to back.
+  kept for Retry marking; Shopify unread = every one kept failed), never an order a reprint document of the batch left out
+  (`slip_batches.left_out`, recorded when the document is served): which document came out cannot be told once there were
+  two, and such an order has, or will get, its own newer page. A reprint that can print nothing closes the batch with no
+  paper (`paper.state = closed`, `slips.closed`, shown as closed, nothing marked). A quiet release (R4.5) has no paper and
+  is still marked at once (open: see below).
+- **Settle (`src/lib/slips/paper-watch.ts`):** reads the relay's last 30 minutes and settles every batch with slips not
+  on paper, handed or not. Any named job printed = on paper. A named job in the queue = printing or stuck, never printed
+  again meanwhile. A named job of the office PC's own hand-off that failed or was cancelled with no page out may print
+  again; any page out, `unknown`, or a hand-off from another computer = a person decides. No named job: `waiting` for 90 s
+  plus 4 s a slip after the last hand-off (`MISSING_BASE_S`, `MISSING_PER_SLIP_S`, plus `CLOCK_MARGIN_S` = 30 s, since the
+  relay's, the database's and Loupe's clocks are compared on the NTP assumption), then `missing` (may print again) only if
+  the hand-off was the office PC's own, the watcher was alive at it and never quiet since (`blind` is sticky), and no job
+  Windows logged without a name (`log#…`) came out since; otherwise a person decides. A hand-off whose job never showed
+  makes a later failed job of the batch ambiguous: a person decides. A hand-off older than the window: a job in the queue
+  whose line left it was lost sight of, everything else is too old to check; both = a person decides. A batch never
+  handed is settled by a named line only (in the queue stops its automatic print, printed confirms it). No line filter on
+  time: the batch id is unique. The office PC prints a batch again by itself at most 3 times after the first hand-off,
+  then the owner hears once. Hard rule 5: a batch still not on paper 15 minutes after its last hand-off
+  (`NOT_ON_PAPER_ALERT_S`), whatever its state, raises one `not_on_paper` alert for that hand-off (key
+  `age:<batch>:<hand-off count>`), none while the three-tries or the watcher-off alert covers it. The settle runs on every
+  Print slips read (only for an operator: it waits for the app_users check, memoised per request, so no extra round
+  trip), whenever a page waits on a batch, on each reprint request, and on the 3-minute order-watch timed job after the
+  watch (at most 60 s, never past 110 s of the run; its failure only adds `paper.error` to the answer). The 5-minute alerts
+  job was not chosen: a run may use most of its 285 s on slow doors.
+- **Reprints:** the office PC's own reprint of a batch not on paper sends `X-Loupe-Auto`; the server settles that batch
+  then and refuses (409, the batch's own sentence) unless it may print again by itself at that moment, so a read's list
+  minutes old after the waits before it never prints a batch that came out meanwhile. A person's Print now and Reprint
+  are refused, and their buttons off, while a job of the batch may be on its way (printing, stuck, waiting); a batch on
+  paper reprints as before. The Not on paper list says how many more batches it does not show.
+- **The page waits:** after a hand-off the page asks for the printer's word every 2 s (shown as it comes) until it is
+  final for now or 10 minutes pass on the page's clock, however slow each answer; a failed acknowledgement is tried again
+  inside that wait. The next print of a run or read starts only then, so two jobs are never handed back to back.
+
+Open: a quiet release is marked at once although the slip it rides on may still be waiting for its paper; doing it right
+needs the carrying slip's batch found at the release (a new store read), the release recorded on that batch, and the
+confirmation marking it, with what happens when that batch closes instead.
 
 Rollout order: migration `20261214170000_paper_watch.sql`, deploy, reload the office PC's Print slips page, then
 `PAPER_WATCH=on` and restart. Turning it off, or rolling back past D212, with batches handed and not confirmed lists them
