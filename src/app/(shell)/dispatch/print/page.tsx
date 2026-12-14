@@ -27,11 +27,13 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   let rows: PreviewRow[] = [], leftOut: string[] = [], unprinted = 0, truncated = false, oldest: number | null = null, batches: PrintBatch[] = [], waiting: WaitingPage[] = [], due = 0
   let needAddress: string[] = [], pairs: string[][] = [], unacked: UnackedBatch[] = []
   // D212: with the paper watch on, what the printer said is settled first, so both batch lists show it; off, nothing waits.
+  // The settle writes (on paper, In progress in Shopify), so it waits for the app_users check: `currentOperator` is the
+  // check requireOperatorWith awaits, memoised per request, so this adds no round trip; a non-operator settles nothing.
   const watched = paperWatchOn()
   let alive = false
   // The orders to print, the batches already printed and the waiting pages do not depend on each other: read together, with the sign-in check (D174).
   const [picked, printed, open, dueCount, notOnPaper] = await requireOperatorWith(() => {
-    const reconciled = watched ? reconcilePaper(livePaperDeps()).then(result => { alive = result.alive }, cause => console.error('paper watch: not settled', cause instanceof Error ? cause.message : String(cause))) : null
+    const reconciled = watched ? currentOperator().then(operator => (operator ? reconcilePaper(livePaperDeps()) : null)).then(result => { alive = result?.alive ?? false }, cause => console.error('paper watch: not settled', cause instanceof Error ? cause.message : String(cause))) : null
     const after = (read: () => Promise<SlipBatchRow[]>) => (reconciled ? reconciled.then(read) : read())
     return Promise.allSettled([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), after(() => listBatches(12)), openPages(), duePageCount(), after(() => unackedBatches())])
   }, auto ? '/dispatch/print?auto' : undefined) // the office PC signs in each morning and must land back here

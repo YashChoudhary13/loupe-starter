@@ -5211,7 +5211,11 @@ off, every path is as before, and the code reads none of the new columns.
   minutes after its last hand-off (`NOT_ON_PAPER_ALERT_S`), whatever its state, raises one `not_on_paper` alert for that
   hand-off (key `age:<batch>:<hand-off count>`), none while the three-tries or the watcher-off alert covers it; a page
   frozen inside print() leaves its batch "never reached the printer" with nobody to print it again, and this says so.
-  The settle runs only when Print slips is read or a page waits on a batch: no timed job runs it yet.
+  The settle runs on every Print slips read (only for an operator: it waits for the app_users check, which is memoised
+  per request, so no extra round trip), whenever a page waits on a batch, and on the 3-minute order-watch timed job after
+  the watch (at most 60 s, never past 110 s of the run; its failure only adds `paper.error` to the answer), so the alerts
+  and the In-progress marks never wait for somebody to have Print slips open. The 5-minute alerts job was not chosen: a
+  run may use most of its 285 s on slow doors, and its lease reasoning counts that time.
 - **The page waits:** after a 202 the page asks for the printer's word every 2 s (shown as it comes) until it is final
   for now or 10 minutes pass; the next print of a run or read starts only then, so two jobs are never handed back to back.
 
