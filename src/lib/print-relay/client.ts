@@ -41,8 +41,8 @@ export async function relayJob(id: string): Promise<{ id: string; status: string
 export interface PrinterLine { key: string; job: number; document: string; pages: number; printed: number; statuses: string[]; last: string[]; outcome: string; by: string; seconds: number; at: string; seen: number }
 /** The watcher's lines seen after `since` (unix seconds), oldest first, at most 500; `watch_seen` its last post, 0 if never.
  * Lines not of that shape are dropped here, at the boundary. Throws a RelayError when the relay cannot be read. */
-export async function relayPrinter(since: number): Promise<{ watch_seen: number; jobs: PrinterLine[] }> {
-  const answer = (await (await call(`/system/printer?since=${since}`, { signal: AbortSignal.timeout(5_000) })).json().catch(() => null)) as { watch_seen?: unknown; jobs?: unknown } | null
+export async function relayPrinter(since: number, timeoutMs = 5_000): Promise<{ watch_seen: number; jobs: PrinterLine[] }> {
+  const answer = (await (await call(`/system/printer?since=${since}`, { signal: AbortSignal.timeout(timeoutMs) })).json().catch(() => null)) as { watch_seen?: unknown; jobs?: unknown } | null
   if (!answer || typeof answer.watch_seen !== 'number' || !Array.isArray(answer.jobs)) throw new RelayError('The office print relay answered something else.', 502)
   const jobs = (answer.jobs as Partial<PrinterLine>[]).filter((line): line is PrinterLine => !!line && typeof line.key === 'string' && typeof line.document === 'string' && typeof line.outcome === 'string' && typeof line.seen === 'number')
   return { watch_seen: answer.watch_seen, jobs: jobs.map(line => ({ ...line, last: Array.isArray(line.last) ? line.last.filter(word => typeof word === 'string') : [] })) }

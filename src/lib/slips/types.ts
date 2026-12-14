@@ -83,17 +83,21 @@ export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'or
 /** A print request that printed something, or recorded baseline rows. `rows`: the slip rows it created; `pages` (D192): the
  * pages it printed, which may belong to rows of earlier batches. A batch before D192 has no pages: its rows are its paper. */
 export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; booked_number: string | null; printed_at: string | null }
-/** D212: what the printer said of a batch's last hand-off (`slip_batches.paper`). `unchecked` covers Windows saying nothing
- * of a job that left the queue (`unknown`), the watcher off and a hand-off too old to check: a person decides. `jobs`: every
- * Windows job key seen for the batch; `before`: the keys of earlier hand-offs' jobs, never read as the last hand-off's. */
+/** D212: what the printer said of a batch's last hand-off (`slip_batches.paper`). `unchecked` covers every case Loupe
+ * cannot tell (Windows said nothing, the watcher off, the relay unreadable past the window, a job it cannot attribute, a
+ * hand-off too old to check): a person decides. */
 export type PaperState = 'waiting' | 'printing' | 'stuck' | 'printed' | 'failed' | 'cancelled' | 'missing' | 'unchecked' | 'closed'
-/** `office`: the hand-off came from the office PC's own page; `blind`: the watcher was off at or after it (never missing);
- * `alerted`: the three-tries alert went; `aged`: the 15-minute alert of this hand-off went. A new hand-off resets all.
- * `closed` (with acked_at): nothing of the batch could print again, so it was closed with no paper. */
 /** A job of the batch is, or may still be, on its way: nothing prints it again, a person neither (lead's ruling 4). */
 export const AT_PRINTER: ReadonlySet<string> = new Set<PaperState>(['printing', 'stuck', 'waiting'])
-export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; jobs?: string[]; before?: string[]; office?: boolean; blind?: boolean; alerted?: true; aged?: true }
+/** What the printer said of the latest hand-off. `first`: when Loupe first saw each Windows job of the batch (unix seconds,
+ * Loupe's clock), so a job belongs to the hand-off before it; `blind`: a relay read since the hand-off showed the watcher not
+ * alive (sticky for that hand-off); `alerted`: the three-tries alert went; `aged`: the 15-minute alert of this hand-off went.
+ * `closed` (with acked_at): nothing of the batch could print again, so it was closed with no paper. */
+export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; first?: Record<string, number>; blind?: boolean; alerted?: true; aged?: true }
+/** One hand-off, set once by its first landed acknowledgement: the page's id for it, its own moment (Loupe's clock), whether
+ * the office PC's own page sent it, and whether a relay read then showed the watcher not alive. */
+export interface Hand { id: string; at: string; office: boolean; blind: boolean }
 /** `acked_at`: on paper (D212: by the printer's word or a person's, with the paper watch on; at the hand-off without it). */
 export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; acked_at?: string | null; rows: SlipPrintRow[]; pages?: BatchPage[]
   /** D212, read only with the paper watch on. */
-  handed_at?: string | null; handed_count?: number; paper?: Paper | null; left_out?: string[] }
+  handed_at?: string | null; handed_count?: number; hands?: Hand[]; paper?: Paper | null; left_out?: string[] }

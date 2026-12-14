@@ -453,11 +453,14 @@ const DECIDES: ReadonlySet<string> = new Set([...FIRST, 'courier'])
  * also marks In progress the orders its first print did not get to, by the first print's rules, since a slip on paper
  * whose order is not In progress is refused at the scan. Never a held or unpaid order (read now); a fulfilment order In
  * progress already is left as it is; a failed mark is stored for the batch's Retry, as at the first print. */
+/** `every` (D212, a confirmation on paper, lead's ruling 4): a page of any other kind marks its order too, but only an order
+ * not In progress at all yet (its first slip's mark never happened), so an edit's added part stays OPEN until its own page. */
 export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_id' | 'order_name' | 'mark' | 'page'>[], orders: readonly SlipOrder[], by: string,
-  deps: { reportProgress: PrintDeps['reportProgress']; setProgress: PrintStore['setProgress'] }): Promise<{ marked: string[]; failed: { name: string; error: string }[] }> {
+  deps: { reportProgress: PrintDeps['reportProgress']; setProgress: PrintStore['setProgress'] }, every = false): Promise<{ marked: string[]; failed: { name: string; error: string }[] }> {
   const byId = new Map(orders.map(order => [order.id, order])), note = `Packing slip printed from Loupe by ${by}`
   const marked: string[] = [], failed: { name: string; error: string }[] = []
-  const todo = rows.filter(row => MARKING.has(row.page?.kind ?? '') && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
+  const unmarked = (id: string) => !byId.get(id)?.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
+  const todo = rows.filter(row => (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
   for (let start = 0; start < todo.length; start += MARK_AT_ONCE) {
     await Promise.all(todo.slice(start, start + MARK_AT_ONCE).map(async row => {
       const result = await markInProgress(byId.get(row.order_id)!, row.mark, note, deps.reportProgress)

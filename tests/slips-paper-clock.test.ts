@@ -106,8 +106,9 @@ describe('Print slips settles the paper only for an operator (D212)', () => {
   })
   it('the wiring: the settle\'s watcher, then each batch\'s word, decide what the office PC\'s read prints again by itself', async () => {
     on(); mocks.currentOperator.mockResolvedValue({ email: 'office@example.test', role: 'operator' })
-    const listed = (id: string, handed: number, paper: object | null) => ({ id, printed_by: 'office', printed_at: '2026-12-14T05:00:00Z', order_count: 2, from_number: null, acked_at: null, rows: [], pages: [], handed_at: handed ? '2026-12-14T05:01:00Z' : null, handed_count: handed, paper })
-    mocks.unackedBatches.mockResolvedValue([listed('missing', 1, { state: 'missing', note: 'never reached', office: true }), listed('stuck', 1, { state: 'stuck', note: 'paper out', office: true }), listed('never', 0, null), listed('laptop', 1, { state: 'missing', note: '', office: false })])
+    const listed = (id: string, handed: number, paper: object | null, office = true) => ({ id, printed_by: 'office', printed_at: '2026-12-14T05:00:00Z', order_count: 2, from_number: null, acked_at: null, rows: [], pages: [], handed_at: handed ? '2026-12-14T05:01:00Z' : null, handed_count: handed,
+      hands: handed ? [{ id: 'hand-0001', at: '2026-12-14T05:01:00Z', office, blind: false }] : [], paper })
+    mocks.unackedBatches.mockResolvedValue([listed('missing', 1, { state: 'missing', note: 'never reached' }), listed('stuck', 1, { state: 'stuck', note: 'paper out' }), listed('never', 0, null), listed('laptop', 1, { state: 'missing', note: '' }, false)])
     const officeRead = async (alive: boolean) => {
       mocks.reconcilePaper.mockResolvedValue({ alive, papers: new Map() })
       renderToString(await PrintSlipsPage({ searchParams: Promise.resolve({ auto: '' }) }))
