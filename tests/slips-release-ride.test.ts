@@ -24,6 +24,14 @@ describe('R4.5: a released hold that rides on a booked number', () => {
     expect([w.row(7314).held_at, w.row(7314).strip.ridesOn?.order, w.state.reported.includes('fo7314')]).toEqual([null, 7315, true])
     expect((await scan(w, X1, rows(w), true)).sent).toEqual([7314, 7315])
   })
+  it('D212: with the paper watch on, a quiet release has no paper to wait for, so it is still marked In progress at once', async () => {
+    const w = printWorld({ open: [onHold(as(7314))], decide: decideParcel })
+    await print(w); w.advance(3_600_000); w.state.open.push(as(7315)); await print(w)
+    swap(w, 7314, lift); await release(w, 7314)
+    w.deps.paperWatch = true
+    await expect(print(w)).resolves.toMatchObject({ printed: 0, batchId: null })
+    expect(w.state.reported.includes('fo7314')).toBe(true); expect(w.row(7314).progress).toBe('marked')
+  })
   it('a later page of a quietly released order names no slip date: nothing printed that day, so it prints the full list', async () => {
     const w = printWorld({ open: [onHold(as(7314))], decide: decideParcel })
     await print(w)

@@ -124,6 +124,9 @@ export interface PrintDeps {
   newToken(): string
   /** Point 36: how long one request may work from its start (60 s; Cloudflare cuts a request at 100 s). Tests shorten it. */
   workMs?: number
+  /** D212: the paper watch is on: a page that goes on paper marks its order In progress once the printer confirms it
+   * (`paper-watch.ts`), never in this request. */
+  paperWatch?: boolean
 }
 /** `needAddress` (R1.4): orders whose slip printed without an address and still have none. `pairs` (R0, point 27): the
  * same customer by the packing-list rules at different addresses, which Loupe never clubs; the owner sees them. */
@@ -297,6 +300,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       // In progress: first slips and released holds that go now (R4.5), and the open part an edit added (point 39: the scan
       // and By hand fulfil only the In progress part); the other pages' orders are In progress already.
       if (kind !== 'slip' && kind !== 'released' && kind !== 'added') return
+      if (deps.paperWatch && !done.quiet) return // D212: marked once the printer confirms the paper; a quiet release has none
       if (marking.has(order.id)) return // its released and Order edited pages print together (ED-L): one report
       marking.add(order.id)
       const result = await markInProgress(order, done.mark, note, deps.reportProgress)

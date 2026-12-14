@@ -4,6 +4,7 @@ import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
 import { raiseAlert } from '@/lib/flow/alerts'
+import { paperWatchOn } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
@@ -66,6 +67,7 @@ export async function POST(request: Request) {
       couriers: couriers(serverEnv), canBook: id => canBook(id, serverEnv), decide: decideParcel,
       alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
       now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
+      paperWatch: paperWatchOn(), // D212: In progress once the printer confirms the paper
     }, onlyNumber)
     if (!outcome.printed) return text(nothingPrinted(outcome), 409, outcome.left)
     const html = renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: `Qimati packing slips ${outcome.printedAt.slice(0, 10)}`, printedBy: by, printedAt: outcome.printedAt, backHref: '/dispatch/print' })
