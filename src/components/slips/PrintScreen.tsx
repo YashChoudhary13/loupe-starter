@@ -163,7 +163,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
           <button type="submit" className={`${pill} bg-ink text-white`} disabled={!single.trim() || stage !== 'idle'}>Print one</button>
         </div>
       </div>
-      <p className="mt-2 text-[13px] text-ink-soft">First slip, or a reprint if it already printed. Other orders stay waiting. Linked first slips need Print all.</p>
+      <p className="mt-2 text-[13px] text-ink-soft">First slip, the In progress page of a released hold, or a reprint if it already printed. Other orders stay waiting. Linked first slips need Print all.</p>
     </form>
 
     <form method="post" action="/api/slips" onSubmit={print} className="mt-6 rounded-card bg-surface p-4 md:p-6">

@@ -220,7 +220,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const baseline = selection.baseline.filter(o => inserted.has(o.id)).length
   // 2. Every page due now, the ones just queued among them.
   const pages = (one ? await store.claimOne(token, one.orderId) : await store.claimDue(token)).sort((a, b) => a.order_number - b.order_number || a.created_at.localeCompare(b.created_at))
-  if (one && !pages.length) throw new SinglePrintError(`Qimati${onlyNumber}'s first slip is not ready. Check its waiting page; a print already in progress will appear under Not on paper.`)
+  if (one && !pages.length) throw new SinglePrintError(`Qimati${onlyNumber}'s slip is not ready. Check its waiting page; a print already in progress will appear under Not on paper.`)
   if (!pages.length && !baseline) throw new NothingToPrint(selection.leftOut.length ? `Nothing new to print. Left out, payment not received: ${selection.leftOut.join(', ')}.` : undefined)
   const read = Date.now()
 

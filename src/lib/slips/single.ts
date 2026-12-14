@@ -36,7 +36,7 @@ export function singleDeps(deps: PrintDeps, order: SlipOrder): PrintDeps {
       claimDue: async () => refuse(), claimWaiting: async () => [],
       claimOne: async (token, id) => {
         only(id); const claimed = await store.claimOne(token, id)
-        for (const p of claimed) { only(p.order_id); if (p.kind !== 'slip') refuse(); pages.add(p.id) }
+        for (const p of claimed) { only(p.order_id); if (p.kind !== 'slip' && p.kind !== 'released' && p.kind !== 'added') refuse(); pages.add(p.id) }
         return claimed
       },
       markPage: async (id, token, fields) => { page(id); return store.markPage(id, token, fields) },
@@ -56,12 +56,13 @@ export function singleDeps(deps: PrintDeps, order: SlipOrder): PrintDeps {
   }
 }
 
-/** Keep the complete read for packing rules, but insert and claim only this first slip. Linked first prints need the
+/** Keep the complete read for packing rules, but insert and claim only this first slip, or this order's waiting
+ * "Hold -> In progress" page (owner, 14 Dec 2026). Linked first prints need the
  * coordinated bulk path: it can move tracking numbers and print waiting riders, which a one-order request must not do. */
 export async function singleSelection(selection: Selection, number: number, store: Pick<PrintStore, 'rows' | 'linkedOrders'>): Promise<{ selection: Selection; orderId: string }> {
   parseSingleOrder(String(number))
   const order = selection.orders.find(o => num(o.name) === number)
-  if (!order) throw new SinglePrintError(`Qimati${number} is not an open order waiting for its first slip.`)
+  if (!order) throw new SinglePrintError(`Qimati${number} is not an open order waiting for its first slip or its released-hold page.`)
   if (!paid(order)) throw new SinglePrintError(`Qimati${number} is not paid, so its slip cannot print yet.`)
   const grouped = (customers([...selection.orders]).group.get(order.id) ?? []).some(o => o.id !== order.id)
   const same = selection.orders.some(o => o.id !== order.id && personKey(o) === personKey(order))

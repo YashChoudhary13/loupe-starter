@@ -3,6 +3,7 @@ import { decideParcel } from '@/lib/slips/club'
 import { printSlips, select } from '@/lib/slips/print'
 import { renderSlipDocument } from '@/lib/slips/render'
 import { parseSingleOrder, singleDeps } from '@/lib/slips/single'
+import { onHold, packing, swap } from './helpers/club-world'
 import { gid, order, printWorld, seedRow } from './helpers/print-world'
 
 const printOne = (w: ReturnType<typeof printWorld>, number: number) => printSlips('operator', null, w.deps, number)
@@ -86,6 +87,41 @@ describe('Print one order', () => {
     w.deps.carrierFor = async () => ({ carrier: 'DTDC', dtdc: 'served', delhivery: 'not asked' })
     expect((await printOne(w, 20)).rows.map(r => r.order_number)).toEqual([20])
     expect(w.state.rows.has(gid(30))).toBe(false)
+  })
+
+  // Owner, 14 Dec 2026 (10002): a hold he released reprinted its HOLD slip from Print one; the In progress page needed Print all.
+  const released = async () => {
+    const w = printWorld({ open: [onHold(order(20)), order(30)], decide: decideParcel })
+    await printSlips('operator', null, w.deps) // 20 prints HOLD, 30 prints PACK
+    expect(w.row(20).mark).toBe('HOLD'); expect(w.row(20).held_at).toBeTruthy()
+    swap(w, 20, packing); w.advance(60_000)
+    await w.store.queuePage({ orderId: gid(20), orderNumber: 20, kind: 'released', by: 'order-watch' })
+    return w
+  }
+  it('prints a released hold\'s In progress page alone: booked, hold cleared, nothing else claimed', async () => {
+    const w = await released()
+    w.state.open.push(order(40)) // a fresh order that must stay waiting
+    const before30 = structuredClone(w.pagesOf(30)), bulkClaim = vi.spyOn(w.store, 'claimDue')
+    const out = await printOne(w, 20)
+    expect(out).toMatchObject({ printed: 1, booked: { Qimati20: expect.any(String) } })
+    expect(out.rows.map(r => r.order_number)).toEqual([20])
+    expect(w.row(20).mark).toBe('PACK'); expect(w.row(20).held_at).toBeNull()
+    expect(w.row(20).strip.tracking?.number).toBe(out.booked.Qimati20)
+    expect(w.pagesOf(20).map(p => [p.kind, p.state])).toEqual([['slip', 'printed'], ['released', 'printed']])
+    expect(w.pagesOf(30)).toEqual(before30); expect(w.state.rows.has(gid(40))).toBe(false)
+    expect(bulkClaim).not.toHaveBeenCalled()
+    await expect(printOne(w, 20)).rejects.toThrow(/not ready/) // nothing waits now: the route sends this to the stored reprint
+  })
+  it('leaves a released hold to Print all when another page of the order waits, or when it clubs', async () => {
+    const w = await released()
+    await w.store.queuePage({ orderId: gid(20), orderNumber: 20, kind: 'address', by: 'order-watch' })
+    await expect(printOne(w, 20)).rejects.toThrow(/not ready/)
+    expect(w.pagesOf(20).filter(p => p.state === 'queued').map(p => p.kind).sort()).toEqual(['address', 'released'])
+    const first = onHold(order(20)), club = printWorld({ open: [first, order(30, { phone: first.phone })], decide: decideParcel })
+    await printSlips('operator', null, club.deps)
+    swap(club, 20, packing); await club.store.queuePage({ orderId: gid(20), orderNumber: 20, kind: 'released', by: 'order-watch' })
+    await expect(printOne(club, 20)).rejects.toThrow(/Print all/)
+    expect(club.pagesOf(20).find(p => p.kind === 'released')!.state).toBe('queued')
   })
 
   it.each([0, -1, 1.5, 100_000_000, NaN])('rejects invalid core target %s before mutations', async n => {

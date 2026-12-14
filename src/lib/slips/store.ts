@@ -95,10 +95,12 @@ export async function loadRowByNumber(orderNumber: number): Promise<SlipPrintRow
   return (data as unknown as SlipPrintRow | null) ?? null
 }
 
-/** Only a page that printed (or a legacy row with no queue history) is a reprint. A dropped-only first slip is not. */
-export async function firstSlipState(orderId: string): Promise<'pending' | 'printed' | 'blocked'> {
+/** Only a page that printed (or a legacy row with no queue history) is a reprint. A dropped-only first slip is not.
+ * 'released': its "Hold -> In progress" page waits, so Print one prints that page and never the stored HOLD slip again. */
+export async function firstSlipState(orderId: string): Promise<'pending' | 'printed' | 'released' | 'blocked'> {
   const { data, error } = await db().from('slip_pages').select('kind,state').eq('shop_domain', shop()).eq('order_id', orderId)
   if (error) throw new Error(READ_FAILED)
+  if (data?.some(p => p.kind === 'released' && ['queued', 'red', 'working'].includes(p.state))) return 'released'
   if (!data?.length || data.some(p => p.state === 'printed')) return 'printed'
   return data.some(p => p.kind === 'slip' && ['queued', 'red', 'working', 'question'].includes(p.state)) ? 'pending' : 'blocked'
 }
@@ -170,7 +172,7 @@ export function supabasePrintStore(): PrintStore {
     },
     claimOne: async (token, orderId) => {
       const { data, error } = await db().rpc('slip_claim_one', { p_shop: shop(), p_token: token, p_order_id: orderId })
-      if (error) throw new Error('This order\'s first slip could not be claimed. Nothing else was printed.')
+      if (error) throw new Error('This order\'s slip could not be claimed. Nothing else was printed.')
       return (data ?? []) as SlipPage[]
     },
     linkedOrders: async number => {
