@@ -142,6 +142,13 @@ describe('the confirmation, the closed answer and the settle list read their col
     expect(db.rpcs.find(call => call.fn === 'slip_confirm')?.args).toMatchObject({ p_orders: [gid(1)], p_reason: PENDING_MARK })
     expect(db.tables.slip_prints!.map(row => [row.order_id, row.progress])).toEqual([[gid(1), 'marked'], [gid(2), 'not_needed']])
   })
+  it('a page that printed HOLD never marks, read through loadBatch (printed_mark in its select), whatever the row says now', async () => {
+    seed()
+    db.tables.slip_pages!.find(page => page.order_id === gid(2))!.printed_mark = 'HOLD' // its slip printed HOLD; the row now says PACK
+    const answer = await paperByHand(new Request('https://x/', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site' } }), params(B))
+    expect(answer.status).toBe(200)
+    expect(mocks.reportProgress.mock.calls.map(call => call[1])).toEqual(['fo1'])
+  })
   it('a closed batch answers closed to a waiting page, never "on paper"', async () => {
     seed({ acked_at: ago(5), paper: { state: 'closed', note: 'Closed with no paper.' } })
     expect(await (await paperRoute(new Request('https://x/'), params(B))).json()).toEqual({ state: 'closed', note: 'Closed with no paper.' })
