@@ -13,7 +13,7 @@ type Answer = { status?: number; body?: string; batch?: string; left?: number } 
  * on the page's clock, which `sleep` moves too; `office`: the office PC's own page. */
 function page(answers: Record<string, Answer[]> | ((path: string, init?: RequestInit) => Answer | undefined), options: { slow?: (path: string) => number; office?: boolean } = {}) {
   const posts: string[] = [], prints: { html: string; jobName?: string }[] = [], notes: (string | null)[] = [], slept: number[] = [], headers: Record<string, string>[] = [], sent: { path: string; headers: Record<string, string> }[] = [], limits: number[] = []
-  let refreshes = 0
+  let refreshes = 0, ids = 0
   const clock = { now: 0 }
   const io: PrinterIO = {
     fetch: async (path, init) => {
@@ -27,7 +27,7 @@ function page(answers: Record<string, Answer[]> | ((path: string, init?: Request
     },
     printDocument: async (html, handed, jobName) => { handed?.(); prints.push({ html, jobName }) },
     stage: () => {}, note: note => { notes.push(note) }, left: () => {}, refresh: () => { refreshes++ }, sleep: async ms => { slept.push(ms); clock.now += ms },
-    unrecorded: () => {}, timer: (_then, ms) => { limits.push(ms); return () => {} }, now: () => clock.now, office: options.office,
+    unrecorded: () => {}, timer: (_then, ms) => { limits.push(ms); return () => {} }, now: () => clock.now, office: options.office, newId: () => `hand-${++ids}`,
   }
   return { run: printer(io), posts, prints, notes, slept, headers, sent, limits, clock, refreshes: () => refreshes }
 }
@@ -47,10 +47,23 @@ describe('the page waits for the printer\'s word after a hand-off (paper watch o
   it('the acknowledgement says the page named the job, and whether it is the office PC\'s own page (finding 3)', async () => {
     const p = page({ '/api/slips/b1': [doc('b1')] })
     await p.run.printBatch('b1')
-    expect(p.headers).toEqual([{ 'x-loupe-named': '1' }])
+    expect(p.headers).toEqual([{ 'x-loupe-named': '1', 'x-loupe-hand': 'hand-1', 'x-loupe-hand-age': '0' }])
     const office = page({ '/api/slips/b1': [doc('b1')] }, { office: true })
     await office.run.printBatch('b1')
-    expect(office.headers).toEqual([{ 'x-loupe-named': '1', 'x-loupe-office': '1' }])
+    expect(office.headers).toEqual([{ 'x-loupe-named': '1', 'x-loupe-office': '1', 'x-loupe-hand': 'hand-1', 'x-loupe-hand-age': '0' }])
+  })
+  it('second review, ruling 2: every acknowledgement of one hand-off carries its id and how long ago it happened, later reads too', async () => {
+    const p = page({ '/api/slips/b1': [doc('b1')], '/api/slips/b1/ack': [{ status: 500 }, { status: 500 }, { status: 500 }, { status: 500 }, { status: 500 }], '/api/slips/b1/paper': [{ status: 404 }] }, { slow: path => (path.endsWith('/ack') ? 1_000 : 0) })
+    await p.run.autoRun({ batches: ['b1'], fresh: false }, '') // three tries fail; a Loupe without the paper route: kept as printed here, not recorded
+    p.clock.now += 180_000
+    await p.run.autoRun({ batches: ['b1'], fresh: false }, '') // the next read tries the acknowledgement again: the same hand-off
+    expect(p.headers.map(header => header['x-loupe-hand'])).toEqual(['hand-1', 'hand-1', 'hand-1', 'hand-1'])
+    expect(p.headers.map(header => Number(header['x-loupe-hand-age']))).toEqual([0, 2_000, 5_000, 186_000])
+  })
+  it('second review, ruling 7: the 10 minutes count from the hand-off, so slow first acknowledgement tries are inside them', async () => {
+    const p = page(path => (path === '/api/slips/b1' ? doc('b1') : path.endsWith('/ack') ? { status: 500 } : path.endsWith('/paper') ? word('waiting') : undefined), { slow: path => (path.endsWith('/ack') ? ACK_LIMIT_MS : 0) })
+    await p.run.printBatch('b1')
+    expect(p.clock.now).toBeLessThanOrEqual(PAPER_WAIT_MS + ACK_LIMIT_MS) // never 10 minutes after the first three tries' 48 s
   })
   it('finding 2 (R4): the office PC asks the server before each reprint of its read, across the waits; a refusal prints nothing and the read goes on', async () => {
     const server = { bOnPaper: false }
