@@ -11,14 +11,17 @@ import type { Mark } from '@/lib/slips/types'
 import { autoWork, PRINTED_NOT_RECORDED, printer, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
-export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[] }
+/** `paper` (D212, paper watch on only): on paper, or only sent to the printer. */
+export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[]; paper?: string }
 /** Auto print (?auto): whether the server's clock is before the dispatch cutoff, and when it read the orders. */
 export interface AutoPrint { due: boolean; readAt: string }
 /** A page that did not print (D192): red (its booking or courier check failed, tried again by itself), a question (R3.6),
  * or stuck in a print that stopped. `stopped`: red for 2 days, so it waits for Retry. */
 export interface WaitingPage { id: string; name: string; kind: PageKind; state: 'red' | 'question' | 'working'; red: 'account' | 'check' | 'answer_lost' | 'wait' | null; reason: string; since: string | null; older: number | null; stopped: boolean }
 /** Point 37: a batch made more than two minutes ago that the page never acknowledged handing to the browser's print. */
-export interface UnackedBatch { id: string; count: number; printedAt: string; first: number | null; last: number | null }
+/** D212, paper watch on only: `paper`, what the printer said of a batch handed to the print (null: never handed); `auto`,
+ * whether the office PC's page may print it again by itself. */
+export interface UnackedBatch { id: string; count: number; printedAt: string; first: number | null; last: number | null; paper?: { state: string; note: string } | null; auto?: boolean }
 export interface PrintScreenProps {
   rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
@@ -31,11 +34,27 @@ const MARK_CLASS: Record<Mark, string> = { PACK: 'text-ink', HOLD: 'text-amber',
 const count = (rows: PreviewRow[], mark: Mark) => rows.filter(row => row.mark === mark).length
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+/** D212: kiosk Chrome names the Windows print job after the top page's title, so while a batch prints the title is
+ * `Qimati slips <batch id>` and the office PC's watcher can say which batch came out. The page's own title comes back 3 s
+ * after the print returns; a print started meanwhile keeps the page's own title to come back to. */
+export const TITLE_BACK_MS = 3_000
+let titleBack: { title: string; cancel: () => void } | null = null
+function nameJob(name: string): () => void {
+  titleBack?.cancel()
+  const title = titleBack?.title ?? document.title
+  document.title = name
+  return () => {
+    const id = setTimeout(() => { document.title = title; titleBack = null }, TITLE_BACK_MS)
+    titleBack = { title, cancel: () => clearTimeout(id) }
+  }
+}
+
 /** Opens the browser's print dialog on a slip document from a hidden frame, so it appears over this page and nothing leaves
  * it (D152, the D139 pattern). The frame's load waits for every product photo; after 15 s the dialog opens anyway, since a
  * stalled photo once held a print (2026-10-07). `handed` runs just before the print is called (point 37); a frame another
- * print replaced meanwhile has no window, so it is neither printed nor acknowledged, and its batch shows as not on paper. */
-export function printDocument(html: string, handed?: () => void): Promise<void> {
+ * print replaced meanwhile has no window, so it is neither printed nor acknowledged, and its batch shows as not on paper.
+ * `jobName` (D212): the top page's title while it prints, put back on every path. */
+export function printDocument(html: string, handed?: () => void, jobName?: string): Promise<void> {
   return new Promise(resolve => {
     document.getElementById('slip-print-frame')?.remove()
     const frame = document.createElement('iframe')
@@ -48,7 +67,11 @@ export function printDocument(html: string, handed?: () => void): Promise<void> 
       if (done) return
       done = true
       const win = frame.isConnected ? frame.contentWindow : null
-      if (win) { win.focus(); handed?.(); win.print() }
+      if (win) {
+        win.focus(); handed?.()
+        const back = jobName ? nameJob(jobName) : null
+        try { win.print() } finally { back?.() }
+      }
       resolve()
     }
     frame.onload = go
@@ -56,6 +79,12 @@ export function printDocument(html: string, handed?: () => void): Promise<void> 
     frame.srcdoc = html
     document.body.append(frame)
   })
+}
+
+/** D212, "Paper came out": a person holds the slips of a batch the printer has not confirmed. */
+async function paperCameOut(batchId: string): Promise<{ ok: boolean; message: string }> {
+  const response = await fetch(`/api/slips/${batchId}/paper`, { method: 'POST', credentials: 'same-origin' })
+  return { ok: response.ok, message: (await response.text()) || (response.ok ? 'Recorded as on paper.' : 'Not recorded. Try again.') }
 }
 
 const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
@@ -120,8 +149,12 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     {unacked.length > 0 && <section aria-labelledby="unacked-title" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">
       <h2 id="unacked-title" className="font-medium">Not on paper</h2>
       <ul className="mt-2 grid gap-2">{unacked.map(batch => <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2">
-        <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, {unrecorded.includes(batch.id) ? <b>{PRINTED_NOT_RECORDED}</b> : 'never handed to the printer'}</span>
-        <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle'} onClick={() => printBatch(batch.id)}>Print now</button>
+        <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, {unrecorded.includes(batch.id) ? <b>{PRINTED_NOT_RECORDED}</b> : batch.paper ? batch.paper.note : 'never handed to the printer'}</span>
+        <span className="flex flex-wrap gap-2">
+          {batch.paper && <button type="button" className={`${pill} bg-chip text-ink`} disabled={busy === batch.id} onClick={() => act(batch.id, () => paperCameOut(batch.id))}>Paper came out</button>}
+          <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle'} onClick={() => printBatch(batch.id)}>Print now</button>
+        </span>
+        {messages[batch.id] && <p role="status" className="w-full text-ink">{messages[batch.id]}</p>}
       </li>)}</ul>
     </section>}
     {error && <p role="alert" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">{error}</p>}
@@ -208,7 +241,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
       {batches.length === 0 && <p className="mt-2 text-[13px] text-ink-soft">Nothing printed from Loupe yet.</p>}
       <div className="mt-3 grid gap-3">{batches.map(batch => <div key={batch.id} className="rounded-panel border border-chip bg-white p-3 md:p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-[13px]"><span className="font-medium">{plural(batch.count, 'slip')}</span>{batch.first !== null && <span className="text-ink-soft"> · Qimati{batch.first}{batch.last !== batch.first && ` to Qimati${batch.last}`}</span>}<span className="text-ink-soft"> · {fmtWhen(batch.printedAt)} IST · {batch.printedBy}</span>{batch.baseline > 0 && <span className="text-ink-soft"> · {plural(batch.baseline, 'older order')} recorded as printed before Loupe</span>}</div>
+          <div className="text-[13px]"><span className="font-medium">{plural(batch.count, 'slip')}</span>{batch.first !== null && <span className="text-ink-soft"> · Qimati{batch.first}{batch.last !== batch.first && ` to Qimati${batch.last}`}</span>}<span className="text-ink-soft"> · {fmtWhen(batch.printedAt)} IST · {batch.printedBy}</span>{batch.paper && <span className={batch.paper === 'on paper' ? 'text-ink-soft' : 'text-amber'}> · {batch.paper}</span>}{batch.baseline > 0 && <span className="text-ink-soft"> · {plural(batch.baseline, 'older order')} recorded as printed before Loupe</span>}</div>
           <div className="flex flex-wrap gap-2">
             {batch.failed.length > 0 && <button type="button" className={`${pill} bg-chip`} disabled={busy === batch.id} onClick={() => retry(batch.id)}>{busy === batch.id ? 'Marking…' : `Retry marking ${plural(batch.failed.length, 'order')}`}</button>}
             {batch.count > 0 && <button type="button" className={`${pill} bg-chip`} disabled={stage !== 'idle'} onClick={() => printFrom(`/api/slips/${batch.id}`)}>Reprint</button>}
