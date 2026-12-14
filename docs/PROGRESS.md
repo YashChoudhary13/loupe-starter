@@ -27,6 +27,37 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
+
+**Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
+In progress mean the office PC's paper watch saw the printer print the job, behind `PAPER_WATCH=on`.
+
+**Built:**
+- `supabase/migrations/20261214170000_paper_watch.sql` → `slip_batches.handed_at`, `handed_count`, `paper`; `slip_hand()`;
+  alert kind `not_on_paper`. Additive.
+- `src/lib/print-relay/client.ts` → `relayPrinter(since)` (the watcher's lines, validated), `paperWatchOn()`.
+- `src/lib/slips/paper-watch.ts` → `decide` / `reconcilePaper` (the settle), `confirmPaper` (ack, then `markRecovered`),
+  `mayReprint`, `paperAnswer`.
+- `src/lib/slips/store.ts` → `handBatch`, `paperBatches`, `savePaper`; the batch lists read the new columns only when on.
+- `printSlips` (`paperWatch` dep), `GET /api/slips/<batch>`: no In progress at print or reprint when on.
+- `POST /api/slips/<batch>/ack` → 202 hand-off when on (204 and the old meaning without `X-Loupe-Named`);
+  new `GET|POST /api/slips/<batch>/paper`.
+- `printer.ts`, `PrintScreen.tsx`, the Print slips page → job named `Qimati slips <id>`, the wait for the printer's
+  word, Not on paper states and "Paper came out", Printed batches on paper / sent to the printer.
+
+**Verified:** `npx vitest run`: 2346 passed, 2 failed, 69 skipped; the 23 failing files are the 23 that fail on
+`origin/main` (dccdc3e) in this worktree without a `.env` (SQL tests, webhook HMAC), baseline 2300 passed. New:
+`tests/slips-paper-watch.test.ts` (32), `tests/slips-printer-paper.test.ts` (13), one case in
+`tests/slips-release-ride.test.ts`. 19 hand mutations of the new logic each fail a test. Switch off is proven by the
+unchanged `slips-printer`, `slips-paper`, `slips-print`, `slips-queue-*`, `slips-screen-render` tests plus explicit
+off cases. `tsc --noEmit` clean; `eslint .` 0 errors (5 warnings, all in untouched test files).
+
+**Not finished / known broken:** nothing run against a database, the relay or the office PC; the migration is unapplied.
+Not merged, not deployed, switch not set.
+
+**Next session should start with:** review, then the rollout order in D212 (migration, deploy, reload the office PC's
+Print slips page, `PAPER_WATCH=on`, restart), and one real batch watched end to end.
+
 ## 2026-12-12 — D211 follow-up: review fixes (unreadable switch, rounding tests, operator message)
 
 **Goal this session:** apply the independent review of 42a9845, reviewed as 3421283 before the 14 Dec rebase (Qimati SEO `gst-inclusive-2026-12-12/reports/loupe-review.md`).

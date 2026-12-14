@@ -5178,3 +5178,40 @@ contains D211 (`git merge-base --is-ancestor <D211 commit>
 HEAD`): every older worktree publishes through its own old `publish-product.ts`, the bag scripts included (their D211
 version is branch `claude/bag-draft-scripts-gst`). An armed `publish-category-at --apply` reads the switch at each
 publish, but only once it runs this code.
+
+### D212 — A slip batch is printed, and its orders In progress, only once the printer confirms it (2026-12-14)
+
+On 14 Dec 2026 a batch of 16 slips (the second print job of one run on the office PC's kiosk Chrome) was marked printed
+and its orders In progress when the page handed it to the browser's print, and no paper came out. Owner's rule that day:
+"printed" and In progress mean the printer confirmed the job, not Chrome's hand-off. A watcher on the office PC reports
+each Windows print job to the office print relay (`GET /system/printer?since=`, one line per job: `printing`, `stuck`,
+`printed`, `failed`, `cancelled`, `unknown`; `watch_seen` its last post). Behind `PAPER_WATCH=on` (and the relay set);
+off, every path is as before, and the code reads none of the new columns.
+
+- **Job name:** while a batch's document prints, the top page's title is `Qimati slips <batch id>` (kiosk Chrome names
+  the Windows job after it, proven on the office PC); the page's title comes back 3 s after `print()` returns, on every
+  path. The hold list and the one-order reprint carry no batch and keep the title.
+- **Hand-off is not paper:** `POST /api/slips/<batch>/ack` (same URL) records `handed_at`, `handed_count` (SQL
+  `slip_hand`) and `slips.handed`, answers 202, and leaves `acked_at`, which now means on paper: set by the printer's word
+  (`slips.paper`) or a person's "Paper came out" (`slips.paper_by_hand`). An ack without `X-Loupe-Named` comes from a page
+  opened before this build, whose job the watcher cannot name: it keeps the old meaning (on paper and marked now,
+  `slips.paper_unwatched`), so a page left open across the deploy never prints a batch twice.
+- **No In progress before paper:** the print request and the batch reprint mark nothing; the confirmation marks the
+  batch's first slips, releases and added parts through `markRecovered` (one report per order, the print's note, a failure
+  kept for Retry marking; Shopify unread = every one kept failed). A quiet release (R4.5) has no paper and is marked at once.
+- **Settle (`src/lib/slips/paper-watch.ts`):** every Print slips read and every `GET /api/slips/<batch>/paper` reads the
+  relay's last 30 minutes and settles each batch handed and not on paper: any job printed = on paper; a job in the queue
+  = printing or stuck (never printed again meanwhile); failed, cancelled, or no job 60 s after the hand-off while the
+  watcher spoke = may print again; `unknown`, the watcher quiet 3 minutes or the relay down, or a hand-off older than the
+  window = a person decides, and the owner hears once (`not_on_paper` alert, one per watcher outage). Only lines seen after
+  the batch was made count; a new hand-off moves the jobs seen so far to `paper.before`, so an earlier hand-off's failure is
+  never read as the new one's; a write is kept only at the hand-off it was read for. The office PC prints a batch again by
+  itself at most 3 times after the first hand-off, then the owner hears once.
+- **The page waits:** after a 202 the page asks for the printer's word every 2 s (shown as it comes) until it is final
+  for now or 10 minutes pass; the next print of a run or read starts only then, so two jobs are never handed back to back.
+
+Rollout order: migration `20261214170000_paper_watch.sql`, deploy, reload the office PC's Print slips page, then
+`PAPER_WATCH=on` and restart. Turning it off, or rolling back past D212, with batches handed and not confirmed lists them
+as not on paper again and the office PC prints them again: confirm them by hand first. Rejected: polling the relay from
+the browser (the token stays on the server); counting the hand-off as paper with the watch as a check after (the 14 Dec
+batch would have been In progress for minutes with no paper).
