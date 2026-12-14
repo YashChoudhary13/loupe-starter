@@ -87,7 +87,8 @@ export interface BatchPage { id: string; order_id: string; order_number: number;
  * of a job that left the queue (`unknown`), the watcher off and a hand-off too old to check: a person decides. `jobs`: every
  * Windows job key seen for the batch; `before`: the keys of earlier hand-offs' jobs, never read as the last hand-off's. */
 export type PaperState = 'waiting' | 'printing' | 'stuck' | 'printed' | 'failed' | 'cancelled' | 'missing' | 'unchecked'
-export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; jobs?: string[]; before?: string[]; alerted?: true }
+/** `alerted`: the three-tries alert went; `aged`: the 15-minute alert of this hand-off went (both reset by a new hand-off). */
+export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; jobs?: string[]; before?: string[]; alerted?: true; aged?: true }
 /** `acked_at`: on paper (D212: by the printer's word or a person's, with the paper watch on; at the hand-off without it). */
 export interface SlipBatchRow { id: string; printed_by: string; printed_at: string; order_count: number; from_number: number | null; acked_at?: string | null; rows: SlipPrintRow[]; pages?: BatchPage[]
   /** D212, read only with the paper watch on. */

@@ -5207,7 +5207,11 @@ off, every path is as before, and the code reads none of the new columns.
   window = a person decides, and the owner hears once (`not_on_paper` alert, one per watcher outage). Only lines seen after
   the batch was made count; a new hand-off moves the jobs seen so far to `paper.before`, so an earlier hand-off's failure is
   never read as the new one's; a write is kept only at the hand-off it was read for. The office PC prints a batch again by
-  itself at most 3 times after the first hand-off, then the owner hears once.
+  itself at most 3 times after the first hand-off, then the owner hears once. Hard rule 5: a batch still not on paper 15
+  minutes after its last hand-off (`NOT_ON_PAPER_ALERT_S`), whatever its state, raises one `not_on_paper` alert for that
+  hand-off (key `age:<batch>:<hand-off count>`), none while the three-tries or the watcher-off alert covers it; a page
+  frozen inside print() leaves its batch "never reached the printer" with nobody to print it again, and this says so.
+  The settle runs only when Print slips is read or a page waits on a batch: no timed job runs it yet.
 - **The page waits:** after a 202 the page asks for the printer's word every 2 s (shown as it comes) until it is final
   for now or 10 minutes pass; the next print of a run or read starts only then, so two jobs are never handed back to back.
 

@@ -34,6 +34,9 @@ const ACK_LATE_S = 60
 export const WATCH_ALIVE_S = 3 * 60
 /** Hand-offs after the first that the office PC makes by itself; then a person decides and the owner hears once. */
 export const AUTO_TRIES = 3
+/** Hard rule 5 (alert on age, not status): still not on paper this long after its last hand-off, whatever the printer
+ * said (a page frozen inside print() can never print it again), the owner hears once for that hand-off. */
+export const NOT_ON_PAPER_ALERT_S = 15 * 60
 const AGAIN: ReadonlySet<PaperState> = new Set(['missing', 'failed', 'cancelled'])
 /** The pages whose print marks the order In progress (printSlips' rule): a first slip, a release, an edit's added part. */
 const MARKING: readonly string[] = ['slip', 'released', 'added']
@@ -62,7 +65,7 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   const latest = new Map<string, PrinterLine>() // one line per job; the relay answers oldest first, so the later one stays
   for (const line of read?.jobs ?? []) if (line.document.includes(jobName(batch.id)) && line.seen >= made) latest.set(line.key, line)
   const mine = [...latest.values()].sort((a, b) => a.seen - b.seen)
-  const keep: Pick<Paper, 'jobs' | 'before' | 'alerted'> = { jobs: [...new Set([...(old?.jobs ?? old?.before ?? []), ...mine.map(line => line.key)])], before: [...before], ...(old?.alerted ? { alerted: true } : {}) }
+  const keep: Pick<Paper, 'jobs' | 'before' | 'alerted' | 'aged'> = { jobs: [...new Set([...(old?.jobs ?? old?.before ?? []), ...mine.map(line => line.key)])], before: [...before], ...(old?.alerted ? { alerted: true } : {}), ...(old?.aged ? { aged: true } : {}) }
   const slips = plural(batch.order_count, 'slip'), stop = batch.handed_count > AUTO_TRIES
   const again = stop ? `Sent to the printer ${batch.handed_count} times, so Loupe stops: press Print now once the printer is ready, or "Paper came out" once you hold the slips.` : 'Prints again by itself.'
   const job = (line: PrinterLine, state: PaperState, note: string): Paper => ({ state, note, job: line.job, pages: line.pages, by: line.by, key: line.key, ...keep })
@@ -109,9 +112,18 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
       await deps.save(batch, paper) // kept for the page's word; the confirmation below is what counts
       await deps.confirm(batch.id, 'paper-watch', 'slips.paper', { job: paper.job, pages: paper.pages, by: paper.by })
     } else {
-      if (AGAIN.has(paper.state) && batch.handed_count > AUTO_TRIES && !paper.alerted) {
+      const stop = AGAIN.has(paper.state) && batch.handed_count > AUTO_TRIES
+      if (stop && !paper.alerted) {
         paper = { ...paper, alerted: true }
         void deps.alert({ kind: 'not_on_paper', key: `tries:${batch.id}`, headline: `${plural(batch.order_count, 'slip')} did not reach paper after ${batch.handed_count} tries.`, lines: [paper.note, 'Print slips shows them under Not on paper.'], orders })
+      }
+      // Hard rule 5: one alert for this hand-off 15 minutes on, whatever the state; none while the three-tries alert or the
+      // watcher-off alert covers the batch (that one is raised as the batch turns unchecked below). The key holds the
+      // hand-off, so a lost save never sends it twice.
+      const since = now.getTime() / 1000 - Date.parse(batch.handed_at) / 1000
+      if (!paper.aged && since >= NOT_ON_PAPER_ALERT_S && !stop && !(!alive && paper.state === 'unchecked')) {
+        paper = { ...paper, aged: true }
+        void deps.alert({ kind: 'not_on_paper', key: `age:${batch.id}:${batch.handed_count}`, headline: `${plural(batch.order_count, 'slip')} sent to the printer ${Math.floor(since / 60)} minutes ago are still not on paper.`, lines: [paper.note, 'Print slips shows them under Not on paper.'], orders })
       }
       if (!same(paper, batch.paper)) {
         if (!alive && paper.state === 'unchecked') blind += batch.order_count
