@@ -5210,18 +5210,24 @@ A duplicate batch on paper is worse than a click.
   kept for Retry marking; Shopify unread = every one kept failed), never an order a reprint document of the batch left out
   (`slip_batches.left_out`, recorded when the document is served): which document came out cannot be told once there were
   two, and such an order has, or will get, its own newer page. A reprint that can print nothing closes the batch with no
-  paper (`paper.state = closed`, `slips.closed`, shown as closed, nothing marked). A quiet release (R4.5) has no paper and
-  is still marked at once (open: see below).
+  paper (`paper.state = closed`, `slips.closed`, shown as closed, nothing marked). A quiet release (R4.5) has no paper of
+  its own and is marked at once only when the slip it rides on is on paper (its latest batch acknowledged and not closed,
+  `onPaper`); otherwise it waits red `wait` ("Rides on Qimati…, whose slip is not on paper yet") and is decided again at a
+  later print, by which time that batch is settled. Nothing else about it changes.
 - **Settle (`src/lib/slips/paper-watch.ts`):** reads the relay's last 30 minutes and settles every batch with slips not
   on paper, handed or not. Any named job printed = on paper. A named job in the queue = printing or stuck, never printed
   again meanwhile. A named job of the office PC's own hand-off that failed or was cancelled with no page out may print
   again; any page out, `unknown`, or a hand-off from another computer = a person decides. No named job: `waiting` for 90 s
   plus 4 s a slip after the last hand-off (`MISSING_BASE_S`, `MISSING_PER_SLIP_S`, plus `CLOCK_MARGIN_S` = 30 s, since the
   relay's, the database's and Loupe's clocks are compared on the NTP assumption), then `missing` (may print again) only if
-  the hand-off was the office PC's own, the watcher was alive at it and never quiet since (`blind` is sticky), and no job
-  Windows logged without a name (`log#…`) came out since; otherwise a person decides. A hand-off whose job never showed
+  the hand-off was the office PC's own, the watcher was alive at it and never quiet since (`blind` is sticky), it spoke
+  the whole window after the hand-off, and no job Windows logged without a name (`log#…`) came out since. A hand-off the
+  watcher may have missed (blind, or the watcher off now) and one from another computer wait the same window on Loupe's
+  own clock, so the page still never hands two jobs back to back, then a person decides, each with its own sentence. A hand-off whose job never showed
   makes a later failed job of the batch ambiguous: a person decides. A hand-off older than the window: a job in the queue
-  whose line left it was lost sight of, everything else is too old to check; both = a person decides. A batch never
+  whose line left it was lost sight of, everything else is too old to check; both = a person decides. "Lost sight of" rests
+  on the watcher telling every job still in the queue again at least every 5 minutes (lead, 14 Dec), well inside the
+  30-minute window, so a job still queued always has a line in the read. A batch never
   handed is settled by a named line only (in the queue stops its automatic print, printed confirms it). No line filter on
   time: the batch id is unique. The office PC prints a batch again by itself at most 3 times after the first hand-off,
   then the owner hears once. Hard rule 5: a batch still not on paper 15 minutes after its last hand-off
@@ -5239,10 +5245,6 @@ A duplicate batch on paper is worse than a click.
 - **The page waits:** after a hand-off the page asks for the printer's word every 2 s (shown as it comes) until it is
   final for now or 10 minutes pass on the page's clock, however slow each answer; a failed acknowledgement is tried again
   inside that wait. The next print of a run or read starts only then, so two jobs are never handed back to back.
-
-Open: a quiet release is marked at once although the slip it rides on may still be waiting for its paper; doing it right
-needs the carrying slip's batch found at the release (a new store read), the release recorded on that batch, and the
-confirmation marking it, with what happens when that batch closes instead.
 
 Rollout order: migration `20261214170000_paper_watch.sql`, deploy, reload the office PC's Print slips page, then
 `PAPER_WATCH=on` and restart. Turning it off, or rolling back past D212, with batches handed and not confirmed lists them
