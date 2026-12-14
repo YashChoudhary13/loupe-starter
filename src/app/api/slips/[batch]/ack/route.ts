@@ -20,6 +20,7 @@ const HAND_AGE_MAX_MS = 24 * 3600_000
  * The hand-off records whether the office PC's own page made it (`X-Loupe-Office`: only that page is in front of the
  * watched printer) and whether the watcher was alive at that moment (read now): if not, it is never called missing. */
 export async function POST(request: Request, context: Context) {
+  const landed = Date.now() // D212: the hand-off's moment counts from here, before the sign-in check and the relay read
   try {
     const by = actorFor(await requireOperatorForAction())
     if (!isOwnOrigin(request.headers.get('origin'))) return new Response('Open Print slips in Loupe first.', { status: 403 })
@@ -34,7 +35,7 @@ export async function POST(request: Request, context: Context) {
     const id = /^[A-Za-z0-9-]{8,64}$/.test(given) ? given : randomUUID()
     const age = Math.min(Math.max(Number(request.headers.get('x-loupe-hand-age')) || 0, 0), HAND_AGE_MAX_MS)
     const blind = await relayPrinter(Math.floor(Date.now() / 1000), 2_000).then(read => !watcherAlive(read, new Date()), () => false)
-    const count = await handBatch(batch, { id, at: new Date(Date.now() - age), office, blind })
+    const count = await handBatch(batch, { id, at: new Date(landed - age), office, blind })
     if (count === null) return done(204)
     await record(batch, 'slips.handed', { count, hand: id, age, office, blind }, by)
     return done(202)

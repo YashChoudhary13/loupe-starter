@@ -5,6 +5,7 @@ import { num } from '@/lib/slips/plan'
 import type { SlipOrder } from '@/lib/slips/types'
 import { as, cancelled, onHold, print, rows, scan, swap, X1 } from './helpers/club-world'
 import { printWorld } from './helpers/print-world'
+import { confirmPaper } from '@/lib/slips/paper-watch'
 
 /** R4.5 (owner, 8 Dec 2026): a released hold that rides on a number already booked prints no page when the carrying slip
  * already names it as coming from hold. Review, same day: any other release still prints, and a quiet one counts as printed. */
@@ -46,6 +47,22 @@ describe('R4.5: a released hold that rides on a booked number', () => {
     w.state.notOnPaper.clear(); w.advance(5 * 60_000) // the printer confirmed 7315's slip; the next print tries again
     await print(w)
     expect([page(w, 7314, 'released'), w.state.reported.includes('fo7314'), w.row(7314).held_at]).toEqual([[['printed', null, true]], true, null])
+  })
+  it('D212 (review 3, finding 4): its Order edited page prints, but that batch\'s confirmation never marks an order whose release still waits', async () => {
+    const edited = (o: SlipOrder): SlipOrder => ({ ...lift(o), lines: [...o.lines, { title: 'Chain', variantTitle: null, sku: 'CB1', quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null }] })
+    const w = printWorld({ open: [onHold(as(7314))], decide: decideParcel })
+    await print(w); w.advance(3_600_000); w.state.open.push(as(7315)); await print(w)
+    swap(w, 7314, edited) // released in Shopify, and an item added while it was held
+    await release(w, 7314)
+    await w.store.queuePage({ orderId: w.row(7314).order_id, orderNumber: 7314, kind: 'added', by: 'order-watch' })
+    w.deps.paperWatch = true
+    w.state.notOnPaper.add(w.row(7315).order_id) // 7315's slip handed, not confirmed on paper
+    const outcome = await print(w)
+    expect([...w.state.pages.values()].filter(p => p.order_number === 7314 && ['released', 'added'].includes(p.kind)).map(p => [p.kind, p.state, p.red_kind ?? null])).toEqual([['released', 'red', 'wait'], ['added', 'printed', null]])
+    const batchPages = [...w.state.pages.values()].filter(p => p.batch_id === outcome.batchId).map(p => ({ ...p, booked_number: p.booked_number ?? null }))
+    await confirmPaper(outcome.batchId!, 'paper-watch', 'slips.paper', {}, { claim: async () => true, load: async () => ({ id: outcome.batchId!, printed_by: 'office', printed_at: '2026-12-07T06:00:00Z', order_count: 1, from_number: null, rows: [], pages: batchPages }),
+      rows: w.store.rows, readOrders: w.deps.readOrders, reportProgress: w.deps.reportProgress, setProgress: w.store.setProgress, clearPending: async () => undefined, record: w.store.record })
+    expect(w.state.reported.includes('fo7314')).toBe(false) // not In progress while its release waits on 7315's paper
   })
   it('D212, switch off: the carrying slip is never asked about; quiet and marked at once, as before', async () => {
     const w = printWorld({ open: [onHold(as(7314))], decide: decideParcel })

@@ -30,11 +30,15 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
       for (const row of db.tables.slip_prints!) if ((args.p_orders as string[]).includes(row.order_id as string) && !['marked', 'already'].includes(row.progress as string)) Object.assign(row, { progress: 'failed', progress_error: args.p_reason })
       return { data: true, error: null }
     }
-    if (fn === 'slip_hand') {
+    if (fn === 'slip_hand') { // as the SQL: idempotent on the id, the moment floored at the batch, only the latest resets the word
       if (!batch || batch.acked_at) return { data: null, error: null }
       const hands = batch.hands as { id: string }[]
       if (hands.some(hand => hand.id === args.p_hand)) return { data: batch.handed_count, error: null }
-      Object.assign(batch, { hands: [...hands, { id: args.p_hand, at: args.p_at, office: args.p_office, blind: args.p_blind }], handed_count: (batch.handed_count as number) + 1, handed_at: args.p_at })
+      const at = new Date(Math.max(Date.parse(args.p_at as string), Date.parse(batch.printed_at as string))).toISOString()
+      const latest = !batch.handed_at || Date.parse(at) >= Date.parse(batch.handed_at as string)
+      const kept = Object.fromEntries(Object.entries((batch.paper ?? {}) as Row).filter(([key]) => !['state', 'note', 'job', 'pages', 'by', 'key', 'blind', 'aged'].includes(key)))
+      Object.assign(batch, { hands: [...hands, { id: args.p_hand, at, office: args.p_office, blind: args.p_blind }], handed_count: (batch.handed_count as number) + 1,
+        ...(latest ? { handed_at: at, paper: kept } : {}) })
       return { data: batch.handed_count, error: null }
     }
     return { data: null, error: { message: `no ${fn}` } }
@@ -162,6 +166,16 @@ describe('onPaper and the one-order reprint read the carrying batch (rulings 5, 
     expect(await store.onPaper(gid(1))).toBe(false)
     expect(await store.onPaper(gid(9))).toBe(true) // no page in a batch: printed before D192, or quietly
   })
+  it('review 3: the order\'s own slip decides, never an add-on page; a closed batch says so', async () => {
+    seed({ acked_at: ago(5) })
+    db.tables.slip_batches!.push({ id: 'b-later', shop_domain: 'shop', printed_by: 'office', printed_at: ago(30), order_count: 1, acked_at: null, hands: [], paper: null, left_out: [] })
+    db.tables.slip_pages!.push({ id: 'box1', shop_domain: 'shop', batch_id: 'b-later', order_id: gid(1), order_number: 1, kind: 'box', detail: {}, booked_number: 'X9000000009', state: 'printed', printed_at: ago(30), printed_mark: 'PACK' })
+    expect((await one(1)).status).toBe(200) // its first slip is on paper; a second box's page waiting for the printer does not stop it
+    for (const rows of Object.values(db.tables)) rows.length = 0
+    seed({ acked_at: ago(5), paper: { state: 'closed', note: '' } })
+    const closed = await one(1)
+    expect(closed.status).toBe(409); expect(await closed.text()).toBe('Qimati1 is not reprinted: its slip\'s batch was closed with no paper, so its newer slip prints instead. Print it from Not printed yet or Waiting.')
+  })
   it('a one-order reprint of a slip not confirmed on paper is refused and points to its batch; on paper it prints', async () => {
     seed()
     const refused = await one(1)
@@ -172,6 +186,25 @@ describe('onPaper and the one-order reprint read the carrying batch (rulings 5, 
 })
 
 describe('a hand-off is one thing however often its acknowledgement lands (ruling 2)', () => {
+  const post = (hand: string, age: number) => ack(new Request(`https://x/api/slips/${B}/ack`, { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'x-loupe-named': '1', 'x-loupe-office': '1', 'x-loupe-hand': hand, 'x-loupe-hand-age': String(age) } }), params(B))
+  it('an older hand-off landing late counts, but keeps the latest moment and its word; a moment before the batch is floored at it', async () => {
+    seed({ handed_at: null, handed_count: 0, hands: [], paper: null, printed_at: ago(600) })
+    await post('hand-latest-0001', 10_000)
+    batchRow().paper = { state: 'printing', note: 'at the printer', key: 'q#31', first: { 'q#31': 1 } }
+    const latest = batchRow().handed_at
+    await post('hand-older-00002', 60_000) // an earlier hand-off whose acknowledgement only now got through
+    expect([batchRow().handed_count, batchRow().handed_at, (batchRow().paper as Row).state]).toEqual([2, latest, 'printing'])
+    await post('hand-ancient-003', 3_600_000) // an hour ago, before the batch was made ten minutes ago
+    expect(Date.parse(((batchRow().hands as Row[]).at(-1)!.at) as string)).toBeGreaterThanOrEqual(Date.parse(batchRow().printed_at as string))
+  })
+  it('review 3, finding 3: the hand-off\'s moment is taken when the acknowledgement arrives, before the relay read', async () => {
+    seed({ handed_at: null, handed_count: 0, hands: [], paper: null })
+    mocks.relayPrinter.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({ watch_seen: Date.now() / 1000, jobs: [] }), 400)))
+    const sent = Date.now()
+    await post('hand-slow-000001', 1_000)
+    const at = Date.parse(db.rpcs.find(call => call.fn === 'slip_hand')!.args.p_at as string)
+    expect(at - (sent - 1_000)).toBeLessThan(200) // not the 400 ms of the relay read later
+  })
   it('the acknowledgement sends the page\'s id and age; slip_hand gets them with the hand-off\'s own moment', async () => {
     seed({ handed_at: null, handed_count: 0, hands: [], paper: null })
     const post = (age: number) => ack(new Request(`https://x/api/slips/${B}/ack`, { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'x-loupe-named': '1', 'x-loupe-office': '1', 'x-loupe-hand': 'hand-0001-abcd', 'x-loupe-hand-age': String(age) } }), params(B))

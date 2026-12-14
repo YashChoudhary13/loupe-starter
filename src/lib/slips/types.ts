@@ -82,7 +82,8 @@ export interface DocumentPage { kind: PageKind; detail: PageDetail; firstPrinted
 export type SlipDocumentRow = Pick<SlipPrintRow, 'order_id' | 'order_name' | 'order_number' | 'mark' | 'strip' | 'progress'> & { page?: DocumentPage }
 /** A print request that printed something, or recorded baseline rows. `rows`: the slip rows it created; `pages` (D192): the
  * pages it printed, which may belong to rows of earlier batches. A batch before D192 has no pages: its rows are its paper. */
-export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; booked_number: string | null; printed_at: string | null }
+/** `printed_mark`: the mark the page printed with (read since D212; absent on older reads). */
+export interface BatchPage { id: string; order_id: string; order_number: number; kind: PageKind; detail: PageDetail; booked_number: string | null; printed_at: string | null; printed_mark?: string | null }
 /** D212: what the printer said of a batch's last hand-off (`slip_batches.paper`). `unchecked` covers every case Loupe
  * cannot tell (Windows said nothing, the watcher off, the relay unreadable past the window, a job it cannot attribute, a
  * hand-off too old to check): a person decides. */

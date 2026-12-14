@@ -13,7 +13,7 @@ const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,prog
 /** ED2 (lead): a row as the doors read it, with the lines its last first slip or Order edited page stored. */
 const LINED_FIELDS = `${ROW_FIELDS},lines`
 /** slip_pages points at slip_batches and at slip_prints, so the batch's own rows are named by their key (D192). */
-const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at)`
+const BATCH_FIELDS = `id,printed_by,printed_at,order_count,from_number,acked_at,rows:slip_prints!slip_prints_batch_id_fkey(${ROW_FIELDS}),pages:slip_pages!slip_pages_batch_id_fkey(id,order_id,order_number,kind,detail,booked_number,printed_at,printed_mark)`
 const READ_FAILED = 'Printed slips could not be read. Reload and try again.'
 /** D212: the hand-off and the printer's word, read only with the paper watch on (a server before its migration reads as before). */
 const PAPER_FIELDS = 'handed_at,handed_count,hands,paper,left_out'
@@ -96,15 +96,19 @@ export async function clearPending(orderIds: readonly string[]): Promise<void> {
   const { error } = await db().from('slip_prints').update({ progress: 'not_needed', progress_error: null }).eq('shop_domain', shop()).in('order_id', [...orderIds]).eq('progress', 'failed').eq('progress_error', PENDING_MARK)
   if (error) console.error('pending marks not cleared', error.message) // they show under Retry marking, which settles them
 }
-/** D212: whether this order's latest slip in a batch is on paper (its batch acknowledged and not closed); true for a slip
- * printed in no batch, or before D192 (no page at all). */
-export async function slipOnPaper(orderId: string): Promise<boolean> {
+/** The pages that make an order's slip (a first slip and the pages that replace it); an add-on (Order edited, box, re-send)
+ * leaves the slip as it is (the same kinds as `waitingOrders`). */
+const SLIP_KINDS = ['slip', 'released', 'address', 'club', 'courier']
+/** D212: where this order's slip stands: the latest printed page that makes its slip, in a batch: `on` paper (acknowledged,
+ * not closed), `closed` with no paper, or `not yet` confirmed. `on` for a slip printed in no batch, or before D192. */
+export async function slipPaper(orderId: string): Promise<'on' | 'closed' | 'not yet'> {
   const { data, error } = await db().from('slip_pages').select('batch:slip_batches!slip_pages_batch_id_fkey(acked_at,paper)').eq('shop_domain', shop()).eq('order_id', orderId).eq('state', 'printed')
-    .not('batch_id', 'is', null).order('printed_at', { ascending: false }).limit(1).maybeSingle()
+    .in('kind', SLIP_KINDS).not('batch_id', 'is', null).order('printed_at', { ascending: false }).limit(1).maybeSingle()
   if (error) throw new Error(READ_FAILED)
   const batch = (data as { batch: { acked_at: string | null; paper: Paper | null } | null } | null)?.batch
-  return !data || (!!batch?.acked_at && batch.paper?.state !== 'closed')
+  return !data ? 'on' : batch?.paper?.state === 'closed' ? 'closed' : batch?.acked_at ? 'on' : 'not yet'
 }
+export const slipOnPaper = async (orderId: string): Promise<boolean> => (await slipPaper(orderId)) === 'on'
 /** D212: a reprint document of this batch left these orders out (`slip_left_out`); a confirmation never marks them. */
 export async function recordLeftOut(batchId: string, orderIds: readonly string[]): Promise<void> {
   const { error } = await db().rpc('slip_left_out', { p_shop: shop(), p_batch: batchId, p_orders: [...orderIds] })

@@ -34,7 +34,7 @@ import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as paperRoute, POST as paperByHand } from '@/app/api/slips/[batch]/paper/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
-import { AUTO_TRIES, CLOCK_MARGIN_S, confirmPaper, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, NOT_ON_PAPER_ALERT_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
+import { AUTO_TRIES, CLOCK_MARGIN_S, confirmPaper, HAND_SLACK_S, PAGE_TITLE, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, NOT_ON_PAPER_ALERT_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
 import { closeUnprintable, handBatch, listBatches, paperBatches, PENDING_MARK, recordLeftOut, savePaper, supabasePrintStore, unackedBatches } from '@/lib/slips/store'
 const realPrintSlips: typeof import('@/lib/slips/print').printSlips = (...args) => vi.importActual<typeof import('@/lib/slips/print')>('@/lib/slips/print').then(actual => actual.printSlips(...args))
 
@@ -141,7 +141,7 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(off.saved).toHaveLength(1)
     const down = world({ read: 'down' })
     expect((await settle(down)).papers.get(BATCH)?.state).toBe('unchecked')
-    expect(down.alerts).toEqual([expect.objectContaining({ key: 'watch:relay:2026-12-14', lines: expect.arrayContaining(['The office print relay could not be read.']) })])
+    expect(down.alerts).toEqual([expect.objectContaining({ key: 'watch:relay:2026-12-14T16', lines: expect.arrayContaining(['The office print relay could not be read.']) })]) // at most once an hour (review 3)
     // a named job that failed with no page out settles it even with the watcher off now, but nothing prints by itself meanwhile
     const failedThenOff = world({ read: { watch_seen: at(NOW, -WATCH_ALIVE_S - 1), jobs: [line('failed')] } })
     const failed = await settle(failedThenOff)
@@ -160,11 +160,17 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
     await settle(w)
     expect(w.batches[0]!.paper?.first).toEqual({ [line('failed').key]: at(NOW) }) // when Loupe first saw it
-    handAgain(w.batches[0]!, new Date(at(NOW, 10) * 1000).toISOString()) // the office PC prints it again 10 s later
-    w.setNow(new Date(at(NOW, 20) * 1000).toISOString())
+    const within = structuredClone(w.batches[0]!)
+    handAgain(w.batches[0]!, new Date(at(NOW, 60) * 1000).toISOString()) // the office PC prints it again a minute later
+    w.setNow(new Date(at(NOW, 70) * 1000).toISOString())
     expect((await settle(w)).papers.get(BATCH)?.state).toBe('waiting')
-    w.setRead({ watch_seen: at(NOW, 30), jobs: [line('failed'), line('printing', { key: 'new#32', job: 32, seen: at(NOW, 25) })] })
+    w.setRead({ watch_seen: at(NOW, 80), jobs: [line('failed'), line('printing', { key: 'new#32', job: 32, seen: at(NOW, 75) })] })
     expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'printing', job: 32 })
+    // a new hand-off within the 20 s slack of the old job's first sighting claims that job: its own earlier hand-off is left
+    // with none, so the failure is a person's to judge, never a reprint by itself (the safe side of the slack)
+    handAgain(within, new Date(at(NOW, 10) * 1000).toISOString())
+    const near = world({ batches: [within], read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] }, now: new Date(at(NOW, 20) * 1000).toISOString() })
+    expect((await settle(near)).papers.get(BATCH)?.state).toBe('unchecked')
   })
   it('three automatic tries, then a person: the note says so, the owner hears once, the office PC stops', async () => {
     const tried = batch({ handed_count: 1 + AUTO_TRIES })
@@ -660,7 +666,7 @@ describe('second review of D212 (1a14c06..bc7ffe9)', () => {
     expect(w.alerts).toEqual([])
     w.setRead({ watch_seen: T + 30 + NOT_ON_PAPER_ALERT_S, jobs: [line('stuck', { last: ['paper out'], seen: T + 25 + NOT_ON_PAPER_ALERT_S })] }); w.setNow(atSec(T + 30 + NOT_ON_PAPER_ALERT_S))
     await settle(w); await settle(w)
-    expect(w.alerts).toEqual([expect.objectContaining({ kind: 'not_on_paper', key: `age:${BATCH}:0`, headline: '16 slips have been at the printer for 15 minutes and are still not on paper.' })])
+    expect(w.alerts).toEqual([expect.objectContaining({ kind: 'not_on_paper', key: `age:${BATCH}:0`, headline: '16 slips made 16 minutes ago are still not on paper, and Loupe never heard they were sent to the printer.' })])
   })
   it('ruling 9: a queue job under the page\'s own tab title since the hand-off cannot be told from these slips; another program\'s document is not', async () => {
     const title = world({ read: { watch_seen: T + PAST, jobs: [line('printed', { key: 'q#40', document: 'Fulfilment', seen: T + 30 })] } })
@@ -677,6 +683,56 @@ describe('second review of D212 (1a14c06..bc7ffe9)', () => {
         readOrders: async ids => ids.map(id => order(Number(id.split('/').pop()))), reportProgress: async id => { reported.push(id) }, setProgress: async () => undefined, record: async () => undefined })
       expect([kind, reported]).toEqual([kind, ['fo2']])
     }
+  })
+})
+
+describe('third review of D212 (bc7ffe9..2e72fec)', () => {
+  const T = at(HANDED), atSec = (seconds: number) => new Date(seconds * 1000).toISOString()
+  it('finding 3: a slow acknowledgement dates its hand-off late, and the 20 s slack still gives it the job seen just before', async () => {
+    expect(HAND_SLACK_S).toBe(20)
+    const w = world({ batches: [batch({ handed_at: null, handed_count: 0, hands: [], paper: null })], read: { watch_seen: T + 1, jobs: [line('printing', { seen: T + 1.5 })] }, now: atSec(T + 2) })
+    await settle(w) // the 3-minute timed job happens to settle 2 s after the hand-off and sees the job
+    handAgain(w.batches[0]!, atSec(T + 15)) // the acknowledgement took 15 s end to end: its moment is recorded 15 s late
+    w.setRead({ watch_seen: T + 400, jobs: [line('unknown', { seen: T + 30 })] }); w.setNow(atSec(T + 405))
+    const { papers, alive } = await settle(w)
+    expect(papers.get(BATCH)?.state).toBe('unchecked'); expect(mayReprint({ handed_count: 1, hands: w.batches[0]!.hands, paper: papers.get(BATCH)! }, alive)).toBe(false)
+  })
+  it('ruling 6: a word about an unreadable relay goes once the relay reads again, also past the window', async () => {
+    const relay = { state: 'unchecked' as const, note: 'The office print relay cannot be read, so Loupe cannot check the printer: press "Paper came out" once you hold the slips, or Print now.' }
+    const w = world({ batches: [batch({ paper: relay })], read: { watch_seen: T + WINDOW_S + 100, jobs: [] }, now: atSec(T + WINDOW_S + 105) })
+    expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringMatching(/^Sent to the printer too long ago/) })
+    const person = { state: 'unchecked' as const, note: 'Windows did not say whether the 16 slips printed.' }
+    const kept = world({ batches: [batch({ paper: person })], read: { watch_seen: T + WINDOW_S + 100, jobs: [] }, now: atSec(T + WINDOW_S + 105) })
+    expect((await settle(kept)).papers.get(BATCH)?.note).toBe(person.note) // any other word for a person stands
+  })
+  it('ruling 7: a batch never handed, with no job, is still not on paper 15 minutes after it was made: the owner hears once; the office PC still prints it', async () => {
+    const made = Date.parse(MADE) / 1000
+    const w = world({ batches: [batch({ handed_at: null, handed_count: 0, hands: [], paper: null })], read: { watch_seen: made + NOT_ON_PAPER_ALERT_S - 5, jobs: [] }, now: atSec(made + NOT_ON_PAPER_ALERT_S - 1) })
+    expect((await settle(w)).papers.size).toBe(0); expect(w.alerts).toEqual([])
+    w.setNow(atSec(made + NOT_ON_PAPER_ALERT_S)); w.setRead({ watch_seen: made + NOT_ON_PAPER_ALERT_S - 2, jobs: [] })
+    const { papers, alive } = await settle(w); await settle(w); await settle(w)
+    expect(papers.get(BATCH)).toMatchObject({ state: 'missing', aged: true, note: expect.stringContaining('the office PC prints them at its next read') })
+    expect(w.alerts).toEqual([expect.objectContaining({ kind: 'not_on_paper', key: `age:${BATCH}:0`, headline: '16 slips made 15 minutes ago are still not on paper, and Loupe never heard they were sent to the printer.' })])
+    expect(mayReprint({ handed_count: 0, paper: papers.get(BATCH)! }, alive)).toBe(true)
+  })
+  it('finding 1 / Part 4 item 11: the rule for a job under the page\'s own title compares with the ship face\'s title', () => {
+    expect(PAGE_TITLE).toBe('Fulfilment') // and slips-paper-title pins the Print slips page's tab title to the same
+  })
+  const stored = (n: number, changes: Partial<StoredRow> = {}): StoredRow => ({ id: `row${n}`, batch_id: BATCH, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [] }, progress: 'not_needed', progress_error: null, printed_at: MADE, firstPrinted: MADE, held_at: null, lines: null, ...changes })
+  const confirmOf = async (pages: { n: number; kind: string; printed_mark?: string }[], rows: StoredRow[]) => {
+    const reported: string[] = [], claimed: string[][] = []
+    await confirmPaper(BATCH, 'paper-watch', 'slips.paper', {}, { claim: async (_b, ids) => { claimed.push([...ids]); return true }, clearPending: async () => undefined,
+      load: async () => ({ id: BATCH, printed_by: 'office', printed_at: MADE, order_count: pages.length, from_number: null, rows: [], pages: pages.map(p => ({ id: `p${p.n}${p.kind}`, order_id: gid(p.n), order_number: p.n, kind: p.kind as never, detail: {}, booked_number: null, printed_at: MADE, printed_mark: p.printed_mark ?? 'PACK' })) }),
+      rows: async () => rows, readOrders: async ids => ids.map(id => order(Number(id.split('/').pop()))), reportProgress: async id => { reported.push(id) }, setProgress: async () => undefined, record: async () => undefined })
+    return { reported, claimed }
+  }
+  it('finding 5: a page that printed HOLD never marks, whatever the order\'s mark is now', async () => {
+    const { reported, claimed } = await confirmOf([{ n: 1, kind: 'slip', printed_mark: 'HOLD' }, { n: 2, kind: 'slip', printed_mark: 'CLUB + HOLD' }, { n: 3, kind: 'slip' }], [stored(1), stored(2), stored(3)])
+    expect(reported).toEqual(['fo3']); expect(claimed).toEqual([[gid(3)]])
+  })
+  it('finding 4: an order Loupe still holds (its release not printed, e.g. waiting for its carrying slip\'s paper) is never marked through another page', async () => {
+    const { reported, claimed } = await confirmOf([{ n: 1, kind: 'added' }, { n: 2, kind: 'slip' }], [stored(1, { held_at: MADE }), stored(2)])
+    expect(reported).toEqual(['fo2']); expect(claimed).toEqual([[gid(2)]])
   })
 })
 

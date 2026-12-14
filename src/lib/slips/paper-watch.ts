@@ -10,7 +10,7 @@ import { istClock } from './auto'
 import { isHeld } from './plan'
 import { markRecovered, type PrintDeps, type PrintStore } from './print'
 import { claimPaper, clearPending, loadBatch, paperBatches, record, rowsOf, savePaper, setProgress, type PaperBatch } from './store'
-import { AT_PRINTER, type Hand, type Paper, type PaperState, type SlipBatchRow } from './types'
+import type { Hand, Paper, PaperState, SlipBatchRow } from './types'
 
 /**
  * D212, the paper watch (owner, 14 Dec 2026: "printed" and In progress mean the printer confirmed the job, not Chrome's
@@ -40,6 +40,7 @@ const AGAIN: ReadonlySet<PaperState> = new Set(['missing', 'failed', 'cancelled'
 /** The pages whose print marks the order In progress (printSlips' rule): a first slip, a release, an edit's added part. */
 const MARKING: readonly string[] = ['slip', 'released', 'added']
 const PERSON = 'press "Paper came out" once you hold the slips, or Print now.'
+const RELAY_DOWN = 'The office print relay cannot be read'
 export const jobName = (batchId: string) => `Qimati slips ${batchId}`
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -62,14 +63,18 @@ export interface PaperDeps {
  * job, now) agree within seconds. Each comparison across them leans this far to the safe side: "missing" later, more
  * unattributable lines counted. */
 export const CLOCK_MARGIN_S = 30
-/** A hand-off's moment is its acknowledgement's landing less the age the page reported, so the request's transit makes it a
- * little late: a job Loupe first saw up to this long before it still belongs to it. */
-const HAND_SLACK_S = 5
+/** A hand-off's moment is its acknowledgement's landing less the age the page reported, so the request's own time (up to the
+ * acknowledgement's 15 s limit) makes it late: a job Loupe first saw up to this long before it still belongs to it. Wider errs
+ * on the safe side: a job of an earlier hand-off read as this one's leaves that earlier hand-off with no job, and a failed or
+ * cancelled job is then `unchecked` (a person decides); the other way round a jammed or unsaid job of this hand-off would
+ * be overlooked and the batch called missing (review 3, finding 3). */
+export const HAND_SLACK_S = 20
 /** A job the watcher found only in the Windows log is keyed `log#…`; Windows writes the job's name there only when its
  * policy allows, so such a line without a batch's name may be any batch's job (review, 14 Dec). */
 const NAMED = /Qimati slips [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 /** A Loupe print whose job name did not take shows in the queue under the Print slips page's own tab title (lead's ruling 9). */
-const PAGE_TITLE = FACES.ship.label
+export const PAGE_TITLE = FACES.ship.label
+const istHour = (at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hourCycle: 'h23' }).format(at)
 export const watcherAlive = (read: WatchRead | null, now: Date): boolean => !!read && read.watch_seen > 0 && now.getTime() / 1000 - read.watch_seen <= WATCH_ALIVE_S
 /** The batch's hand-offs in the order they happened; the last is the one the word is about. */
 export const handsOf = (batch: { hands?: Hand[] }): Hand[] => [...(batch.hands ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
@@ -115,7 +120,12 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
     if (handed !== null && last?.office !== true) return job(line, 'unchecked', `The print of ${slips} ${what}. It was sent from another computer, so Loupe does not print it again by itself: press Print now once the printer is ready.`)
     return job(line, line.outcome, `The print of ${slips} ${what}. ${again}`)
   }
-  if (handed === null) { const named = mine.at(-1); return named ? ended(named) : null } // never handed: only a named line speaks
+  // Never handed: only a named line speaks; with none, 15 minutes after the batch was made it is still not on paper, and the
+  // office PC prints it at its next read as before D212 (ruling 7: a page frozen before its acknowledgement landed).
+  if (handed === null) {
+    const named = mine.at(-1), made = Date.parse(batch.printed_at) / 1000
+    return named ? ended(named) : at - made >= NOT_ON_PAPER_ALERT_S ? { state: 'missing', note: `${slips} made ${Math.floor((at - made) / 60)} minutes ago never reached the printer as far as Loupe knows: the office PC prints them at its next read, or press Print now.`, ...keep } : null
+  }
   const fresh = mine.filter(line => owner(line.key) === newest).at(-1) // this hand-off's job
   if (fresh) {
     // An earlier hand-off whose job never showed: a late job of it cannot be told from this one's.
@@ -127,10 +137,10 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   const waiting: Paper = { state: 'waiting', note: `${slips} sent to the printer; Loupe waits for the printer before it prints anything else.`, ...keep }
   // An unreadable relay is not a watcher that is off (ruling 3): nothing sticks and a word already given stays; inside the
   // window the batch waits, past it a person decides for as long as the relay cannot be read.
-  if (read === null) return old?.state && old.state !== 'waiting' ? { ...old, ...keep } : waited ? unchecked(`The office print relay cannot be read, so Loupe cannot check the printer: ${PERSON}`) : waiting
+  if (read === null) return old?.state && old.state !== 'waiting' ? { ...old, ...keep } : waited ? unchecked(`${RELAY_DOWN}, so Loupe cannot check the printer: ${PERSON}`) : waiting
   // Too old to check comes before a word already given (finding 8): a job in the queue whose line left the window was lost.
   if (handed - CLOCK_MARGIN_S < at - WINDOW_S) {
-    if (old?.state === 'unchecked') return { ...old, ...keep }
+    if (old?.state === 'unchecked' && !old.note.startsWith(RELAY_DOWN)) return { ...old, ...keep } // a relay word goes once it reads
     return unchecked(old?.state === 'printing' || old?.state === 'stuck' ? `Loupe lost sight of this print job (no word from the printer for 30 minutes): ${PERSON}` : `Sent to the printer too long ago for Loupe to check: ${PERSON}`)
   }
   if (ownWord) return { ...old!, ...keep } // a word already given for this hand-off stands
@@ -178,14 +188,13 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
       }
       // Hard rule 5: one alert for this hand-off 15 minutes on, whatever the state; none while the three-tries alert or the
       // watcher-off alert covers the batch (that one is raised as the batch turns unchecked below). The key holds the
-      // hand-off, so a lost save never sends it twice. A batch whose hand-off was never recorded counts from when Loupe first
-      // saw its job stuck, printing or ended unsaid (ruling 6).
-      const handed = handsOf(batch).at(-1), seen = paper.key ? paper.first?.[paper.key] : undefined
-      const from = handed ? Date.parse(handed.at) / 1000 : AT_PRINTER.has(paper.state) || paper.state === 'unchecked' ? seen : undefined
-      const since = from === undefined ? 0 : now.getTime() / 1000 - from
+      // hand-off, so a lost save never sends it twice. A batch whose hand-off was never recorded counts from when it was made,
+      // with or without a job, once per batch (rulings 6, 7).
+      const handed = handsOf(batch).at(-1)
+      const since = now.getTime() / 1000 - Date.parse(handed ? handed.at : batch.printed_at) / 1000
       if (!paper.aged && since >= NOT_ON_PAPER_ALERT_S && !stop && !(!alive && paper.state === 'unchecked')) {
         paper = { ...paper, aged: true }
-        void deps.alert({ kind: 'not_on_paper', key: `age:${batch.id}:${batch.handed_count}`, headline: handed ? `${plural(batch.order_count, 'slip')} sent to the printer ${Math.floor(since / 60)} minutes ago are still not on paper.` : `${plural(batch.order_count, 'slip')} have been at the printer for ${Math.floor(since / 60)} minutes and are still not on paper.`, lines: [paper.note, 'Print slips shows them under Not on paper.'], orders })
+        void deps.alert({ kind: 'not_on_paper', key: `age:${batch.id}:${batch.handed_count}`, headline: handed ? `${plural(batch.order_count, 'slip')} sent to the printer ${Math.floor(since / 60)} minutes ago are still not on paper.` : `${plural(batch.order_count, 'slip')} made ${Math.floor(since / 60)} minutes ago are still not on paper, and Loupe never heard they were sent to the printer.`, lines: [paper.note, 'Print slips shows them under Not on paper.'], orders })
       }
       if (!same(paper, batch.paper)) {
         if (!alive && paper.state === 'unchecked') dark += batch.order_count
@@ -194,8 +203,8 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
     }
     papers.set(batch.id, paper)
   }
-  // One alert per outage of the watcher (its last post names it), or per day the relay cannot be read; only when slips wait.
-  if (dark) void deps.alert({ kind: 'not_on_paper', key: `watch:${read ? `w${Math.floor(read.watch_seen)}` : 'relay'}:${istDay(now)}`, headline: `The printer watch is off with ${plural(dark, 'slip')} not confirmed on paper.`,
+  // One alert per outage of the watcher (its last post names it), or per hour the relay cannot be read; only when slips wait.
+  if (dark) void deps.alert({ kind: 'not_on_paper', key: read ? `watch:w${Math.floor(read.watch_seen)}:${istDay(now)}` : `watch:relay:${istDay(now)}T${istHour(now)}`, headline: `The printer watch is off with ${plural(dark, 'slip')} not confirmed on paper.`,
     lines: [read ? (read.watch_seen ? `The office PC's watcher last spoke at ${istClock(new Date(read.watch_seen * 1000))} IST.` : 'The office PC\'s watcher has never spoken.') : 'The office print relay could not be read.', 'Nothing prints again by itself meanwhile; press "Paper came out" on Print slips for slips in hand.'] })
   return { alive, papers }
 }
@@ -250,7 +259,10 @@ export async function confirmPaper(batchId: string, by: string, event: string, d
     if (!out.has(page.order_id) && (!had || (!MARKING.includes(had.kind) && MARKING.includes(page.kind)))) byOrder.set(page.order_id, page)
   }
   const stored = new Map((byOrder.size ? await deps.rows([...byOrder.keys()]) : []).map(row => [row.order_id, row]))
-  const rows = [...byOrder.values()].flatMap(page => { const row = stored.get(page.order_id); return row ? [{ ...row, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }] : [] })
+  // Held is judged by the mark the page printed with (a page that printed HOLD never marks, review 3 finding 5), and an order
+  // Loupe still holds (`held_at`: its release has not printed, e.g. it waits for its carrying slip's paper) is never marked
+  // through another page, such as its Order edited page (finding 4).
+  const rows = [...byOrder.values()].flatMap(page => { const row = stored.get(page.order_id); return row && !row.held_at ? [{ ...row, mark: (page.printed_mark as typeof row.mark | null | undefined) ?? row.mark, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }] : [] })
   const due = rows.filter(row => row.mark !== 'BASELINE' && !isHeld(row.mark)).map(row => row.order_id)
   if (!(await deps.claim(batchId, due, by))) return false
   let result: { marked: string[]; failed: { name: string; error: string }[] }
