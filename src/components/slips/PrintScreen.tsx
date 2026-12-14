@@ -8,7 +8,7 @@ import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import { AT_PRINTER, type Mark } from '@/lib/slips/types'
-import { autoWork, PRINTED_NOT_RECORDED, printer, type Stage } from './printer'
+import { autoWork, HOLD_LIST_JOB, PRINTED_NOT_RECORDED, printer, reprintJob, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
 /** `paper` (D212, paper watch on only): on paper, only sent to the printer, or closed; `atPrinter`: a job of it may still be
@@ -42,7 +42,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
  * after the print returns; a print started meanwhile keeps the page's own title to come back to. */
 export const TITLE_BACK_MS = 3_000
 let titleBack: { title: string; cancel: () => void } | null = null
-/** A print with no job name (the hold list) prints under the page's own title, even within 3 s of a batch's print. */
+/** A print with no job name prints under the page's own title, even within 3 s of a batch's print. */
 function pageTitle(): null {
   if (titleBack) { titleBack.cancel(); document.title = titleBack.title; titleBack = null }
   return null
@@ -118,7 +118,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const office = !!auto // D212: only the office PC's own page is in front of the watched printer
   const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, unrecorded: setUnrecorded, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), office }), [router, office])
   const printFrom = run.printFrom, printBatch = run.printBatch
-  useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', printFrom)
+  useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', (path, init) => printFrom(path, init, HOLD_LIST_JOB))
   const printAll = () => run.printAll(from)
   const print = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); return printAll() }
   /** One button on a waiting page: the server action, its answer shown on the row, the list read again. */
@@ -242,7 +242,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     <div className="mt-6 rounded-card bg-surface p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-[15px] font-medium">Printed batches</h2>
-        <form className="flex items-center gap-2 text-[13px] text-ink-soft" onSubmit={event => { event.preventDefault(); const number = one.replace(/\D/g, ''); if (number) void printFrom(`/api/slips/order/${number}`) }}>
+        <form className="flex items-center gap-2 text-[13px] text-ink-soft" onSubmit={event => { event.preventDefault(); const number = one.replace(/\D/g, ''); if (number) void printFrom(`/api/slips/order/${number}`, undefined, reprintJob(number)) }}>
           <label className="flex items-center gap-2">Reprint one order: Qimati
             <input inputMode="numeric" value={one} onChange={event => setOne(event.target.value)} aria-label="Order number to reprint" className="w-24 rounded-pill bg-chip px-3 py-2 text-[13px] text-ink focus:outline-2 focus:outline-ink" /></label>
           <button type="submit" className={`${pill} bg-chip`} disabled={stage !== 'idle' || !one.replace(/\D/g, '')}>Reprint</button>

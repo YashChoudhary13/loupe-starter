@@ -52,6 +52,10 @@ export const PAPER_WAIT_MS = 10 * 60_000
 const PAPER_FINAL: ReadonlySet<string> = new Set(['printed', 'failed', 'cancelled', 'missing', 'unchecked', 'closed', 'off'])
 /** The wait ends without a final word only while the job may still be on its way, when Print now is refused: never offer it. */
 export const PAPER_LATE = 'Not confirmed by the printer after 10 minutes; nothing else waited longer for it. Press "Paper came out" under Not on paper once you hold the slips.'
+/** D212 (review 3): every print this page starts has its own Windows job name, so a job under the page's own tab title can
+ * only be a print whose name did not take. A batch's is `Qimati slips <id>` (the watch reads it); these name no batch. */
+export const HOLD_LIST_JOB = 'Qimati hold list'
+export const reprintJob = (order: string) => `Qimati reprint ${order}`
 /** Shown for a batch printed on this page whose acknowledgement failed. */
 export const PRINTED_NOT_RECORDED = 'Printed here, not recorded. Press Print now only if the paper did not come out.'
 
@@ -154,7 +158,7 @@ export function printer(io: PrinterIO) {
   /** One print at a time (the lead, after review-g): set before anything else and cleared at the end, so a click and an
    * automatic print landing in the same render never lose or double a print. A second call returns at once, before any
    * fetch: nothing is claimed, made or acknowledged for it. Answers how many pages the server did not reach. */
-  const once = async (path: string, init?: RequestInit): Promise<{ left: number; printed: boolean }> => {
+  const once = async (path: string, init?: RequestInit, name?: string): Promise<{ left: number; printed: boolean }> => {
     if (busy) { io.note(BUSY); return { left: 0, printed: false } }
     busy = true
     io.stage('preparing'); io.note(null)
@@ -167,7 +171,7 @@ export function printer(io: PrinterIO) {
       if (!response.ok) { io.note(noteFor(response.status, body)); return { left, printed: false } }
       io.stage('printing')
       const batch = response.headers.get('x-loupe-batch'), pending: { handed?: true; ack?: Promise<boolean | 'handed'>; hand?: Hand } = {}
-      await io.printDocument(body, () => { pending.handed = true; if (batch) { pending.hand = { id: newId(), at: clock() }; pending.ack = ack(batch, pending.hand, ACK_TRIES, pending.hand.at + PAPER_WAIT_MS) } }, batch ? `Qimati slips ${batch}` : undefined)
+      await io.printDocument(body, () => { pending.handed = true; if (batch) { pending.hand = { id: newId(), at: clock() }; pending.ack = ack(batch, pending.hand, ACK_TRIES, pending.hand.at + PAPER_WAIT_MS) } }, batch ? `Qimati slips ${batch}` : name)
       // A print that never ran (its frame gone before it loaded) is not paper: the batch is offered again at the next read.
       if (!pending.handed) return { left, printed: false }
       const acked = batch && pending.ack ? await pending.ack : true
@@ -178,7 +182,8 @@ export function printer(io: PrinterIO) {
     } catch (cause) { io.note(cause instanceof Error && cause.message === LATE ? LATE : 'Loupe could not be reached. Try again.'); return { left: 0, printed: false } }
     finally { busy = false; io.stage('idle') }
   }
-  const printFrom = async (path: string, init?: RequestInit): Promise<number> => (await once(path, init)).left
+  /** `name`: the Windows job name of a print that names no batch (the hold list, a one-order reprint). */
+  const printFrom = async (path: string, init?: RequestInit, name?: string): Promise<number> => (await once(path, init, name)).left
   /** One run of several prints at a time, a click's or a read's (review-b): set before anything else, so a click landing
    * while a read waits between its prints (on an acknowledgement retry) never prints a batch that read prints too. A
    * click is told; a read is left out quietly. */
@@ -204,7 +209,8 @@ export function printer(io: PrinterIO) {
   /** One exact order, including a redirect to its stored reprint. Never follow the bulk left-page loop or start bulk
    * work from the refresh this click causes on an auto-print page. Its next scheduled read still runs normally. */
   const printOne = (one: string) => exclusive(async () => {
-    await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ one }) })
+    // a printed order answers with its stored slip (a redirect to the one-order reprint): named for that order, no batch
+    await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ one }) }, reprintJob(one.replace(/\D/g, '')))
     ownRead = true; io.refresh()
   }, false)
   const printBatch = (id: string) => exclusive(async () => { await once(`/api/slips/${id}`); io.refresh() }, false)

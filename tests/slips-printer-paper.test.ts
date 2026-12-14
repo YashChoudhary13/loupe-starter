@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn(), retryPageAction: vi.fn(), printWithRollStickerAction: vi.fn(), answerStillHereAction: vi.fn() }))
-import { ACK_LIMIT_MS, autoWork, PAPER_EVERY_MS, PAPER_LATE, PAPER_WAIT_MS, printer, type PrinterIO } from '@/components/slips/printer'
+import { ACK_LIMIT_MS, autoWork, HOLD_LIST_JOB, PAPER_EVERY_MS, PAPER_LATE, PAPER_WAIT_MS, printer, reprintJob, type PrinterIO } from '@/components/slips/printer'
 import { paperCameOut, PrintScreen, printDocument, TITLE_BACK_MS, type PrintScreenProps } from '@/components/slips/PrintScreen'
 
 /** D212: the page waits for the printer's word after each hand-off, names the print job after the batch, and the office
@@ -135,10 +135,12 @@ describe('the page waits for the printer\'s word after a hand-off (paper watch o
     await off.run.printAll('')
     expect(off.posts).toEqual(['POST /api/slips', 'POST /api/slips/b1/ack', 'POST /api/slips', 'POST /api/slips/b2/ack']); expect(off.slept).toEqual([])
   })
-  it('names the print job after the batch it prints; the hold list, with no batch, keeps the page\'s title', async () => {
-    const p = page({ '/api/slips/b1': [doc('b1')], '/api/hold-list': [{ body: '<html>hold</html>' }] })
-    await p.run.printBatch('b1'); await p.run.printFrom('/api/hold-list')
-    expect(p.prints.map(print => print.jobName)).toEqual(['Qimati slips b1', undefined])
+  it('review 3, finding 1: every print gets its own job name: a batch\'s, the hold list\'s, a one-order reprint\'s (Print one too)', async () => {
+    const p = page({ '/api/slips/b1': [doc('b1')], '/api/slips/hold-list': [{ body: '<html>hold</html>' }], '/api/slips/order/20': [{ body: '<html>20</html>' }], '/api/slips': [{ body: '<html>20 again</html>' }, doc('b2')] })
+    await p.run.printBatch('b1'); await p.run.printFrom('/api/slips/hold-list', { method: 'POST' }, HOLD_LIST_JOB); await p.run.printFrom('/api/slips/order/20', undefined, reprintJob('20'))
+    await p.run.printOne('Qimati20') // a printed order: the server answers with its stored slip, no batch
+    await p.run.printOne('21') // a new first slip: its batch names it
+    expect(p.prints.map(print => print.jobName)).toEqual(['Qimati slips b1', 'Qimati hold list', 'Qimati reprint 20', 'Qimati reprint 20', 'Qimati slips b2'])
   })
 })
 
