@@ -34,13 +34,15 @@ import { POST as ack } from '@/app/api/slips/[batch]/ack/route'
 import { GET as paperRoute, POST as paperByHand } from '@/app/api/slips/[batch]/paper/route'
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
-import { AUTO_TRIES, confirmPaper, decide, jobName, mayReprint, MISSING_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
+import { AUTO_TRIES, confirmPaper, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
 import { handBatch, listBatches, paperBatches, savePaper, unackedBatches } from '@/lib/slips/store'
 const realPrintSlips: typeof import('@/lib/slips/print').printSlips = (...args) => vi.importActual<typeof import('@/lib/slips/print')>('@/lib/slips/print').then(actual => actual.printSlips(...args))
 
 const BATCH = '7bd652e5-ca86-42ea-85c1-24017d50dde4', OTHER = '11111111-2222-4333-8444-555555555555'
-const MADE = '2026-12-14T11:00:00Z', HANDED = '2026-12-14T11:01:00Z'
+const MADE = '2026-12-14T11:00:00Z', HANDED = '2026-12-14T11:01:00Z', NOW = '2026-12-14T11:03:50Z'
 const at = (iso: string, seconds = 0) => Date.parse(iso) / 1000 + seconds
+/** The watcher's last post past the missing window of a 16-slip batch (90 s + 4 s a slip = 154 s), NOW 10 s later. */
+const PAST = 160
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
 const params = (batch: string) => ({ params: Promise.resolve({ batch }) })
 const on = () => { Object.assign(env, { paperWatch: true, printRelayUrl: 'https://print.example.test', printRelayToken: 'token' }) }
@@ -49,14 +51,14 @@ const batch = (changes: Partial<PaperBatch> = {}): PaperBatch => ({ id: BATCH, p
 /** A pretend relay and store: `pending` drops a batch once confirmed, as `acked_at` does. */
 function world(options: { batches?: PaperBatch[]; read?: WatchRead | 'down'; now?: string } = {}) {
   const batches = options.batches ?? [batch()], saved: Paper[] = [], confirmed: { id: string; by: string; event: string; detail: Record<string, unknown> }[] = [], alerts: AlertInput[] = []
-  let read = options.read ?? { watch_seen: at(HANDED, 90), jobs: [] }
+  let read = options.read ?? { watch_seen: at(HANDED, PAST), jobs: [] }
   const deps: PaperDeps = {
     pending: async id => batches.filter(b => !confirmed.some(c => c.id === b.id) && (!id || b.id === id)).map(b => structuredClone(b)),
     read: async () => { if (read === 'down') throw new Error('The office print relay did not answer.'); return structuredClone(read) },
     save: async (b, paper) => { saved.push(paper); const stored = batches.find(x => x.id === b.id && x.handed_count === b.handed_count); if (stored) stored.paper = structuredClone(paper); return !!stored },
     confirm: async (id, by, event, detail) => { if (confirmed.some(c => c.id === id)) return false; confirmed.push({ id, by, event, detail }); return true },
     alert: async input => { alerts.push(input) },
-    now: () => new Date(options.now ?? '2026-12-14T11:02:40Z'),
+    now: () => new Date(options.now ?? NOW),
   }
   return { deps, batches, saved, confirmed, alerts, setRead: (next: WatchRead | 'down') => { read = next } }
 }
@@ -69,7 +71,7 @@ beforeEach(() => {
 
 describe('the printer\'s word settles each batch handed and not on paper', () => {
   it('printed: acknowledged and its orders marked through the confirmation, with the job, pages and source', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('printing'), line('printed', { seen: at(HANDED, 46) })] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printing'), line('printed', { seen: at(HANDED, 46) })] } })
     const { papers } = await settle(w)
     expect(papers.get(BATCH)).toMatchObject({ state: 'printed', job: 31, pages: 16, by: 'windows log', note: '16 slips came out of the printer.' })
     expect(w.confirmed).toEqual([{ id: BATCH, by: 'paper-watch', event: 'slips.paper', detail: { job: 31, pages: 16, by: 'windows log' } }])
@@ -77,61 +79,63 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(w.confirmed).toHaveLength(1); expect(w.saved).toHaveLength(1)
   })
   it('in the queue: printing, or stuck with the printer\'s trouble; never confirmed, never printed again by itself', async () => {
-    const printing = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('printing')] } })
+    const printing = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printing')] } })
     expect((await settle(printing)).papers.get(BATCH)).toMatchObject({ state: 'printing', note: '16 slips at the printer.' })
-    const stuck = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('stuck', { last: ['paper out'] })] } })
+    const stuck = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('stuck', { last: ['paper out'] })] } })
     const { papers, alive } = await settle(stuck)
     expect(papers.get(BATCH)).toMatchObject({ state: 'stuck', note: 'Printer needs attention: paper out. 16 slips wait in its queue and print once it is fixed.' })
     expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false)
     expect([...printing.confirmed, ...stuck.confirmed]).toEqual([])
   })
   it('an older job of the batch still in the queue stops a reprint even after a new hand-off', async () => {
-    const w = world({ batches: [batch({ handed_count: 2, paper: { state: 'waiting', note: '', before: [line('printing').key] } })], read: { watch_seen: at(HANDED, 90), jobs: [line('printing')] } })
+    const w = world({ batches: [batch({ handed_count: 2, paper: { state: 'waiting', note: '', before: [line('printing').key] } })], read: { watch_seen: at(HANDED, PAST), jobs: [line('printing')] } })
     expect((await settle(w)).papers.get(BATCH)?.state).toBe('printing')
   })
   it('failed or cancelled: kept, and the office PC may print it again while the watcher is alive', async () => {
     for (const outcome of ['failed', 'cancelled'] as const) {
-      const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line(outcome)] } })
+      const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line(outcome)] } })
       const { papers, alive } = await settle(w)
       expect(papers.get(BATCH)).toMatchObject({ state: outcome, note: expect.stringContaining('Prints again by itself.') })
       expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(true); expect(w.confirmed).toEqual([])
     }
   })
   it('unknown (left the queue, Windows said nothing): not checked, a person decides, never printed again by itself', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('unknown')] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('unknown')] } })
     const { papers, alive } = await settle(w)
     expect(papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: 'Windows did not say whether the 16 slips printed: press "Paper came out" once you hold the slips, or Print now.' })
     expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(false); expect(w.alerts).toEqual([])
   })
-  it('no job: waiting inside the minute, never reached the printer once the watcher spoke a full minute after the hand-off', async () => {
-    const early = world({ read: { watch_seen: at(HANDED, MISSING_S - 1), jobs: [] } })
+  it('no job: waiting inside 90 s plus 4 s a slip from the last hand-off, never reached the printer once the watcher spoke past it', async () => {
+    expect([MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter(16), missingAfter(1)]).toEqual([90, 4, 154, 94])
+    const MISSING_S = missingAfter(16) // the batch has 16 slips
+    const early = world({ read: { watch_seen: at(HANDED, MISSING_S - 1), jobs: [] }, now: new Date((at(HANDED) + MISSING_S + 30) * 1000).toISOString() })
     expect((await settle(early)).papers.get(BATCH)).toMatchObject({ state: 'waiting', note: '16 slips sent to the printer; Loupe waits for the printer before it prints anything else.' })
-    const late = world({ read: { watch_seen: at(HANDED, MISSING_S), jobs: [] } })
+    const late = world({ read: { watch_seen: at(HANDED, MISSING_S), jobs: [] }, now: new Date((at(HANDED) + MISSING_S + 30) * 1000).toISOString() })
     const { papers, alive } = await settle(late)
     expect(papers.get(BATCH)).toMatchObject({ state: 'missing', note: '16 slips never reached the printer. Prints again by itself.' })
     expect(mayReprint({ handed_count: 1, paper: papers.get(BATCH)! }, alive)).toBe(true)
   })
   it('only lines of this batch made after it count: another batch\'s job and an older line are not its paper', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('printed', { document: jobName(OTHER) }), line('printed', { key: 'old#7', seen: at(MADE, -1) })] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printed', { document: jobName(OTHER) }), line('printed', { key: 'old#7', seen: at(MADE, -1) })] } })
     expect((await settle(w)).papers.get(BATCH)?.state).toBe('missing'); expect(w.confirmed).toEqual([])
   })
   it('the watcher off, or the relay down: not checked, never printed again by itself, and one alert however many reads', async () => {
-    const off = world({ read: { watch_seen: at('2026-12-14T11:02:40Z', -WATCH_ALIVE_S - 1), jobs: [] } })
+    const off = world({ read: { watch_seen: at(NOW, -WATCH_ALIVE_S - 1), jobs: [] } })
     const first = await settle(off)
     expect(first.alive).toBe(false); expect(first.papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: 'Printer watch is off: press "Paper came out" once you hold the slips, or Print now.' })
     expect(mayReprint({ handed_count: 1, paper: { state: 'missing', note: '' } }, first.alive)).toBe(false)
     for (let read = 0; read < 3; read++) await settle(off)
-    expect(off.alerts).toEqual([expect.objectContaining({ kind: 'not_on_paper', key: `watch:w${Math.floor(at('2026-12-14T11:02:40Z', -WATCH_ALIVE_S - 1))}:2026-12-14`, headline: 'The printer watch is off with 16 slips not confirmed on paper.' })])
+    expect(off.alerts).toEqual([expect.objectContaining({ kind: 'not_on_paper', key: `watch:w${Math.floor(at(NOW, -WATCH_ALIVE_S - 1))}:2026-12-14`, headline: 'The printer watch is off with 16 slips not confirmed on paper.' })])
     expect(off.saved).toHaveLength(1)
     const down = world({ read: 'down' })
     expect((await settle(down)).papers.get(BATCH)?.state).toBe('unchecked')
     expect(down.alerts).toEqual([expect.objectContaining({ key: 'watch:relay:2026-12-14', lines: expect.arrayContaining(['The office print relay could not be read.']) })])
     // a batch the relay said failed turns unchecked while the watcher is off: the office PC waits for a person
-    const failedThenOff = world({ read: { watch_seen: at('2026-12-14T11:02:40Z', -WATCH_ALIVE_S - 1), jobs: [line('failed')] } })
+    const failedThenOff = world({ read: { watch_seen: at(NOW, -WATCH_ALIVE_S - 1), jobs: [line('failed')] } })
     expect((await settle(failedThenOff)).papers.get(BATCH)?.state).toBe('unchecked')
   })
   it('running it twice changes nothing the second time', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('failed')] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
     await settle(w)
     const stored = structuredClone(w.batches[0]!.paper)
     w.batches[0]!.paper = JSON.parse(JSON.stringify(stored, Object.keys(stored!).reverse())) // jsonb keeps its own key order
@@ -139,7 +143,7 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(w.saved).toHaveLength(1); expect(w.batches[0]!.paper).toEqual(stored)
   })
   it('a new hand-off never reads an earlier hand-off\'s failure as its own; its own job decides', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('failed')] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('failed')] } })
     await settle(w)
     expect(w.batches[0]!.paper?.jobs).toEqual([line('failed').key])
     // what slip_hand does: one more hand-off, the jobs seen so far become the earlier ones'
@@ -150,7 +154,7 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
   })
   it('three automatic tries, then a person: the note says so, the owner hears once, the office PC stops', async () => {
     const tried = batch({ handed_count: 1 + AUTO_TRIES })
-    const w = world({ batches: [tried], read: { watch_seen: at(HANDED, 90), jobs: [] } })
+    const w = world({ batches: [tried], read: { watch_seen: at(HANDED, PAST), jobs: [] } })
     const { papers, alive } = await settle(w)
     expect(papers.get(BATCH)).toMatchObject({ state: 'missing', alerted: true, note: '16 slips never reached the printer. Sent to the printer 4 times, so Loupe stops: press Print now once the printer is ready, or "Paper came out" once you hold the slips.' })
     expect(mayReprint({ handed_count: AUTO_TRIES, paper: papers.get(BATCH)! }, alive)).toBe(true)
@@ -169,7 +173,7 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(mayReprint({ handed_count: 0, paper: null }, false)).toBe(true)
   })
   it('the page\'s question: settled now, on paper already, never handed, or no such batch', async () => {
-    const w = world({ read: { watch_seen: at(HANDED, 90), jobs: [line('printing')] } })
+    const w = world({ read: { watch_seen: at(HANDED, PAST), jobs: [line('printing')] } })
     expect(await paperAnswer(BATCH, w.deps, async () => null)).toEqual({ state: 'printing', note: '16 slips at the printer.' })
     const none = world({ batches: [] })
     const stored = { id: BATCH, printed_by: 'x', printed_at: MADE, order_count: 2, from_number: null, rows: [] } as SlipBatchRow
@@ -178,8 +182,8 @@ describe('the printer\'s word settles each batch handed and not on paper', () =>
     expect(await paperAnswer(BATCH, none.deps, async () => null)).toBeNull()
   })
   it('decide reads the relay\'s lines one per job, the later line of a job replacing the earlier', () => {
-    const read = { watch_seen: at(HANDED, 90), jobs: [line('printing'), line('failed', { seen: at(HANDED, 30) })] }
-    expect(decide(batch(), read, new Date('2026-12-14T11:02:40Z')).state).toBe('failed')
+    const read = { watch_seen: at(HANDED, PAST), jobs: [line('printing'), line('failed', { seen: at(HANDED, 30) })] }
+    expect(decide(batch(), read, new Date(NOW)).state).toBe('failed')
   })
 })
 

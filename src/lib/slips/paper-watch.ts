@@ -22,8 +22,14 @@ import type { Paper, PaperState, SlipBatchRow } from './types'
  */
 /** The relay lines read at each settle; a hand-off older than this is never called missing. */
 export const WINDOW_S = 30 * 60
-/** No job 60 s after the hand-off, while the watcher spoke meanwhile: the job never reached the printer (the 14 Dec case). */
-export const MISSING_S = 60
+/** No job this long after the batch's last hand-off, while the watcher spoke meanwhile: the job never reached the printer
+ * (the 14 Dec case). Chrome renders the whole document before the job reaches the Windows queue (`win.print()` blocks
+ * meanwhile), and a wrong "missing" prints a whole batch twice, so the wait grows with the slips (lead, 14 Dec). Tune here. */
+export const MISSING_BASE_S = 90
+export const MISSING_PER_SLIP_S = 4
+export const missingAfter = (slips: number) => MISSING_BASE_S + MISSING_PER_SLIP_S * slips
+/** A hand-off is recorded when its acknowledgement lands, up to about 45 s (three tries) after its job may have appeared. */
+const ACK_LATE_S = 60
 /** The watcher posts at least once a minute: quiet for 3 minutes = it, or the office PC, is off. */
 export const WATCH_ALIVE_S = 3 * 60
 /** Hand-offs after the first that the office PC makes by itself; then a person decides and the owner hears once. */
@@ -77,9 +83,9 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   // No line of this hand-off's job in the read: a word already given for it stands (its line has left the 30 minutes).
   if (old?.key && !before.has(old.key)) return old.state === 'unchecked' ? blind(`Loupe cannot tell whether the ${slips} printed: ${PERSON}`) : { ...old, ...keep }
   const handed = Date.parse(batch.handed_at) / 1000
-  if (handed - MISSING_S < now.getTime() / 1000 - WINDOW_S) return blind(`Sent to the printer too long ago for Loupe to check: ${PERSON}`)
-  // The watcher spoke a full minute after the hand-off and never saw the job (the ack may land after the job, never before it).
-  if (read!.watch_seen - handed >= MISSING_S) return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
+  if (handed - ACK_LATE_S < now.getTime() / 1000 - WINDOW_S) return blind(`Sent to the printer too long ago for Loupe to check: ${PERSON}`)
+  // The watcher spoke the whole window after the hand-off and never saw the job; inside it the batch is waiting.
+  if (read!.watch_seen - handed >= missingAfter(batch.order_count)) return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
   return { state: 'waiting', note: `${slips} sent to the printer; Loupe waits for the printer before it prints anything else.`, ...keep }
 }
 

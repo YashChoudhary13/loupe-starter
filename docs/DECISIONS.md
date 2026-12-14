@@ -5201,8 +5201,9 @@ off, every path is as before, and the code reads none of the new columns.
   kept for Retry marking; Shopify unread = every one kept failed). A quiet release (R4.5) has no paper and is marked at once.
 - **Settle (`src/lib/slips/paper-watch.ts`):** every Print slips read and every `GET /api/slips/<batch>/paper` reads the
   relay's last 30 minutes and settles each batch handed and not on paper: any job printed = on paper; a job in the queue
-  = printing or stuck (never printed again meanwhile); failed, cancelled, or no job 60 s after the hand-off while the
-  watcher spoke = may print again; `unknown`, the watcher quiet 3 minutes or the relay down, or a hand-off older than the
+  = printing or stuck (never printed again meanwhile); failed, cancelled, or no job 90 s plus 4 s a slip after the last
+  hand-off while the watcher spoke (`MISSING_BASE_S`, `MISSING_PER_SLIP_S`: Chrome renders the whole document before the
+  job reaches the Windows queue, and a wrong "missing" prints the batch twice; `waiting` inside it) = may print again; `unknown`, the watcher quiet 3 minutes or the relay down, or a hand-off older than the
   window = a person decides, and the owner hears once (`not_on_paper` alert, one per watcher outage). Only lines seen after
   the batch was made count; a new hand-off moves the jobs seen so far to `paper.before`, so an earlier hand-off's failure is
   never read as the new one's; a write is kept only at the hand-off it was read for. The office PC prints a batch again by
