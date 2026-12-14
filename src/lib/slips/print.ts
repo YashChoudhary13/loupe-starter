@@ -98,6 +98,9 @@ export interface PrintStore {
   /** Point 18: a club page's order found held. */
   setHeld(orderId: string, at: string): Promise<void>
   setProgress(orderId: string, progress: Progress, error: string | null): Promise<void>
+  /** D212: whether this order's latest slip in a batch is on paper (its batch acknowledged and not closed); true for a slip
+   * that printed in no batch, or before D192. Read only with the paper watch on, for a release that would ride quietly. */
+  onPaper(orderId: string): Promise<boolean>
   health(id: CourierId): Promise<CourierHealth>
   saveHealth(id: CourierId, health: CourierHealth): Promise<void>
   record(batchId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void>

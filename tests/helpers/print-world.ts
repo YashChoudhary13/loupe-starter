@@ -48,7 +48,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     rows: new Map<string, Row>(), pages: new Map<string, SlipPage>(), batches: [] as { id: string; by: string; count: number; finished: boolean }[],
     cancels: [] as (CancelInput & { id: string })[], health: new Map<CourierId, CourierHealth>(), events: [] as { batchId: string | null; event: string; detail: Record<string, unknown> }[],
     alerts: [] as AlertInput[], slept: [] as number[], reported: [] as string[], refuseProgress: new Set<string>(), pins: [] as string[], crashOnPrint: false,
-    locks: new Map<string, string>(), lockSeen: [] as string[],
+    locks: new Map<string, string>(), lockSeen: [] as string[], notOnPaper: new Set<string>(),
   }
   let ids = 0
   const next = (prefix: string) => `${prefix}${++ids}`
@@ -187,6 +187,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     },
     setPrinted: async (orderId, fields) => { const r = row(orderId); if (r) Object.assign(r, { mark: fields.mark, ...(fields.lines ? { lines: fields.lines } : {}), ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }); return !!r },
     setProgress: async (orderId, progress, error) => { const r = row(orderId); if (r) Object.assign(r, { progress, progress_error: error }) },
+    onPaper: async orderId => !state.notOnPaper.has(orderId), // D212: every slip on paper unless a test says otherwise
     health: async id => structuredClone(state.health.get(id) ?? HEALTHY),
     saveHealth: async (id, health) => { state.health.set(id, structuredClone(health)) },
     record: async (batchId, event, detail) => { state.events.push({ batchId, event, detail }) },

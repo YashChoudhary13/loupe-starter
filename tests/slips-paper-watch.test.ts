@@ -35,7 +35,7 @@ import { GET as paperRoute, POST as paperByHand } from '@/app/api/slips/[batch]/
 import { GET as reprint } from '@/app/api/slips/[batch]/route'
 import { POST as printRoute } from '@/app/api/slips/route'
 import { AUTO_TRIES, CLOCK_MARGIN_S, confirmPaper, decide, jobName, mayReprint, MISSING_BASE_S, MISSING_PER_SLIP_S, missingAfter, NOT_ON_PAPER_ALERT_S, paperAnswer, reconcilePaper, WATCH_ALIVE_S, WINDOW_S, type ConfirmDeps, type PaperDeps, type WatchRead } from '@/lib/slips/paper-watch'
-import { closeUnprintable, handBatch, listBatches, paperBatches, recordLeftOut, savePaper, unackedBatches } from '@/lib/slips/store'
+import { closeUnprintable, handBatch, listBatches, paperBatches, recordLeftOut, savePaper, supabasePrintStore, unackedBatches } from '@/lib/slips/store'
 const realPrintSlips: typeof import('@/lib/slips/print').printSlips = (...args) => vi.importActual<typeof import('@/lib/slips/print')>('@/lib/slips/print').then(actual => actual.printSlips(...args))
 
 const BATCH = '7bd652e5-ca86-42ea-85c1-24017d50dde4', OTHER = '11111111-2222-4333-8444-555555555555'
@@ -562,6 +562,14 @@ describe('review of 1a14c06: Loupe prints again by itself only when it knows no 
     expect(listed.total).toBe(14); expect(did('slip_batches', 'select').at(-1)!.args[1]).toEqual({ count: 'exact' })
     Object.assign(env, { paperWatch: false }); db.calls.length = 0; db.queue.push({ data: [], count: 14 })
     expect((await unackedBatches()).total).toBeUndefined(); expect(did('slip_batches', 'select')[0]!.args).toHaveLength(1)
+  })
+  it('the store says a carrying slip is on paper only when its latest batch is acknowledged and not closed (quiet release, ruling B)', async () => {
+    const store = supabasePrintStore()
+    db.queue.push({ data: { batch: { acked_at: HANDED, paper: null } } }, { data: { batch: { acked_at: null, paper: { state: 'printing', note: '' } } } }, { data: { batch: { acked_at: HANDED, paper: { state: 'closed', note: '' } } } }, { data: null })
+    expect([await store.onPaper(gid(7315)), await store.onPaper(gid(7315)), await store.onPaper(gid(7315)), await store.onPaper(gid(7315))]).toEqual([true, false, false, true])
+    expect(did('slip_pages', 'eq').map(call => call.args)).toEqual(expect.arrayContaining([['order_id', gid(7315)], ['state', 'printed']])); expect(did('slip_pages', 'not').map(call => call.args)).toContainEqual(['batch_id', 'is', null])
+    db.queue.push({ error: new Error('down') })
+    await expect(store.onPaper(gid(7315))).rejects.toThrow('Printed slips could not be read.')
   })
   it('the store records left-out orders in one statement and closes a batch only while it is not settled', async () => {
     await recordLeftOut(BATCH, [gid(2)])

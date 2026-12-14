@@ -229,7 +229,11 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
-    return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null, ...(page.kind === 'released' && named0 && PLAIN_RIDE.test(ctx.strips.get(order.id)!.words ?? '') ? { quiet: true as const } : {}) } }
+    const quiet = page.kind === 'released' && named0 && PLAIN_RIDE.test(ctx.strips.get(order.id)!.words ?? '')
+    // D212 (lead): a quiet release is marked In progress at once, so with the paper watch on it rides only on a slip already
+    // on paper; else it waits, as a page waiting for its parcel does, and is decided again at a later print (in 5 minutes).
+    if (quiet && ctx.deps.paperWatch && !(await ctx.deps.store.onPaper(carrying.id))) return { kind: 'settled', ready: await red(ctx, page, 'wait', `Rides on Qimati${decision.on}, whose slip is not on paper yet; it is released once that slip is.`, `WAIT:${decision.on}`) }
+    return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null, ...(quiet ? { quiet: true as const } : {}) } }
   }
   return { kind: 'book', pieces: await carry(ctx, order, orders, named, boxed), travellers: [...named, ...boxed] }
 }

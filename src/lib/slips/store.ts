@@ -287,6 +287,13 @@ export function supabasePrintStore(): PrintStore {
       if (error) console.error('slip row not updated after print', orderId, error.message)
       return !error && (data ?? []).length === 1
     },
+    onPaper: async orderId => {
+      const { data, error } = await db().from('slip_pages').select('batch:slip_batches!slip_pages_batch_id_fkey(acked_at,paper)').eq('shop_domain', shop()).eq('order_id', orderId).eq('state', 'printed')
+        .not('batch_id', 'is', null).order('printed_at', { ascending: false }).limit(1).maybeSingle()
+      if (error) throw new Error(READ_FAILED)
+      const batch = (data as { batch: { acked_at: string | null; paper: Paper | null } | null } | null)?.batch
+      return !data || (!!batch?.acked_at && batch.paper?.state !== 'closed')
+    },
     health: async id => {
       const { data, error } = await db().from('order_flow_state').select('value').eq('shop_domain', shop()).eq('key', `courier:${id}`).maybeSingle()
       if (error) throw new Error('Courier health could not be read.')
