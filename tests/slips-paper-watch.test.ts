@@ -399,9 +399,25 @@ describe('review of 1a14c06: Loupe prints again by itself only when it knows no 
     w.setRead({ watch_seen: at(HANDED, PAST), jobs: [line('printed')] })
     expect((await settle(w)).papers.get(BATCH)?.state).toBe('printed'); expect(w.confirmed).toHaveLength(1)
   })
-  it('1b (R2): judged unchecked while the watcher was off, it stays so when the watcher comes back (sticky)', async () => {
+  it('A: a blind hand-off, or one made while the watcher is off, waits the same window on Loupe\'s clock (no two jobs back to back), then a person decides', async () => {
+    const window = missingAfter(16) + CLOCK_MARGIN_S
+    const atSecond = (seconds: number) => new Date(at(HANDED, seconds) * 1000).toISOString()
+    const blind = world({ batches: [batch({ paper: { state: 'waiting', note: '', before: [], office: true, blind: true } })], read: { watch_seen: at(HANDED, 60), jobs: [] }, now: atSecond(window - 1) })
+    expect((await settle(blind)).papers.get(BATCH)).toMatchObject({ state: 'waiting', blind: true })
+    blind.setNow(atSecond(window)); blind.setRead({ watch_seen: at(HANDED, window), jobs: [] })
+    const after = await settle(blind)
+    expect(after.papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('The printer watch was off when these were sent') })
+    expect(mayReprint({ handed_count: 1, paper: after.papers.get(BATCH)! }, after.alive)).toBe(false)
+    const off = world({ read: { watch_seen: at(HANDED, -400), jobs: [] }, now: atSecond(window - 1) })
+    expect((await settle(off)).papers.get(BATCH)?.state).toBe('waiting')
+    off.setNow(atSecond(window))
+    expect((await settle(off)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', note: expect.stringMatching(/^Printer watch is off/) })
+    const named = world({ batches: [batch({ paper: { state: 'waiting', note: '', before: [], office: true, blind: true } })], read: { watch_seen: at(HANDED, -400), jobs: [line('printing')] }, now: atSecond(30) })
+    expect((await settle(named)).papers.get(BATCH)?.state).toBe('printing') // a named line settles it meanwhile
+  })
+  it('1b (R2): a hand-off seen with the watcher off stays blind when the watcher comes back (sticky): never missing', async () => {
     const w = world({ read: { watch_seen: at(HANDED, -400), jobs: [] }, now: new Date(at(HANDED, 60) * 1000).toISOString() })
-    expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'unchecked', blind: true })
+    expect((await settle(w)).papers.get(BATCH)).toMatchObject({ state: 'waiting', blind: true }) // A: inside the window it still waits
     w.setRead({ watch_seen: at(HANDED, 250), jobs: [] }); w.setNow(new Date(at(HANDED, 260) * 1000).toISOString()) // the watcher restarted
     const back = await settle(w)
     expect(back.alive).toBe(true); expect(back.papers.get(BATCH)?.state).toBe('unchecked'); expect(mayReprint({ handed_count: 1, paper: w.batches[0]!.paper }, back.alive)).toBe(false)
@@ -424,7 +440,7 @@ describe('review of 1a14c06: Loupe prints again by itself only when it knows no 
   })
   it('3: a hand-off from any other computer is never missing and never prints again by itself; a named line still confirms it', async () => {
     const other = { state: 'waiting' as const, note: '', before: [], office: false, blind: false }
-    const early = world({ batches: [batch({ paper: other })], read: { watch_seen: at(HANDED, 60), jobs: [] } })
+    const early = world({ batches: [batch({ paper: other })], read: { watch_seen: at(HANDED, 55), jobs: [] }, now: new Date(at(HANDED, 60) * 1000).toISOString() })
     expect((await settle(early)).papers.get(BATCH)?.state).toBe('waiting')
     const late = world({ batches: [batch({ paper: other })] })
     const { papers, alive } = await settle(late)

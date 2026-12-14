@@ -110,19 +110,22 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
     if (jobs.length < batch.handed_count && (fresh.outcome === 'failed' || fresh.outcome === 'cancelled')) return job(fresh, 'unchecked', `A print of ${slips} ended without paper, and Loupe cannot tell whether it was the last one sent or an earlier one: ${PERSON}`)
     return ended(fresh)
   }
-  if (!alive) return unchecked(`Printer watch is off: ${PERSON}`)
   // Too old to check comes before a word already given (finding 8): a job in the queue whose line left the window was lost.
   if (handed - ACK_LATE_S < at - WINDOW_S) {
     if (old?.state === 'unchecked') return { ...old, ...keep }
     return unchecked(old?.state === 'printing' || old?.state === 'stuck' ? `Loupe lost sight of this print job (no word from the printer for 30 minutes): ${PERSON}` : `Sent to the printer too long ago for Loupe to check: ${PERSON}`)
   }
   if (old?.key && !before.has(old.key)) return { ...old, ...keep } // a word already given for this hand-off stands
-  if (old?.blind) return unchecked(`The printer watch was off when these were sent or since, so Loupe cannot tell whether they printed: ${PERSON}`)
-  const inWindow = read!.watch_seen - handed < missingAfter(batch.order_count) + CLOCK_MARGIN_S
+  const window = missingAfter(batch.order_count) + CLOCK_MARGIN_S
   const waiting: Paper = { state: 'waiting', note: `${slips} sent to the printer; Loupe waits for the printer before it prints anything else.`, ...keep }
-  // Only the office PC's own page is in front of the watched printer (lead's ruling 2): another computer's print is never missing.
-  if (old?.office !== true) return inWindow ? waiting : unchecked(`Sent from a computer other than the office PC, whose printer Loupe cannot see: press "Paper came out" once you hold the slips.`)
-  if (inWindow) return waiting
+  // Never missing without a watcher that saw the whole window (lead's rulings 1a, 2, A): a hand-off while the watcher was off
+  // or from another computer waits the same window on Loupe's own clock, so the page never hands two jobs back to back,
+  // then a person decides; a named line meanwhile still settles it.
+  const waited = at - handed >= window
+  if (!alive) return waited ? unchecked(`Printer watch is off: ${PERSON}`) : waiting
+  if (keep.blind) return waited ? unchecked(`The printer watch was off when these were sent or since, so Loupe cannot tell whether they printed: ${PERSON}`) : waiting
+  if (old?.office !== true) return waited ? unchecked(`Sent from a computer other than the office PC, whose printer Loupe cannot see: press "Paper came out" once you hold the slips.`) : waiting
+  if (read!.watch_seen - handed < window) return waiting // the watcher has not yet spoken the whole window after the hand-off
   // A job Windows logged without a name since the hand-off could be this one (ruling 1c): a person decides.
   if (read!.jobs.some(line => line.key.startsWith('log#') && !NAMED.test(line.document) && line.seen >= handed - CLOCK_MARGIN_S)) return unchecked(`A print job Windows logged without its name came out after these were sent, so Loupe cannot tell whether it was these slips: ${PERSON}`)
   return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
