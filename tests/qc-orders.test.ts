@@ -11,6 +11,15 @@ const line = (id = '1', changes = {}) => ({ id: `gid://shopify/LineItem/${id}`, 
 const page = (lines = [line()], next: string | null = null, changes = {}) => ({ order: { ...header, ...changes, lineItems: { nodes: lines, pageInfo: { hasNextPage: !!next, endCursor: next } } } })
 
 describe('whole-order Shopify QC snapshots', () => {
+  it('checks a line created as "no shipping needed" when its product is a real piece, and still leaves out one whose product does not ship (D213)', async () => {
+    const variant = (ships: boolean) => ({ id: 'gid://shopify/ProductVariant/9', sku: 'NK1', barcode: null, title: 'Default Title', inventoryItem: { requiresShipping: ships } })
+    const graphql = vi.fn().mockResolvedValueOnce(page([line('1', { requiresShipping: false, variant: variant(true) }), line('2', { requiresShipping: false, variant: variant(false) }),
+      line('3', { requiresShipping: false, variant: null }), line('4', { requiresShipping: false, variant: variant(true), unfulfilledQuantity: 0 })]))
+    const order = await readQcOrder(client(graphql), '1')
+    expect(order.lines.map(x => [x.id, x.required])).toEqual([['gid://shopify/LineItem/1', 2]])
+    expect(order.blockedReason ?? null).toBeNull()
+    expect(graphql.mock.calls[0][0]).toContain('variant { id sku barcode title inventoryItem { requiresShipping } }')
+  })
   it('paginates all remaining shipping lines and rereads the header after paging', async () => {
     const graphql = vi.fn().mockResolvedValueOnce(page([line(), line('2', { requiresShipping: false })], 'next'))
       .mockResolvedValueOnce(page([line('3', { unfulfilledQuantity: 0 }), line('4', { unfulfilledQuantity: 1 })])).mockResolvedValueOnce({ order: header })
