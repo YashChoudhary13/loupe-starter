@@ -81,9 +81,15 @@ until nothing it does can put a batch on paper twice by itself.
   4. `2e72fec..ff71486`: no new defect; three wirings without a test (covered in 19f016e).
 
 **Not finished / known broken:**
-- Never run against the live database (the migration is unapplied), the office print relay, Shopify, or the office PC
-  (kiosk Chrome naming the job after the page's title is the lead's finding there, not tested here).
-- Not merged, not deployed, the switch not set.
+- Never run against the live database (the migration is unapplied), the office print relay as Loupe reads it, or
+  Shopify (kiosk Chrome naming the job after the page's title is the lead's finding at the office PC, not tested here).
+- Office PC, 15 Dec 2026: the final watcher (office-print-relay `f86be1f`) runs with job names on in the Windows print
+  log and reports to the relay; a Windows test page was told as `printing`, then `printed`, by its name, and no send
+  failed in the two minutes after. No slip job has carried a batch id yet: that starts with this release.
+- 15 Dec 2026: `main` 5a3ca60 (D213) merged in, no file in common; the whole suite, `tsc` and `next build` pass on the
+  merge. Not deployed, the switch not set.
+- A second slips change waits on `claude/print-one-release` (Print one after a lifted hold; it also calls itself D212).
+  It merges with this branch without a conflict; the two together are not yet reviewed with the switch on.
 - Known limits, written in D212: a relay outage during which the watcher also restarts and more than ten minutes pass can
   lose a job's line; the relay answers at most 500 lines with no sign of truncation; any `?auto` page counts as the office
   PC; a pending mark under a batch past the twelve listed shows in Dispatch's red list but has no Retry on Print slips.
