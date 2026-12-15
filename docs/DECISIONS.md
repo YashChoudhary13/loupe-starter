@@ -5292,3 +5292,11 @@ Rollout order: migration `20261214170000_paper_watch.sql`, deploy, reload the of
 as not on paper again and the office PC prints them again: confirm them by hand first. Rejected: polling the relay from
 the browser (the token stays on the server); counting the hand-off as paper with the watch as a check after (the 14 Dec
 batch would have been In progress for minutes with no paper).
+
+### D214 — The Demand page is removed (2026-12-15)
+
+Owner, 15 Dec 2026: "Remove the sold out section of Jaipur Bags and demand section of loupe". The `/demand` page (D188),
+its read of the account service's `GET /loupe/wants`, its sidebar entry and its two tests are deleted. The theme's
+"Want this?" button and the Out of stock rows on the bags page go the same day, so nothing new is asked for. The account
+service keeps its table and its two addresses; `ACCOUNT_WANTS_URL` and `ACCOUNT_WANTS_SECRET` in the server's env file are
+no longer read and may stay.
