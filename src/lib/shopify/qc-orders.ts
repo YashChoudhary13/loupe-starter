@@ -39,7 +39,7 @@ interface RawLine {
   id: string; title: string; variantTitle: string | null; sku: string | null
   requiresShipping: boolean; unfulfilledQuantity: number
   image: { url: string } | null
-  variant: { id: string; sku: string | null; barcode: string | null; title: string } | null
+  variant: { id: string; sku: string | null; barcode: string | null; title: string; inventoryItem?: { requiresShipping: boolean } | null } | null
 }
 interface RawOrder {
   id: string; name: string; updatedAt: string; cancelledAt: string | null; displayFulfillmentStatus: string
@@ -114,7 +114,7 @@ export async function readQcOrder(client: ShopifyClient, id: string): Promise<Qc
           order(id: $id) {
             ${headerFields}
             lineItems(first: 100, after: $after) {
-              nodes { id title variantTitle sku requiresShipping unfulfilledQuantity image { url(transform: { maxWidth: 320, maxHeight: 320 }) } variant { id sku barcode title } }
+              nodes { id title variantTitle sku requiresShipping unfulfilledQuantity image { url(transform: { maxWidth: 320, maxHeight: 320 }) } variant { id sku barcode title inventoryItem { requiresShipping } } }
               pageInfo { hasNextPage endCursor }
             }
           }
@@ -129,7 +129,11 @@ export async function readQcOrder(client: ShopifyClient, id: string): Promise<Qc
         // unfulfilledQuantity, not fulfillableQuantity: Shopify reports 0 fulfillable on every line of an order on hold, and the two
         // agree everywhere else (all 37 open orders not on hold, 2026-09-29). Refunded or removed units are excluded from both (D138).
         if (!Number.isSafeInteger(line.unfulfilledQuantity) || line.unfulfilledQuantity < 0) throw new Error('Shopify returned an invalid remaining quantity. Review the order in Shopify.')
-        if (!line.requiresShipping || line.unfulfilledQuantity === 0) continue
+        // D213 (owner, 15 Dec 2026, Qimati10286): an order made by a bare orderCreate can carry every line as "no shipping
+        // needed" although its product is a real piece; such a line is still packed, so it is checked. A line whose product
+        // does not ship either (a gift card) stays out.
+        const ships = line.requiresShipping || line.variant?.inventoryItem?.requiresShipping === true
+        if (!ships || line.unfulfilledQuantity === 0) continue
         lines.push({ id: line.id, variantId: line.variant?.id ?? null, title: line.title,
           variantTitle: line.variant?.title === 'Default Title' ? null : (line.variant?.title ?? line.variantTitle),
           sku: line.variant?.sku ?? line.sku, barcode: line.variant?.barcode ?? null, required: line.unfulfilledQuantity,
