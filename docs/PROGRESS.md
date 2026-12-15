@@ -50,6 +50,9 @@ until nothing it does can put a batch on paper twice by itself.
 - Commits, oldest first: 5cacf8e, fc96f50, a0cf531, bcb6ef8, 1a14c06, b9b6539, ec78ba1, 092019a, 823132a, bc7ffe9,
   c4d3f06, 1489b9a, f4fcf4b, 57548ab, cc451bc, 2e72fec, 9afbd33, 3baeb91, ff71486, 19f016e, and the commit that brings
   this entry.
+- 15 Dec follow-up on top of d514fc9 (one commit, local, not pushed): a job the watcher tells again as `log#N@t` after a
+  restart stays with the hand-off of the queue line it is proven to be, never a newer one, and a failed or cancelled one
+  that cannot be proven is a person's call (D212); four tests in `slips-paper-watch`, the slips run then 650 passed.
 
 **Verified:**
 - `npx vitest run tests/slips-*.test.ts tests/cron-handler.test.ts tests/flow-watch.test.ts`: 37 files, 646 passed,

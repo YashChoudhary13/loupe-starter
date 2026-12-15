@@ -5253,7 +5253,12 @@ A duplicate batch on paper is worse than a click.
   and that batch can then be called missing. A hand-off the
   watcher may have missed (blind, or the watcher off now) and one from another computer wait the same window on Loupe's
   own clock, so the page still never hands two jobs back to back, then a person decides, each with its own sentence. A hand-off whose job never showed
-  makes a later failed job of the batch ambiguous: a person decides. A hand-off older than the window: a job in the queue
+  makes a later failed job of the batch ambiguous: a person decides. A job the watcher tells again from the Windows log
+  after a restart (`log#N@t`, lead, 15 Dec) belongs to the hand-off of the queue line it is proven to be: the same job
+  number, and t between that line's submission and its last word (`at`), both on the office PC's clock, a second or two
+  allowed for rounding; Windows gives a number out again only after a spooler restart, so a number alone proves nothing. A
+  failed or cancelled `log#` line whose number another job of the batch carries, and not proven that job by a line in the
+  read, is a person's call; a batch known only from a `log#` line settles as before. A hand-off older than the window: a job in the queue
   whose line left it was lost sight of, everything else is too old to check; both = a person decides. "Lost sight of" rests
   on the watcher telling every job still in the queue again at least every 5 minutes (lead, 14 Dec), well inside the
   30-minute window, so a job still queued always has a line in the read. A batch never

@@ -75,6 +75,20 @@ const NAMED = /Qimati slips [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 /** A Loupe print whose job name did not take shows in the queue under the Print slips page's own tab title (lead's ruling 9). */
 export const PAGE_TITLE = FACES.ship.label
 const istHour = (at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hourCycle: 'h23' }).format(at)
+/** A watcher line's time in unix seconds: a queue key's `submitted` ("2026-12-14 05:31:00.123000+00:00") or a line's `at`
+ * ("2026-12-14T11:01:40+0530"). NaN when it cannot be read, which proves nothing. */
+const instant = (text: string) => Date.parse(text.trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) / 1000
+const fromLog = (key: string) => key.startsWith('log#')
+/** The Windows job number a key carries: `<submitted>#N` from the queue, `log#N@t` from the log; else the key itself. */
+const jobNumber = (key: string) => (fromLog(key) ? /^log#(\d+)/ : /#(\d+)$/).exec(key)?.[1] ?? key
+/** A `log#N@t` line is the job of a queue line `<submitted>#N` when the log's moment t lies between that job's submission and
+ * the queue line's last word (`at`: its last look in the queue, or the moment it left), both on the office PC's clock, a
+ * second or two allowed for rounding. Windows never gives one number to two jobs at once and starts the numbers again only
+ * after a spooler restart, so a number alone proves nothing. */
+const sameJob = (log: PrinterLine, queued: PrinterLine) => {
+  const t = Number(/@(\d+)$/.exec(log.key)?.[1]), key = queued.key
+  return !fromLog(key) && jobNumber(key) === jobNumber(log.key) && instant(key.slice(0, key.lastIndexOf('#'))) <= t + 1 && t <= instant(queued.at) + 2
+}
 export const watcherAlive = (read: WatchRead | null, now: Date): boolean => !!read && read.watch_seen > 0 && now.getTime() / 1000 - read.watch_seen <= WATCH_ALIVE_S
 /** The batch's hand-offs in the order they happened; the last is the one the word is about. */
 export const handsOf = (batch: { hands?: Hand[] }): Hand[] => [...(batch.hands ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
@@ -93,7 +107,13 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   // When Loupe first saw each job of the batch: a job belongs to the hand-off before that moment, even one saved before
   // that hand-off's acknowledgement landed (lead's ruling 2).
   const first: Record<string, number> = { ...(old?.first ?? {}) }
-  for (const line of mine) first[line.key] ??= at
+  for (const line of mine) if (!fromLog(line.key)) first[line.key] ??= at
+  // A job the watcher tells again from the Windows log after a restart (`log#N@t`) is dated as the queue line it is proven
+  // to be (`sameJob`), so it stays with that line's hand-off; any other `log#` line is dated at this read, as before.
+  for (const line of mine) if (fromLog(line.key)) { const twin = mine.find(other => sameJob(line, other)); first[line.key] = twin ? first[twin.key]! : first[line.key] ?? at }
+  // A `log#` line whose job number another key of the batch carries, not proven that job by a line in this read: an earlier
+  // job told again cannot be told from a new one, so it never prints again by itself (lead, 15 Dec).
+  const toldAgain = (line: PrinterLine) => fromLog(line.key) && Object.keys(first).some(key => key !== line.key && jobNumber(key) === jobNumber(line.key) && !mine.some(other => other.key === key && sameJob(line, other)))
   const hands = handsOf(batch), last = hands.at(-1), handed = last ? Date.parse(last.at) / 1000 : null, newest = hands.length - 1
   const owner = (key: string) => (first[key] === undefined ? -1 : hands.findLastIndex(hand => Date.parse(hand.at) / 1000 - HAND_SLACK_S <= first[key]!))
   // Sticky for the hand-off: its first landing saw the watcher not alive, or a read since did. Never a failed read (ruling 3).
@@ -118,6 +138,7 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
     const what = line.outcome === 'failed' ? 'failed' : 'was cancelled at the printer', out = typeof line.printed === 'number' ? line.printed : null
     if (out !== 0) return job(line, 'unchecked', `${out === null ? 'Some' : `${out} of ${line.pages}`} pages came out before the print ${what}: press "Paper came out" if you hold every slip, or Print now.`)
     if (handed !== null && last?.office !== true) return job(line, 'unchecked', `The print of ${slips} ${what}. It was sent from another computer, so Loupe does not print it again by itself: press Print now once the printer is ready.`)
+    if (toldAgain(line)) return job(line, 'unchecked', `The print of ${slips} ${what}, but Windows may have told an earlier print of it again: ${PERSON}`)
     return job(line, line.outcome, `The print of ${slips} ${what}. ${again}`)
   }
   // Never handed: only a named line speaks; with none, 15 minutes after the batch was made it is still not on paper, and the

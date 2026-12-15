@@ -736,6 +736,75 @@ describe('third review of D212 (bc7ffe9..2e72fec)', () => {
   })
 })
 
+describe('a job the watcher tells again from the Windows log after a restart (15 Dec)', () => {
+  // Hand-off 1 at T; its job 31 was submitted at T+1 and left the queue at T+41 (`at`), told at T+45. After a restart the
+  // watcher tells it once more from the Windows log: key `log#31@<its event moment>`, no `submitted`, seen at that moment.
+  const T = at(HANDED), atSec = (seconds: number) => new Date(seconds * 1000).toISOString()
+  const queued = (outcome: string, changes: Partial<PrinterLine> = {}) => line(outcome, { printed: 0, seen: T + 45, ...changes })
+  const told = (outcome: string, moment: number, seen: number, changes: Partial<PrinterLine> = {}) => line(outcome, { key: `log#31@${moment}`, by: 'windows log', pages: outcome === 'printed' ? 16 : 0, printed: outcome === 'printed' ? 16 : 0, at: atSec(moment).replace('.000Z', '+0000'), seen, ...changes })
+  /** Hand-off 1's job seen at the printer (T+5), then cancelled with no page out: Loupe says so and the office PC prints again
+   * (hand-off 2 at T+60). */
+  const afterCancel = async (key = line('x').key) => {
+    const w = world({ read: { watch_seen: T + 4, jobs: [queued('printing', { key, at: '2026-12-14T16:31:03+0530', seen: T + 3 })] }, now: atSec(T + 5) })
+    expect((await settle(w)).papers.get(BATCH)?.state).toBe('printing')
+    w.setRead({ watch_seen: T + 46, jobs: [queued('cancelled', { key })] }); w.setNow(atSec(T + 46))
+    const first = await settle(w)
+    expect(first.papers.get(BATCH)?.state).toBe('cancelled'); expect(mayReprint({ handed_count: 1, hands: w.batches[0]!.hands, paper: first.papers.get(BATCH)! }, first.alive)).toBe(true)
+    handAgain(w.batches[0]!, atSec(T + 60))
+    return w
+  }
+  const word = async (w: ReturnType<typeof world>) => { const { papers, alive } = await settle(w); const paper = papers.get(BATCH) ?? w.batches[0]!.paper!; return { paper, again: mayReprint({ handed_count: w.batches[0]!.handed_count, hands: w.batches[0]!.hands, paper }, alive) } }
+
+  it('the cancelled job told again before hand-off 2\'s own job shows stays hand-off 1\'s: hand-off 2 waits, no third print', async () => {
+    const w = await afterCancel()
+    w.setRead({ watch_seen: T + 71, jobs: [queued('cancelled'), told('cancelled', T + 40, T + 70)] }); w.setNow(atSec(T + 75))
+    const { paper, again } = await word(w)
+    expect(paper).toMatchObject({ state: 'waiting' }); expect(again).toBe(false)
+    expect(paper.first).toEqual({ [line('x').key]: T + 5, [`log#31@${T + 40}`]: T + 5 }) // dated as the job it is
+    // Hand-off 2's own job then shows and speaks for it, as before.
+    w.setRead({ watch_seen: T + 91, jobs: [queued('cancelled'), told('cancelled', T + 40, T + 70), line('printing', { key: '2026-12-14 11:02:05.000000+00:00#32', job: 32, printed: 0, seen: T + 90 })] }); w.setNow(atSec(T + 92))
+    expect((await word(w)).paper.state).toBe('printing')
+  })
+  it('a job told again that had printed changes nothing', async () => {
+    const b = batch(), now = new Date(atSec(T + 75)), alone = decide(b, { watch_seen: T + 71, jobs: [queued('printed', { printed: 16 })] }, now)!
+    const both = decide(b, { watch_seen: T + 71, jobs: [queued('printed', { printed: 16 }), told('printed', T + 40, T + 70)] }, now)!
+    expect(alone.state).toBe('printed'); expect({ ...both, first: undefined }).toEqual({ ...alone, first: undefined })
+    expect(both.first).toEqual({ ...alone.first, [`log#31@${T + 40}`]: alone.first![line('x').key] })
+  })
+  it('a batch whose only word is a `log#` line (the job passed too fast for the queue) settles as before: printed, failed or cancelled', async () => {
+    for (const outcome of ['printed', 'failed', 'cancelled']) {
+      const w = world({ read: { watch_seen: T + 41, jobs: [told(outcome, T + 30, T + 35)] }, now: atSec(T + 40) })
+      const { paper, again } = await word(w)
+      expect(paper.state).toBe(outcome); expect(again).toBe(outcome !== 'printed'); expect(w.confirmed).toHaveLength(outcome === 'printed' ? 1 : 0)
+    }
+    // Also after an earlier hand-off: hand-off 2's own job, fast, has a number of its own.
+    const w = await afterCancel()
+    w.setRead({ watch_seen: T + 91, jobs: [queued('cancelled'), told('cancelled', T + 85, T + 90, { key: `log#32@${T + 85}`, job: 32 })] }); w.setNow(atSec(T + 92))
+    const { paper, again } = await word(w)
+    expect(paper).toMatchObject({ state: 'cancelled', key: `log#32@${T + 85}` }); expect(again).toBe(true)
+  })
+  it('when Loupe cannot tell the job told again from hand-off 2\'s own, a person decides', async () => {
+    // (a) hand-off 1's queue line is no longer in the read: only its key is remembered, so the times cannot be compared.
+    const gone = await afterCancel()
+    gone.setRead({ watch_seen: T + 71, jobs: [told('cancelled', T + 40, T + 70)] }); gone.setNow(atSec(T + 75))
+    const a = await word(gone)
+    expect(a.paper).toMatchObject({ state: 'unchecked', note: 'The print of 16 slips was cancelled at the printer, but Windows may have told an earlier print of it again: press "Paper came out" once you hold the slips, or Print now.' }); expect(a.again).toBe(false)
+    // (b) the number came round again after a spooler restart: a job 31 that ended after hand-off 1's left the queue.
+    const reused = await afterCancel()
+    reused.setRead({ watch_seen: T + 91, jobs: [queued('cancelled'), told('failed', T + 80, T + 90)] }); reused.setNow(atSec(T + 92))
+    const b = await word(reused)
+    expect(b.paper).toMatchObject({ state: 'unchecked', note: expect.stringContaining('may have told an earlier print of it again') }); expect(b.again).toBe(false)
+    // (c) the queue line's submission cannot be read: nothing proves the two lines one job.
+    // (d) a job 31 Windows logged before hand-off 1's job 31 was even submitted is not that job.
+    const before = await afterCancel()
+    before.setRead({ watch_seen: T + 71, jobs: [queued('cancelled'), told('cancelled', T - 30, T + 70)] }); before.setNow(atSec(T + 75))
+    expect((await word(before)).paper.state).toBe('unchecked')
+    const unread = await afterCancel('sometime#31')
+    unread.setRead({ watch_seen: T + 71, jobs: [queued('cancelled', { key: 'sometime#31' }), told('cancelled', T + 40, T + 70)] }); unread.setNow(atSec(T + 75))
+    expect((await word(unread)).paper.state).toBe('unchecked')
+  })
+})
+
 describe('the relay read (the trust boundary)', () => {
   it('asks for the lines since a time with the system token, keeps only lines of the contract\'s shape, and refuses any other answer', async () => {
     on()
