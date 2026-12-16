@@ -149,9 +149,10 @@ export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; conf
 const oddSay = (name: string, kind: ScanKind, say: string) =>
   kind === 'release' ? `${name} was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.`
     : kind === 'lifted' ? `${name} was on hold when the slip printed; only a person sends it with this parcel.` : `${name}: ${say}`
-/** R7.8 (lead, 16 Dec): an older order held at print travels in the parcel; a person sends it, at the scan's confirm. */
-const r78 = (carrying: { name: string; number: string; courier: CourierId }, name: string) =>
-  `${carrying.name}'s parcel is with ${carrying.courier}. ${name} was on hold and goes with it. Type ${carrying.number} at the scan in Dispatch (Type box) and confirm.`
+/** R7.8 (lead, 16 Dec): an older order held at print travels in the parcel; a person sends it, at the scan's confirm. Every
+ * such partner is named (partner round 5). */
+const r78 = (carrying: { name: string; number: string; courier: CourierId }, names: readonly string[]) =>
+  `${carrying.name}'s parcel is with ${carrying.courier}. ${names.length === 1 ? `${names[0]} was on hold and goes with it` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} were on hold and go with it`}. Type ${carrying.number} at the scan in Dispatch (Type box) and confirm.`
 const NO_MARKS: Marks = { held: [], kept: [] }
 /** The engine's side and the guard's marks, pure: what the job sends, nothing left to send, or the one reason it sends
  * nothing (owner, 16 Dec: one order that fails stops the whole parcel, the carrying order too). Every order the engine puts
@@ -162,7 +163,7 @@ const NO_MARKS: Marks = { held: [], kept: [] }
 export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying: { id: string; name: string; number: string; courier: CourierId }, marks: Marks = NO_MARKS): Plain {
   if (wrote === 'update') return { kind: 'alert', reason: 'resent', say: 'It was sent again; Loupe does not change the tracking of a re-send by itself.' }
   if (wrote === 'release') return { kind: 'alert', reason: 'partner', say: 'A hold would be released; Loupe never lifts a hold by itself.' }
-  type Fail = { rank: number; reason: Reason; say: string; next?: string[] }
+  type Fail = { rank: number; reason: Reason; say: string; next?: string[]; name?: string }
   const held = (id: string, name: string): Fail | null => {
     const now = orders?.get(id), hold = now ? holdReason(now) : ''
     if (!hold && !marks.held.includes(id)) return null
@@ -170,8 +171,11 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
   }
   const kept: Fail | null = marks.kept.length ? { rank: 1, reason: 'kept', say: `Its number ${marks.kept.join(', ')} was kept live after a late hold.` } : null
   const first = (fails: readonly (Fail | null)[]): Plain | null => {
-    const fail = fails.filter((one): one is Fail => !!one).sort((a, b) => a.rank - b.rank)[0]
-    return fail ? { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}), ...(fail.rank === 3 ? { travels: true as const } : {}) } : null
+    const all = fails.filter((one): one is Fail => !!one).sort((a, b) => a.rank - b.rank), fail = all[0]
+    if (!fail) return null
+    if (fail.rank < 3) return { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}) }
+    // Only R7.8 partners fail: each is named, in one alert (partner round 5).
+    return { kind: 'alert', reason: 'partner', say: all.map(one => one.say).join(' '), next: [r78(carrying, all.map(one => one.name!))], travels: true }
   }
   type Line = { orderId: string; kind: ScanKind; name: string; say: string }
   const lines: Line[] | null = outcome.confirm
@@ -184,7 +188,7 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
     if (outcome.title === 'Already fulfilled' || outcome.title === 'Fulfilled') return { kind: 'done' }
     return first([held(carrying.id, carrying.name), kept]) ?? { kind: 'alert', reason: 'stop', say: outcome.say }
   }
-  const travels = (line: Line): Fail => ({ rank: 3, reason: 'partner', say: oddSay(line.name, line.kind, line.say), next: [r78(carrying, line.name)] })
+  const travels = (line: Line): Fail => ({ rank: 3, reason: 'partner', say: oddSay(line.name, line.kind, line.say), name: line.name })
   const sentHere = (id: string) => { const now = orders?.get(id); return !!now && !!sameNumber(now, carrying.number) }
   const fail = first([kept, ...lines.map((line): Fail | null => (line.kind === 'already' ? (line.orderId === carrying.id || sentHere(line.orderId) ? null : { rank: 2, reason: 'partner', say: oddSay(line.name, line.kind, line.say) })
     : line.kind === 'release' ? travels(line)
@@ -248,13 +252,20 @@ const boxesOf = (row: Pick<SlipPrintRow, 'strip'>) => (row.strip.tracking?.boxes
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(item => b.includes(item))
 /** The engine would send another parcel than the one the job checked (partner round 4, failure 6): nothing is sent. */
 export class ParcelChanged extends Error {}
-/** The live engine held to the boxes the courier proved: the scan reads the carrying slip first, before anything is written,
- * and a box added or gone since stops it there. The orders and their kinds are held by the expectation (`Plain.confirm`). */
-export const heldTo = (live: ScanDeps, number: string, boxes: readonly string[]): ScanDeps => ({ ...live,
+/** The live engine held to the parcel the job checked, on its reads, before anything is written: the carrying slip's boxes
+ * as proven, and each partner checked as already sent still fulfilled with this very number when the send reads it (partner
+ * round 5: one moved to another number reads `already` all the same). The orders and their kinds are held by the expectation
+ * (`Plain.confirm`). */
+export const heldTo = (live: ScanDeps, number: string, boxes: readonly string[], already: readonly string[] = []): ScanDeps => ({ ...live,
   liveSlips: async asked => {
     const rows = await live.liveSlips(asked)
     if (asked === number && rows.length === 1 && !sameSet(boxesOf(rows[0]), boxes)) throw new ParcelChanged(boxesSay(boxesOf(rows[0])))
     return rows
+  },
+  readOrder: async id => {
+    const order = await live.readOrder(id)
+    if (already.includes(id) && !sameNumber(order, number)) throw new ParcelChanged(`${order.name} is no longer fulfilled with ${number}; nothing was sent.`)
+    return order
   } })
 const boxesSay = (now: readonly string[]) => `Its boxes changed after Loupe read the courier's scans (${now.length ? `now ${now.join(', ')} beside its own number` : 'now no other box'}); nothing was sent.`
 /** The live engine without the two writes a courier's scan never makes, whatever reaches it: a hold release (R7.8 stays a
@@ -436,7 +447,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
         continue
       }
       // The parcel as checked: the engine sends nothing if it finds other orders or kinds (`Changed`), or other boxes.
-      const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan), p.number, p.boxes), plain.confirm)
+      const already = plain.confirm.lines.filter(line => line.kind === 'already' && line.orderId !== p.orderId).map(line => line.orderId)
+      const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan), p.number, p.boxes, already), plain.confirm)
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
       if (live.fulfilled > 0) {
         set('fulfilled', { proof }); n.fulfilled += live.fulfilled
