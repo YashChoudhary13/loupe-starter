@@ -40,6 +40,23 @@ describe('a plain parcel the courier proved picked up', () => {
     await autoFulfil(NOW, s.deps)
     expect(s.named('auto.would_fulfil')).toHaveLength(1)
   })
+  it('shadow, the trial: a parcel staff fulfilled (its row settled today) is still read once; the job records what its own checks say', async () => {
+    const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    const s = setup({ mode: 'shadow', orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ parcels: 1, done: 1, wouldFulfil: 0 })
+    expect(s.named('auto.after_staff').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: [1], proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' }, verdict: 'send', say: null }])
+    expect(s.last()[X]).toMatchObject({ decision: 'done', verdict: 'send' })
+    const reads = vi.mocked(s.deps.trails.DTDC!).mock.calls.length
+    await autoFulfil(NOW, s.deps)
+    expect(vi.mocked(s.deps.trails.DTDC!).mock.calls.length).toBe(reads); expect(s.named('auto.after_staff')).toHaveLength(1); expect(s.last()[X]).toMatchObject({ verdict: 'send' })
+    // Its hold mark still pending (the partner's failure 1, sent by staff): the job would have refused it.
+    const marked = setup({ mode: 'shadow', orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] })
+    marked.deps.guard = async () => ({ held: [gid(1)], kept: [] })
+    await autoFulfil(NOW, marked.deps)
+    expect(marked.named('auto.after_staff')[0].detail).toMatchObject({ verdict: 'held' }); expect(marked.alertCalls).toEqual([])
+    // On, a settled row is not read at all.
+    expect(await autoFulfil(NOW, setup({ orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] }).deps)).toMatchObject({ parcels: 0 })
+  })
   it('two runs at once send one fulfilment (the engine\'s one per order per number)', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     await Promise.all([autoFulfil(NOW, s.deps), autoFulfil(NOW, s.deps)])

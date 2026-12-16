@@ -14,7 +14,7 @@ import { createFulfillment, readDispatchOrder, releaseHolds, updateFulfilmentTra
 import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
 import type { AutoDeps, AutoMode, PageFact } from './auto'
-import type { DayEvent, ReportDeps } from './auto-report'
+import { DAY_EVENTS, type DayEvent, type ReportDeps } from './auto-report'
 import type { ScanDeps } from './scan'
 import { extraSlips, ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
@@ -67,12 +67,11 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   }
 }
 
-const EVENTS = ['dispatch.pushed', 'dispatch.failed', 'dispatch.by_hand', 'auto.would_fulfil']
 export function reportDeps(mode: AutoMode): ReportDeps {
   const morning = supabaseMorningDeps(new ShopifyClient(), {})
   return {
     mode, state: morning.state, save: morning.save, record: morning.record,
-    events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', EVENTS).gte('created_at', since).limit(5000)),
+    events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', [...DAY_EVENTS]).gte('created_at', since).limit(5000)),
     held: async day => { try { return (await daySummary(day)).held } catch (cause) { console.error('day report: held not read', cause instanceof Error ? cause.message : String(cause)); return null } },
     alerts: async since => (await openAlerts(Object.keys(ALERT_CHANNELS) as AlertKind[])).filter(alert => Date.parse(alert.created_at) >= Date.parse(since)).map(alert => ({ headline: alert.headline, orders: alert.orders })),
     send: async (report, key, channels) => Object.fromEntries(await Promise.all(channels.map(async channel =>

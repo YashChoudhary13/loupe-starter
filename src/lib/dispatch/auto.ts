@@ -81,8 +81,10 @@ const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number)
 /** The parcels to look at: every live number of a carrying slip that an unsettled row still waits on (its own, its boxes,
  * the number it rides on: a carrying order fulfilled while a partner failed stays looked at). D series and other shapes
  * are numbered by hand (R6.4); a re-send is not automatic. One parcel per number (two slips on one: the engine stops). */
-export function parcelsOf(rows: readonly MorningSlip[]): AutoParcel[] {
-  const wanted = new Set(rows.filter(row => !row.settled_at).flatMap(row => numbersOf(row.strip).map(held => held.number)))
+export function parcelsOf(rows: readonly MorningSlip[], settledSince?: string): AutoParcel[] {
+  // `settledSince` (shadow, the trial): rows settled since then are still waited on, so a parcel staff fulfilled is read too.
+  const waits = (row: MorningSlip) => !row.settled_at || (!!settledSince && Date.parse(row.settled_at) >= Date.parse(settledSince))
+  const wanted = new Set(rows.filter(waits).flatMap(row => numbersOf(row.strip).map(held => held.number)))
   const out = new Map<string, AutoParcel>()
   for (const row of rows) {
     const tracking = row.strip.tracking, own = tracking?.number
@@ -254,8 +256,8 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
 /** `askedAt`: the last run its courier answered for it, for the order of the reads; `boxes`: its boxes still without a scan
- * beside a proven one. */
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; boxes?: string[] }
+ * beside a proven one; `verdict` (shadow): what the job's own checks said of a parcel someone else fulfilled. */
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; boxes?: string[]; verdict?: 'send' | Reason }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -308,13 +310,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const start = clock(), since = new Date(now.getTime() - DAYS * DAY_MS).toISOString()
   const [rows, stored] = await Promise.all([deps.slips(since), deps.state(STATE_KEY)])
   const before = ((stored as Partial<AutoState> | null)?.numbers ?? {}) as Record<string, AutoEntry>
-  const found = parcelsOf(rows)
+  // Shadow is the trial beside the staff's scan (lead, 16 Dec): a parcel staff fulfilled today is still read, once, so its
+  // courier's proof and the job's own checks can be set against what staff did (the 21:05 trial lines, scripts/auto-trial.ts).
+  const trial = deps.mode === 'shadow', found = parcelsOf(rows, trial ? new Date(`${day}T00:00:00+05:30`).toISOString() : undefined)
+  const judged = found.filter(p => trial && before[p.number]?.verdict)
   const booked = new Map([...await deps.booked(found.flatMap(p => [p.number, ...p.boxes]))].map(([number, time]) => [number, Date.parse(time)]))
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
   // The longest unread first, and among numbers never asked the oldest booking first, so no parcel is starved when one run
   // cannot read them all (partner round 3, "shared key").
   const askedAt = (p: AutoParcel) => Date.parse(before[p.number]?.askedAt ?? '') || 0
-  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since)).sort((a, b) => askedAt(a) - askedAt(b) || bookedAt(a) - bookedAt(b))
+  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since) && !judged.includes(p)).sort((a, b) => askedAt(a) - askedAt(b) || bookedAt(a) - bookedAt(b))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
   /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
   const asked = new Set<string>(), answered: Record<CourierId, { asked: number; answered: number }> = { DTDC: { asked: 0, answered: 0 }, Delhivery: { asked: 0, answered: 0 } }
@@ -332,7 +337,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   }
 
   const printed = new Map(rows.map(row => [row.order_id, row.printed_at]))
-  const entries: Record<string, AutoEntry> = {}, unknownTypes = new Map<string, { courier: CourierId; type: string; number: string; order: number }>()
+  const entries: Record<string, AutoEntry> = Object.fromEntries(judged.map(p => [p.number, before[p.number]])), unknownTypes = new Map<string, { courier: CourierId; type: string; number: string; order: number }>()
   const n = { read: 0, unread: 0, later: 0, waiting: 0, proven: 0, fulfilled: 0, wouldFulfil: 0, skipped: 0, done: 0, errors: 0 }, alerts = { raised: 0, already: 0, failed: 0 }
   let trails = new Map<string, Trail>()
   for (const [i, p] of parcels.entries()) {
@@ -371,13 +376,19 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       // The guard's marks on every order the engine puts in the parcel and on each of its numbers (partner round 3, failure 1:
       // Shopify may show an order In progress while its release page still waits).
       const members = dry.members?.length ? dry.members : [p.orderId]
+      // Every order of the parcel, as the engine put it together.
+      const named = () => members.map(id => ({ id, name: dry.orders?.get(id)?.name ?? (id === p.orderId ? `Qimati${p.order}` : id), printed: printed.get(id) ?? null }))
       const marks = await deps.guard({ courier: p.read, numbers: [p.number, ...p.boxes], orderIds: members })
       const plain = plainOf(dry, { id: p.orderId, name: `Qimati${p.order}`, number: p.number, courier: p.read }, marks)
-      if (plain.kind === 'done') { set('done', { proof }); n.done++; continue }
+      if (plain.kind === 'done') {
+        // Shadow: fulfilled by someone else (the engine's checks were their scan's); what the job's own checks say, once.
+        const late = trial && !marks.held.length && !marks.kept.length ? latePage(await deps.pages(members), p.number, named(), pre, p.read, bookedAt(p)) : null
+        const verdict = trial ? (marks.held.length ? 'held' : marks.kept.length ? 'kept' : late ? 'late_page' : 'send') : undefined
+        if (verdict) await deps.record('auto.after_staff', { number: p.number, courier: p.read, orders: p.orders, proof, verdict, say: late?.say ?? null }, ACTOR)
+        set('done', { proof, ...(verdict ? { verdict } : {}) }); n.done++; continue
+      }
       if (plain.kind === 'alert' && !plain.travels) { await skip(plain.reason, plain.say, proof, plain.next); continue }
-      // Every order of the parcel, as the engine put it together.
-      const named = members.map(id => ({ id, name: dry.orders?.get(id)?.name ?? (id === p.orderId ? `Qimati${p.order}` : id), printed: printed.get(id) ?? null }))
-      const late = latePage(await deps.pages(members), p.number, named, pre, p.read, bookedAt(p))
+      const late = latePage(await deps.pages(members), p.number, named(), pre, p.read, bookedAt(p))
       if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.name)); continue }
       // An R7.8 partner is named only when it is the one thing that fails (partner round 4, failure 6).
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }

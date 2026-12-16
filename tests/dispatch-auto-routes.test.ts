@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACTOR, PHOTO_ACTOR, type AutoDeps, type AutoMode, type AutoState } from '@/lib/dispatch/auto'
-import { dayReport, sendDayReport, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto-report'
+import { dayReport, sendDayReport, trialOf, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto-report'
 import { JOBS } from '../scripts/lib/cron-jobs'
 
 // D217: the day report (pure text, then its sending once a day) and the two cron routes behind AUTO_FULFIL.
@@ -57,7 +57,36 @@ describe('the day report (D217)', () => {
   it('in shadow, what the courier\'s scan would have sent, beside what people sent', () => {
     const would = [{ event: 'auto.would_fulfil', actor: ACTOR, detail: { courier: 'DTDC', orders: ['Qimati1', 'Qimati2'] } }, { event: 'auto.would_fulfil', actor: ACTOR, detail: { courier: 'DTDC', orders: ['Qimati2'] } }]
     const report = dayReport({ day: '2026-12-07', mode: 'shadow', now: NOW, events: [...would, events[6]], state: null, held: null, alerts: [] })
-    expect(report).toEqual({ headline: 'Day report 7 Dec (trial): the courier\'s scan would have fulfilled 2 orders.', lines: ['DTDC: 1 by hand or scan, the courier\'s scan would have sent 2.'] })
+    expect(report.headline).toBe('Day report 7 Dec (trial): the courier\'s scan would have fulfilled 2 orders.')
+    expect(report.lines[0]).toBe('DTDC: 1 by hand or scan, the courier\'s scan would have sent 2.')
+  })
+  it('the trial (shadow, lead 16 Dec): by tracking number, what the job would have done beside what staff did', () => {
+    const staff = (number: string, ...orders: string[]): DayEvent => ({ event: 'dispatch.pushed', actor: 'desk@example.test', detail: { tracking: number, carrier: 'DTDC', orders: orders.map(order => ({ order, kind: 'fulfil', status: 'fulfilled' })) } })
+    const proof = { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' }
+    const day: DayEvent[] = [
+      { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X1', courier: 'DTDC', orders: ['Qimati1'], proof } }, staff('X1', 'Qimati1'),
+      { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X2', courier: 'DTDC', orders: ['Qimati2', 'Qimati3'], proof } }, staff('X2', 'Qimati2'),
+      { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X3', courier: 'DTDC', orders: ['Qimati4'], proof } },
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X4', courier: 'DTDC', orders: [5, 6], proof, verdict: 'held' } }, staff('X4', 'Qimati5', 'Qimati6'),
+      { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X5', reason: 'late_page', orders: [7], proof } }, staff('X5', 'Qimati7'),
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X6', courier: 'DTDC', orders: [8], proof, verdict: 'send' } }, staff('X6', 'Qimati8'),
+      staff('X7', 'Qimati9'),
+      { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X8', reason: 'kept', orders: [10], proof } },
+      { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X9', reason: 'late_page', orders: [11], proof } }, { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X9', orders: ['Qimati11'], proof } },
+      { event: 'dispatch.pushed', actor: ACTOR, detail: { tracking: 'X10', carrier: 'DTDC', orders: [{ order: 'Qimati12', kind: 'fulfil', status: 'fulfilled' }] } }, // the job's own: not staff
+    ]
+    const trial = trialOf(day, { numbers: { X11: { courier: 'DTDC', orders: [13], booked: '', decision: 'wait', proof } } } as unknown as AutoState)
+    expect(trial).toEqual({ agree: ['X1', 'X2', 'X6'], differ: ['X2 (job Qimati2 Qimati3; staff Qimati2)'], jobOnly: ['X3', 'X9'], refused: { held: ['X4'], late_page: ['X5'] }, nobody: ['X11', 'X3', 'X8', 'X9'], unseen: ['X7'] })
+    const lines = dayReport({ day: '2026-12-07', mode: 'shadow', now: NOW, events: day, state: null, held: null, alerts: [] }).lines
+    expect(lines.slice(-6)).toEqual([
+      'Trial: the courier\'s scan would have sent 5; staff sent 3 of them with the same number.',
+      'With other orders than the job\'s: 1 (X2 (job Qimati2 Qimati3; staff Qimati2)).',
+      'Would have sent, staff did not: 2 (X3, X9).',
+      'Staff sent, the courier\'s scan would not: 2 (held 1, late_page 1).',
+      'With the courier, sent by nobody: 3 (X3, X8, X9).',
+      'Staff sent, no courier scan read by the job yet: 1.',
+    ])
+    expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events: day, state: null, held: null, alerts: [] }).lines.some(line => line.startsWith('Trial'))).toBe(false)
   })
   it('a quiet day says so', () => {
     expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events: [], state: null, held: null, alerts: [] }).lines).toEqual(['Nothing was fulfilled today and nothing waits.'])

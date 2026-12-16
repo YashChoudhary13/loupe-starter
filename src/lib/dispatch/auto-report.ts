@@ -8,13 +8,63 @@ import { SENDS, type ScanKind } from './scan-plan'
  */
 const DAY_MS = 86_400_000
 
-/** One fulfilment event of the day as Dispatch wrote it (`dispatch.pushed`, `.failed`, `.by_hand`), or `auto.would_fulfil`. */
+/** One event of the day: a fulfilment as Dispatch wrote it (`dispatch.pushed`, `.failed`, `.by_hand`), or the job's own
+ * (`auto.would_fulfil`, `auto.skipped`, `auto.after_staff`). */
 export interface DayEvent { event: string; actor: string | null; detail: Record<string, unknown> }
+export const DAY_EVENTS: readonly string[] = ['dispatch.pushed', 'dispatch.failed', 'dispatch.by_hand', 'auto.would_fulfil', 'auto.skipped', 'auto.after_staff']
 export interface ReportFacts { day: string; mode: 'shadow' | 'on'; now: Date; events: readonly DayEvent[]; state: Partial<AutoState> | null; held: number | null; alerts: readonly { headline: string; orders: number[] }[] }
 type Source = 'courier' | 'photo' | 'hand' | 'would'
 const CARRIERS: readonly [string, string][] = [['DTDC', 'DTDC'], ['Delhivery', 'Delhivery'], ['Tirupati Courier', 'Tirupati'], ['India Post', 'India Post'], ['By hand', 'By hand']]
 const WORDS: Record<Source, string> = { courier: 'by the courier\'s scan', photo: 'by photo', hand: 'by hand or scan', would: 'the courier\'s scan would have sent' }
 const listed = (items: readonly string[], most = 8) => `${items.slice(0, most).join(', ')}${items.length > most ? ` and ${items.length - most} more` : ''}`
+
+/** The shadow trial of one day (lead, 16 Dec), by tracking number, order numbers only. `agree`: the job would send it and
+ * staff sent the same number (`differ`: with other orders than the job's); `jobOnly`: the job would send it, staff did not;
+ * `refused`: staff sent it, the job would not, by reason; `nobody`: the courier has it (a proof) and nobody sent it;
+ * `unseen`: staff sent it and the job had no decision on it (no proof read yet, or never looked at). */
+export interface Trial { agree: string[]; differ: string[]; jobOnly: string[]; refused: Record<string, string[]>; nobody: string[]; unseen: string[] }
+const named = (orders: unknown): string[] => (Array.isArray(orders) ? orders : []).map(order => (typeof order === 'number' ? `Qimati${order}` : String(order))).sort()
+/** The trial, pure, from the day's events and the job's state: the job would send a number when it ever decided so today (a
+ * `would_fulfil`, or a clean check of a parcel staff had sent first); else its verdict on it, else its last reason. */
+export function trialOf(events: readonly DayEvent[], state: Partial<AutoState> | null): Trial {
+  const staff = new Map<string, Set<string>>(), job = new Map<string, { send?: string[]; reason?: string; proven: boolean }>()
+  const mine = (number: string) => { const one = job.get(number) ?? { proven: false }; job.set(number, one); return one }
+  for (const e of events) {
+    const number = String(e.detail.number ?? e.detail.tracking ?? '')
+    if (!number) continue
+    if (e.event === 'auto.would_fulfil') { const one = mine(number); one.send ??= named(e.detail.orders); one.proven = true }
+    else if (e.event === 'auto.after_staff') { const one = mine(number); one.proven = true; if (e.detail.verdict === 'send') one.send ??= named(e.detail.orders); else one.reason = String(e.detail.verdict) }
+    else if (e.event === 'auto.skipped') { const one = mine(number); one.reason = String(e.detail.reason); one.proven ||= !!e.detail.proof }
+    else if ((e.event === 'dispatch.pushed' || e.event === 'dispatch.failed') && e.actor !== ACTOR) {
+      for (const item of (Array.isArray(e.detail.orders) ? e.detail.orders : []) as { order?: unknown; kind?: unknown; status?: unknown }[]) {
+        if (item?.status === 'fulfilled' && (item.kind === undefined || SENDS.includes(item.kind as ScanKind)) && typeof item.order === 'string') staff.set(number, (staff.get(number) ?? new Set()).add(item.order))
+      }
+    }
+  }
+  for (const [number, entry] of Object.entries(state?.numbers ?? {})) if (entry.proof) mine(number).proven = true
+  const out: Trial = { agree: [], differ: [], jobOnly: [], refused: {}, nobody: [], unseen: [] }
+  for (const number of [...new Set([...job.keys(), ...staff.keys()])].sort()) {
+    const one = job.get(number), sent = staff.get(number)
+    if (one?.send && sent) { out.agree.push(number); if (one.send.join() !== [...sent].sort().join()) out.differ.push(`${number} (job ${one.send.join(' ')}; staff ${[...sent].sort().join(' ')})`) }
+    else if (one?.send) out.jobOnly.push(number)
+    else if (one?.reason && sent) (out.refused[one.reason] ??= []).push(number)
+    if (one?.proven && !sent) out.nobody.push(number)
+    if (sent && !one?.send && !one?.reason) out.unseen.push(number)
+  }
+  return out
+}
+/** The trial's lines in the 21:05 note (shadow). The full lists: scripts/auto-trial.ts. */
+export function trialLines(t: Trial): string[] {
+  const reasons = Object.entries(t.refused).sort(([a], [b]) => a.localeCompare(b)), refused = reasons.reduce((sum, [, numbers]) => sum + numbers.length, 0)
+  return [
+    `Trial: the courier's scan would have sent ${t.agree.length + t.jobOnly.length}; staff sent ${t.agree.length} of them with the same number.`,
+    ...(t.differ.length ? [`With other orders than the job's: ${t.differ.length} (${listed(t.differ, 3)}).`] : []),
+    `Would have sent, staff did not: ${t.jobOnly.length}${t.jobOnly.length ? ` (${listed(t.jobOnly)})` : ''}.`,
+    `Staff sent, the courier's scan would not: ${refused}${refused ? ` (${reasons.map(([reason, numbers]) => `${reason} ${numbers.length}`).join(', ')})` : ''}.`,
+    `With the courier, sent by nobody: ${t.nobody.length}${t.nobody.length ? ` (${listed(t.nobody)})` : ''}.`,
+    `Staff sent, no courier scan read by the job yet: ${t.unseen.length}.`,
+  ]
+}
 
 /** The owner's evening note, pure: by courier, what left and how, what still waits for its courier's scan, held, and the
  * alerts of the day not resolved. Order numbers and tracking numbers only. */
@@ -63,6 +113,7 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
   if (old.length) lines.push(`No courier scan for more than a day: ${old.length} (${listed(old, 5)}).`)
   if (f.held !== null) lines.push(`Held: ${f.held}.`)
   if (f.alerts.length) lines.push(`Alerts from today still open: ${f.alerts.length} (${listed([...new Set(f.alerts.flatMap(alert => alert.orders))].map(order => `Qimati${order}`))}).`)
+  if (f.mode === 'shadow') lines.push(...trialLines(trialOf(f.events, f.state)))
   if (!lines.length) lines.push('Nothing was fulfilled today and nothing waits.')
   const date = new Date(`${f.day}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
   return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
