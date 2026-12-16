@@ -365,6 +365,23 @@ describe('the run itself', () => {
     expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 1 } }) // 08:50
     expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:box_waits`, headline: 'One box of Qimati1 is with DTDC, the other is not.', lines: [`${X2}: no scan; ${X}: scanned at 7 Dec, 05:24 pm.`, 'Nothing is fulfilled.', OWNER] })
   })
+  it('the partner\'s round 6, item 8: an extra box never answered beside an unproven main is told after 3 runs, by its own number', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: WAITING } }) // X2: never an answer
+    for (const run of [0, 1]) expect(await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } })
+    expect(s.last()[X]).toMatchObject({ decision: 'wait', unreadBoxes: { [X2]: 2 } })
+    expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:unread:DTDC:${X2}:2026-12-07`, orders: [1], headline: `DTDC's tracking of ${X2} could not be read on 3 runs in a row.`,
+      lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', OWNER] }])
+  })
+  it('the reverse: the main never answered beside a proven box: the unread alert for the main, and the box warning 4 hours after the box\'s scan', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X2]: PICKED } }) // X: never an answer
+    for (const run of [0, 1, 2]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps) // 17:30 to 17:50
+    expect([...s.raised.keys()]).toEqual([`left_without_scan:auto:unread:DTDC:${X}:2026-12-07`])
+    expect(s.last()[X]).toMatchObject({ decision: 'unread', boxes: [X] })
+    await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps) // 08:50
+    expect([...s.raised.values()].find(alert => alert.key.endsWith(':box_waits'))).toEqual({ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: 'One box of Qimati1 is with DTDC, the other is not.',
+      lines: [`${X}: no scan; ${X2}: scanned at 7 Dec, 05:24 pm.`, 'Nothing is fulfilled.', OWNER] })
+  })
   it('one box with the courier and the other not, 4 hours after the first box\'s scan: one alert to the owner and the team; a line at 21:05; never in shadow', async () => {
     const make = (first: Trail, mode: AutoMode = 'on') => {
       const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: first, [X2]: WAITING } })

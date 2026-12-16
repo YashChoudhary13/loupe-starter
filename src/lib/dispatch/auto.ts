@@ -242,9 +242,9 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
 /** `triedAt`: the last run its courier was sent it, answered or not, for the order of the reads (partner round 5: a number
  * that timed out goes to the back); `askedAt`: the last run its courier answered for it; `unread`: runs in a row it was sent
- * and not answered; `boxes`: its boxes still without a scan beside a proven one; `verdict` (shadow): what the job's own checks
- * said of a parcel someone else fulfilled. */
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; boxes?: string[]; verdict?: 'send' | Reason }
+ * and not answered, `unreadBoxes` the same for each extra box; `boxes`: its numbers still without a scan beside a proven
+ * one; `verdict` (shadow): what the job's own checks said of a parcel someone else fulfilled. */
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; unreadBoxes?: Record<string, number>; boxes?: string[]; verdict?: 'send' | Reason }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -347,7 +347,10 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     // `askedAt` moves only when the courier answered for it, so a number a slow run never reached is read first next time.
     const was = before[p.number], read = trails.has(p.number), sent = asked.has(p.number), lastAsked = read ? now.toISOString() : was?.askedAt
     const tried = sent ? now.toISOString() : was?.triedAt, unread = read ? 0 : sent ? (was?.unread ?? 0) + 1 : was?.unread
-    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}), ...(tried ? { triedAt: tried } : {}), ...(unread ? { unread } : {}) }
+    // Each extra box counted too: runs in a row it was sent and not answered (partner round 6, item 8).
+    const unreadBoxes = Object.fromEntries(p.boxes.flatMap(box => { const runs = trails.has(box) ? 0 : asked.has(box) ? (was?.unreadBoxes?.[box] ?? 0) + 1 : was?.unreadBoxes?.[box] ?? 0; return runs ? [[box, runs]] : [] }))
+    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}), ...(tried ? { triedAt: tried } : {}), ...(unread ? { unread } : {}),
+      ...(Object.keys(unreadBoxes).length ? { unreadBoxes } : {}) }
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
     // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
@@ -357,18 +360,27 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (was?.decision !== 'skipped' || was.reason !== reason) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason, say, proof: proof ?? null }, ACTOR)
       if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, reason, say, next))]++
     }
-    if (!trails.has(p.number)) { if (asked.has(p.number)) set('unread'); else keep(); n.unread++; continue }
-    n.read++
+    // One box with the courier and another not, 4 hours after the first box's scan: one alert, to the owner and the team
+    // (partner round 4, failure 7; re-check 3, defect 2). The parcel keeps waiting; the 21:05 report lists it.
+    const boxWarning = async (waiting: readonly string[], first: number) => {
+      if (now.getTime() - first < BOX_WAIT_MS || deps.mode !== 'on') return
+      const input = boxesAlert(p, waiting, first), outcome = await deps.alert(input)
+      alerts[outcome]++
+      if (outcome === 'raised') await deps.team?.(input).catch(cause => console.error('auto-fulfil: the team was not told', p.number, cause instanceof Error ? cause.message : String(cause)))
+    }
     const pre = beforeScan(p, trails, booked)
+    if (!trails.has(p.number)) {
+      // Not read this run; a box of it proven beside it still warns (partner round 6, item 8: the main unread, a box proven).
+      const waiting = pre.kind === 'wait' && pre.boxes && pre.first !== undefined ? pre : null
+      if (asked.has(p.number)) set('unread', waiting ? { boxes: waiting.boxes } : {}); else keep()
+      n.unread++
+      if (waiting) await boxWarning(waiting.boxes!, waiting.first!)
+      continue
+    }
+    n.read++
     if (pre.kind === 'wait') {
       set('wait', pre.boxes ? { boxes: pre.boxes } : {}); n.waiting++
-      // One box with the courier and another not, 4 hours after the first box's scan: one alert, to the owner and the team
-      // (partner round 4, failure 7; re-check 3, defect 2). The parcel keeps waiting; the 21:05 report lists it.
-      if (pre.boxes && pre.first !== undefined && now.getTime() - pre.first >= BOX_WAIT_MS && deps.mode === 'on') {
-        const input = boxesAlert(p, pre.boxes, pre.first), outcome = await deps.alert(input)
-        alerts[outcome]++
-        if (outcome === 'raised') await deps.team?.(input).catch(cause => console.error('auto-fulfil: the team was not told', p.number, cause instanceof Error ? cause.message : String(cause)))
-      }
+      if (pre.boxes && pre.first !== undefined) await boxWarning(pre.boxes, pre.first)
       for (const type of pre.unknown ?? []) if (!unknownTypes.has(`${p.read}:${type}`)) unknownTypes.set(`${p.read}:${type}`, { courier: p.read, type, number: p.number, order: p.order })
       continue
     }
@@ -460,7 +472,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   // Or numbers it was sent and did not answer on 3 runs in a row while it answered others (partner round 5): the same alert.
   if (deps.mode === 'on') for (const id of ['DTDC', 'Delhivery'] as const) {
     const { asked: count, answered: got } = answered[id], silent = SILENT[id], key = `left_without_scan:auto:unread:${id}:${day}`
-    const stuck = Object.entries(entries).filter(([, entry]) => entry.courier === id && (entry.unread ?? 0) >= UNREAD_TOLD)
+    // Each number on its own: a parcel's main and each of its boxes (partner round 6, item 8).
+    const stuck = Object.entries(entries).filter(([, entry]) => entry.courier === id).flatMap(([number, entry]) => [...((entry.unread ?? 0) >= UNREAD_TOLD ? [[number, entry] as const] : []),
+      ...Object.entries(entry.unreadBoxes ?? {}).filter(([, runs]) => runs >= UNREAD_TOLD).map(([box]) => [box, entry] as const)])
     if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [],
       headline: `${id}'s tracking could not be read: 0 of ${count} numbers answered.`, lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
     // One alert per number a day, so a number stuck later in the day is told on its own third run (re-check 5).
