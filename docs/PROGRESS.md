@@ -49,8 +49,12 @@ sender gets one report; behind `PHOTO_FULFIL`, off by default. Then review 1 (in
   The installed @zxing/library read 10 of 22.
 - Review 1: six findings, one commit each, each with a test that failed before its fix (afbd48d, 8ec531e, 76d6269,
   7d5d68d, 5105139, 0556ed9), and the two test gaps closed (223f507: the real `pushParcel` and `handPlan` under the window;
-  shadow and on decide the same).
-- New tests: `find-decode` (12), `find-photos` (33), `find-window-photos` (15), `find-routes-import` (2), on drawn barcodes
+  shadow and on decide the same). The window's sentences: 5e02733.
+- Review 2 (the lead's reviewer, on 5e02733): seven items, one commit each, test first (826fe35 HOLD entries, e37b9a4 a
+  second X photo, 5b8e780 waiting travellers, d004028 Claude-filed orders and a reader that did not run, a2ab658 waiting
+  only with AUTO_FULFIL on, 87daa08 the report in up to five messages and lines back in To check, 5acb7b2 bounded waits),
+  and the mutation survivors killed (c26d99a).
+- New tests: `find-decode` (12), `find-photos` (42), `find-window-photos` (21), `find-routes-import` (2), on drawn barcodes
   and stand-ins, never a real photograph or a live system. Whole suite: 209 files pass, the 23 that fail are the database
   and Shopify-secret tests that refuse on this Mac, the same 23 on f2cdd69. tsc, eslint and next build clean.
 

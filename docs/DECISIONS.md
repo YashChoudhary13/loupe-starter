@@ -5306,48 +5306,51 @@ no longer read and may stay.
 Owner, 16 Dec 2026 (fulfil-auto design, package P5): the TRACKING ... END command stays; the window must fulfil and cross
 check, ask nothing, and send one report. `PHOTO_FULFIL`: `off` (default, today's behaviour and report), `shadow` (decides,
 reports what it would fulfil, sends nothing to Shopify), `on`. No migration: decoded barcodes and decisions are `events`
-rows (`parcel.decoded`, `parcel.photo`). Amended the same day after an independent review (review 1, the lead's rulings).
+rows (`parcel.decoded`, `parcel.photo`, `parcel.to_check`). Amended the same day after two independent reviews.
 
 - **Decoder:** zxing-wasm 3.1.8 (ZXing-C++) with sharp, Code 128 only, four turns x two scales x plain and contrast, every
   barcode kept (`src/lib/find/decode.ts`), imported on the first photograph only, so with the switch off nothing depends on
   it loading. Its .wasm is read from `node_modules`; its default would fetch it from a CDN. Rejected: the installed
   @zxing/library, 10 of 22 barcodes on the partner's 11 photographs against 21.
-- **When:** after the bot has its answer, one photograph at a time, read back from storage (a forwarded album is a hundred
-  at once and a pass holds megabytes); `finishWindow` waits for the queue. The decoded barcodes are written first; only
-  then is an exact pair filed, so a photograph filed by barcode always has its barcodes at the window's end. A restart
-  loses what is queued: those photographs count as photographs without barcodes. One after its window was read is not
-  decoded.
+- **When:** after the bot has its answer, one photograph at a time, read back from storage (20 s at most); the decoded
+  barcodes are written first, then an exact pair is filed. `finishWindow` waits for the queue 30 s at most
+  (`WINDOW_WAITS`); a photograph still queued, or whose read or decode failed, is named "not read in time" and goes to
+  To check; nothing is fulfilled from it. One after its window was read is not decoded.
 - **Exact pair:** exactly one distinct order barcode `Qimati<n>` and exactly one distinct sticker (D, X, V: a letter and
-  10 digits; Tirupati: 12 digits; Delhivery: 14 digits). Filed under its order and the orders its strip names at once,
-  `confirmed_by` `barcode`, and not given to Claude (unless Claude read it first). Nothing a model read makes a pair.
+  10 digits; Tirupati: 12 digits; Delhivery: 14 digits). Filed under its order and the orders its strip sends (never one
+  it keeps out, HOLD), `confirmed_by` `barcode`, not given to Claude unless Claude read it first. Nothing a model read makes
+  a pair; Claude's filing may stop a fulfilment, never make one.
 - **D or Tirupati sticker** (`planPair`): sent to `fulfilTyped` with actor `partner photo` and the hand list row's
-  travellers only when Shopify does not show the order cancelled or fulfilled; its slip's hand courier is exactly D tracking
-  or Tirupati (a slip printed with its own number travels on that number only); every photograph of the window that shows
-  an order of the parcel (the row, its travelling and waiting orders) or the number shows exactly that parcel, its orders
-  only and that one number (review 1: a traveller photographed alone may have left on its own sticker; the number on a
-  photograph whose order barcode did not decode may be another parcel's; Claude's filing of a barcode-less photograph under
-  an order of the parcel may stop a fulfilment, never make one); the order is a row of its own on the hand list and In
-  progress; the row names no cancelled order (review 1: a person, in the hand list's words "… is cancelled. Take its items
-  out of this parcel."); no Dispatch parcel or live slip outside the parcel holds the number and no slip cancelled it.
-  Stricter than the hand list: the owner's same-customer reuse of a D number (8 Dec) is never automatic. A held order the
-  row names stays behind, as on the hand list, and the report says so. The engine then checks everything again.
+  travellers only when Shopify does not show the order cancelled or fulfilled; its slip says exactly D tracking or
+  Tirupati (a slip printed with its own number travels on that number only); every photograph of the window that shows an
+  order of the parcel (the row, its travelling and waiting orders) or the number shows exactly that parcel, its orders
+  only and that one number; the order is a row of its own on the hand list and In progress; the row names no cancelled
+  order (a person, in the hand list's words); no Dispatch parcel or live slip outside the parcel holds the number and no
+  slip cancelled it. Stricter than the hand list: the owner's same-customer reuse of a D number (8 Dec) is never automatic.
+  A held order the row names stays behind and is named; one not In progress yet gets "Type <number> for Qimati<n> on the
+  hand list once it is In progress." The engine then checks everything again.
 - **X or Delhivery sticker** equal to a number the slip travels on (its own, a box's, a re-send's, its carrier's): nothing
-  is sent. Not fulfilled yet in Shopify, it is one counted line "Waiting for the courier's scan" (normal now, not an alarm).
-  **Everything else is a line:** V, a sticker that is not the slip's courier or booked number, two orders or two numbers in
-  one photograph, no order barcode (Claude's reading shown as a guess beside the decoded sticker), no courier barcode on a
-  parcel numbered by hand. A roll-sticker or DTDC slip without a number is typed, never automatic. A line says to type the
-  number on the hand list only where the row takes exactly that shape.
-- **Report:** counts first (fulfilled, or would fulfil with up to 30 listed in shadow; waiting for the courier's scan;
-  already fulfilled), then every check of today's report on every photographed or filed order (no tracking number,
-  cancelled but packed, Shopify did not answer, photographed twice, to check by hand by problem), then the lines for a
-  person, each saying what to do. A trial report says Loupe checks each order again on Shopify only when it sends: shadow
-  makes the same choice of parcels as on, but cannot run the engine's own fresh checks.
-- **One finish, one report:** rows first, two at a time (each order is in one row), then the rest; a parcel photographed
-  twice, or with its traveller on the same sticker, is one fulfilment. No fulfilment starts 60 s after `finishWindow` began
-  (it runs in the runner's `done` request; Shopify reads stop after 20 s each); the rest are lines. The last of the runner's
-  six tries takes the window's lease before it finishes. The report is recorded before it is sent and only the finish that
-  recorded it sends it, so a racing second finish sends nothing; a crash between the two leaves it saved, unsent, never
-  sent twice. If the decisions cannot run at all, the sender gets today's report and is told nothing was fulfilled.
+  is sent. Not fulfilled yet, it is "Waiting for the courier's scan" only with `AUTO_FULFIL` exactly `on` (D217), otherwise
+  today's "Not fulfilled in Shopify". Another photograph of the parcel showing another number (a V sticker) is a line.
+- **Everything else is a line:** V, a sticker that is not the slip's courier or booked number, two orders or two numbers
+  in one photograph, no order barcode (Claude's reading shown as a guess beside the decoded sticker), no courier barcode
+  on a parcel numbered by hand. A roll-sticker or DTDC slip without a number is typed, never automatic. Orders Claude filed
+  get today's checks; a window with no photograph decoded opens with "The barcode reader did not run. Nothing was
+  fulfilled from photos."
+- **Report:** up to five WhatsApp messages, split only between lines: counts first, then the lines for a person (each
+  saying what to do), then the rest of today's checks (no tracking number, cancelled but packed, Shopify did not answer,
+  photographed twice, to check by hand); the last ends "… and N more lines: open Find → To check." when lines remain.
+  Every photograph a line for a person is about, unless it was a fulfilled pair, goes back to Find's To check with that
+  line. A trial report says Loupe checks each order again on Shopify only when it sends: shadow makes the same choice of
+  parcels as on, but cannot run the engine's own fresh checks.
+- **One finish, one report:** rows first, two at a time, then the rest; a parcel photographed twice, or with its traveller
+  on the same sticker, is one fulfilment. No fulfilment starts 60 s after `finishWindow` began (Shopify reads stop after
+  20 s each). The runner's last try takes the window's lease before it finishes. The report is recorded before it is sent
+  and only the finish that recorded it sends it; a crash between the two leaves it saved, unsent, never sent twice. If the
+  decisions cannot run at all, the sender gets today's report and is told nothing was fulfilled.
+- **The window's sentences** (every mode): "📦 Tracking window open." / "📦 Tracking window is open." / "📦 Tracking
+  window closed. Report follows." / "📦 Only photos, then END." for any other message (an answer without words would reach
+  the bot's normal chat routes).
 
 Go-live: push; `PHOTO_FULFIL=shadow` in `~/loupe/shared/.env` (and `.env.railway`) before a window opens; restart; after
 the shadow reports agree with the hand list, `on` and restart. No cron, no runner or bot change.
