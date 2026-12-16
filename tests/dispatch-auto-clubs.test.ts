@@ -206,6 +206,50 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
   })
 })
 
+describe('Shopify\'s hold notices (partner item 2): a hold placed and lifted between two watcher reads still stops the parcel', () => {
+  const notice = (n: number, hhmm: string) => ({ fulfillmentOrder: `fo${n}`, at: ist(hhmm).toISOString() })
+  it('his exact sequence: B held at 16:31 (its pieces out), A leaves, B lifted at 16:32 before the watcher reads; proof 18:50: nothing fulfilled, one alert', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    const run = async (notices: { fulfillmentOrder: string; at: string }[]) => {
+      const { pw, number } = await riding('11:00'), e = watcher(pw)
+      pw.state.now = ist('16:31'); swap(pw, 7402, onHold) // Shopify: on hold; the watcher does not read until 16:34
+      pw.state.now = ist('16:32'); swap(pw, 7402, packing)
+      pw.state.now = ist('16:34'); e.change(7402, packing); await e.tick()
+      expect([pw.row(7402).held_at, pw.pagesOf(7402).filter(p => p.kind === 'released').length]).toEqual([null, 0]) // no mark, no page
+      const s = job(pw, { [number]: trail(...BOOKED, ['pickup_completed', '2026-12-07T13:20:00Z']) })
+      s.deps.holds = vi.fn(async () => notices)
+      return { s, number, result: await autoFulfil(ist('19:00'), s.deps) }
+    }
+    const blind = await run([]) // the partner's replay without the notice: both go, no alert
+    expect([blind.result.fulfilled, blind.s.alertCalls]).toEqual([2, []])
+    const { s, number, result } = await run([notice(7402, '16:31')])
+    expect(result).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:held`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`,
+      lines: ['Why: Qimati7402 was put on hold at 7 Dec, 04:31 pm, after its slip printed; Shopify shows no hold now.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'] }])
+    expect(s.w.fulfil).not.toHaveBeenCalled()
+  })
+  it('a notice that lands between the check and the send: nothing sent, the same alert', async () => {
+    const { pw, number } = await riding('11:00'), s = job(pw, { [number]: PICKED })
+    let reads = 0
+    s.deps.holds = vi.fn(async () => (++reads > 1 ? [notice(7402, '17:29')] : []))
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()][0].lines?.[0]).toBe('Why: Qimati7402 was put on hold at 7 Dec, 05:29 pm, after its slip printed; Shopify shows no hold now.')
+    expect([s.w.fulfil.mock.calls, s.w.parcels]).toEqual([[], []])
+  })
+  it('a hold before an order\'s slip printed, or on an order not in the parcel, changes nothing: the clean club goes', async () => {
+    const { pw, number } = await riding('11:00'), s = job(pw, { [number]: PICKED })
+    s.deps.holds = vi.fn(async () => [notice(7402, '10:55'), notice(7999, '16:31')])
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 2, skipped: 0 })
+  })
+  it('shadow: a parcel staff sent with a hold noticed after its slip is judged "held"', async () => {
+    const sent = (n: number) => shopOrder(n, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: `fo${n}`, status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: `f${n}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    const s = setup({ mode: 'shadow', orders: [sent(2), sent(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [1, 2] })
+    s.deps.holds = vi.fn(async () => [{ fulfillmentOrder: 'gid://shopify/FulfillmentOrder/fo1', at: '2026-12-07T10:30:00Z' }]) // 16:00, after its 10:30 slip
+    await autoFulfil(NOW, s.deps)
+    expect(s.named('auto.after_staff').map(e => e.detail.verdict)).toEqual(['held']); expect(s.alertCalls).toEqual([])
+  })
+})
+
 describe('the checked parcel is the sent parcel (partner round 4, failure 6)', () => {
   it('a box the courier\'s scans were not read for is never sent: added before the check, or between the check and the send', async () => {
     // The booking record read one box; the slip the engine reads has two. Shadow says so too: never "would fulfil".
