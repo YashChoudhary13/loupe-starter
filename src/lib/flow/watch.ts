@@ -83,7 +83,7 @@ export interface WatchDeps {
 }
 /** `read`: whether the courier has these parcels (`pickedUp`; `booked`: when Loupe booked each, epoch ms). `kept`: the number was
  * found with the courier before, a `picked_up` cancel (R4.3's state) that never cancelled it. `keep`: record it so; the number stays
- * live on the slip, so P3 fulfils it once the hold is lifted. */
+ * live on the slip. P3 never fulfils a kept number by itself: it raises one `kept` alert (D217). */
 export interface LateProof {
   read(courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>): Promise<Map<string, Picked>>
   kept(courier: CourierId, number: string): Promise<boolean>

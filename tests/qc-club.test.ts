@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][] }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][], env: { authBaseUrl: 'https://loupe.example', autoFulfil: 'off' }, slips: [] as Record<string, unknown>[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/club-orders', () => ({ listClubOrders: mocks.list }))
 vi.mock('@/lib/qc/server', () => ({ loadQcView: mocks.view, resolveQcCode: mocks.resolve }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorIdForAction: mocks.authorize, NotAuthorisedError: class extends Error {} }))
-vi.mock('@/lib/env', () => ({ serverEnv: { authBaseUrl: 'https://loupe.example' } }))
+vi.mock('@/lib/env', () => ({ serverEnv: mocks.env }))
 // qc_sessions answers `.in()`, qc_events answers `.limit()`.
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const chain: Record<string, unknown> = {}
   for (const method of ['select', 'eq']) chain[method] = (...args: unknown[]) => { mocks.filters.push([table, method, ...args]); return chain }
-  chain.in = (...args: unknown[]) => { mocks.filters.push([table, 'in', ...args]); return table === 'qc_sessions' ? mocks.sessions() : chain }
+  chain.in = (...args: unknown[]) => { mocks.filters.push([table, 'in', ...args]); return table === 'qc_sessions' ? mocks.sessions() : table === 'slip_prints' ? Promise.resolve({ data: mocks.slips, error: null }) : chain }
   chain.limit = () => mocks.prior()
   return chain
 } }) }))
@@ -27,7 +27,7 @@ const operator = { id: 'op' }
 const scan = { action: 'scan' as const, requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', code: 'RS1', expectedGeneration: 1 }
 
 beforeEach(() => {
-  vi.resetAllMocks(); clearClubCache()
+  vi.resetAllMocks(); clearClubCache(); mocks.env.autoFulfil = 'off'; mocks.slips = []; mocks.filters.length = 0
   mocks.authorize.mockResolvedValue(operator)
   mocks.list.mockResolvedValue([order(7949, '9000000001'), order(7831, '9000000001'), order(7900, '9000000002')])
   mocks.view.mockImplementation(async (id: string) => ({ order: { id }, session: {}, events: [], shortages: [] }))
@@ -196,5 +196,25 @@ describe('club route', () => {
   it('answers 409 for an order with no club', async () => {
     expect((await GET(new Request('http://localhost:3000/api/qc/club/7900'), context('7900'))).status).toBe(409)
     expect((await GET(new Request('http://localhost:3000/api/qc/club/7949'), context('7949'))).status).toBe(200)
+  })
+})
+
+describe('D215, the lead\'s ruling: an order printed PACK because its customer\'s other parcel was frozen shows no club pill', () => {
+  const same = (n: number) => order(n, '9000000001')
+  const apart = (n: number, from: number) => ({ order_id: gid(n), order_number: n, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], apart: [from] } })
+  it('pure: an order apart is in no club; the rest of its customer still clubs', () => {
+    expect(clubsOf([same(7314), same(7316)], new Set([gid(7316)])).size).toBe(0)
+    const clubs = clubsOf([same(7314), same(7315), same(7316)], new Set([gid(7316)]))
+    expect([clubs.get(gid(7314))?.numbers, clubs.has(gid(7316))]).toEqual([[7314, 7315], false])
+  })
+  it('AUTO_FULFIL on: QC follows the printed slips; one an order rides on since is clubbed again; not on: no read, as before', async () => {
+    mocks.list.mockResolvedValue([same(7314), same(7316), same(7318)])
+    mocks.env.autoFulfil = 'on'; mocks.slips = [apart(7316, 7314)]
+    expect([...(await loadClubs()).values()].map(club => club.numbers)).toEqual([[7314, 7318], [7314, 7318]])
+    clearClubCache(); mocks.slips = [apart(7316, 7314), { order_id: gid(7318), order_number: 7318, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], ridesOn: { order: 7316, number: 'X9000000001', courier: 'DTDC' } } }]
+    expect((await loadClubs()).get(gid(7316))?.numbers).toEqual([7314, 7316, 7318])
+    clearClubCache(); mocks.env.autoFulfil = 'shadow'; mocks.filters.length = 0
+    expect((await loadClubs()).get(gid(7316))?.numbers).toEqual([7314, 7316, 7318])
+    expect(mocks.filters.some(filter => filter[0] === 'slip_prints')).toBe(false)
   })
 })

@@ -5373,8 +5373,8 @@ with: in the night after it, no cancel and nothing moved ('morning', one `hold_a
 after such a night, the courier first (proven: kept, 'kept'; not read: 'unread'; unproven: as before). Its page waits red
 (`Waits` in book.ts: PROOF_MORNING "Changed after the pickup time. Waits for the courier's morning status (from 9:00 am)." /
 PROOF_UNREAD), Reprint says so and queues nothing, and the watcher does not settle a cancelled order's row while its cancel
-waits. The owner's Change courier and Send again pass `deliberate`. Known ceiling: `lateChange` decides per number, so a
-mixed parcel there can lose one box (only the late hold's path decides per order). D: a hold first seen on a printed rider
+waits. The owner's Change courier and Send again pass `deliberate`. (`lateChange` decided per number then; since round 4,
+item 3, it decides per order.) D: a hold first seen on a printed rider
 tells the owner and the team at once, at any hour: "Qimati<B> was put on hold. Take its pieces out of Qimati<A>'s parcel
 (<number>)."
 
@@ -5401,6 +5401,23 @@ owner's word is needed before the switch goes on), and no club rule takes a carr
 address, release and club pages wait like its parcel's change (`rideWaits`: PROOF_MORNING, by day the courier first), and
 tell the owner and the team once; a rider held in the window gets a second alert line ("If the parcel has already left,
 tell the owner.") and keeps its hold mark until the morning read, so P3 leaves its parcel to a person.
+
+After re-check 5: a parcel exposed to last night's window (`lateCancel` 'ask': printed before this morning's 09:00, not kept,
+not fulfilled) stays frozen until a morning courier read says unproven; proven stays frozen (the job or a person fulfils it).
+The read is the print request's own (`morningReads`, before any club rule): one call per courier at the request's deadline,
+as the release's read, once per number per request (`Ctx.proofs`, shared with `rideWaits`); while it is not known, the new
+order books its own number, as inside the window. The kept alert is keyed per order, and a mixed answer is told under it, so
+one parcel makes one alert. The lead's ruling: an order booked alone only because the customer's other parcel on its courier is
+frozen is its own parcel, so it prints PACK (never a CLUB mark with no partner) and, in the strip's existing `words` slot when
+free, "Same customer as Qimati<A>: that parcel may have left. Pack this one separately." (`alone` in book.ts). The print's mark
+counts and P3 (one order in its parcel) count it as PACK; the Day tab counts no marks. QC's club pill follows the printed slip
+(the lead's ruling): the strip records `apart` (the frozen parcels' carriers), a later page that makes it ride removes it, and
+with the switch on QC leaves such an order out of every club unless an order rides on it since. A rider's page riding on a
+parcel this request booked is never held back (not on paper yet), as `frozen` and `morningReads` already did.
+Known limits: the print screen's pre-print preview still groups a frozen-out order with its customer as CLUB (it is the
+packing-list rules' guess before any courier read; the printed slip, the batch and QC say PACK). A cancel this request asks
+of a number it booked moments ago (R3.7, the bag rule) is still judged as if on paper: by day one extra courier read, in the
+window a wait until the morning (rare; `cancelOwn` could pass such a number as not on paper).
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 

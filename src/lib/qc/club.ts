@@ -1,10 +1,11 @@
 import 'server-only'
 
+import { serverEnv } from '@/lib/env'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listClubOrders } from '@/lib/shopify/club-orders'
 import { customers, holdReason, name as customerName, num, paid } from '@/lib/slips/plan'
-import type { SlipOrder } from '@/lib/slips/types'
+import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { loadQcView, resolveQcCode } from './server'
 import { droppedRepeatVariant } from './summary'
 import { orderGid } from './validation'
@@ -17,14 +18,15 @@ import type { ClubView, QcCommand, QcHold, QcLine } from './types'
  */
 export interface Club { ids: string[]; numbers: number[]; customer: string }
 
-/** Order id → its club (oldest order first), for the orders that have one. Pure. */
-export function clubsOf(open: readonly SlipOrder[]): Map<string, Club> {
+/** Order id → its club (oldest order first), for the orders that have one. `apart`: orders whose printed slip made them their own
+ * parcel (D215, the lead's ruling: the pill follows the slip): in no club, the rest of their customer clubbing as before. Pure. */
+export function clubsOf(open: readonly SlipOrder[], apart: ReadonlySet<string> = new Set()): Map<string, Club> {
   const orders = open.filter(paid)
   const { group } = customers(orders)
   const clubs = new Map<string, Club>()
   for (const order of orders) {
-    const same = group.get(order.id)!
-    if (same.length < 2) continue
+    const same = group.get(order.id)!.filter(o => !apart.has(o.id))
+    if (same.length < 2 || apart.has(order.id)) continue
     const sorted = [...same].sort((a, b) => num(a.name) - num(b.name))
     clubs.set(order.id, { ids: sorted.map(o => o.id), numbers: sorted.map(o => num(o.name)), customer: customerName(sorted[0]) })
   }
@@ -44,9 +46,21 @@ export function clearClubCache(): void { cache = null }
 /** Every club among the open orders. The list reads fresh (`maxAgeMs` 0); the other callers reuse a read no older than `maxAgeMs`, which saves one Shopify request of about a second. */
 export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<string, Club>> {
   if (cache && now - cache.at < maxAgeMs) return cache.clubs
-  const open = await listClubOrders(new ShopifyClient())
-  cache = { clubs: clubsOf(open), held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
+  const open = await listClubOrders(new ShopifyClient()), clubs = clubsOf(open)
+  cache = { clubs: serverEnv.autoFulfil === 'on' ? clubsOf(open, await apartOf([...clubs.keys()])) : clubs, held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
   return cache.clubs
+}
+/** D215 (the lead's ruling after re-check 5), AUTO_FULFIL on: the clubbed orders printed PACK as their own parcel because their
+ * customer's other parcel was frozen (`strip.apart`), unless an order of the club rides on them since. A failed read keeps the
+ * customer's clubs as before: the pill is a convenience. */
+async function apartOf(ids: readonly string[]): Promise<Set<string>> {
+  const rows: { order_id: string; order_number: number; strip: SlipStrip | null }[] = []
+  for (let at = 0; at < ids.length; at += 80) {
+    const { data, error } = await supabaseServer().from('slip_prints').select('order_id,order_number,strip').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids.slice(at, at + 80))
+    if (error) { console.warn('QC clubs: printed slips not read:', error.message); return new Set() }
+    rows.push(...((data ?? []) as typeof rows))
+  }
+  return new Set(rows.filter(row => row.strip?.apart?.length && !rows.some(other => other.strip?.ridesOn?.order === row.order_number)).map(row => row.order_id))
 }
 
 /** `snapshot` is the order as the checklist started (rewritten only by a fresh checklist): a cancel there is final, a hold is not. */

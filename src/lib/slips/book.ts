@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Picked } from '@/lib/couriers/proof'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
@@ -8,7 +9,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, ownDataProblem, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers } from './club'
 import { addressKey, dParcel } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, passClub, riderPaper, stopRiding, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, parcelOf, passClub, riderPaper, stopRiding, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -55,6 +56,8 @@ export interface Ctx {
   rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>; gone: Map<string, SlipOrder>; deciding: Set<string>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
   answers: Map<string, Readonly<Record<number, 'here' | 'left'>>>
+  /** D215 re-check 5: this request's courier reads, by number (`morningReads`, `rideWaits`): each number is read once. */
+  proofs: Map<string, Picked['state']>
   /** R2.3: a courier down at the start is asked by one page, the probe; the others wait for its answer. */
   health: Map<CourierId, CourierHealth>; changed: Set<CourierId>; probe: Map<CourierId, Promise<boolean>>; alerted: Set<string>
   pins: Map<string, Promise<CarrierCheck>>; choices: Map<string, Promise<Choice>>
@@ -87,6 +90,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
   const waits = await rideWaits(ctx, page, order); if (waits !== undefined) return waits // D215 round 4, 4(c)
+  if (FIRST.includes(page.kind) || page.kind === 'courier') await morningReads(ctx, order) // D215 re-check 5, before any club rule
   if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
@@ -187,7 +191,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
  * only while the number it rides on is still live here. */
 async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
   const on = (ctx.strips.get(order.id) ?? ctx.rows.get(order.id)?.strip)?.ridesOn, strips = [...ctx.strips.values()]
-  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind)) return undefined
+  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind) || Object.values(ctx.out.booked).includes(on.number)) return undefined // a parcel this request booked is not on paper yet
   if (page.kind === 'club' ? !strips.some(s => s.tracking?.number === on.number) : strips.some(s => s.tracking?.cancelled?.includes(on.number))) return undefined
   const booked = [...ctx.rows.values()].find(r => r.order_number === on.order)?.booked?.[on.number], late = lateCancel(on.courier, booked, ctx.now)
   if (late instanceof Date) { // every change alerts and waits (round 4): once a night per page kind, never awaited in a print request
@@ -196,10 +200,27 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
     return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
   }
   if (!late) return undefined
-  const state = (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
+  const state = ctx.proofs.get(on.number) ?? (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
+  ctx.proofs.set(on.number, state)
   if (state === 'unproven') return undefined
   return state === 'proven' ? red(ctx, page, 'check', `Qimati${on.order}'s parcel is already with ${on.courier} (${on.number}), with ${order.name}'s pieces in it. Loupe changed nothing. Ask the owner.`, 'KEPT', false)
     : red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
+}
+/** D215 re-check 5: a parcel this order's person may join that was exposed to last night's window (`lateCancel` 'ask') stays
+ * frozen until a morning read says unproven. The read is this request's own, at its deadline like the release's, once per number;
+ * until it answers (not read, or proven) the parcel stays closed, so a new order books its own number, as inside the window. */
+async function morningReads(ctx: Ctx, order: SlipOrder): Promise<void> {
+  if (!ctx.deps.pickedUp) return
+  const key = personKey(order), due = new Map<string, { courier: CourierId; booked?: string }>()
+  for (const o of ctx.open.values()) {
+    const p = o.id !== order.id && personKey(o) === key ? parcelOf(ctx, o) : null, booked = p?.row?.booked?.[p.number]
+    if (p && !ctx.proofs.has(p.number) && !Object.values(ctx.out.booked).includes(p.number) && lateCancel(p.courier, booked, ctx.now) === 'ask') due.set(p.number, { courier: p.courier, booked })
+  }
+  for (const courier of new Set([...due.values()].map(d => d.courier))) {
+    const numbers = [...due.keys()].filter(n => due.get(n)!.courier === courier)
+    const answers = await ctx.deps.pickedUp(courier, numbers, new Map(numbers.flatMap(n => { const at = due.get(n)!.booked; return at ? [[n, Date.parse(at)] as [string, number]] : [] })), ctx.deadline)
+    for (const n of numbers) ctx.proofs.set(n, answers.get(n)?.state ?? 'unknown')
+  }
 }
 /** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
  * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,
@@ -237,7 +258,21 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   // Only an order that goes travels (`goesIn`: one in this box held since its slip printed never does, item E). One that does
   // not, but whose pieces printed paper already put in this order's box, is never hidden (B2): it keeps riding, adds no pieces.
   const all = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
-  return { orders, answers, decision, byNumber, named: () => all().filter(o => goesIn(ctx, o, order) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !goesIn(ctx, o, order) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
+  return { orders, answers, decision, byNumber, named: () => all().filter(o => goesIn(ctx, o, order) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !goesIn(ctx, o, order) && ctx.strips.get(o.id)?.ridesOn?.order === self.number), shut: same.filter(o => frozen(ctx, o)) }
+}
+/** D215 (the lead's ruling after re-check 5): an order booked alone only because the customer's other parcel on its courier is
+ * frozen is its own parcel: PACK, never a CLUB mark with no partner (the desk would look for a parcel to club it with); the line
+ * under the mark (`words`) says why when it is free. With AUTO_FULFIL not on nothing is frozen, so nothing changes. */
+async function alone(ctx: Ctx, order: SlipOrder, courier: CourierId, shut: readonly SlipOrder[]): Promise<void> {
+  const strip = ctx.strips.get(order.id)
+  if (strip?.with.length) return
+  const of: number[] = []
+  for (const o of shut) if (await sameCourier(ctx, o, courier)) of.push(parcelOf(ctx, o)!.of)
+  const carriers = [...new Set(of)].sort((a, b) => a - b), names = carriers.map(n => `Qimati${n}`), planned = ctx.planned.get(order.id)
+  if (!names.length) return
+  if (planned) ctx.planned.set(order.id, { ...planned, mark: 'PACK' })
+  // `apart`: QC's club pill follows the printed slip (the lead's ruling), so the order shows no club pill while it is apart.
+  await patch(ctx, order, { apart: carriers, ...(strip?.words ? {} : { words: `Same customer as ${names.join(' and ')}: ${names.length > 1 ? 'those parcels' : 'that parcel'} may have left. Pack this one separately.` }) })
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
@@ -259,7 +294,7 @@ async function carry(ctx: Ctx, order: SlipOrder, orders: readonly SlipOrder[], n
 }
 
 async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; packed: SlipOrder[]; travellers: SlipOrder[] }> {
-  const { orders, answers, decision, byNumber, named: travellersNamed, boxed: boxedNow } = await club(ctx, page, order, courier)
+  const { orders, answers, decision, byNumber, named: travellersNamed, boxed: boxedNow, shut } = await club(ctx, page, order, courier)
   if (decision.kind === 'ask') return { kind: 'settled', ready: await ask(ctx, page, decision.older, answers) }
   if (decision.kind === 'wait') return { kind: 'settled', ready: await red(ctx, page, 'wait', `Travels with Qimati${decision.on}, whose booking has not gone through; it is decided again when Qimati${decision.on} books.`, `WAIT:${decision.on}`) }
   const named = travellersNamed(), boxed = boxedNow()
@@ -276,7 +311,7 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     // names it as coming from hold (review: a slip that said "Stays out" never does), and no paper took it out of a parcel.
     const kept = ctx.strips.get(carrying.id), n = num(order.name)
     const named0 = n < decision.on && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD')) && !ctx.strips.get(order.id)?.takenOut
-    await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null })
+    await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null, ...(ctx.strips.get(order.id)?.apart ? { apart: null } : {}) })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
     const quiet = page.kind === 'released' && named0 && PLAIN_RIDE.test(ctx.strips.get(order.id)!.words ?? '')
@@ -286,6 +321,7 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null, ...(quiet ? { quiet: true as const } : {}) } }
   }
   const packed = await carry(ctx, order, orders, named, boxed)
+  await alone(ctx, order, courier, shut)
   return { kind: 'book', pieces: packed.reduce((sum, o) => sum + units(o), 0), packed, travellers: [...named, ...boxed] }
 }
 
