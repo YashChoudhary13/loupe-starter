@@ -264,13 +264,15 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
  * frozen is its own parcel: PACK, never a CLUB mark with no partner (the desk would look for a parcel to club it with); the line
  * under the mark (`words`) says why when it is free. With AUTO_FULFIL not on nothing is frozen, so nothing changes. */
 async function alone(ctx: Ctx, order: SlipOrder, courier: CourierId, shut: readonly SlipOrder[]): Promise<void> {
-  if (ctx.strips.get(order.id)?.with.length) return
+  const strip = ctx.strips.get(order.id)
+  if (strip?.with.length) return
   const of: number[] = []
   for (const o of shut) if (await sameCourier(ctx, o, courier)) of.push(parcelOf(ctx, o)!.of)
-  const names = [...new Set(of)].sort((a, b) => a - b).map(n => `Qimati${n}`), planned = ctx.planned.get(order.id)
+  const carriers = [...new Set(of)].sort((a, b) => a - b), names = carriers.map(n => `Qimati${n}`), planned = ctx.planned.get(order.id)
   if (!names.length) return
   if (planned) ctx.planned.set(order.id, { ...planned, mark: 'PACK' })
-  if (!ctx.strips.get(order.id)?.words) await patch(ctx, order, { words: `Same customer as ${names.join(' and ')}: ${names.length > 1 ? 'those parcels' : 'that parcel'} may have left. Pack this one separately.` })
+  // `apart`: QC's club pill follows the printed slip (the lead's ruling), so the order shows no club pill while it is apart.
+  await patch(ctx, order, { apart: carriers, ...(strip?.words ? {} : { words: `Same customer as ${names.join(' and ')}: ${names.length > 1 ? 'those parcels' : 'that parcel'} may have left. Pack this one separately.` }) })
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
@@ -309,7 +311,7 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     // names it as coming from hold (review: a slip that said "Stays out" never does), and no paper took it out of a parcel.
     const kept = ctx.strips.get(carrying.id), n = num(order.name)
     const named0 = n < decision.on && (!!kept?.heldWith?.includes(n) || !!kept?.with?.some(item => item.number === n && item.status === 'HOLD')) && !ctx.strips.get(order.id)?.takenOut
-    await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null })
+    await patch(ctx, order, { ...riderPaper(ctx, order, carrying, named, boxed), ridesOn: on, roll: null, ...(ctx.strips.get(order.id)?.apart ? { apart: null } : {}) })
     // R3.9 is off (point 30, REBOOK_DELHIVERY false): `rebook` never comes; a club page would re-book the kept number.
     if (decision.rebook) await ctx.deps.store.queuePage({ orderId: carrying.id, orderNumber: decision.on, kind: 'club', by: ctx.by })
     const quiet = page.kind === 'released' && named0 && PLAIN_RIDE.test(ctx.strips.get(order.id)!.words ?? '')

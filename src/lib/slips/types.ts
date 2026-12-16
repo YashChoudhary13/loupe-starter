@@ -71,6 +71,9 @@ export interface SlipStrip {
    * on a HOLD slip the parcel it stays out of, absent when it names none. F reads this and never the shape of `with`;
    * only a slip printed before the key is read by its list. */
   parcelOf?: number | null
+  /** D215 (the lead's rulings after re-check 5): printed PACK as its own parcel because its customer's parcel of these carrying
+   * orders was frozen (`alone`); QC's club pill follows it (`clubsOf`). Removed by a later page that clubs it. */
+  apart?: number[] | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

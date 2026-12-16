@@ -639,9 +639,16 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
   it('PACK, never CLUB with no partner; the line under the mark says why; the print counts it as PACK', async () => {
     const { w, outcome } = await run([as(7314), as(7316)])
     expect([w.row(7316).mark, w.row(7316).strip.words, w.row(7316).strip.with, w.row(7316).strip.tracking?.number]).toEqual(['PACK', LINE, [], 'X9000000001'])
-    expect([outcome.marks.PACK, outcome.marks.CLUB]).toEqual([1, 0])
+    expect([outcome.marks.PACK, outcome.marks.CLUB, w.row(7316).strip.apart]).toEqual([1, 0, [7314]]) // `apart`: QC's club pill follows it
     expect(docOf(outcome)).toContain(`<div class=l><b>PACK</b></div>`)
     expect(docOf(outcome)).toContain(`<div class=say>${LINE}</div>`)
+  })
+  it('the ruling after it: a later page that clubs it (its release rides on the parcel the next morning) clears `apart`', async () => {
+    const { w } = await run([as(7314), as(7316)])
+    w.row(7316).held_at = '2026-12-08T03:50:00Z' // held at 09:20 IST the next day and lifted: its release rides on 7314, which missed the van
+    w.state.now = new Date('2026-12-08T04:00:00Z')
+    await released(w, 7316); await print(w).catch(() => null)
+    expect([w.row(7316).strip.ridesOn?.order, w.row(7316).strip.apart ?? null]).toEqual([7314, null])
   })
   it('a frozen parcel with a rider is named once, by its carrier', async () => {
     const { w } = await run([as(7314), as(7315), as(7316)], true, true)
@@ -649,7 +656,7 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
   })
   it('not alone (a new order of the customer prints with it, R3.5): CLUB with its partner and the club\'s own words; the switch not on: main\'s ride', async () => {
     const together = await run([as(7314), as(7316), as(7318)])
-    expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316])
+    expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order, together.w.row(7316).strip.apart]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316, undefined])
     const off = await run([as(7314), as(7316)], false)
     expect([off.w.row(7316).mark, off.w.row(7316).strip.ridesOn?.order, off.w.row(7316).strip.words]).toEqual(['CLUB', 7314, 'Goes in 7314\'s parcel, under 7314\'s number.'])
   })
