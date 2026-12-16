@@ -636,7 +636,8 @@ describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen
 
 describe('D215, the lead\'s ruling after re-check 5: an order alone only because the customer\'s other parcel is frozen prints PACK', () => {
   // A (7314) printed PACK at 10:30 IST with X1000007314; its customer's new order C (7316) prints at 15:30 (inside the window).
-  const LINE = 'Same customer as Qimati7314: that parcel may have left. Pack this one separately.'
+  // Re-check 6: at 15:40 "may have left" reads wrong while A is still on the table.
+  const LINE = 'Same customer as Qimati7314. Pack this one separately; do not put it in Qimati7314\'s parcel.'
   const run = async (open: SlipOrder[], on = true, rider = false) => {
     const w = printWorld({ open, decide: decideParcel })
     seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
@@ -652,7 +653,7 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
     expect([w.row(7316).mark, w.row(7316).strip.words, w.row(7316).strip.with, w.row(7316).strip.tracking?.number]).toEqual(['PACK', LINE, [], 'X9000000001'])
     expect([outcome.marks.PACK, outcome.marks.CLUB, w.row(7316).strip.apart]).toEqual([1, 0, [7314]]) // `apart`: QC's club pill follows it
     expect(docOf(outcome)).toContain(`<div class=l><b>PACK</b></div>`)
-    expect(docOf(outcome)).toContain(`<div class=say>${LINE}</div>`)
+    expect(docOf(outcome)).toContain(`<div class=say>${LINE.replace(/'/g, '&#39;')}</div>`)
   })
   it('the ruling after it: a later page that clubs it (its release rides on the parcel the next morning) clears `apart`', async () => {
     const { w } = await run([as(7314), as(7316)])

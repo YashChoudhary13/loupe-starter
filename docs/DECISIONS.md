@@ -5409,7 +5409,8 @@ as the release's read, once per number per request (`Ctx.proofs`, shared with `r
 order books its own number, as inside the window. The kept alert is keyed per order, and a mixed answer is told under it, so
 one parcel makes one alert. The lead's ruling: an order booked alone only because the customer's other parcel on its courier is
 frozen is its own parcel, so it prints PACK (never a CLUB mark with no partner) and, in the strip's existing `words` slot when
-free, "Same customer as Qimati<A>: that parcel may have left. Pack this one separately." (`alone` in book.ts). The print's mark
+free, "Same customer as Qimati<A>. Pack this one separately; do not put it in Qimati<A>'s parcel." (`alone` in book.ts; re-check 6:
+"may have left" read wrong while A is still on the table). The print's mark
 counts and P3 (one order in its parcel) count it as PACK; the Day tab counts no marks. QC's club pill follows the printed slip
 (the lead's ruling): the strip records `apart` (the frozen parcels' carriers), a later page that makes it ride removes it, and
 with the switch on QC leaves such an order out of every club unless an order rides on it since. A rider's page riding on a

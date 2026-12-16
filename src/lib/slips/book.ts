@@ -272,7 +272,7 @@ async function alone(ctx: Ctx, order: SlipOrder, courier: CourierId, shut: reado
   if (!names.length) return
   if (planned) ctx.planned.set(order.id, { ...planned, mark: 'PACK' })
   // `apart`: QC's club pill follows the printed slip (the lead's ruling), so the order shows no club pill while it is apart.
-  await patch(ctx, order, { apart: carriers, ...(strip?.words ? {} : { words: `Same customer as ${names.join(' and ')}: ${names.length > 1 ? 'those parcels' : 'that parcel'} may have left. Pack this one separately.` }) })
+  await patch(ctx, order, { apart: carriers, ...(strip?.words ? {} : { words: `Same customer as ${names.join(' and ')}. Pack this one separately; do not put it in ${names.map(n => `${n}'s`).join(' or ')} parcel.` }) })
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
