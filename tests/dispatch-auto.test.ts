@@ -147,16 +147,19 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     await autoFulfil(NOW, s.deps)
     expect(alerted(s)).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:cancelled`, orders: [1], headline: `DTDC's tracking of ${X} needs a look; Qimati1 was not fulfilled.`, lines: [`Why: DTDC shows ${X} as cancelled, but its slip still carries it.`, OWNER] }])
   })
-  it('an event Loupe does not know beside a proof: an alert per order; with no proof yet: waits, one alert per type a day', async () => {
-    const odd = trail(...BOOKED, ['picked_by_partner', '2026-12-07T11:50:00Z'], ['pickup_completed', '2026-12-07T11:54:00Z'])
+  it('an event Loupe does not know, beside a proof or not: the parcel waits, and one alert per type a day tells it (30 parcels, 1 alert)', async () => {
+    // Review probe P2: a new DTDC type beside the pickup scan on 30 parcels gave 30 owner alerts in one run.
+    const ns = Array.from({ length: 30 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_100 + n}`
+    const odd = trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])
     const unseen = trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:50:00Z'])
-    const s = setup({ orders: [shopOrder(1), shopOrder(2), shopOrder(3)], slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: 'X1000000003' })], trails: { [X]: odd, [X2]: unseen, X1000000003: unseen } })
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, waiting: 2, alerts: { raised: 2 } })
-    expect(alerted(s).map(a => [a.key, a.lines?.[0]])).toEqual([
-      [`left_without_scan:auto:1:${X}:unknown_event`, `Why: DTDC sent an event Loupe does not know on ${X}: picked_by_partner.`],
-      ['left_without_scan:auto:type:DTDC:pickup_rescheduled:2026-12-07', `First seen on ${X2} (Qimati2).`],
+    const s = setup({ orders: [...ns, 31].map(n => shopOrder(n)), slips: [...ns.map(n => slip(n, { number: number(n) })), slip(31, { number: X2 })], trails: { ...Object.fromEntries(ns.map(n => [number(n), odd])), [X2]: unseen } })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 31, skipped: 0, fulfilled: 0, alerts: { raised: 2 } })
+    expect(alerted(s).map(a => [a.key, a.headline, a.lines?.[0]])).toEqual([
+      ['left_without_scan:auto:type:DTDC:manifest_at_hub:2026-12-07', 'DTDC sent an event Loupe does not know: manifest_at_hub.', `First seen on ${number(1)} (Qimati1).`],
+      ['left_without_scan:auto:type:DTDC:pickup_rescheduled:2026-12-07', 'DTDC sent an event Loupe does not know: pickup_rescheduled.', `First seen on ${X2} (Qimati31).`],
     ])
-    expect(s.w.fulfil).not.toHaveBeenCalled()
+    expect(s.named('auto.skipped')).toEqual([]); expect(s.w.fulfil).not.toHaveBeenCalled()
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ alerts: { raised: 0, already: 2 } })
   })
   it('a pickup scan older than Loupe\'s booking of the number', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, '2026-12-07T11:55:00Z', 'b1', X)] })
@@ -344,6 +347,7 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel({ number: W, read: 'Delhivery', courier: 'Delhivery' }), new Map([[W, { status: 'RT', events: DLV_PICKED.events }]]), booked, now)).toMatchObject({ kind: 'alert', reason: 'returned' })
     expect(beforeScan(parcel({ number: W, read: 'Delhivery', courier: 'Delhivery' }), new Map([[W, { status: 'CN', events: [] }]]), booked, now)).toMatchObject({ kind: 'alert', reason: 'cancelled' })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked, now)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
+    expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked, now)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked, now)).toEqual({ kind: 'wait' }) // the second box not read
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked, at + BOX_GRACE_MS)).toEqual({ kind: 'wait' })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked, at + BOX_GRACE_MS + 1)).toMatchObject({ kind: 'alert', reason: 'boxes' })

@@ -50,7 +50,7 @@ const ERRORS_TOLD = 3
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print. */
 export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string }
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string }
-export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'unknown_event' | 'courier_mismatch' | 'boxes' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed'
+export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'boxes' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null)
 
@@ -89,8 +89,8 @@ export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, bo
     if (proof.proven || proof.why === 'waiting') continue
     if (proof.why === 'blocked') return /^(cancelled|CN)/.test(proof.by) ? alert('cancelled', `${p.read} shows ${number} as cancelled, but its slip still carries it.`) : alert('returned', `${p.read} shows a return on ${number} (${proof.by}).`)
     if (proof.why === 'early') return alert('early_proof', `${p.read}'s pickup scan of ${number} (${at(proof.at)}) is older than Loupe's booking of it.`, proof)
-    if (proof.by) return alert('unknown_event', `${p.read} sent an event Loupe does not know on ${number}: ${proof.unknown.join(', ') || 'no status'}.`, proof)
   }
+  // An event Loupe does not know, beside a proof or not: the parcel waits, and one alert a day per type tells it (review 4).
   const unknown = found.flatMap(({ proof }) => (!proof.proven && proof.why === 'unknown' ? proof.unknown : []))
   const proven = found.flatMap(({ proof }) => (proof.proven ? [proof] : [])).sort((a, b) => a.at - b.at)
   const wait: Before = { kind: 'wait', ...(unknown.length ? { unknown } : {}) }
@@ -195,7 +195,7 @@ export interface AutoOutcome {
   fulfilled?: number; wouldFulfil?: number; skipped?: number; done?: number; errors?: number; alerts?: Record<'raised' | 'already' | 'failed', number>
 }
 
-const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof', 'unknown_event']
+const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof']
 /** What a person does, per reason (review, 16 Dec). The scan's Type box runs the same engine, so it is the door only where
  * the person decides what the engine would send (a partner, a failed send); a doubtful order is checked in the office first;
  * a doubtful trail, a courier that does not match or a parcel of boxes is the owner's; a stop's own sentence says it all. */
