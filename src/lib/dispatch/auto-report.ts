@@ -136,13 +136,16 @@ export interface ReportDeps {
 }
 /** A channel that took the report, or never will (not set up, refused for good); `waiting` goes again at the next run. */
 const SETTLED: ReadonlySet<string> = new Set(['sent', 'held', 'off', 'failed'])
+/** Who gets the note: the owner's bot and the team's WhatsApp door; in shadow the owner's bot only, since a trial note on the
+ * desk's phone would confuse the desk (lead, re-check 4). */
+const CHANNELS: Readonly<Record<'shadow' | 'on', readonly ReportChannel[]>> = { shadow: ['owner'], on: ['owner', 'team'] }
 /** 21:05 IST, and 21:20 for a channel that did not take it; only in shadow or on. `auto:report:<day>` keeps each channel's
  * outcome, written after the send (review 7). */
 export async function sendDayReport(now: Date, deps: ReportDeps): Promise<Record<string, unknown>> {
   const day = istDay(now)
   if (deps.mode === 'off') return { mode: 'off', day }
   const key = `auto:report:${day}`, before = ((await deps.state(key)) as { channels?: Partial<Record<ReportChannel, string>> } | null)?.channels ?? {}
-  const due = (['owner', 'team'] as const).filter(channel => !SETTLED.has(before[channel] ?? ''))
+  const due = CHANNELS[deps.mode].filter(channel => !SETTLED.has(before[channel] ?? ''))
   if (!due.length) return { mode: deps.mode, day, sent: 'already' }
   const since = new Date(`${day}T00:00:00+05:30`).toISOString()
   const [events, state, held, alerts] = await Promise.all([deps.events(since), deps.state(STATE_KEY), deps.held(day), deps.alerts(since)])

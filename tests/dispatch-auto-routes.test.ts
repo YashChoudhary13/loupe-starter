@@ -106,6 +106,19 @@ describe('the day report (D217)', () => {
     expect(send).toHaveBeenCalledTimes(2); expect(record).toHaveBeenCalledWith('auto.day_report', expect.objectContaining({ day: '2026-12-07' }), ACTOR)
     expect(kept.get('auto:report:2026-12-07')).toMatchObject({ channels: { owner: 'sent', team: 'sent' } })
   })
+  it('shadow: the trial note goes to the owner\'s bot only, never to the team\'s WhatsApp door (lead, re-check 4); on: both, as ruled', async () => {
+    const make = (mode: AutoMode) => {
+      const kept = new Map<string, unknown>(), send = vi.fn(async (_report: { headline: string; lines: string[] }, _key: string, channels: readonly string[]) => Object.fromEntries(channels.map(channel => [channel, 'sent'])))
+      return { send, deps: { mode, events: async () => events, state: async (key: string) => kept.get(key) ?? null, held: async () => null, alerts: async () => [], send, record: async () => {}, save: async (key: string, value: unknown) => { kept.set(key, value) } } as ReportDeps }
+    }
+    const shadow = make('shadow')
+    expect(await sendDayReport(NOW, shadow.deps)).toMatchObject({ mode: 'shadow', channels: { owner: 'sent' } })
+    expect(shadow.send.mock.calls.map(([, , channels]) => channels)).toEqual([['owner']])
+    expect(await sendDayReport(NOW, shadow.deps)).toMatchObject({ sent: 'already' }); expect(shadow.send).toHaveBeenCalledTimes(1) // 21:20: nothing more
+    const on = make('on')
+    await sendDayReport(NOW, on.deps)
+    expect(on.send.mock.calls.map(([, , channels]) => channels)).toEqual([['owner', 'team']])
+  })
   it('a channel that is not set up, or refused for good, is not tried again', async () => {
     const kept = new Map<string, unknown>(), send = vi.fn(async () => ({ owner: 'off', team: 'failed' }))
     const deps: ReportDeps = { mode: 'on', events: async () => [], state: async key => kept.get(key) ?? null, held: async () => null, alerts: async () => [], send, record: async () => {}, save: async (key, value) => { kept.set(key, value) } }
