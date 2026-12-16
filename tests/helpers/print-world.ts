@@ -1,6 +1,7 @@
 import { fakeCourier, type FakeScript } from '@/lib/couriers/fake'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
+import { liveNumbers } from '@/lib/flow/numbers'
 import type { QueuePageInput, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput } from '@/lib/flow/types'
 import type { CarrierCheck } from '@/lib/slips/carrier'
@@ -109,7 +110,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       await tick()
       return ids.flatMap(id => {
         const r = row(id); if (!r) return []
-        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)), booked: bookedOf([...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
+        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)), booked: bookedOf([...state.pages.values()].filter(p => p.order_id === id)), kept: liveNumbers(r.strip).map(n => n.number).filter(n => state.kept.has(n)) } as StoredRow]
       })
     },
     rowsByNumbers: async numbers => { await tick(); return [...state.rows.values()].filter(r => numbers.includes(r.order_number)).map(r => ({ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === r.order_id)) }) as StoredRow) },
