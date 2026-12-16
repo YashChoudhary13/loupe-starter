@@ -41,7 +41,7 @@ afterEach(() => { vi.unstubAllEnvs() })
 
 describe('D215: the watcher reads when each live number\'s page printed', () => {
   it('AUTO_FULFIL=on: each live number with the print time of the page that booked it; one not printed is left out', async () => {
-    vi.stubEnv('AUTO_FULFIL', 'on')
+    vi.stubEnv('AUTO_FULFIL', ' on ') // serverEnv.autoFulfil trims it
     const [row] = await deps().rowsOf([gid(9801)])
     expect(row!.booked).toEqual({ X200: '2026-12-07T11:30:00Z' })
   })

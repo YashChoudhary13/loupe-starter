@@ -36,8 +36,9 @@ export interface WatchRow {
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
  * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). `added`: the orders with an `added` page
- * still to print, read once a tick (ED); unread, no edited flag is cleared. */
-export interface WatchContext { compareFrom: string; officeClosed: boolean; added?: ReadonlySet<string> }
+ * still to print, read once a tick (ED); unread, no edited flag is cleared. `autoFulfil` (D215): `serverEnv.autoFulfil` is
+ * `on`, read by the watcher; only then does the late-hold guard act. */
+export interface WatchContext { compareFrom: string; officeClosed: boolean; added?: ReadonlySet<string>; autoFulfil?: boolean }
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }
   | { do: 'drop'; reason: string }
@@ -74,8 +75,6 @@ export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
   return !(lastPrintAt && new Date(lastPrintAt) > cutoff && istMinutes(new Date(lastPrintAt)) < CUTOFF_IST)
 }
 
-/** D215: package P3's switch (`AUTO_FULFIL` in env.ts, on its branch), read here until the two are joined. Only `on` counts. */
-export const autoFulfil = (): boolean => process.env.AUTO_FULFIL === 'on'
 /** D215 (partner review 2, risk 1): from this IST time a courier may already hold that day's parcels: DTDC's van from the 4:30 pm
  * cutoff (R0), Delhivery's pickup from 11:55, so from 11:30. Any day counts, the print day included. */
 const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: CUTOFF_IST, say: '4:30 pm' }, Delhivery: { at: 11 * 60 + 30, say: '11:30 am' } }
@@ -163,7 +162,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     // D215: with AUTO_FULFIL on, a number whose own slip printed before the pickup time keeps its number until 09:00 the next
     // morning when the hold is first seen late (`lateHold`), as its parcel may be in the van; from then on, R4.1 as before.
     const seen = row.held_at ? new Date(row.held_at) : now
-    const wait = (n: HeldNumber) => { const booked = autoFulfil() ? row.booked?.[n.number] : undefined, until = booked ? lateHold(n.courier, booked, seen) : null; return until && now < until ? until : null }
+    const wait = (n: HeldNumber) => { const booked = ctx.autoFulfil ? row.booked?.[n.number] : undefined, until = booked ? lateHold(n.courier, booked, seen) : null; return until && now < until ? until : null }
     const late = live.filter(n => wait(n)), going = live.filter(n => !late.includes(n))
     const out: Action[] = [...going.map(({ courier, number }): Action => ({ do: 'cancel', courier, number, reason: 'hold' })), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
     if (row.held_at) return out

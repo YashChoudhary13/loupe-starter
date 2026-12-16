@@ -503,7 +503,7 @@ describe('review round 1 addendum', () => {
 describe('D215: the late-hold alert reaches the team with AUTO_FULFIL=on', () => {
   const lateHold = { kind: 'hold_after_cutoff' as const, key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after 4:30 pm.', lines: ['If the parcel is still in the office, take it out.', 'Its DTDC number X1011849386 is cancelled tomorrow morning if the courier never scans it.'], orders: [9801] }
   it('on: the owner on Telegram and the team list at the door; off: the owner only, as before', async () => {
-    vi.stubEnv('AUTO_FULFIL', 'on')
+    vi.stubEnv('AUTO_FULFIL', ' on ') // read as P3's serverEnv.autoFulfil reads it: trimmed
     try { await raise(lateHold, deps()) } finally { vi.unstubAllEnvs() }
     expect(store.rows[0]!.channels).toEqual(['owner', 'team'])
     expect([telegramPosts().length, doorPosts().map(body)]).toEqual([1, [{ list: 'team', text: `${lateHold.headline}; ${lateHold.lines.join('; ')}`, key: `hold_after_cutoff:${lateHold.key}` }]])

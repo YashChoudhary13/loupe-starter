@@ -1,5 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { serverEnv } from '@/lib/env'
 import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -8,7 +9,7 @@ import { requestCancel, type CancelInput } from './cancels'
 import { windowDay } from './day'
 import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
-import { autoFulfil, heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
+import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
 import { handCourier, WAITING_STATES } from './summary'
 import type { AlertInput } from './types'
 
@@ -111,7 +112,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     // ED (lead): read once, so every pass of the tick knows which orders an `added` page still waits for; unread, no flag is
     // removed this tick (a flag kept too long is a stop the next tick lifts).
     const added = await deps.addedPages(cursor ?? at).catch(cause => { outcome.failed.push({ order: 'edited orders', error: cause instanceof Error ? cause.message : String(cause) }); return undefined })
-    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting) }
+    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting), ...(serverEnv.autoFulfil === 'on' ? { autoFulfil: true } : {}) }
     const done = new Set<string>()
     const fail = (row: WatchRow, cause: unknown) => outcome.failed.push({ order: row.order_name, error: cause instanceof Error ? cause.message : String(cause) })
     /** Reads a batch fresh (rows and their riders) and hands each row with its order to `act`. */
@@ -230,12 +231,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     // D215: with AUTO_FULFIL on, when the page that booked each live number printed (the earliest, if two did): `react` judges a
     // late hold by that number's own slip, never by the row's first print.
     const booked = new Map<string, string>()
-    if (autoFulfil()) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
+    const on = serverEnv.autoFulfil === 'on'
+    if (on) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
       for (const page of await read<{ booked_number: string; printed_at: string }>(db().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop).in('booked_number', part).not('printed_at', 'is', null)))
         if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
     const bookedOf = (row: WatchRow) => Object.fromEntries(liveNumbers(row.strip).flatMap(held => (booked.has(held.number) ? [[held.number, booked.get(held.number)!]] : [])))
     return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
-      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(autoFulfil() ? { booked: bookedOf(row) } : {}) }))
+      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(on ? { booked: bookedOf(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {

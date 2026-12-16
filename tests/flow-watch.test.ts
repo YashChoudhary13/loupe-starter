@@ -407,7 +407,7 @@ describe('D215: the late-hold guard in the loop', () => {
     } finally { vi.unstubAllEnvs() }
   }
   it('AUTO_FULFIL=on: a hold seen at 16:45 keeps its number overnight; the sweep cancels it from 09:00 the next morning', async () => {
-    const { w, seen, night } = await run('on')
+    const { w, seen, night } = await run(' on ') // serverEnv.autoFulfil trims it
     expect([seen, night]).toEqual([[], []])
     expect([...w.alerts.values()].map(alert => alert.headline)).toEqual(['Qimati9801 was put on hold after 4:30 pm.'])
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(195).toISOString())
@@ -419,7 +419,7 @@ describe('D215: the late-hold guard in the loop', () => {
     expect(w.cancels).toHaveLength(1)
   })
   it('review, defect 2: held again after a release printed at 17:00 with a new number: that number is cancelled at once, and told', async () => {
-    vi.stubEnv('AUTO_FULFIL', 'on')
+    vi.stubEnv('AUTO_FULFIL', ' on ')
     try {
       const w = world([order(9801)], [row(9801, 'X9801', booked)])
       w.print.at = null // the office is closed for the evening
