@@ -22,10 +22,6 @@ export const ROLL_STICKER = 'ROLL STICKER'
 const COURIER_NAME: Record<CourierId, string> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY' }
 /** Pages after the first slip print at most this many item lines (design §5, risk 12). */
 export const PAGE_LINES = 8
-/** D215 (R4.5 as the owner changed it on 16 Dec 2026): with `RELEASE_STRIP=on` a released page is the order and "Hold -> In
- * progress" on top, the strip and the label (the old header for a courier without one), no items: the desk takes the parcel
- * from the hold section and labels it, and never packs it again. Off: the page as before. */
-export const releaseStrip = (): boolean => process.env.RELEASE_STRIP === 'on'
 export const esc = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
 const ist = (iso: string) => new Date(iso)
 const fmtDate = (iso: string) => ist(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' })
@@ -118,8 +114,11 @@ function items(order: SlipOrder, page: DocumentPage | undefined): string {
   const more = all.length - PAGE_LINES
   return all.slice(0, PAGE_LINES).map(itemRow).join('') + `<tr><td></td><td colspan=2 class=more>${more} more line${more === 1 ? '' : 's'} on the slip printed ${esc(fmtDate(page.firstPrinted))}</td></tr>`
 }
+/** D215 (R4.5 as the owner changed it on 16 Dec 2026): a released page that settled bare (`RELEASE_STRIP=on` when it printed,
+ * `print.ts`) is the order and "Hold -> In progress" on top, the strip and the label (the old header for a courier without
+ * one), no items: the desk takes the parcel from the hold section and labels it, and never packs it again. */
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
-  const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll, bare = kind === 'released' && releaseStrip() // D215
+  const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll, bare = kind === 'released' && !!row.page?.detail.bare
   // Design 2.4 point 11: an edit that only took pieces out says so on top.
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length
   const top = kind === 'slip' ? '' : `<div class=topline>${bare ? `Order ID: ${esc(row.order_name)}&nbsp;&nbsp;&nbsp;` : ''}${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`

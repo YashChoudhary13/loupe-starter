@@ -224,15 +224,12 @@ describe('a hand-off is one thing however often its acknowledgement lands (rulin
   })
 })
 
-describe('D215: the slip rows read each page\'s kind', () => {
-  it('with RELEASE_STRIP=on a printed released page (no items) is not the slip a later page names; the club rules\' date keeps it', async () => {
+describe('D215: the slip rows read each page\'s detail', () => {
+  it('a released page that printed without items (`detail.bare`) is not the slip a later page names, switch or no switch; the club rules\' date keeps it', async () => {
     db.tables.slip_prints!.push({ id: 'row1', shop_domain: 'shop', batch_id: B, order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK', strip: strip(1), progress: 'marked', progress_error: null, printed_at: MADE, held_at: null, lines: null })
-    const page = (id: string, kind: string, mark: string, at: string) => ({ id, shop_domain: 'shop', batch_id: B, order_id: gid(1), order_number: 1, kind, detail: {}, booked_number: null, state: 'printed', printed_at: at, printed_mark: mark })
-    db.tables.slip_pages!.push(page('p1', 'slip', 'HOLD', MADE), page('p2', 'released', 'PACK', '2026-12-14T07:00:00Z'))
-    vi.stubEnv('RELEASE_STRIP', 'on')
-    try {
-      const [row] = await supabasePrintStore().rows([gid(1)])
-      expect([row!.firstPrinted, row!.firstPaper]).toEqual(['2026-12-14T07:00:00Z', null])
-    } finally { vi.unstubAllEnvs() }
+    const page = (id: string, kind: string, mark: string, at: string, detail = {}) => ({ id, shop_domain: 'shop', batch_id: B, order_id: gid(1), order_number: 1, kind, detail, booked_number: null, state: 'printed', printed_at: at, printed_mark: mark })
+    db.tables.slip_pages!.push(page('p1', 'slip', 'HOLD', MADE), page('p2', 'released', 'PACK', '2026-12-14T07:00:00Z', { bare: true }))
+    const [row] = await supabasePrintStore().rows([gid(1)]) // RELEASE_STRIP unset now
+    expect([row!.firstPrinted, row!.firstPaper]).toEqual(['2026-12-14T07:00:00Z', null])
   })
 })

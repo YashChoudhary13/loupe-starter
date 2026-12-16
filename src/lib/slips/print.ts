@@ -33,12 +33,10 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * slip printed ..." names; null prints the full list. */
 export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
- * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: with the release strip on, `paper` skips a
- * released page too (it prints no items), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
-export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null; kind?: string }[], paper = false): string | null {
-  // The switch `render.ts` `releaseStrip()` reads, read here too so this module keeps the barcode library out of its imports.
-  const bare = paper && process.env.RELEASE_STRIP === 'on'
-  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && page.batch_id === null) && !(bare && page.kind === 'released')).map(page => page.printed_at!).sort()
+ * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
+ * items too (`detail.bare`), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
+export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null; detail?: PageDetail | null }[], paper = false): string | null {
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && (page.batch_id === null || page.detail?.bare))).map(page => page.printed_at!).sort()
   return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
 }
 export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | undefined): string | null => (row?.firstPaper !== undefined ? row.firstPaper : row?.firstPrinted) ?? null
@@ -278,7 +276,12 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       const on = done.strip.ridesOn, reason = `released: rides on Qimati${on?.order} (${on?.number}), no new page`
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
       if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
-    } else if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' ? { detail: done.page.detail } : {}) })) printed.push(done)
+    } else {
+      // D215 (R4.5 as the owner changed it on 16 Dec): with RELEASE_STRIP=on a released page prints only the order, the strip and
+      // the label, no items; the page says so when it settles, and its reprint and the paper date follow that.
+      if (done.page.kind === 'released' && process.env.RELEASE_STRIP === 'on') done.page.detail = { ...done.page.detail, bare: true }
+      if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' || done.page.detail.bare ? { detail: done.page.detail } : {}) })) printed.push(done)
+    }
   }
   const written = ready.filter(done => printed.includes(done) || quiet.includes(done)) // in the order they were worked
   const printedAt = deps.now().toISOString(), note = `Packing slip printed from Loupe by ${by}`

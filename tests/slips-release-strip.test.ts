@@ -113,11 +113,13 @@ describe('D215: the released page with RELEASE_STRIP=on', () => {
 })
 
 describe('D215: a later page never names a page without items', () => {
-  const later = async (on: boolean) => {
-    if (on) stripOn()
+  /** `on`: the switch when the released page prints; `then`: when the later page prints (turned on or off since). */
+  const later = async (on: boolean, then = on) => {
+    vi.stubEnv('RELEASE_STRIP', on ? 'on' : '')
     const w = printWorld({ open: [eleven(1)] })
     seedRow(w, held(1), { carrier: 'DTDC' }, T0.toISOString(), 'HOLD') // its HOLD slip never counts (point 2)
     w.advance(3_600_000); await released(w, 1); await print(w) // the released page, printed 11:30 IST
+    vi.stubEnv('RELEASE_STRIP', then ? 'on' : '')
     const [row] = await w.store.rows([gid(1)])
     w.advance(3_600_000)
     w.state.open = [{ ...eleven(1), shippingAddress: { ...eleven(1).shippingAddress!, address1: '9 New Road' } }]
@@ -135,21 +137,45 @@ describe('D215: a later page never names a page without items', () => {
     expect(row.firstPaper).toBe(row.firstPrinted)
     expect(html.match(/<div>Piece \d+<\/div>/g)).toHaveLength(8); expect(html).toContain('3 more lines on the slip printed December 7, 2026')
   })
-  it('firstPrintedOf: with the strip on, only the paper date skips a released page', () => {
-    const page = (printed_at: string, kind: string, printed_mark = 'PACK') => ({ state: 'printed', printed_at, printed_mark, batch_id: 'b', kind })
-    const holdThenRelease = [page('t1', 'slip', 'HOLD'), page('t2', 'released')], packThenRelease = [page('t1', 'slip'), page('t2', 'released')]
+  it('review, defect 4: what the page printed decides, not the switch now: bare and then off, it is still not named', async () => {
+    const { row, html } = await later(true, false)
+    expect(row.firstPaper).toBeNull()
+    expect(html.match(/<div>Piece \d+<\/div>/g)).toHaveLength(11); expect(html).not.toContain('more line')
+  })
+  it('review, defect 4: printed with its items and then the switch on, it is still the slip a later page names', async () => {
+    const { html } = await later(false, true)
+    expect(html.match(/<div>Piece \d+<\/div>/g)).toHaveLength(8); expect(html).toContain('3 more lines on the slip printed December 7, 2026')
+  })
+  it('the released page settles saying it printed without items (`detail.bare`), only with the switch on', async () => {
+    for (const on of [true, false]) {
+      vi.stubEnv('RELEASE_STRIP', on ? 'on' : '')
+      const w = printWorld({ open: [order(1)] })
+      seedRow(w, held(1), { carrier: 'DTDC' }, T0.toISOString(), 'HOLD')
+      await released(w, 1); await print(w)
+      expect(w.pagesOf(1).find(p => p.kind === 'released')!.detail.bare).toBe(on ? true : undefined)
+    }
+  })
+  it('firstPrintedOf: only the paper date skips a page that printed without items, whatever the switch says now', () => {
+    const page = (printed_at: string, kind: string, printed_mark = 'PACK', detail = {}) => ({ state: 'printed', printed_at, printed_mark, batch_id: 'b', kind, detail })
+    const bare = [page('t1', 'slip', 'HOLD'), page('t2', 'released', 'PACK', { bare: true })], full = [page('t1', 'slip', 'HOLD'), page('t2', 'released')]
     const row = { mark: 'PACK' as const, printed_at: 't0' }
-    expect([firstPrintedOf(row, holdThenRelease, true), firstPrintedOf(row, holdThenRelease)]).toEqual(['t2', 't2'])
-    stripOn()
-    expect([firstPrintedOf(row, holdThenRelease, true), firstPrintedOf(row, holdThenRelease), firstPrintedOf(row, packThenRelease, true)]).toEqual([null, 't2', 't1'])
+    for (const value of ['on', '']) {
+      vi.stubEnv('RELEASE_STRIP', value)
+      expect([firstPrintedOf(row, bare, true), firstPrintedOf(row, bare), firstPrintedOf(row, full, true)]).toEqual([null, 't2', 't2'])
+    }
   })
 })
 
 describe('D215: the bare page itself', () => {
   const blank: SlipStrip = { detail: '', flags: [], how: [], heldWith: [], with: [] }
-  const row = (strip: Partial<SlipStrip>, page: Partial<DocumentPage> = {}): SlipDocumentRow => ({ order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK', progress: 'marked', strip: { ...blank, ...strip }, page: { kind: 'released', detail: {}, firstPrinted: null, number: null, ...page } })
-  it('names the courier for Tirupati and International too, and never pastes without a number on the page', () => {
+  /** A released page as it settled with the switch on: `detail.bare`. The switch itself is not read when a page is drawn. */
+  const row = (strip: Partial<SlipStrip>, page: Partial<DocumentPage> = {}): SlipDocumentRow => ({ order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK', progress: 'marked', strip: { ...blank, ...strip }, page: { kind: 'released', detail: { bare: true }, firstPrinted: null, number: null, ...page } })
+  it('review, defect 4: a released page that printed with its items reprints with them, whatever the switch says now', () => {
     stripOn()
+    const html = doc([row({ carrier: 'DTDC' }, { detail: {} })], [order(1)])
+    expect(html).toContain('<div class=topline>Hold -&gt; In progress</div>'); expect(html).toContain(ITEMS); expect(html).not.toContain('Order ID:')
+  })
+  it('names the courier for Tirupati and International too, and never pastes without a number on the page', () => {
     for (const [carrier, name] of [['Tirupati', 'TIRUPATI'], ['International', 'INTERNATIONAL']] as const) {
       const html = doc([row({ carrier, tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'] } })], [order(1)])
       expect(html).toContain(`${TOP}<div class=mark><div class=l><b>PACK</b></div><div class=c>${name}</div>`)
@@ -157,7 +183,6 @@ describe('D215: the bare page itself', () => {
     }
   })
   it('a Delhivery number with its label: the label block and the paste line; an Order edited page keeps its lines', () => {
-    stripOn()
     const delhivery = { number: '53190000000002', addressKey: 'k', courier: 'Delhivery' as const, label: { courier: 'Delhivery' as const, fields: { sort_code: 'JAI/ABC' } }, cancelled: ['53190000000001'] }
     const html = doc([row({ carrier: 'Delhivery', tracking: delhivery })], [order(1)])
     expect(html).toContain(`${TOP}${PASTE}<div class=mark>`); expect(html).toContain('<small>SORT</small><b>JAI/ABC</b>'); expect(html).not.toContain(ITEMS)
@@ -165,7 +190,6 @@ describe('D215: the bare page itself', () => {
     expect(added).toContain('<div class=topline>Order edited, added items</div>'); expect(added).toContain('<div>Anklet</div><div>AK9</div>')
   })
   it('an order Shopify could not return still says which order and Hold -> In progress', () => {
-    stripOn()
     expect(doc([row({})], [])).toContain(`<section class="slip PACK">${TOP}<div class=mark>`)
   })
 })
