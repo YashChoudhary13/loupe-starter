@@ -163,6 +163,10 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
     expect(await ask('X100')).toBe('kept')
     expect(rpcs()).toEqual([])
     expect(db.tables.number_cancels).toEqual([expect.objectContaining({ number: 'X100', state: 'picked_up', reason: 'address' })])
-    expect(alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X100:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X100).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] }])
+    expect(alerts).toEqual([
+      // re-check 4, defect 3: not read, told once a day to the owner and the team
+      { kind: 'cancel_failed', key: 'cancel_failed:DTDC:X100:unread:2026-12-08', headline: 'Qimati9801\'s DTDC number X100 could not be read from DTDC; nothing was cancelled.', lines: ['It was to be cancelled: its address changed.', 'Loupe asks again by itself.'], orders: [9801], team: true },
+      { kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X100:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X100).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] },
+    ])
   })
 })

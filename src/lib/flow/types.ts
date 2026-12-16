@@ -32,4 +32,6 @@ export const ALERT_CHANNELS: Readonly<Record<AlertKind, readonly AlertChannel[]>
   mismatch: ['team'], left_without_scan: ['owner'], fulfilled_still_here: ['owner'], no_pickup: ['owner'], not_on_paper: ['owner'] }
 /** One alert per key, ever: `mismatch:<fulfilment id>`, `courier_down:DTDC:NO_SERIES_AVAILABLE:2026-12-07`. Build keys from ids and
  * tracking numbers, never a bare 10-digit number from 6 to 9: the key is cleaned like the text, so it would read as a phone. */
-export interface AlertInput { kind: AlertKind; key: string; headline: string; lines?: readonly string[]; orders?: readonly number[] }
+export interface AlertInput { kind: AlertKind; key: string; headline: string; lines?: readonly string[]; orders?: readonly number[]
+  /** D215 (re-check 4): also to the team with AUTO_FULFIL on, whatever the kind's channels (a cancel the courier could not be read for). */
+  team?: true }

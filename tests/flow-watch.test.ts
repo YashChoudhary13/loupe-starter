@@ -476,7 +476,7 @@ describe('D215 review, defect 1b: when a late hold\'s wait ends, the courier is 
     expect([w.cancels, w.proof.asked]).toEqual([[], ['X9801']])
     expect(w.alerts.get('cancel_failed:DTDC:X9801:unread:2026-12-08')).toEqual({ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X9801:unread:2026-12-08',
       headline: 'Qimati9801\'s DTDC number X9801 is not cancelled: DTDC could not be read (an event Loupe does not know: lost_in_hub).',
-      lines: ['It was put on hold after the pickup time. Loupe asks DTDC again at the next sweep, every 30 minutes.'], orders: [9801] })
+      lines: ['It was put on hold after the pickup time. Loupe asks DTDC again at the next sweep, every 30 minutes.'], orders: [9801], team: true }) // re-check 4: owner and team, as lateChange's
     vi.stubEnv('AUTO_FULFIL', 'on')
     try { await watch(t(1240), w.deps) } finally { vi.unstubAllEnvs() }
     expect([w.cancels, w.proof.asked, w.alerts.size]).toEqual([[], ['X9801', 'X9801'], 2]) // the hold's alert and one "could not be read"
@@ -565,7 +565,7 @@ describe('D215 seam B: at the 09:00 read, a parcel of two boxes is decided as on
   it('neither: both cancelled; one not read: nothing cancelled or kept, asked again', async () => {
     expect((await boxes({ state: 'unproven' }, { state: 'unproven' })).cancels).toEqual([{ number: 'X9801', reason: 'hold' }, { number: 'X9802', reason: 'hold' }])
     const unread = await boxes(proven, { state: 'unknown', why: 'not read' })
-    expect([unread.cancels, [...unread.proof.kept], unread.alerts.has('cancel_failed:DTDC:X9801:unread:2026-12-08')]).toEqual([[], [], true])
+    expect([unread.cancels, [...unread.proof.kept], unread.alerts.get('cancel_failed:DTDC:X9801:unread:2026-12-08')?.team]).toEqual([[], [], true]) // owner and team (re-check 4)
   })
 })
 

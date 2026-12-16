@@ -511,6 +511,13 @@ describe('D215: the late-hold alert reaches the team with AUTO_FULFIL=on', () =>
     expect(store.rows[1]!.channels).toEqual(['owner'])
     expect(doorPosts()).toHaveLength(1)
   })
+  it('re-check 4, defect 3: a cancel the courier could not be read for is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
+    const unread = { kind: 'cancel_failed' as const, key: 'cancel_failed:DTDC:X1011849386:unread:2026-12-08', headline: 'Qimati9801\'s DTDC number X1011849386 could not be read from DTDC; nothing was cancelled.', lines: ['It was to be cancelled: it was cancelled in Shopify.', 'Loupe asks again by itself.'], orders: [9801], team: true as const }
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try { await raise(unread, deps()); await raise({ ...unread, key: 'cancel_failed:DTDC:X1011849386', team: undefined }, deps()) } finally { vi.unstubAllEnvs() }
+    await raise({ ...unread, key: 'cancel_failed:DTDC:X1011849387:unread:2026-12-08' }, deps())
+    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner'], ['owner']]) // R4.3's own give-up stays the owner's
+  })
   it('review, defect 1b: a late hold\'s parcel found with the courier is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
     const found = { kind: 'picked_up_while_cancelling' as const, key: 'picked_up_while_cancelling:DTDC:X1011849386', headline: 'Qimati9801 was put on hold after the pickup time, but DTDC has the parcel (pickup_completed, 5:10 pm on 7 Dec).', lines: ['Its number X1011849386 is not cancelled.', 'Ask the owner.'], orders: [9801] }
     vi.stubEnv('AUTO_FULFIL', 'on')

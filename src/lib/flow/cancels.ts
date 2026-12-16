@@ -82,7 +82,10 @@ async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unr
   if (!late) return null
   const answer = (await proofReader(serverEnv, fetch, 4_000)(input.courier, [input.number], new Map([[input.number, Date.parse(booked!)]]), Date.now() + 8_000)).get(input.number)
   if (answer?.state === 'unproven') return null
-  if (answer?.state !== 'proven') return 'unread'
+  if (answer?.state !== 'proven') { // re-check 4: told once a day, to the owner and the team
+    void raiseAlert({ kind: 'cancel_failed', key: `cancel_failed:${input.courier}:${input.number}:unread:${istDay(new Date())}`, headline: `Qimati${input.orderNumber}'s ${input.courier} number ${input.number} could not be read from ${input.courier}; nothing was cancelled.`, lines: [`It was to be cancelled: ${WHY[input.reason]}.`, 'Loupe asks again by itself.'], orders: [input.orderNumber], team: true })
+    return 'unread'
+  }
   await keepPicked(input)
   return 'kept'
 }
