@@ -19,7 +19,7 @@ import { POST as CRON } from '@/app/api/cron/last-check/route'
 import { POST as PRINT } from '@/app/api/slips/last-check/route'
 
 const DAY = '2026-12-16', IST = (hhmm: string) => new Date(`${DAY}T${hhmm}:00+05:30`)
-const keep = (n: number): HoldRow => ({ orderName: `Qimati${n}`, courier: 'DTDC', reason: 'on hold', section: 'keep' })
+const keep = (n: number): HoldRow => ({ orderName: `Qimati${n}`, courier: 'DTDC', reason: 'on hold', section: 'keep', number: `X10000${n}` })
 const checkOf = (scope: CourierId, rows: HoldRow[], extra: Partial<LastCheck> = {}): LastCheck => ({ at: IST('15:40').toISOString(), scope, rows, parcels: 3, unchecked: 0, ...extra })
 
 describe('when each courier\'s check runs', () => {
@@ -87,7 +87,7 @@ describe('the two routes, inert unless AUTO_FULFIL is exactly on', () => {
     const response = await print()
     expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('text/html')
     const html = await response.text()
-    expect(html).toContain('<b>DTDC · BEFORE THE PICKUP</b>'); expect(html).toContain('<td class=no>10305</td><td class=co>DTDC<small>on hold</small></td>')
+    expect(html).toContain('<b>DTDC · BEFORE THE PICKUP</b>'); expect(html).toContain('<td class=no>10305</td><td class=co>DTDC<small>X1000010305 · on hold</small><small>Take it out of the packed stack. Put it with the hold parcels.</small></td>')
     expect((await print('auto=1', 'https://evil.example')).status).toBe(403)
     mocks.claim.mockResolvedValue(false)
     expect(await (await print()).text()).toBe('The office PC already printed this check.')

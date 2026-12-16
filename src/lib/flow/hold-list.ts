@@ -12,11 +12,12 @@ import type { AlertInput } from './types'
  * no number Loupe could cancel. The list is pure; the flow functions below take every read and write as `deps`. */
 
 /** D215, the last check on paper (AUTO_FULFIL on only, `last-check.ts`): its sections go on top of the list. */
-export type CheckSection = 'keep' | 'out' | 'first' | 'pages'
+export type CheckSection = 'keep' | 'pages'
 export type HoldSection = CheckSection | 'brought' | 'window' | 'older' | 'unpaid'
 /** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
- * whose parcel holds this order's items (R7.9), so staff know which parcel to open. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number }
+ * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
+ * tracking number on the parcel's label, to find it in the packed stack. */
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string }
 /** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
  * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
  * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
@@ -33,19 +34,16 @@ const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery
 /** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
 const COURIER_ORDER = ['D tracking - DTDC', 'TIRUPATI', 'INDIA POST', 'INTERNATIONAL', 'Roll sticker', 'DTDC', 'DELHIVERY']
 const NO_NUMBER = new Set(COURIER_ORDER.slice(0, 5))
-export const CHECK_SECTIONS: readonly CheckSection[] = ['keep', 'out', 'first', 'pages']
+export const CHECK_SECTIONS: readonly CheckSection[] = ['keep', 'pages']
 /** The last check's sections on top (D215), then the held orders packed into a parcel no scan stops: the sheet is their only check. */
 export const SECTION_ORDER: readonly HoldSection[] = [...CHECK_SECTIONS, 'brought', 'window', 'older', 'unpaid']
 export const isCheck = (section: HoldSection): section is CheckSection => (CHECK_SECTIONS as readonly HoldSection[]).includes(section)
 /** D215: the last check's section titles, on paper and on the screen alike. */
-export const CHECK_TITLES: Readonly<Record<CheckSection, string>> = { keep: 'Keep back', out: 'Take out', first: 'Check first', pages: 'Pages not printed yet' }
-/** A check line's small words: its fixed reason and the parcel it is in. `order` writes an order number (bare on paper,
- * with Qimati on the screen). */
-export function checkNote(row: HoldRow, order: (n: number) => string = String): string {
-  const parcel = row.parcel ? order(row.parcel) : null
-  if (row.section === 'out') return `Take out ${order(num(row.orderName))}'s pieces${parcel ? ` from ${parcel}'s parcel` : ''}: ${row.reason}`
-  return parcel ? `${row.reason} · in ${parcel}'s parcel` : row.reason
-}
+export const CHECK_TITLES: Readonly<Record<CheckSection, string>> = { keep: 'Keep back', pages: 'Pages not printed yet' }
+/** The one thing a person does with every parcel on the last check (the owner, 16 Dec). */
+export const PULL = 'Take it out of the packed stack. Put it with the hold parcels.'
+/** A check line's small words: the tracking number on its label, then its reason in fixed words. */
+export const checkNote = (row: HoldRow): string => (row.number ? `${row.number} · ${row.reason}` : row.reason)
 
 /** The courier as the slip names it. Never "CHECK COURIER" on paper (R1.9). */
 export function courierWord(slip: HoldSlip | undefined): string {

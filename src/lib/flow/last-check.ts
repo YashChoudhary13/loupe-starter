@@ -1,7 +1,6 @@
 import type { CourierId } from '@/lib/couriers/types'
 import { dryScan, parcelsOf, type AutoParcel, type DryAnswer } from '@/lib/dispatch/auto'
 import type { ScanDeps } from '@/lib/dispatch/scan'
-import { sameNumber } from '@/lib/dispatch/scan-plan'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { istMinutes } from '@/lib/slips/auto'
@@ -14,11 +13,13 @@ import { cancelledOrRefunded, numberCancelled, openOrder } from './summary'
 import { TOP_LINE, type AlertInput, type PageKind } from './types'
 
 /**
- * D215, the last check on paper (lead's rulings, 16 Dec). Before a courier's pickup, and on the 4:30 pm hold list, Loupe
- * checks every parcel it booked as the scan at the table would (P3's `dryScan`: the scan engine on reads only), and every
- * order In progress whose only numbers are cancelled. What must not leave as it is goes on paper in four sections, in fixed
- * words (no name, no address), sorted by courier, then order number: Keep back, Take out, Check first, Pages not printed yet.
- * Nothing is written but one alert when the check could not be completed. AUTO_FULFIL on only: the callers' deps decide.
+ * D215, the last check on paper (lead's rulings, 16 Dec; the owner's answers of 16 Dec, 22:10). Every packed parcel sits in
+ * one stack and held parcels are kept apart, so the paper carries only the parcels a person must pull out of the stack, each
+ * by its order number and the tracking number on its label, the reason in fixed words (no name, no address) and one action,
+ * "Take it out of the packed stack. Put it with the hold parcels." Two sections, sorted by courier, then order number: Keep
+ * back (the scan at the table would stop it: P3's `dryScan`, the scan engine on reads only; an order of it that may not
+ * travel; or an order In progress whose only numbers are cancelled) and Pages not printed yet. A parcel that may go is never
+ * on it. Nothing is written but one alert when the check could not be completed. AUTO_FULFIL on only: the callers decide.
  */
 export type CheckScope = CourierId | 'all'
 /** A slip row not settled, as the morning check reads it, with its hold mark (`held_at`). */
@@ -44,9 +45,12 @@ export interface CheckDeps {
 const WORD: Readonly<Record<CourierId, string>> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY' }
 /** The paper's words (lead, ruling 1). */
 export const WHY = { cancelled: 'cancelled', hold: 'on hold', unpaid: 'unpaid', address: 'address changed', edited: 'edited', number: 'cancelled number',
-  r78: 'held at print, goes with it', owner: 'ask the owner', other: 'sent with another number', out: 'does not go' } as const
+  owner: 'ask the owner', out: 'does not go' } as const
 const pageWord = (kind: PageKind) => (kind === 'slip' ? 'Packing slip' : TOP_LINE[kind])
-const PRIORITY: readonly CheckSection[] = ['keep', 'out', 'first', 'pages']
+/** The pages whose parcel waits in the packed stack. A released order's parcel is with the hold parcels until its page prints;
+ * a re-send is a parcel that came back. Neither is in the stack. */
+const IN_STACK: ReadonlySet<PageKind> = new Set(['slip', 'address', 'added', 'courier', 'box', 'club'])
+const PRIORITY: readonly CheckSection[] = ['keep', 'pages']
 const RANK = ['DTDC', 'DELHIVERY']
 const text = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 /** A read that does not answer before the check's time is up (`ms` left, taken before the read starts) is a read that
@@ -76,54 +80,46 @@ function stopsIt(order: DispatchOrderDetail | undefined, slip: CheckSlip | undef
 }
 
 interface Facts { slipOf: ReadonlyMap<string, CheckSlip>; waiting: ReadonlyMap<string, PageKind[]> }
-/** One parcel's lines, from the engine's answer on reads only. A stop keeps the whole parcel back, named by the order that
- * stops it; in a parcel that would go, an order the scan takes out is Take out, an R7.8 partner or one the scan leaves out
- * is Check first; any order of it with a page still to print (or a release page still to come: its hold mark kept, Shopify
- * shows no hold) is Pages not printed yet. */
-export function parcelLines(p: AutoParcel, dry: DryAnswer, facts: Facts): HoldRow[] {
-  const o = dry.outcome, courier = WORD[p.read]
-  if (o.title === 'Already fulfilled' || o.title === 'Fulfilled') return []
+/** One parcel's line, from the engine's answer on reads only, or none: the parcel by its carrying order and its number, every
+ * reason in it ("<order> <reason>" for another order of the parcel). Keep back: the scan stops it, or an order of it may not
+ * travel (cancelled, on hold or no longer paid since the slip printed: the scan's take-out line; the owner, 16 Dec: no piece is
+ * taken out at the stack, the parcel comes out whole). Else Pages not printed yet: a page of an order of it still to print. An
+ * R7.8 partner, a partner the scan leaves out, or one sent already: the parcel may go, so it is not on the paper. */
+export function parcelLine(p: AutoParcel, dry: DryAnswer, facts: Facts): HoldRow | null {
+  const o = dry.outcome
+  if (o.title === 'Already fulfilled' || o.title === 'Fulfilled') return null
   const order = (id: string) => dry.orders?.get(id), slip = (id: string) => facts.slipOf.get(id)
-  const line = (id: string, section: CheckSection, reason: string): HoldRow => ({ orderName: order(id)?.name ?? (slip(id) ? `Qimati${slip(id)!.order_number}` : id), courier, reason, section, ...(id === p.orderId ? {} : { parcel: p.order }) })
-  const members = [p.orderId, ...(dry.members ?? []).filter(id => id !== p.orderId)], out: HoldRow[] = []
-  const elsewhere = (id: string) => id !== p.orderId && !(order(id) && sameNumber(order(id)!, p.number))
-  // The engine would send at once (its write held back): plain, but for a partner already sent with another number.
-  if (dry.wrote === 'send') { for (const id of members) if (elsewhere(id)) out.push(line(id, 'first', WHY.other)) }
-  else if (dry.wrote) out.push(line(p.orderId, 'first', WHY.owner)) // a hold release or a re-send's tracking: a person's
-  else if (o.title === 'Stop') {
+  const named = (id: string, reason: string) => (id === p.orderId ? reason : `${num(order(id)?.name ?? `${slip(id)?.order_number ?? ''}`)} ${reason}`.trim())
+  const line = (section: CheckSection, reasons: readonly string[]): HoldRow => ({ orderName: order(p.orderId)?.name ?? `Qimati${p.order}`, courier: WORD[p.read], reason: reasons.join(', '), section, number: p.number })
+  const members = [p.orderId, ...(dry.members ?? []).filter(id => id !== p.orderId)]
+  if (!dry.wrote && o.title === 'Stop') {
     const id = members.find(m => stopsIt(order(m), slip(m), m === p.orderId)) ?? p.orderId
-    out.push(line(id, 'keep', stopsIt(order(id), slip(id), id === p.orderId) ?? WHY.owner))
-  } else if (o.confirm) {
-    for (const { orderId: id, kind } of o.confirm.lines) {
-      if (kind === 'out') out.push(line(id, 'out', stopsIt(order(id), slip(id), false) ?? WHY.out))
-      else if (kind === 'release' || kind === 'lifted') out.push(line(id, 'first', WHY.r78))
-      else if (kind === 'skip') out.push(line(id, 'first', WHY.owner))
-      else if (kind === 'already' && elsewhere(id)) out.push(line(id, 'first', WHY.other))
-    }
-  } else out.push(line(p.orderId, 'first', WHY.owner))
-  for (const id of members) {
-    const kinds = facts.waiting.get(id), now = order(id)
-    if (kinds?.length) out.push(line(id, 'pages', pageWord(kinds[0])))
-    else if (slip(id)?.held_at && now && !holdReason(now) && PAID.has(now.financialStatus)) out.push(line(id, 'pages', pageWord('released')))
+    return line('keep', [named(id, stopsIt(order(id), slip(id), id === p.orderId) ?? WHY.owner)])
   }
-  return out
+  const out = !dry.wrote && o.confirm ? o.confirm.lines.filter(item => item.kind === 'out').map(item => named(item.orderId, stopsIt(order(item.orderId), slip(item.orderId), false) ?? WHY.out)) : []
+  if (out.length) return line('keep', out)
+  const pages = members.flatMap(id => (facts.waiting.get(id) ?? []).filter(kind => IN_STACK.has(kind)).slice(0, 1).map(kind => named(id, pageWord(kind))))
+  return pages.length ? line('pages', pages) : null
 }
 
 /** An order In progress whose only numbers are cancelled (`numberCancelled`: the scan stops its label, "This number was
  * cancelled"), with no new slip yet: Keep back every day until it is fulfilled, cancelled or has a live number again (lead,
- * item 4: Qimati10200). Its new page still to print: Pages not printed yet. null: it cannot still be in the office, or it is
- * not In progress (a held order is today's hold list's). */
+ * item 4: Qimati10200), by the cancelled number on its label. Its new page still to print: Pages not printed yet. null: it
+ * cannot still be in the office, it is not In progress (a held order is today's hold list's), or its parcel is not in the
+ * stack (a release or a re-send page waits). */
 async function goneLine(row: CheckSlip, scan: ScanDeps, facts: Facts): Promise<HoldRow | null> {
   let order: DispatchOrderDetail
   try { order = await scan.readOrder(row.order_id) } catch (cause) { if (cause instanceof OrderUnavailableError) return null; throw cause }
   if (!openOrder(order) || !order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) return null
-  const kinds = facts.waiting.get(row.order_id), courier = WORD[row.strip.tracking?.courier ?? 'DTDC']
-  if (kinds?.length) return { orderName: order.name, courier, reason: pageWord(kinds[0]), section: 'pages' }
+  const kinds = facts.waiting.get(row.order_id) ?? [], t = row.strip.tracking
+  if (kinds.some(kind => !IN_STACK.has(kind))) return null
+  const base = { orderName: order.name, courier: WORD[t?.courier ?? 'DTDC'], number: t?.cancelled?.at(-1) ?? '' }
+  if (kinds.length) return { ...base, reason: pageWord(kinds[0]), section: 'pages' }
   const reason = cancelledOrRefunded(order) ? WHY.cancelled : holdReason(order) ? WHY.hold : !PAID.has(order.financialStatus) ? WHY.unpaid : WHY.number
-  return { orderName: order.name, courier, reason, section: 'keep' }
+  return { ...base, reason, section: 'keep' }
 }
 
-/** One line per order, the first section that holds it (Keep back first), sorted by section, courier, order number. */
+/** One line per parcel, the first section that holds it (Keep back first), sorted by section, courier, order number. */
 export function tidy(rows: readonly HoldRow[]): HoldRow[] {
   const at = (row: HoldRow) => PRIORITY.indexOf(row.section as CheckSection), best = new Map<string, HoldRow>()
   for (const row of rows) { const was = best.get(row.orderName); if (!was || at(row) < at(was)) best.set(row.orderName, row) }
@@ -165,9 +161,9 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
     while (next < parcels.length) {
       const p = parcels[next++]
       if (clock() >= end) { missed.push(p.order); continue }
-      try { lines.push(...parcelLines(p, await within(end - clock(), () => dryScan(p.number, deps.scan)), facts)) } catch (cause) {
-        // The scan at the table stops on it too (an order of the parcel Shopify does not return): a person looks.
-        if (cause instanceof OrderUnavailableError) { lines.push({ orderName: `Qimati${p.order}`, courier: WORD[p.read], reason: WHY.owner, section: 'first' }); continue }
+      try { const line = parcelLine(p, await within(end - clock(), () => dryScan(p.number, deps.scan)), facts); if (line) lines.push(line) } catch (cause) {
+        // The scan stops on it too (an order of the parcel Shopify does not return): the parcel comes out for the owner.
+        if (cause instanceof OrderUnavailableError) { lines.push({ orderName: `Qimati${p.order}`, courier: WORD[p.read], reason: WHY.owner, section: 'keep', number: p.number }); continue }
         console.error('last check: parcel not checked', p.number, text(cause)); missed.push(p.order)
       }
     }
