@@ -15,6 +15,7 @@ import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
 import { bookedTimes, type AutoDeps, type AutoMode, type PageFact } from './auto'
 import { DAY_EVENTS, type DayEvent, type ReportDeps } from './auto-report'
+import { HOLD_EVENT, type HoldNotice } from './hold-notice'
 import type { ScanDeps } from './scan'
 import { extraSlips, ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
@@ -22,6 +23,7 @@ import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabaseP
 /** D217's reads and writes: the morning check's slip rows, state and events; slip pages; the couriers' full trails; the
  * scan engine wired as the scan screen wires it (`scan-server.ts`), with the actor "courier scan" instead of a session. */
 const READ_FAILED = 'The courier scan job could not read its rows.'
+const HOLD_ENTITY = 'shopify_hold'
 const chunks = <T>(items: readonly T[], size = 100): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
 async function read<T>(query: PromiseLike<{ data: unknown; error: unknown }>): Promise<T[]> {
   const { data, error } = await query
@@ -52,6 +54,9 @@ export function autoDeps(mode: AutoMode): AutoDeps {
     team: input => sendDoor('team', whatsappText({ headline: input.headline, lines: [...(input.lines ?? [])] }), `${input.kind}:${input.key}`, process.env, fetch),
     booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
+    // Shopify's hold notices recorded since then (a few a day): one read a run, and one before each send.
+    holds: async since => (await read<{ detail: Record<string, unknown> }>(supabaseServer().from('events').select('detail').eq('entity_type', HOLD_ENTITY).is('entity_id', null).gte('created_at', since).limit(5000)))
+      .flatMap(row => (typeof row.detail.fulfillment_order === 'string' && typeof row.detail.at === 'string' ? [{ fulfillmentOrder: row.detail.fulfillment_order, at: row.detail.at }] : [])),
     guard: async ({ courier, numbers, orderIds }) => {
       const held = orderIds.length ? await read<{ order_id: string }>(supabaseServer().from('slip_prints').select('order_id').eq('shop_domain', domain).in('order_id', [...orderIds]).not('held_at', 'is', null)) : []
       const kept = await Promise.all(numbers.map(async number => ((await isKept(courier, number)) ? [number] : [])))
@@ -71,4 +76,12 @@ export function reportDeps(mode: AutoMode): ReportDeps {
     send: async (report, key, channels) => Object.fromEntries(await Promise.all(channels.map(async channel =>
       [channel, (channel === 'owner' ? await sendTelegram(telegramHtml(report), process.env, fetch) : await sendDoor('team', whatsappText(report), key, process.env, fetch)).state] as const))),
   }
+}
+
+/** D217 (partner item 2): one Shopify hold, as the webhook route verified and parsed it, kept in `events` (no migration:
+ * entity `shopify_hold`, no entity id; its index on entity, id and time serves the job's read). Ids, reason and time only. */
+export async function recordHoldNotice(notice: HoldNotice): Promise<void> {
+  const { error } = await supabaseServer().from('events').insert({ entity_type: HOLD_ENTITY, entity_id: null, event: HOLD_EVENT, actor: 'shopify',
+    detail: { fulfillment_order: notice.fulfillmentOrder, order: notice.order ?? null, hold: notice.hold ?? null, reason: notice.reason ?? null, at: notice.at, topic: notice.topic } })
+  if (error) throw new Error('The hold notice could not be recorded.')
 }

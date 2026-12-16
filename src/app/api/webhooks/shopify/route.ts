@@ -1,3 +1,5 @@
+import { recordHoldNotice } from '@/lib/dispatch/auto-store'
+import { HOLD_TOPICS, parseHoldNotice } from '@/lib/dispatch/hold-notice'
 import { verifyShopifyWebhookHmac } from '@/lib/shopify/webhook-verify'
 import {
   handleProductsCreate,
@@ -29,6 +31,18 @@ export async function POST(request: Request): Promise<Response> {
   try {
     payload = JSON.parse(rawBody)
   } catch {
+    return new Response('ok', { status: 200 })
+  }
+
+  // D217 (partner item 2): a hold, recorded as it happens for the courier-scan job; one that could not be recorded answers 500,
+  // so Shopify delivers it again with its original time. Nothing but ids, the reason and the time is kept.
+  if (HOLD_TOPICS.includes(topic)) {
+    const notice = parseHoldNotice(topic, payload, request.headers.get('x-shopify-triggered-at'), new Date())
+    if (!notice) return new Response('ok', { status: 200 })
+    try { await recordHoldNotice(notice) } catch (cause) {
+      console.error(`shopify webhook ${topic} not recorded:`, cause instanceof Error ? cause.message : String(cause))
+      return new Response('not recorded', { status: 500 })
+    }
     return new Response('ok', { status: 200 })
   }
 
