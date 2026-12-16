@@ -68,6 +68,12 @@ in the trails. The `flow_alerts` kind check would need a migration for a new kin
 **Next session should start with:** `AUTO_FULFIL=shadow` on the server and the first evening's `auto.would_fulfil` /
 `auto.skipped` events read against the staff scans.
 
+**Review fixes, same day** (`review-fulfil.md`, lead's rulings 1 to 8, one commit each, each test failing without its
+fix): fac63fc late-page window 2 h / 4 h; 6c4e26d alert wording per reason; 6462c2f silent failures told and shown as
+"could not be read"; 7d523bf an unknown event beside a proof waits; 5332094 DTDC from 16:35; cd074d1 the morning run at
+08:50 and `toldOrders` reading this job's keys; b72e43a the DTDC answer's number, the day report kept per channel with a
+21:20 retry, three guards tested; 029dc0a `pickedUp` for P1 (`readStates` moved to `couriers/proof.ts`).
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
