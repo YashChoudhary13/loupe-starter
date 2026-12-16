@@ -134,6 +134,10 @@ describe('the rules on made-up trails', () => {
     expect(delhiveryProof(d('CN', ['UD:X-PPOM', 200]), T0)).toEqual({ proven: false, why: 'blocked', by: 'CN' })
     expect(delhiveryProof(d('UD', ['UD:X-PPOM', 200], ['UD:DLYLH-999', 300]), T0)).toMatchObject({ proven: false, why: 'unknown', unknown: ['UD:DLYLH-999'], by: 'UD:X-PPOM' })
     expect(delhiveryProof(d('XX', ['UD:X-PPOM', 200]), T0)).toMatchObject({ proven: false, why: 'unknown', unknown: ['XX'] })
+    // The status as the answer reads it now (`StatusType:Status`): its type decides, exactly as before.
+    expect(delhiveryProof(d('UD:In Transit', ['UD:X-PPOM', 200]), T0)).toEqual({ proven: true, at: T0 + 200 * 60_000, by: 'UD:X-PPOM' })
+    expect(delhiveryProof(d('RT:RTO', ['UD:X-PPOM', 200]), T0)).toEqual({ proven: false, why: 'blocked', by: 'RT:RTO' })
+    expect(delhiveryProof(d('XX:Lost', ['UD:X-PPOM', 200]), T0)).toMatchObject({ proven: false, why: 'unknown', unknown: ['XX:Lost'] })
   })
 })
 
@@ -205,19 +209,19 @@ describe('pickedUp: the strict proof for the order watcher (P1: before a deferre
       X2: { state: 'unproven' },
       X3: { state: 'unknown', why: 'not read' },
       X4: { state: 'unknown', why: 'an event Loupe does not know: pickup_rescheduled' },
-      X5: { state: 'unproven' },
+      X5: { state: 'unknown', why: 'cancelled at the courier' },
       X6: { state: 'unknown', why: 'cancelled after a pickup scan' },
       X7: { state: 'unknown', why: 'its pickup scan is older than the booking' },
     })
   })
-  it('Delhivery: X-PPOM proves; a return leg beside it is unknown; a booking cancelled before any pickup is unproven', async () => {
+  it('Delhivery: X-PPOM proves; a return leg beside it, or a cancel, is unknown', async () => {
     const trails: Record<string, Trail> = {
       '1': { status: 'UD', events: [ev('UD:X-UCI', 0), ev('UD:X-PPOM', 300)] },
       '2': { status: 'RT', events: [ev('UD:X-PPOM', 300), ev('RT:X-ILL1F', 900)] },
       '3': { status: 'CN', events: [ev('UD:X-UCI', 0)] },
     }
     const found = await pickedUp('Delhivery', ['1', '2', '3'], async numbers => new Map(numbers.map(n => [n, trails[n]])), quick)
-    expect(Object.fromEntries(found)).toEqual({ 1: { state: 'proven', at: T0 + 300 * 60_000, by: 'UD:X-PPOM' }, 2: { state: 'unknown', why: 'a return or cancel after a pickup scan (RT)' }, 3: { state: 'unproven' } })
+    expect(Object.fromEntries(found)).toEqual({ 1: { state: 'proven', at: T0 + 300 * 60_000, by: 'UD:X-PPOM' }, 2: { state: 'unknown', why: 'a return or cancel after a pickup scan (RT)' }, 3: { state: 'unknown', why: 'cancelled at the courier' } })
   })
   it('a DTDC answer without reference_number, or naming another number, is not read: unknown, never unproven; only status and event types and times are kept', async () => {
     // The live shape (16 Dec): the answer also names the receiver; none of it may be kept, logged or told.
@@ -228,6 +232,31 @@ describe('pickedUp: the strict proof for the order watcher (P1: before a deferre
     const kept = await dtdcTrails('key', send)(['X3'])
     expect(kept.get('X3')).toEqual({ status: 'pickup_awaited', events: [{ type: 'pickup_awaited', at: 5 }] })
     expect(JSON.stringify([...kept])).not.toMatch(/MARKER|Zed Receiver|Cousin/)
+  })
+  it('unproven only for a trail of pre-pickup events under a pre-pickup status; an empty, thin or moved trail is unknown (review 2)', async () => {
+    const dtdc: Record<string, Trail> = {
+      E1: { status: 'pickup_completed', events: [] }, E2: { status: 'delivered', events: [] }, E3: { status: 'softdata_upload', events: [] },
+      E4: { status: 'outfordelivery', events: [ev('softdata_upload', 0)] }, E5: { status: 'pickup_completed', events: [ev('softdata_upload', 0)] }, E6: { status: 'delivered', events: [ev('softdata_upload', 0)] },
+      E7: { status: 'rtb_manifested', events: [ev('softdata_upload', 0), ev('rtb_manifested', 5)] }, E8: { status: 'pickup_scheduled', events: [ev('softdata_upload', 0), ev('return_to_branch', 1)] },
+      P1: { status: 'pickup_scheduled', events: [ev('softdata_upload', 0), ev('pickup_awaited', 1), ev('pickup_scheduled', 2)] },
+      P2: { status: 'not_picked_up', events: [ev('softdata_upload', 0), ev('assigned_to_hub', 1), ev('pickup_accepted', 2), ev('pickup_arrival', 3), ev('not_picked_up', 4)] },
+    }
+    const found = Object.fromEntries(await pickedUp('DTDC', Object.keys(dtdc), async numbers => new Map(numbers.map(n => [n, dtdc[n]])), quick))
+    expect(Object.entries(found).filter(([, picked]) => picked.state === 'unproven').map(([number]) => number)).toEqual(['P1', 'P2'])
+    expect(Object.values(found).filter(picked => picked.state !== 'unproven').every(picked => picked.state === 'unknown')).toBe(true)
+    expect(found).toMatchObject({ E1: { why: 'no events' }, E5: { why: 'status pickup_completed without a pickup scan' }, E8: { why: 'return_to_branch without a pickup scan' } })
+    // Delhivery: only Manifested scans under the status "Manifested" (as its answer reads, `UD:Manifested`).
+    const delhivery: Record<string, Trail> = {
+      D1: { status: 'DL:Delivered', events: [] }, D2: { status: 'UD:In Transit', events: [ev('UD:X-UCI', 0)] }, D3: { status: 'UD', events: [ev('UD:X-UCI', 0)] },
+      D4: { status: 'UD:Manifested', events: [ev('UD:X-UCI', 0), ev('UD:DTUP-203', 1)] },
+    }
+    expect(Object.fromEntries(await pickedUp('Delhivery', Object.keys(delhivery), async numbers => new Map(numbers.map(n => [n, delhivery[n]])), quick))).toEqual({
+      D1: { state: 'unknown', why: 'no events' }, D2: { state: 'unknown', why: 'status UD:In Transit without a pickup scan' }, D3: { state: 'unknown', why: 'status UD without a pickup scan' }, D4: { state: 'unproven' },
+    })
+    // The status word comes from Delhivery's answer.
+    const answer = { ShipmentData: [{ Shipment: { AWB: '7', Status: { Status: 'Manifested', StatusType: 'UD' }, Scans: [{ ScanDetail: { ScanType: 'UD', StatusCode: 'X-UCI', ScanDateTime: '2026-12-16T18:31:10' } }] } }] }
+    expect(delhiveryTrails(answer).get('7')).toEqual({ status: 'UD:Manifested', events: [{ type: 'UD:X-UCI', at: Date.parse('2026-12-16T13:01:10Z') }] })
+    expect(await pickedUp('Delhivery', ['7'], async () => delhiveryTrails(answer), quick)).toEqual(new Map([['7', { state: 'unproven' }]]))
   })
   it('reads DTDC two calls at a time, one number a call, and Delhivery 50 a call', async () => {
     let now = 0, most = 0

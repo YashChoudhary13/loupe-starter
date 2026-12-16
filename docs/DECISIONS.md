@@ -5382,9 +5382,10 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   `left_without_scan:auto:<order>:<number>:<reason>`, so one per order, number and reason): any stop of the engine; a
   partner held, to be released (R7.8), lifted, out or skipped; a cancel or return leg in the trail; a proof older than the
   booking; boxes not all proven 4 hours after the first; the slip's courier against the number's shape; a late page;
-  Shopify not confirming; a parcel whose checks failed on 3 runs in a row. Each alert's last line says what works: a late
-  page, check the pieces are still here and hold the order first; a doubtful trail, the courier or boxes, ask the owner; a
-  partner or a failure, the scan's Type box; a stop, the engine's own sentence only. An event Loupe does not know, beside
+  Shopify not confirming; a parcel whose checks failed on 3 runs in a row (its own key, `:errors`). Each alert's last line
+  says what works: a late page, check the pieces are still here and hold the order first; a doubtful trail, the courier,
+  boxes or the three-run errors, ask the owner; a partner or a failed send, the scan's Type box; a stop, the engine's own
+  sentence only. An event Loupe does not know, beside
   a proof or not: the parcel waits, one alert per type a day. A courier that answers none of 10 or more DTDC numbers in a
   run after 16:35 (3 or more Delhivery after 12:00): one alert a day (`left_without_scan:auto:unread:<courier>:<day>`).
   No new alert kind: the `flow_alerts` kind check would need a migration. The morning check counts the orders of
@@ -5392,8 +5393,8 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),
-  `unread` (the courier did not answer, or its checks failed, with the run count), `skipped`, `would_fulfil`, `fulfilled`,
-  `done`. A DTDC answer whose `reference_number` names another number is not read.
+  `unread` (the courier did not answer), `error` (its checks failed, with the run count), `skipped`, `would_fulfil`,
+  `fulfilled`, `done`. A DTDC answer whose `reference_number` names another number is not read.
 - **AUTO_FULFIL**: off (default; both jobs do nothing), shadow (decides and records, fulfils and alerts nothing), on.
 - **Timed jobs**: `loupe-auto-fulfil` `*/10 6-14 * * *` and `loupe-auto-fulfil-evening` `0-30/10 15 * * *` (every 10
   minutes 11:30 to 21:00 IST), `loupe-auto-fulfil-morning` `20 3 * * *` (08:50 IST, before the 09:00 morning check),
@@ -5402,11 +5403,12 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   exported); `auto:report:<day>` keeps each channel's outcome after the send, and the 21:20 run sends again only to a
   channel that did not take it. By courier, orders fulfilled by the courier's scan, by photo (actor `partner photo`, P5),
   by hand or scan (from the day's `dispatch.pushed/failed/by_hand` events); numbers still waiting for their courier's scan,
-  those picked up and due at the next run, those that could not be read, those over a day; held in the day's window
-  (R8.1); the day's alerts still open.
+  those picked up and due at the next run, those that could not be read (the courier) or fulfilled (an error), those over
+  a day; held in the day's window (R8.1); the day's alerts still open.
 - **For the order watcher (P1)**: `pickedUp(courier, numbers, read)` in `couriers/proof.ts` answers `proven` (event and
-  time), `unproven` (also a booking cancelled before any proof event) or `unknown` (not read, an unknown type, a return or
-  cancel after a proof, a proof older than `booked`), at the same pace; `read` is `dtdcTrails(key)` or
+  time), `unproven` only for a trail of pre-pickup events under a pre-pickup status (DTDC's seven; Delhivery's Manifested
+  scans under the status Manifested, read as `StatusType:Status`), else `unknown` (not read, empty or thin, a status that
+  says it moved, a cancel or return, an unknown type, a proof older than `booked`), at the same pace; `read` is `dtdcTrails(key)` or
   `delhiveryTrailsOf(key)`. It imports nothing of the order flow, so the morning check and the print queue can call it.
 - **Replay**: `tests/couriers-proof.test.ts` over `tests/fixtures/courier-trails-2026-12.json` (types and times only).
 - Not automatic and left to people: re-sends (R5.6), D series, Tirupati, India Post (P5 photos), parcels booked more than 8

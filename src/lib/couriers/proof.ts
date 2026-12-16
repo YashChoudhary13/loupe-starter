@@ -27,11 +27,12 @@ export type Proof =
  * a parcel in DTDC's hands has: `inscan_at_hub`, `intransittohub`, `reachedathub`, `accept` (taken for delivery),
  * `attempted` (a delivery tried), `delivered`. */
 export const DTDC_PROOF: ReadonlySet<string> = new Set(['pickup_completed', 'booked_at_hub', 'inscan_at_hub', 'intransittohub', 'reachedathub', 'accept', 'attempted', 'delivered'])
-/** Not proof. Before any pickup, all of them on parcels still in the office: `softdata_upload`, `pickup_awaited`,
- * `pickup_scheduled`, `assigned_to_hub`, `pickup_accepted`, `pickup_arrival`, `not_picked_up` (31 numbers, some already at
- * the hub). After a failed delivery, at the delivery branch, always followed there by another try (9 trails):
- * `return_to_branch`, `rtb_manifested` and `Unable to Deliver Today`; seen only after a proof, they never prove. */
-export const DTDC_NOT_PROOF: ReadonlySet<string> = new Set(['softdata_upload', 'pickup_awaited', 'pickup_scheduled', 'assigned_to_hub', 'pickup_accepted', 'pickup_arrival', 'not_picked_up', 'return_to_branch', 'rtb_manifested', 'Unable to Deliver Today'])
+/** Before any pickup, all of them on parcels still in the office (`not_picked_up` on 31 numbers, some already at the hub). */
+export const DTDC_PRE_PICKUP: ReadonlySet<string> = new Set(['softdata_upload', 'pickup_awaited', 'pickup_scheduled', 'assigned_to_hub', 'pickup_accepted', 'pickup_arrival', 'not_picked_up'])
+/** Not proof: the pre-pickup events, and after a failed delivery, at the delivery branch, always followed there by another
+ * try (9 trails): `return_to_branch`, `rtb_manifested` and `Unable to Deliver Today`; seen only after a proof, they never
+ * prove. */
+export const DTDC_NOT_PROOF: ReadonlySet<string> = new Set([...DTDC_PRE_PICKUP, 'return_to_branch', 'rtb_manifested', 'Unable to Deliver Today'])
 /** A booking cancelled at DTDC (X1011864850 and 22 numbers of the series): never proof, whatever else the trail says. */
 export const DTDC_BLOCK: ReadonlySet<string> = new Set(['cancelled'])
 /** Seen only as DTDC's top-level `status` (18 parcels whose last event is `accept`). */
@@ -55,11 +56,11 @@ export const PICKUP_SCANS: ReadonlySet<string> = new Set(['pickup_completed', 'U
 export const DELHIVERY_BLOCK_TYPES: ReadonlySet<string> = new Set(['RT', 'PU', 'CN'])
 const DELHIVERY_STATUS: ReadonlySet<string> = new Set(['UD', 'DL'])
 
-interface Rules { proof: ReadonlySet<string>; notProof: ReadonlySet<string>; status: ReadonlySet<string>; blocked(type: string): boolean }
+interface Rules { proof: ReadonlySet<string>; notProof: ReadonlySet<string>; status(status: string): boolean; blocked(type: string): boolean }
 function prove(trail: Trail, bookedAt: number, rules: Rules): Proof {
   const blocked = [trail.status, ...trail.events.map(event => event.type)].find(type => rules.blocked(type))
   if (blocked !== undefined) return { proven: false, why: 'blocked', by: blocked }
-  const unknown = [...new Set([...trail.events.map(event => event.type).filter(type => !rules.proof.has(type) && !rules.notProof.has(type)), ...(rules.status.has(trail.status) ? [] : [trail.status])])]
+  const unknown = [...new Set([...trail.events.map(event => event.type).filter(type => !rules.proof.has(type) && !rules.notProof.has(type)), ...(rules.status(trail.status) ? [] : [trail.status])])]
   // Stable: events of one time keep the courier's order, as the analysis read them.
   const first = [...trail.events].sort((a, b) => a.at - b.at).find(event => rules.proof.has(event.type))
   if (unknown.length) return { proven: false, why: 'unknown', unknown, ...(first ? { at: first.at, by: first.type } : {}) }
@@ -68,8 +69,10 @@ function prove(trail: Trail, bookedAt: number, rules: Rules): Proof {
   return { proven: true, at: first.at, by: first.type }
 }
 
-const DTDC_RULES: Rules = { proof: DTDC_PROOF, notProof: DTDC_NOT_PROOF, status: new Set([...DTDC_PROOF, ...DTDC_NOT_PROOF, ...DTDC_STATUS_ONLY]), blocked: type => DTDC_BLOCK.has(type) }
-const DELHIVERY_RULES: Rules = { proof: DELHIVERY_PROOF, notProof: DELHIVERY_NOT_PROOF, status: DELHIVERY_STATUS, blocked: type => DELHIVERY_BLOCK_TYPES.has(type.split(':')[0]) }
+const DTDC_STATUS: ReadonlySet<string> = new Set([...DTDC_PROOF, ...DTDC_NOT_PROOF, ...DTDC_STATUS_ONLY])
+const DTDC_RULES: Rules = { proof: DTDC_PROOF, notProof: DTDC_NOT_PROOF, status: status => DTDC_STATUS.has(status), blocked: type => DTDC_BLOCK.has(type) }
+/** Delhivery's status is `StatusType:Status` (`UD:Manifested`, `DL:Delivered`); its type decides. */
+const DELHIVERY_RULES: Rules = { proof: DELHIVERY_PROOF, notProof: DELHIVERY_NOT_PROOF, status: status => DELHIVERY_STATUS.has(status.split(':')[0]), blocked: type => DELHIVERY_BLOCK_TYPES.has(type.split(':')[0]) }
 /** `bookedAt`: when Loupe booked the number (epoch ms); a proof older than it is never this parcel's. */
 export const dtdcProof = (trail: Trail, bookedAt: number): Proof => prove(trail, bookedAt, DTDC_RULES)
 export const delhiveryProof = (trail: Trail, bookedAt: number): Proof => prove(trail, bookedAt, DELHIVERY_RULES)
@@ -94,12 +97,12 @@ export function dtdcTrail(json: unknown, asked?: string): Trail | null {
   return { status: typeof answer.status === 'string' ? answer.status : '', events }
 }
 
-/** Delhivery's packages/json answer, by waybill: each scan as `ScanType:StatusCode` at its `ScanDateTime` (IST, no offset). A
- * shipment with a scan Loupe cannot read is left out (not read), never half read. */
+/** Delhivery's packages/json answer, by waybill: each scan as `ScanType:StatusCode` at its `ScanDateTime` (IST, no offset), the
+ * status as `StatusType:Status`. A shipment with a scan Loupe cannot read is left out (not read), never half read. */
 export function delhiveryTrails(json: unknown): Map<string, Trail> {
   const out = new Map<string, Trail>()
   const data = (json as { ShipmentData?: unknown } | null)?.ShipmentData
-  for (const item of Array.isArray(data) ? data as { Shipment?: { AWB?: unknown; Status?: { StatusType?: unknown }; Scans?: unknown } }[] : []) {
+  for (const item of Array.isArray(data) ? data as { Shipment?: { AWB?: unknown; Status?: { StatusType?: unknown; Status?: unknown }; Scans?: unknown } }[] : []) {
     const shipment = item?.Shipment, awb = String(shipment?.AWB ?? '')
     if (!awb || !Array.isArray(shipment?.Scans)) continue
     const events = (shipment.Scans as { ScanDetail?: { ScanDateTime?: unknown; ScanType?: unknown; StatusCode?: unknown } }[]).map(scan => {
@@ -107,7 +110,8 @@ export function delhiveryTrails(json: unknown): Map<string, Trail> {
       const at = typeof time === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(time) ? Date.parse(`${time.slice(0, 19)}+05:30`) : NaN
       return typeof type === 'string' && typeof code === 'string' && Number.isFinite(at) ? { type: `${type}:${code}`, at } : null
     })
-    if (events.every(event => event !== null)) out.set(awb, { status: typeof shipment.Status?.StatusType === 'string' ? shipment.Status.StatusType : '', events: events as TrailEvent[] })
+    const status = [shipment.Status?.StatusType, shipment.Status?.Status].map(part => (typeof part === 'string' ? part : '')).filter(Boolean).join(':')
+    if (events.every(event => event !== null)) out.set(awb, { status, events: events as TrailEvent[] })
   }
   return out
 }
@@ -168,9 +172,10 @@ export async function readStates<T extends object = Tracked>(courier: Pick<Couri
   return answers
 }
 
-/** `proven`: the courier's first proof event and its time. `unproven`: read, and nothing proves a pickup (also a booking the
- * courier cancelled before any proof event). `unknown`: not read, an event Loupe does not know, a return or a cancel after a
- * proof event, or a proof older than the booking: a person looks, nothing is decided from it. */
+/** `proven`: the courier's first proof event and its time. `unproven`: only a trail of pre-pickup events under a pre-pickup
+ * status (DTDC's seven; Delhivery's Manifested scans under the status Manifested), so a caller may cancel. `unknown`:
+ * anything else, also an empty or thin trail, a status that says the parcel moved, a cancel or a return leg, an event Loupe
+ * does not know, a proof older than the booking, or no read at all: a person looks, nothing is decided from it (review 2). */
 export type Picked = { state: 'proven'; at: number; by: string } | { state: 'unproven' } | { state: 'unknown'; why: string }
 /** For the order watcher (P1, D215): has the courier got these parcels, by the same strict lists and the same pace (DTDC two
  * calls at a time, Delhivery 50 a call)? `read`: `dtdcTrails` or `delhiveryTrailsOf`; `booked`: when Loupe booked each
@@ -179,16 +184,20 @@ export async function pickedUp(courier: CourierId, numbers: readonly string[], r
   const { clock = Date.now, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) } = options
   const trails = await readStates({ id: courier, track: read }, numbers, options.until ?? clock() + 30_000, { clock, sleep })
   const prove = courier === 'DTDC' ? dtdcProof : delhiveryProof, proofList = courier === 'DTDC' ? DTDC_PROOF : DELHIVERY_PROOF
+  const pre = courier === 'DTDC' ? { events: DTDC_PRE_PICKUP, status: (status: string) => DTDC_PRE_PICKUP.has(status) } : { events: DELHIVERY_NOT_PROOF, status: (status: string) => status === 'UD:Manifested' }
+  const unknown = (why: string): Picked => ({ state: 'unknown', why })
   return new Map(numbers.map((number): [string, Picked] => {
     const trail = trails.get(number)
     if (!trail) return [number, { state: 'unknown', why: 'not read' }]
     const proof = prove(trail, options.booked?.get(number) ?? -Infinity)
     if (proof.proven) return [number, { state: 'proven', at: proof.at, by: proof.by }]
-    if (proof.why === 'waiting') return [number, { state: 'unproven' }]
-    if (proof.why === 'unknown') return [number, { state: 'unknown', why: `an event Loupe does not know: ${proof.unknown.join(', ') || 'no status'}` }]
-    if (proof.why === 'early') return [number, { state: 'unknown', why: 'its pickup scan is older than the booking' }]
-    // A cancel or a return leg: harmless before any proof event when it is a cancel; anything else means the courier had it.
+    if (proof.why === 'waiting') {
+      const odd = trail.events.find(event => !pre.events.has(event.type))
+      return [number, !trail.events.length ? unknown('no events') : odd ? unknown(`${odd.type} without a pickup scan`) : !pre.status(trail.status) ? unknown(`status ${trail.status || 'missing'} without a pickup scan`) : { state: 'unproven' }]
+    }
+    if (proof.why === 'unknown') return [number, unknown(`an event Loupe does not know: ${proof.unknown.join(', ') || 'no status'}`)]
+    if (proof.why === 'early') return [number, unknown('its pickup scan is older than the booking')]
     const picked = trail.events.some(event => proofList.has(event.type)), cancel = /^(cancelled|CN)/.test(proof.by)
-    return [number, !picked && cancel ? { state: 'unproven' } : { state: 'unknown', why: cancel ? 'cancelled after a pickup scan' : `a return or cancel after a pickup scan (${proof.by.split(':')[0]})` }]
+    return [number, unknown(cancel ? (picked ? 'cancelled after a pickup scan' : 'cancelled at the courier') : `a return or cancel after a pickup scan (${proof.by.split(':')[0]})`)]
   }))
 }

@@ -303,23 +303,29 @@ describe('the run itself', () => {
     s.w.deps.readOrder = async id => { if (id === gid(1)) throw new Error('Shopify is down'); return real(id) }
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, fulfilled: 1 })
     expect(s.w.calls).toEqual(['fulfil fo2']); expect(s.alertCalls).toEqual([])
-    expect(s.last()[X]).toMatchObject({ decision: 'unread', errors: 1 })
+    expect(s.last()[X]).toMatchObject({ decision: 'error', errors: 1 })
   })
-  it('a parcel that errors on 3 runs in a row: one failed alert, and it stays "could not be read"', async () => {
+  it('a parcel that errors on 3 runs in a row: one alert of its own that sends staff to the owner; shadow alerts nobody', async () => {
     // Review probe P3: Shopify no longer returns a partner order.
     const s = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
     const real = s.w.deps.readOrder
     s.w.deps.readOrder = async id => { if (id === gid(1)) throw new OrderUnavailableError(); return real(id) }
     for (const errors of [1, 2]) {
       expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, alerts: { raised: 0 } })
-      expect(s.last()[X]).toMatchObject({ decision: 'unread', errors })
+      expect(s.last()[X]).toMatchObject({ decision: 'error', errors })
     }
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, alerts: { raised: 1 } })
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:2:${X}:failed`, orders: [1, 2], headline: `DTDC has parcel ${X}; Qimati2 was not fulfilled.`, lines: [expect.stringMatching(/^Why: Loupe could not check it on 3 runs in a row: This order is unavailable/), TYPE_BOX] }])
-    expect(s.last()[X]).toMatchObject({ decision: 'unread', errors: 3 })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:2:${X}:errors`, orders: [1, 2], headline: `DTDC has parcel ${X}; Qimati2 was not fulfilled.`, lines: [expect.stringMatching(/^Why: Loupe could not check it on 3 runs in a row: This order is unavailable/), OWNER] }])
+    expect(s.last()[X]).toMatchObject({ decision: 'error', errors: 3 })
     await autoFulfil(NOW, s.deps)
-    expect(s.raised.size).toBe(1); expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['failed'])
+    expect(s.raised.size).toBe(1); expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['errors'])
     expect(s.w.fulfil).not.toHaveBeenCalled()
+    // The same in shadow: recorded once, nobody alerted.
+    const quiet = setup({ mode: 'shadow', orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
+    const shadowRead = quiet.w.deps.readOrder
+    quiet.w.deps.readOrder = async id => { if (id === gid(1)) throw new OrderUnavailableError(); return shadowRead(id) }
+    for (let run = 0; run < 4; run++) await autoFulfil(NOW, quiet.deps)
+    expect(quiet.alertCalls).toEqual([]); expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['errors'])
   })
   it('a courier that answers nothing: one alert a day, DTDC after 16:35 with 10 or more numbers, Delhivery after 12:00 with 3 or more', async () => {
     const dtdc = (count: number) => setup({ orders: Array.from({ length: count }, (_, i) => shopOrder(i + 1)), slips: Array.from({ length: count }, (_, i) => slip(i + 1, { number: `X${1_000_000_100 + i}` })), trails: {} })
