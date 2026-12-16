@@ -527,8 +527,7 @@ function photoDeps(): PhotoDeps {
       const { error } = await supabaseServer().from('events').insert(ids.map(id => ({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.photo', detail, actor: PHOTO_ACTOR })))
       if (error) throw new Error(error.message)
     },
-    // ponytail: read here until P3's `serverEnv.autoFulfil` is merged; then read that.
-    courierScan: process.env.AUTO_FULFIL?.trim() === 'on',
+    courierScan: serverEnv.autoFulfil === 'on',
     now: () => Date.now(),
   }
 }
