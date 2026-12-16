@@ -147,6 +147,17 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
       lines: ['Why: Qimati7401 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.', `Qimati7402's parcel is with DTDC. Qimati7401 was on hold and goes with it. Type ${number} at the scan in Dispatch (Type box) and confirm.`] }])
     expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
   })
+  it('an R7.8 partner beside a late page: the late page is named, never the Type box (it is offered only when R7.8 is the one thing failing)', async () => {
+    const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
+    await print(pw)
+    const number = pw.row(7402).strip.tracking!.number, s = job(pw, { [number]: PICKED }), pages = s.deps.pages
+    // A page of Qimati7402 printed at 16:00, after the parcel could have left.
+    s.deps.pages = async ids => [...await pages(ids), { order_id: gid(7402), booked_number: null, batch_id: 'b9', printed_at: ist('16:00').toISOString(), state: 'printed' }].filter(page => ids.includes(page.order_id))
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()].map(alert => [alert.key, alert.lines])).toEqual([[`left_without_scan:auto:7402:${number}:late_page`, ['Why: Qimati7402\'s page printed at 7 Dec, 04:00 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.',
+      'Check whether Qimati7402\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.']]])
+    expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
+  })
   it('a partner put on hold after print that the watcher has not seen yet: the same question to the owner', async () => {
     const s = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
