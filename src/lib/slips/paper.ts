@@ -2,6 +2,7 @@ import type { CourierId } from '@/lib/couriers/types'
 import type { SlipPage } from '@/lib/flow/pages'
 import { assignedNumber, liveNumbers } from '@/lib/flow/numbers'
 import { lateCancel } from '@/lib/flow/react'
+import { CUTOFF_IST, istMinutes } from './auto'
 import { family, handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
 import type { StoredRow } from './print'
@@ -393,18 +394,24 @@ export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'out'>, o: 
 }
 /** D215: a frozen parcel, with AUTO_FULFIL on: no new order joins it and no club rule moves or cancels anything in it, the orders
  * riding on its number included (`club` in book.ts, `customerParcel`). A kept-back order's at any hour (partner review 3, failure 2);
- * a kept number's, which the courier has, at any hour (round 4, 4d); and inside the departure window any parcel whose number
- * printed before now, or with no print time (round 4, 4a and 4b): it may be in the van. A number this request booked is not
- * on paper yet. */
+ * a kept number's, which the courier has, at any hour (round 4, 4d); and inside the departure window from 4:30 pm any parcel whose
+ * number printed before now, or with no print time (round 4, 4a and 4b): it may be in the van. Inside the window before 4:30 pm
+ * (the owner, 16 Dec: staff club a new order while the first parcel is still on the table), as after a night it was exposed to,
+ * this request's courier read decides (`readsAtPrint`): open only when every number of it reads unproven. A number this request
+ * booked is not on paper yet. */
 export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open' | 'now' | 'out' | 'proofs'>, o: SlipOrder): boolean {
   const p = ctx.deps.pickedUp ? parcelOf(ctx, o) : null
   if (!p || Object.values(ctx.out.booked).includes(p.number)) return false // a number this request booked is not on paper yet
   if ((p.carrier && keptBack(ctx, p.carrier)) || p.numbers.some(n => p.row?.kept?.includes(n))) return true
-  // Re-check 5: a parcel exposed to last night's window ('ask') stays frozen until this request's morning read says unproven, for
-  // every box of it (round 5, item a: one box with the courier, or not read, keeps the whole parcel closed).
   const lates = p.numbers.map(n => lateCancel(p.courier, p.row?.booked?.[n], ctx.now))
-  return lates.some(late => late instanceof Date) || (lates.includes('ask') && p.numbers.some(n => ctx.proofs.get(n) !== 'unproven'))
+  if (lates.every(late => late === null)) return false
+  if (lates.some(late => late instanceof Date && !readsAtPrint(late, ctx.now))) return true // the window from 4:30 pm: shut, as built
+  // Read at print (re-check 5 for 'ask'): every box of it unproven opens it (round 5, item a: one box with the courier, or not read, keeps it shut).
+  return p.numbers.some(n => ctx.proofs.get(n) !== 'unproven')
 }
+/** A late answer this request's own courier read settles for the club rules: a parcel exposed to last night's window ('ask'), or
+ * inside the window before the 4:30 pm cutoff (the owner, 16 Dec). */
+export const readsAtPrint = (late: Date | 'ask' | null, now: Date): boolean => late === 'ask' || (late instanceof Date && istMinutes(now) < CUTOFF_IST)
 /** The parcel an order is in for the club rules: its own live number or the number it rides on, every live number of that parcel
  * (its boxes too, round 5, item a), their courier, its carrying order if open here, and the carrier's stored row (its booking times
  * and kept numbers). */

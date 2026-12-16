@@ -9,7 +9,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, ownDataProblem, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers } from './club'
 import { addressKey, dParcel } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, parcelOf, passClub, riderPaper, stopRiding, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, parcelOf, passClub, readsAtPrint, riderPaper, stopRiding, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -226,15 +226,16 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
     .catch(cause => console.error('rider wait alert not raised', order.name, why(cause)))
   return red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
 }
-/** D215 re-check 5: a parcel this order's person may join that was exposed to last night's window (`lateCancel` 'ask') stays
- * frozen until a morning read says unproven. The read is this request's own, at its deadline like the release's, once per number;
- * until it answers (not read, or proven) the parcel stays closed, so a new order books its own number, as inside the window. */
+/** D215 re-check 5: a parcel this order's person may join that was exposed to last night's window (`lateCancel` 'ask'), or that is
+ * inside the window before 4:30 pm (the owner, 16 Dec: `readsAtPrint`), stays frozen until a read says unproven. The read is this
+ * request's own, at its deadline like the release's, once per number; until it answers (not read, or proven) the parcel stays
+ * closed, so a new order books its own number, as inside the window from 4:30 pm. */
 async function morningReads(ctx: Ctx, order: SlipOrder): Promise<void> {
   if (!ctx.deps.pickedUp) return
   const key = personKey(order), due = new Map<string, { courier: CourierId; booked?: string }>()
   for (const o of ctx.open.values()) {
     const p = o.id !== order.id && personKey(o) === key ? parcelOf(ctx, o) : null
-    if (!p || Object.values(ctx.out.booked).includes(p.number) || !p.numbers.some(n => lateCancel(p.courier, p.row?.booked?.[n], ctx.now) === 'ask')) continue
+    if (!p || Object.values(ctx.out.booked).includes(p.number) || !p.numbers.some(n => readsAtPrint(lateCancel(p.courier, p.row?.booked?.[n], ctx.now), ctx.now))) continue
     for (const n of p.numbers) if (!ctx.proofs.has(n)) due.set(n, { courier: p.courier, booked: p.row?.booked?.[n] }) // round 5, item a: every box
   }
   for (const courier of new Set([...due.values()].map(d => d.courier))) {
