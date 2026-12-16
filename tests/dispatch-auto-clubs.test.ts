@@ -207,6 +207,20 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
       expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
     }
   })
+  it('an older order held after print, on P1\'s print and watcher, the courier\'s scan at 17:24 each time: held, the engine cannot release it; lifted, its waiting release page is late; once that page books a new label, the parcel goes on it', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    const { pw, number } = await riding('11:00'), e = watcher(pw), why = (s: ReturnType<typeof job>) => [...s.raised.values()].map(alert => alert.lines?.[0])
+    pw.state.now = ist('16:20'); e.change(7401, onHold); await e.tick()
+    const held = job(pw, { [number]: PICKED })
+    expect(await autoFulfil(NOW, held.deps)).toMatchObject({ fulfilled: 0, skipped: 1 }); expect(why(held)).toEqual(['Why: Qimati7401 is on hold (on hold in Shopify), and the courier\'s scan cannot release this hold.'])
+    pw.state.now = ist('16:50'); e.change(7401, packing); await e.tick()
+    const waiting = job(pw, { [number]: PICKED })
+    expect(await autoFulfil(NOW, waiting.deps)).toMatchObject({ fulfilled: 0, skipped: 1 }); expect(why(waiting)).toEqual(['Why: Qimati7401 has a page waiting to print; its pieces may not be in the parcel.'])
+    pw.state.now = ist('17:00'); await print(pw) // the parcel still in the office: P1 cancels its label and books another
+    const again = pw.row(7401).strip.tracking!.number
+    expect([again !== number, pw.row(7402).strip.ridesOn?.number, pw.row(7401).held_at]).toEqual([true, again, null])
+    expect(await autoFulfil(ist('17:40'), job(pw, { [again]: PICKED }).deps)).toMatchObject({ fulfilled: 2, alerts: { raised: 0 } })
+  })
   it('a newer order held at print and named on the slip keeps its own slip, so it is not in the parcel and never its newest: its line answers in the engine\'s words', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2, 'ON_HOLD')], slips: [slip(1, { number: X }, [[2, 'HOLD']]), slip(2, null)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
