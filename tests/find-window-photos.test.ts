@@ -146,7 +146,7 @@ describe('the end of the window (finishWindow)', () => {
     { id: 'aaaaaaaa-0000-4000-8000-000000000001', status: 'matched', order_numbers: [10306, 10307], problem: null },
     { id: 'aaaaaaaa-0000-4000-8000-000000000002', status: 'review', order_numbers: [], problem: 'Claude could not read this photo.' },
   ]
-  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] } }
+  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] }, toCheck: [] }
   const saved = () => db.writes.filter(write => write.table === 'parcel_windows' && write.op === 'update').map(write => write.value as { report: string; report_sent: boolean }).at(-1)
   it('on: decides the photographs from the barcodes recorded as they arrived, and saves the new report', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
@@ -229,6 +229,26 @@ describe('the end of the window (finishWindow)', () => {
       await finishWindow(KEY.window)
       expect((mocks.judge.mock.calls[0][2] as { courierScan: boolean }).courierScan, value).toBe(scan)
     }
+  })
+  it('sends a long report as its messages, in order, saves them all, and puts the lines\' photos back in "To check"', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    const posts = vi.fn(async (_url: string, init: RequestInit) => { void init; return new Response(null, { status: 200 }) })
+    vi.stubGlobal('fetch', posts)
+    db.rows = rows
+    const person = Array.from({ length: 60 }, (_, at) => `Qimati${10000 + at}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+    mocks.judge.mockResolvedValue({ ...result, person, toCheck: [[rows[0].id, person[0]]] })
+    const { report, sent } = await finishWindow(KEY.window)
+    const texts = posts.mock.calls.map(([, init]) => JSON.parse(String(init.body)).text as string)
+    expect(texts.length).toBeGreaterThan(1)
+    expect(texts[0]).toContain('📦 *Tracking window*')
+    expect(sent).toBe(true)
+    expect(report).toBe(texts.join('\n\n'))
+    const back = db.writes.find(write => write.table === 'parcel_photos' && (write.value as { status?: string }).status === 'review')!
+    expect(back.value).toMatchObject({ status: 'review', problem: person[0] })
+    expect(back.ops.find(op => op.op === 'in' && op.args[0] === 'id')?.args[1]).toEqual([rows[0].id])
+    vi.unstubAllGlobals()
   })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')

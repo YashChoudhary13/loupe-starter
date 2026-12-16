@@ -426,25 +426,29 @@ export async function finishWindow(windowId: string, note: string | null = null)
   if (rowsError) throw new ConsoleError('The window photos could not be listed.', rowsError.message, true)
   const photos: (WindowPhoto & { id: string })[] = (rows ?? []).map(row => ({ id: row.id as string, status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null }))
   const mode = photoMode(), parcelsUrl = `${serverEnv.authBaseUrl}/find/parcels`
-  let body: string | null = null
-  // D218: shadow or on, the photographs are decided and the report is the new one. If that cannot run at all, the
-  // sender gets today's report and is told that nothing was fulfilled from the photographs.
+  let parts: string[] | null = null
+  // D218: shadow or on, the photographs are decided and the report is the new one, sent as up to five messages; the photo
+  // of every line for a person goes back to "To check" with it. If that cannot run at all, the sender gets today's report
+  // and is told that nothing was fulfilled from the photographs.
   if (mode !== 'off') {
-    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl, started), mode, parcelsUrl) }
-    catch (cause) {
+    try {
+      const result = await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl, started)
+      await backToCheck(result.toCheck)
+      parts = photoReport(result, mode, parcelsUrl, note)
+    } catch (cause) {
       console.error('find: the window photos were not checked for fulfilment:', cause instanceof Error ? cause.message : String(cause))
       note = [note, 'Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.'].filter(Boolean).join('\n\n')
     }
   }
-  if (body === null) {
+  if (parts === null) {
     const orders = [...new Set(photos.filter(photo => photo.status === 'matched').flatMap(photo => photo.orders))]
     const states = new Map<number, ShipState>()
     for (let at = 0; at < orders.length; at += 5) { // five orders at a time: a day of parcels must not trip Shopify's rate limit
       await Promise.all(orders.slice(at, at + 5).map(async number => states.set(number, shipState(await orderLive(number).catch(() => null)))))
     }
-    body = windowReport(photos, states, parcelsUrl)
+    parts = [`${note ? `${note}\n\n` : ''}${windowReport(photos, states, parcelsUrl)}`]
   }
-  const report = `${note ? `${note}\n\n` : ''}${body}`
+  const report = parts.join('\n\n')
   // One report a window: the finish that records it first sends it; one that raced it sends nothing and answers with the
   // first one's. (A crash between the two leaves the report saved with report_sent false, never sent twice.)
   const { data: won, error: saveError } = await db.from('parcel_windows').update({ reported_at: new Date().toISOString(), report, report_sent: false }).eq('id', windowId).is('reported_at', null).select('id')
@@ -453,12 +457,27 @@ export async function finishWindow(windowId: string, note: string | null = null)
     const { data: first } = await db.from('parcel_windows').select('report, report_sent').eq('id', windowId).maybeSingle<{ report: string | null; report_sent: boolean | null }>()
     return { report: first?.report ?? report, sent: first?.report_sent === true }
   }
-  const sent = await sendWindowReport(window.reply_to, window.phone_number_id, report)
+  let sent = true // every message, in order; one that fails does not stop the rest
+  for (const part of parts) sent = (await sendWindowReport(window.reply_to, window.phone_number_id, part)) && sent
   if (sent) {
     const { error: sentError } = await db.from('parcel_windows').update({ report_sent: true }).eq('id', windowId)
     if (sentError) console.error('find: the report was sent, but that was not recorded:', sentError.message)
   }
   return { report, sent }
+}
+
+/** D218: each photograph a line for a person is about goes back to Find's "To check" with that line (a person files it
+ * there); a `parcel.to_check` event says why. Never throws: the report still goes. */
+async function backToCheck(toCheck: readonly (readonly [string, string])[]): Promise<void> {
+  if (!toCheck.length) return
+  const db = supabaseServer(), byLine = new Map<string, string[]>()
+  for (const [id, line] of toCheck) byLine.set(line, [...(byLine.get(line) ?? []), id])
+  for (const [line, ids] of byLine) {
+    const { error } = await db.from('parcel_photos').update({ status: 'review', problem: line, confirmed_by: null, confirmed_at: null }).in('id', ids).in('status', ['review', 'matched'])
+    if (error) console.error('find: photos were not put back to check:', error.message)
+  }
+  const { error } = await db.from('events').insert(toCheck.map(([id, line]) => ({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.to_check', detail: { say: line }, actor: PHOTO_ACTOR })))
+  if (error) console.error('find: the to-check events were not recorded:', error.message)
 }
 
 /** The window's photographs with the barcodes decoded when each arrived (`parcel.decoded`); none recorded is null. */

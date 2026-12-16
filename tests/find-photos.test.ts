@@ -206,7 +206,7 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(w.stage).not.toHaveBeenCalled()
     expect(result.would).toEqual(expect.arrayContaining(['Qimati10306 D1029635237', 'Qimati10291 + Qimati10292 D1029635239', 'Qimati10299 241600516470']))
     expect(result.fulfilled).toBe(0)
-    const text = photoReport(result, 'shadow', URL)
+    const text = photoReport(result, 'shadow', URL).join('\n')
     expect(text).toContain('(trial: nothing was sent to Shopify)')
     expect(text).toContain('🧪 Would fulfil from the photos: 3 (')
     expect(w.records.every(r => r.detail.mode === 'shadow')).toBe(true)
@@ -307,8 +307,8 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(trial.would.flatMap(item => item.split(' ').filter(word => word.startsWith('Qimati'))).sort()).toEqual(on.push.mock.calls.flatMap(([, , expected]) => expected.orderIds.map(id => `Qimati${id.split('/').at(-1)}`)).sort())
     expect(trial.person).toEqual(sent.person)
     expect(trial.waiting).toEqual(sent.waiting)
-    expect(photoReport(trial, 'shadow', URL)).toContain("Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.")
-    expect(photoReport(sent, 'on', URL)).not.toContain('Not checked in a trial')
+    expect(photoReport(trial, 'shadow', URL).join('\n')).toContain("Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.")
+    expect(photoReport(sent, 'on', URL).join('\n')).not.toContain('Not checked in a trial')
   })
   it('gives a line for a second photo of an X order that shows another number too, never waiting in silence (review 2 item 2)', async () => {
     const w = window(slips, rows)
@@ -401,7 +401,7 @@ describe('the report keeps every check of today\'s report', () => {
       filedByClaude('g', 10400), filedByClaude('u', 10500), filedByClaude('t1', 10600), filedByClaude('t2', 10600), filedByClaude('h', 10700),
       unread('r1'), unread('r2'),
     ], 'on', w.deps, URL)
-    const text = photoReport(result, 'on', URL)
+    const text = photoReport(result, 'on', URL).join('\n')
     expect(text).toContain('📦 *Tracking window*: 8 parcel photos, 6 filed in Find.')
     expect(text).toContain("⏳ Waiting for the courier's scan (1): Qimati10201")
     expect(text).toContain('⚠️ Fulfilled, but no tracking number (1): Qimati10700')
@@ -449,10 +449,53 @@ describe('photos with no barcode read keep today\'s Shopify check (review 2 item
   })
 })
 
+describe('a report too long for one message (review 2 item 1)', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, at) => `Qimati${10000 + at}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+  const result = (person: string[]): PhotoResult => ({ photos: 90, filed: 80, fulfilled: 12, would: [], waiting: [10201], already: 3, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [10400], unknown: [], twice: [10600], person, check: { photos: 2, problems: [['Claude could not read this photo.', 2]] }, toCheck: [] })
+  it('is several messages, split between lines: counts first, then the lines for a person, then the rest', () => {
+    const parts = photoReport(result(many(60)), 'on', URL)
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.length).toBeLessThanOrEqual(5)
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(3900)
+    const lines = parts.join('\n').split('\n')
+    expect(lines[0]).toBe('📦 *Tracking window*: 90 parcel photos, 80 filed in Find.')
+    expect(parts[0]).toContain('✅ Fulfilled from the photos: 12 orders')
+    for (const line of many(60)) expect(lines).toContain(`• ${line}`) // every line whole, none cut
+    expect(lines.indexOf('👀 *For a person* (60):')).toBeLessThan(lines.indexOf('❌ *Cancelled order, but packed* (1): Qimati10400'))
+    expect(lines.at(-1)).toBe('• Claude could not read this photo. (2 photos)')
+  })
+  it('sends at most five, the last saying how many lines are left and where they are', () => {
+    const parts = photoReport(result(many(400)), 'on', URL)
+    expect(parts).toHaveLength(5)
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(3900)
+    expect(parts[4]).toMatch(/\n… and \d+ more lines: open Find → To check\.$/)
+    const shown = parts.join('\n').split('\n').filter(line => line.startsWith('• Qimati')).length
+    expect(shown + Number(/and (\d+) more lines/.exec(parts[4])![1])).toBe(400 + 3 + 1) // the person lines, the rest's 3 lines, its 1 bullet
+  })
+  it('puts the photo of every line for a person back in "To check" with that line, unless it was a fulfilled pair', async () => {
+    const slips = [dSlip(10306), tSlip(10299), xSlip(10200, 'X1011864850'), xSlip(10201, 'X1011864860')]
+    const w = window(slips, [row(10306, 'D tracking'), row(10299, 'Tirupati')], { live: async n => live(n, { cancelled: n === 10400 }) })
+    const result = await judgePhotos([
+      shot('ok', ['Qimati10306', 'D1029635237']), // fulfilled: stays filed
+      shot('x', ['Qimati10201', 'X1011864860']), // waiting for the courier's scan: stays filed
+      shot('v', ['Qimati10200', 'V1005407418']), // a line
+      shot('bare', ['Qimati10299']), // a line: no courier barcode on a Tirupati parcel
+      shot('g', ['D1029635235'], 'matched', [10286]), // Claude's guess
+      { id: 'c', status: 'matched', orders: [10400], codes: null, problem: null }, // cancelled, but packed
+    ], 'on', w.deps, URL)
+    const reasons = new Map(result.toCheck)
+    expect([...reasons.keys()].sort()).toEqual(['bare', 'c', 'g', 'v'])
+    expect(reasons.get('v')).toBe('Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.')
+    expect(reasons.get('bare')).toBe('Qimati10299: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.')
+    expect(reasons.get('g')).toBe("No order barcode was read. Claude's guess: Qimati10286 with D1029635235.")
+    expect(reasons.get('c')).toBe('Qimati10400 is cancelled, but its parcel was photographed. Ask the owner.')
+  })
+})
+
 describe('the report after END (photoReport)', () => {
-  const base: PhotoResult = { photos: 42, filed: 40, fulfilled: 18, would: [], waiting: [10201, 10202], already: 4, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'], check: { photos: 0, problems: [] } }
+  const base: PhotoResult = { photos: 42, filed: 40, fulfilled: 18, would: [], waiting: [10201, 10202], already: 4, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'], check: { photos: 0, problems: [] }, toCheck: [] }
   it('gives the counts first, then only the lines for a person', () => {
-    expect(photoReport(base, 'on', URL)).toBe([
+    expect(photoReport(base, 'on', URL).join('\n')).toBe([
       '📦 *Tracking window*: 42 parcel photos, 40 filed in Find.',
       '',
       '✅ Fulfilled from the photos: 18 orders',
@@ -463,19 +506,19 @@ describe('the report after END (photoReport)', () => {
     ].join('\n'))
   })
   it('says so when nothing needs a person, and when nothing arrived', () => {
-    expect(photoReport({ ...base, already: 0, person: [] }, 'on', URL)).toContain('Nothing needs a person.')
-    expect(photoReport({ ...base, already: 0, person: [] }, 'on', URL)).not.toContain('Already fulfilled')
-    expect(photoReport({ ...base, photos: 0 }, 'on', URL)).toBe('📦 *Tracking window*: no parcel photo reached Loupe in this window.')
+    expect(photoReport({ ...base, already: 0, person: [] }, 'on', URL).join('\n')).toContain('Nothing needs a person.')
+    expect(photoReport({ ...base, already: 0, person: [] }, 'on', URL).join('\n')).not.toContain('Already fulfilled')
+    expect(photoReport({ ...base, photos: 0 }, 'on', URL)).toEqual(['📦 *Tracking window*: no parcel photo reached Loupe in this window.'])
   })
   it('shows at most 30 of the parcels it would fulfil, so the lines for a person still fit', () => {
     const would = Array.from({ length: 45 }, (_, n) => `Qimati${10000 + n} D10296${String(n).padStart(5, '0')}`)
-    const text = photoReport({ ...base, would }, 'shadow', URL)
+    const text = photoReport({ ...base, would }, 'shadow', URL).join('\n')
     expect(text).toContain('🧪 Would fulfil from the photos: 45 (Qimati10000 D1029600000, ')
     expect(text).toContain('Qimati10029 D1029600029 and 15 more)')
     expect(text).not.toContain('Qimati10030 ')
     expect(text).toContain('• Qimati10200 left on V1005407418')
   })
-  it('fits one WhatsApp message', () => {
-    expect(photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) }, 'on', URL).length).toBeLessThanOrEqual(3901)
+  it('fits WhatsApp: every message under its limit', () => {
+    for (const part of photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) }, 'on', URL)) expect(part.length).toBeLessThanOrEqual(3900)
   })
 })
