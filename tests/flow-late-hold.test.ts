@@ -159,3 +159,20 @@ describe('D215 review, defect 1b: a late hold\'s wait ends with the courier bein
     expect(react(seen, onHold, ist(9, '10:00'), ON_OPEN)).toEqual([lateCancel()]) // still held the day after: asked again
   })
 })
+
+describe('D215 review, defect 1d: with the switch not on, react asks nothing and reads no booking time', () => {
+  it('holds every 30 minutes over two days, first seen or seen before, DTDC and Delhivery, booked before or after the cutoff', () => {
+    const times = Array.from({ length: 96 }, (_, i) => new Date(ist(7, '00:00').getTime() + i * 30 * 60_000))
+    let answers = 0
+    for (const strip of [DTDC, DELHIVERY]) for (const printed of [ist(6, '15:00'), ist(7, '10:30'), ist(7, '17:00')]) for (const now of times) for (const heldAt of [null, ist(6, '20:00').toISOString(), ist(7, '16:45').toISOString()]) {
+      if (heldAt && Date.parse(heldAt) > now.getTime()) continue
+      for (const ctx of [CLOSED, OPEN, { ...CLOSED, autoFulfil: false }]) {
+        const answer = react(row(printed, strip, { held_at: heldAt }), onHold, now, ctx)
+        expect(answer).toEqual(react(row(printed, strip, { held_at: heldAt, booked: undefined }), onHold, now, ctx))
+        expect(answer.some(a => a.do === 'ask' || (a.do === 'alert' && a.alert.key.split(':').length > 3))).toBe(false)
+        answers++
+      }
+    }
+    expect(answers).toBeGreaterThan(2000)
+  })
+})
