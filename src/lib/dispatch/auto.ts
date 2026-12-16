@@ -169,8 +169,8 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
   releaseHolds: async () => { throw new Error('Loupe never lifts a hold from the courier\'s scan.') },
   updateTracking: async () => { throw new Error('Loupe never changes a re-send from the courier\'s scan.') } })
 
-/** `unread`: the courier did not answer for it, or its checks failed (`errors`, runs in a row); never "waiting". */
-export type Decision = 'wait' | 'unread' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
+/** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
+export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
 export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
@@ -211,7 +211,7 @@ const alertOf = (p: AutoParcel, reason: Reason, say: string, late?: string): Ale
   lines: [`Why: ${say}`, ...nextOf(reason, late)],
 })
 
-/** One run (every 10 minutes 11:30 to 21:00 IST, and 09:10). Safe twice at once: the engine sends one fulfilment per order
+/** One run (every 10 minutes 11:30 to 21:00 IST, and 08:50). Safe twice at once: the engine sends one fulfilment per order
  * per number (R7.11), alerts are keyed, events are written when a number's decision changes. */
 export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome> {
   const day = istDay(now)
@@ -248,8 +248,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     if (i % BATCH === 0) trails = await readTrails(parcels.slice(i, i + BATCH))
     const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString() }, was = before[p.number]
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
-    // Not decided this run (DTDC before 15:30, the run's time used up, a refused call, a read that failed): it keeps what the
-    // last run said, and the next run decides.
+    // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
+    // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
     const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'unread' } }
     const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], late?: string) => {
       set('skipped', { reason, ...(proof ? { proof } : {}) }); n.skipped++
@@ -290,9 +290,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     } catch (cause) {
       // A read failed before anything was sent (the engine throws only then): nothing is decided for this parcel now; told
       // once it has failed on 3 runs in a row.
-      const why = cause instanceof Error ? cause.message : String(cause), errors = (was?.decision === 'unread' ? was.errors ?? 0 : 0) + 1
+      const why = cause instanceof Error ? cause.message : String(cause), errors = (was?.decision === 'error' ? was.errors ?? 0 : 0) + 1
       console.error('auto-fulfil: parcel not decided', p.number, why)
-      set('unread', { errors, proof }); n.errors++
+      set('error', { errors, proof }); n.errors++
       if (errors >= ERRORS_TOLD) {
         const say = `Loupe could not check it on ${errors} runs in a row: ${why}`
         if (errors === ERRORS_TOLD) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason: 'errors', say, proof }, ACTOR)
@@ -366,6 +366,8 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
     const unread = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'unread' && entry.courier === courier).map(([number]) => number)
     if (unread.length) lines.push(`Could not be read from ${courier}: ${unread.length} (${listed(unread)}).`)
   }
+  const failed = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'error').map(([number]) => number)
+  if (failed.length) lines.push(`Could not be fulfilled (error): ${failed.length} (${listed(failed)}).`)
   const old = waiting.filter(([, entry]) => f.now.getTime() - Date.parse(entry.booked) > DAY_MS).map(([number, entry]) => `${number} Qimati${entry.orders[0]}`)
   if (old.length) lines.push(`No courier scan for more than a day: ${old.length} (${listed(old, 5)}).`)
   if (f.held !== null) lines.push(`Held: ${f.held}.`)
