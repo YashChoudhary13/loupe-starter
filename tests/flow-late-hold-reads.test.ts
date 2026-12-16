@@ -84,6 +84,20 @@ describe('D215 review, defect 1b: the watcher\'s proof, given only with AUTO_FUL
   })
 })
 
+describe('D215: a DTDC answer that does not name the number asked is not read (P3, 163e843)', () => {
+  const nameless = () => { vi.stubEnv('AUTO_FULFIL', 'on'); vi.stubEnv('DTDC_API_KEY', 'test-key'); vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.parse('2026-12-07T11:40:00Z') }] }), { status: 200 })) }
+  it('the watcher\'s proof reads it as unknown, so its late hold keeps nothing and cancels nothing', async () => {
+    nameless()
+    expect((await deps().proof!.read('DTDC', ['X200'], new Map([['X200', Date.parse('2026-12-07T05:00:00Z')]]))).get('X200')).toEqual({ state: 'unknown', why: 'not read' })
+  })
+  it('seam C by day: requestCancel waits (\'unread\'): no cancel queued, nothing kept', async () => {
+    nameless()
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-08T03:35:00Z')) // 09:05 IST; X100 printed 10:30 IST the day before
+    expect(await requestCancel({ orderId: gid(9801), orderNumber: 9801, courier: 'DTDC', number: 'X100', reason: 'address', by: 'order-watch' })).toBe('unread')
+    expect([db.reads.filter(read => read.startsWith('rpc:')), db.tables.number_cancels]).toEqual([[], []])
+  })
+})
+
 describe('D215 re-check 3, fix 3: requestCancel never cancels or moves a number kept with the courier', () => {
   const cancel = { orderId: gid(9801), orderNumber: 9801, courier: 'DTDC' as const, number: 'X200', reason: 'address' as const, by: 'order-watch' }
   it('on, kept: answers kept, never asks the database to move it, and tells the owner and the team once', async () => {
