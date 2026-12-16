@@ -12,6 +12,7 @@ import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
 import { boxWas, handPaper, restate, taken, unbookedPaper } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
+import { releaseStrip } from './render'
 import { parseSingleOrder, singleDeps, singleSelection, SinglePrintError } from './single'
 import { type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
@@ -33,9 +34,11 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * slip printed ..." names; null prints the full list. */
 export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
- * before D192 (no pages at all) its own printed_at, unless it printed HOLD. */
-export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null }[], paper = false): string | null {
-  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && page.batch_id === null)).map(page => page.printed_at!).sort()
+ * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: with the release strip on, `paper` skips a
+ * released page too (it prints no items), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
+export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null; kind?: string }[], paper = false): string | null {
+  const bare = paper && releaseStrip()
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && page.batch_id === null) && !(bare && page.kind === 'released')).map(page => page.printed_at!).sort()
   return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
 }
 export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | undefined): string | null => (row?.firstPaper !== undefined ? row.firstPaper : row?.firstPrinted) ?? null
