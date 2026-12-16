@@ -176,18 +176,21 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
 }
 
 /** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
- * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven: no cancel, no booking,
- * no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it. Not known: the page
- * waits red for the next print. Unproven, or no such number (undefined): the release goes on as before. */
+ * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,
+ * no booking, no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it. Not
+ * known: the page waits red for the next print. Unproven is trusted only from the 09:00 that ends the hold's wait (re-check 3: a
+ * parcel in the van reads unproven for up to 3.43 h), so before it the page waits too. Then, or with no such number (undefined),
+ * the release goes on as before. */
 async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredRow): Promise<Ready | null | undefined> {
-  const strip = ctx.strips.get(order.id) ?? row.strip
-  const kept = liveNumbers(strip).filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, new Date(row.held_at!)))
+  const strip = ctx.strips.get(order.id) ?? row.strip, seen = new Date(row.held_at!)
+  const kept = liveNumbers(strip).filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, seen))
   if (!kept.length) return undefined
   const answers = await ctx.deps.pickedUp!(kept[0]!.courier, kept.map(held => held.number), new Map(kept.map(held => [held.number, Date.parse(row.booked![held.number]!)])))
-  const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown')
-  if (states.includes('unknown')) return red(ctx, page, 'wait', `${kept[0]!.courier} could not say whether it has ${kept.map(held => held.number).join(', ')}, kept live after a late hold; Loupe asks again before it cancels or books anything.`, 'PROOF_UNREAD')
-  if (!states.includes('proven')) return undefined
-  return { page, order, mark: ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: kept[0]!.number, quiet: true }
+  const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown'), { courier } = kept[0]!, numbers = kept.map(held => held.number).join(', ')
+  if (states.includes('unknown')) return red(ctx, page, 'wait', `${courier} could not say whether it has ${numbers}, kept live after a late hold; Loupe asks again before it cancels or books anything.`, 'PROOF_UNREAD')
+  if (states.includes('proven')) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: kept[0]!.number, quiet: true }
+  if (ctx.now < lateHold(courier, row.booked![kept[0]!.number]!, seen)!) return red(ctx, page, 'wait', `${courier} has not scanned ${numbers} yet, kept live after a late hold; a parcel in the van can read so for hours, so this page waits for the courier's status from 09:00 before it cancels or books anything.`, 'PROOF_MORNING')
+  return undefined
 }
 
 /** C's `decideParcel`, carried out (design 2.4): ask, wait, ride (no booking; the cancelled numbers go to the cancel queue

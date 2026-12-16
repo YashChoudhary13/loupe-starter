@@ -230,13 +230,14 @@ describe('D215: the bare page itself', () => {
 describe('D215 review, defect 1c: a release of a number the late-hold guard kept live asks the courier first', () => {
   const LATE = '2026-12-07T11:15:00Z' // the hold first seen at 16:45 IST; the slip, with X1000000001, printed at 10:30 IST (T0)
   /** Printed PACK with X1000000001 by its first page; held late, so the number stayed live; lifted, its released page queued. */
-  const keptLive = async (answer: Picked | null, heldAt = LATE) => {
+  /** `printAt`: when the released page is worked; by default the next morning, after the 09:00 that ends the hold's wait. */
+  const keptLive = async (answer: Picked | null, heldAt = LATE, printAt = new Date(T0.getTime() + 24 * 3_600_000)) => {
     const w = printWorld({ open: [order(1)] })
     seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: heldAt })
     onPaper(w, 1, 'X1000000001')
     const asked: string[][] = []
     if (answer) w.deps.pickedUp = async (courier, numbers) => { asked.push([courier, ...numbers]); return new Map(numbers.map(n => [n, answer])) }
-    w.advance(24 * 3_600_000) // printed the next morning
+    w.state.now = new Date(printAt)
     await released(w, 1)
     return { w, asked, outcome: await print(w).catch((error: Error) => error) }
   }
@@ -263,5 +264,35 @@ describe('D215 review, defect 1c: a release of a number the late-hold guard kept
     expect([early.asked, early.w.dtdc!.calls.book.length]).toEqual([[], 1])
     const off = await keptLive(null)
     expect([off.w.state.cancels.map(c => c.number), off.w.dtdc!.calls.book.length]).toEqual([['X1000000001'], 1])
+  })
+})
+
+describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hold\'s wait, only a proof is acted on', () => {
+  // The courier's own lag: a parcel in the van reads unproven for up to 3.43 h, so "not scanned" means nothing the same evening.
+  const HELD = '2026-12-07T11:20:00Z', EVENING = new Date('2026-12-07T12:10:00Z'), MORNING = new Date('2026-12-08T03:35:00Z') // 16:50, 17:40, 09:05 IST
+  const keptLiveAt = async (answer: Picked, at: Date) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: HELD })
+    onPaper(w, 1, 'X1000000001')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, answer]))
+    w.state.now = new Date(at) // lifted at 17:30; the button prints at `at`
+    await released(w, 1)
+    return { w, outcome: await print(w).catch((error: Error) => error) }
+  }
+  it('17:40, unproven: nothing cancelled, nothing booked; the page waits for the courier\'s morning status', async () => {
+    const { w } = await keptLiveAt({ state: 'unproven' }, EVENING)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'wait', red_code: 'PROOF_MORNING',
+      red_reason: 'DTDC has not scanned X1000000001 yet, kept live after a late hold; a parcel in the van can read so for hours, so this page waits for the courier\'s status from 09:00 before it cancels or books anything.' })
+    expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
+  })
+  it('17:40, proven: settled quietly and In progress at once', async () => {
+    const { w, outcome } = await keptLiveAt({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, EVENING)
+    expect(outcome).toMatchObject({ printed: 0, batchId: null })
+    expect([w.state.cancels, w.dtdc!.calls.book, w.state.reported]).toEqual([[], [], ['fo1']])
+  })
+  it('09:05 the next day, unproven: cancelled for the hold and booked again', async () => {
+    const { w, outcome } = await keptLiveAt({ state: 'unproven' }, MORNING)
+    expect(outcome).toMatchObject({ printed: 1, booked: { Qimati1: 'X9000000001' } })
+    expect(w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000000001', reason: 'hold' })])
   })
 })

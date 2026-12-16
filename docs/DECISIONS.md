@@ -5350,7 +5350,8 @@ owner."). Unknown: not cancelled, read again at the next sweep, and the owner ge
 day. Unproven: cancelled as R4.1. A release of a number the guard kept (`book.ts` `keptLive`, before `REPLACES`) asks the
 courier too, through `PrintDeps.pickedUp`, given by the print route only with the switch on: proven, no cancel, no booking
 and no page, the page settled as a quiet release (D202's way) so the order goes In progress and P3 fulfils it; unknown, the
-page waits red (`PROOF_UNREAD`) for the next print; unproven, as before. Rejected: a new alert kind (needs a migration);
+page waits red (`PROOF_UNREAD`) for the next print; unproven, as before, but only from the 09:00 that ends the hold's wait
+(re-check 3: a parcel in the van reads unproven for up to 3.43 h), so before it the page waits red too (`PROOF_MORNING`). Rejected: a new alert kind (needs a migration);
 deferring without an end (loses R4.1's net); checking proof in the cancel queue (by then the number is off the slip, and a
 hold's cancel there cannot be told from a late hold's).
 
