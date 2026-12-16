@@ -59,9 +59,11 @@ describe('the pickup reads (D216)', () => {
     expect(delhivery.calls.track).toEqual([['53190000000001', '53190000000002']]) // the cancelled one is not Loupe's live number any more
     expect(waiting).toEqual([{ order: 10321, number: '53190000000001', day: '2026-12-15' }]) // 10322 rides on it: its page booked nothing
   })
-  it('a track read that fails keeps every parcel waiting', async () => {
+  it('a track read that fails, or names none of the parcels, is TRACK: nothing is counted from it (lead\'s ruling)', async () => {
     const down = { track: async () => { throw new Error('Delhivery answered 503.') } }
-    expect((await pickupDeps(true, down).waiting!('2026-12-16', '2026-12-16')).map(parcel => parcel.number)).toEqual(['53190000000002'])
+    await expect(pickupDeps(true, down).waiting!('2026-12-16', '2026-12-16')).rejects.toMatchObject({ code: 'TRACK', message: 'Delhivery\'s tracking did not answer: Delhivery answered 503.' })
+    await expect(pickupDeps(true, { track: async () => new Map() }).waiting!('2026-12-16', '2026-12-16')).rejects.toMatchObject({ code: 'TRACK', message: 'Delhivery\'s tracking answered for none of the parcels.' })
+    expect(await pickupDeps(true, down).waiting!('2026-12-01', '2026-12-01')).toEqual([]) // nothing booked those days: Delhivery is not asked
   })
   it('with the switch off the 12:00 check and the Print slips bar count today\'s Delhivery parcels as before', async () => {
     expect(pickupDeps(true).waiting).toBeUndefined()

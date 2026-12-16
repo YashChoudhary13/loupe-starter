@@ -1,6 +1,6 @@
 import 'server-only'
 import { WAYBILL, type DelhiveryCourier } from '@/lib/couriers/delhivery'
-import type { Courier, Couriers } from '@/lib/couriers/types'
+import { CourierError, type Courier, type Couriers, type Tracked } from '@/lib/couriers/types'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -78,10 +78,17 @@ async function bookedFrom(from: string, to: string): Promise<BookedOn[]> {
 }
 /** Today's Delhivery parcels: numbers booked by pages printed this IST day, as their slips still carry them. */
 const booked = (day: string) => bookedFrom(day, day)
-/** D216: the parcels of those days still in the office, by Delhivery's track (50 numbers a call); a failed read keeps them all. */
+/** D216: the parcels of those days still in the office, by Delhivery's track (50 numbers a call). A read that failed, or that
+ * names none of them, is TRACK: nothing is counted from it (lead's ruling after the review). */
 const waitingWith = (courier: Pick<Courier, 'track'>) => async (from: string, to: string): Promise<BookedOn[]> => {
   const parcels = await bookedFrom(from, to)
-  return parcels.length ? stillHere(parcels, await courier.track([...new Set(parcels.map(parcel => parcel.number))]).catch(() => new Map())) : []
+  if (!parcels.length) return []
+  let states: Map<string, Tracked>
+  try { states = await courier.track([...new Set(parcels.map(parcel => parcel.number))]) } catch (cause) {
+    throw new CourierError('unknown', `Delhivery's tracking did not answer: ${cause instanceof Error ? cause.message : 'no answer'}`.slice(0, 200), 'TRACK')
+  }
+  if (!states.size) throw new CourierError('unknown', 'Delhivery\'s tracking answered for none of the parcels.', 'TRACK')
+  return stillHere(parcels, states)
 }
 
 /** `courier`: given with DELHIVERY_PICKUP on (D216), the 12:00 check then asks about the parcels still in the office. */

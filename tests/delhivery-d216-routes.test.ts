@@ -30,7 +30,7 @@ const call = (route: typeof WALLET, path: string, env: Record<string, string>) =
 }
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map(key => [key, process.env[key]]))
-  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-16T10:00:00+05:30'))
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-16T16:30:00+05:30')) // the evening run (lead's ruling)
   mocks.requests.length = 0; mocks.alerts.length = 0; mocks.parcels = [{ order: 10321, number: '53190000000001', day: '2026-12-16' }]
 })
 afterEach(() => {

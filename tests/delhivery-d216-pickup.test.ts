@@ -81,11 +81,12 @@ describe('rule 4: which parcels wait, and for which day', () => {
   })
 })
 
-/** A pretend store and Delhivery for `ensurePickup`: state keys, the requests made, alerts kept once per key (as raiseAlert). */
-function pickupWorld(parcels: BookedOn[], answers: (PickupAnswer | CourierError)[] = [], stored: Record<string, unknown> = {}) {
+/** A pretend store and Delhivery for `ensurePickup`: state keys, the requests made, alerts kept once per key (as raiseAlert).
+ * `trackFails`: that many reads of the waiting parcels fail as Delhivery's track would (TRACK). */
+function pickupWorld(parcels: BookedOn[], answers: (PickupAnswer | CourierError)[] = [], stored: Record<string, unknown> = {}, trackFails = 0) {
   const state = new Map<string, unknown>(Object.entries(stored)), requests: [string, number][] = [], asked: [string, string][] = [], alerts: AlertInput[] = [], events: [string, Record<string, unknown>][] = []
   const deps: PickupRequestDeps = {
-    waiting: async (from, to) => { asked.push([from, to]); return parcels.filter(parcel => parcel.day >= from && parcel.day <= to) },
+    waiting: async (from, to) => { asked.push([from, to]); if (trackFails-- > 0) throw trackDown(); return parcels.filter(parcel => parcel.day >= from && parcel.day <= to) },
     request: async (day, count) => { requests.push([day, count]); const answer = answers.shift() ?? { id: 900000101, existed: false, day }; if (answer instanceof CourierError) throw answer; return answer },
     state: async key => state.get(key) ?? null,
     saveOnce: async (key, value) => (state.has(key) ? false : (state.set(key, value), true)),
@@ -94,88 +95,129 @@ function pickupWorld(parcels: BookedOn[], answers: (PickupAnswer | CourierError)
   }
   return { deps, state, requests, asked, alerts, events }
 }
+const trackDown = () => new CourierError('unknown', "Delhivery's tracking did not answer: Delhivery answered 503.", 'TRACK')
 const ist = (day: string, time: string) => new Date(`${day}T${time}:00+05:30`)
 const wed = (time: string) => ist('2026-12-16', time)
 const today = (order: number, number: string): BookedOn => ({ order, number, day: '2026-12-16' })
 const earlier = (order: number, number: string): BookedOn => ({ order, number, day: '2026-12-15' })
+const TODAYS = { 'pickup:delhivery:2026-12-16': { by: 'delhivery-pickup', at: ist('2026-12-15', '16:30').toISOString(), id: 900000100, count: 1 } }
+const QUIET = 'no pickup is asked for at this hour'
+const EVENING = 'Loupe asks again at 5 pm, and tomorrow from 8:30 am for a same-day pickup if they still wait.'
 
-describe('rule 4: ensurePickup books the next working day\'s pickup (DELHIVERY_PICKUP on)', () => {
-  it('parcels booked today: one request for tomorrow at 14:00 for that many parcels, its id stored under tomorrow, never today', async () => {
-    const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000001'), today(10330, '53190000000002')])
-    expect(await ensurePickup(wed('10:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, id: 900000101, existed: false })
-    expect(w.requests).toEqual([['2026-12-17', 2]])
-    expect(w.asked).toEqual([['2026-12-09', '2026-12-16']]) // a week back, today included
-    expect([...w.state.entries()]).toEqual([['pickup:delhivery:2026-12-17', { by: 'delhivery-pickup', at: wed('10:00').toISOString(), id: 900000101, count: 2 }]])
-    expect(w.events).toEqual([['pickup.requested', { courier: 'Delhivery', day: '2026-12-17', id: 900000101, parcels: 2, existed: false, saved: true }]])
-    // Every later run that day: the day has its id, nothing is asked, whatever is booked meanwhile.
-    expect(await ensurePickup(wed('16:30'), pickupWorld([today(10400, '53190000000003')], [], Object.fromEntries(w.state)).deps)).toEqual({ day: '2026-12-17', stored: true })
-    expect(w.alerts).toEqual([])
+describe('rule 4 (lead\'s ruling after review 4 and 5): the next working day\'s pickup is asked for from the 16:30 run', () => {
+  it('before 16:30 nothing is asked for tomorrow, however much is booked', async () => {
+    const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000002')], [], TODAYS)
+    for (const time of ['08:30', '10:00', '13:00', '13:30', '14:00', '16:00']) await ensurePickup(wed(time), w.deps)
+    expect([w.requests, w.alerts]).toEqual([[], []])
   })
-  it('a pickup Delhivery already holds for that day (pr_exist) is stored like a new one', async () => {
+  it('16:30: every parcel then in the office, booked today or missed earlier, in one request for tomorrow 14:00; 17:00 asks nothing', async () => {
+    const w = pickupWorld([earlier(10300, '53190000000009'), today(10321, '53190000000001'), today(10322, '53190000000001'), today(10330, '53190000000002')], [], TODAYS)
+    expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 3, id: 900000101, existed: false })
+    expect([w.asked, w.requests]).toEqual([[['2026-12-09', '2026-12-16']], [['2026-12-17', 3]]])
+    expect(w.state.get('pickup:delhivery:2026-12-17')).toEqual({ by: 'delhivery-pickup', at: wed('16:30').toISOString(), id: 900000101, count: 3 })
+    expect(w.events).toEqual([['pickup.requested', { courier: 'Delhivery', day: '2026-12-17', id: 900000101, parcels: 3, existed: false, saved: true }]])
+    expect(await ensurePickup(wed('17:00'), w.deps)).toEqual({ day: '2026-12-17', stored: true })
+    expect([w.requests.length, w.alerts]).toEqual([1, []])
+  })
+  it('the 16:30 run counts when the cron fires a few minutes early; the 16:00 run does not', async () => {
+    const early = pickupWorld([today(10321, '53190000000001')])
+    expect(await ensurePickup(wed('16:26'), early.deps)).toMatchObject({ day: '2026-12-17', parcels: 1 })
+    expect(await ensurePickup(wed('16:00'), pickupWorld([today(10321, '53190000000001')]).deps)).toEqual({ day: '2026-12-16', skipped: QUIET })
+  })
+  it('a pickup Delhivery already holds for that day (pr_exist) is stored like a new one; nothing in the office, nothing asked', async () => {
     const w = pickupWorld([today(10321, '53190000000001')], [{ id: 900000102, existed: true, day: '2026-12-17' }])
-    expect(await ensurePickup(wed('10:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 1, id: 900000102, existed: true })
+    expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 1, id: 900000102, existed: true })
     expect(w.state.get('pickup:delhivery:2026-12-17')).toMatchObject({ id: 900000102, count: 1 })
+    const none = pickupWorld([])
+    expect(await ensurePickup(wed('16:30'), none.deps)).toEqual({ day: '2026-12-17', parcels: 0 })
+    expect([none.requests, none.alerts, none.events]).toEqual([[], [], []])
   })
-  it('nothing in the office, nothing asked', async () => {
-    const w = pickupWorld([])
-    expect(await ensurePickup(wed('10:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 0 })
-    expect([w.requests, w.alerts, w.events]).toEqual([[], [], []])
+  it('a failed track read counts nothing: no request, one TRACK alert that day, asked again at the next run', async () => {
+    const w = pickupWorld([today(10321, '53190000000001')], [], {}, 1)
+    expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', failed: 'TRACK', alert: 'raised' })
+    expect(w.requests).toEqual([])
+    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:TRACK', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked: Delhivery\'s tracking did not answer.', orders: [],
+      lines: ['Delhivery\'s tracking did not answer: Delhivery answered 503.', EVENING] }])
+    expect(await ensurePickup(wed('17:00'), w.deps)).toMatchObject({ day: '2026-12-17', parcels: 1, id: 900000101 })
   })
-  it('the wallet refusal: one alert that day for that reason, nothing stored, asked again each run until it goes through', async () => {
+  it('a wallet refusal at 16:30: one alert, 17:00 refused again without a second; topped up at 19:00, the 08:30 rescue books today', async () => {
     const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 135.98 which is less than 500.0', 'WALLET')
-    const w = pickupWorld([today(10321, '53190000000001')], [refusal(), refusal()])
-    expect(await ensurePickup(wed('10:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 1, failed: 'WALLET', alert: 'raised' })
-    expect(await ensurePickup(wed('10:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 1, failed: 'WALLET', alert: 'already' })
-    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Thu, 17 Dec: the wallet is too low.', orders: [10321],
-      lines: ['Delhivery refused the pickup: Client wallet balance is 135.98 which is less than 500.0', 'Delhivery: 1 parcel waits for it.', 'Top up the Delhivery wallet. Loupe asks again every 30 minutes until 5 pm.'] }])
+    const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000002')], [refusal(), refusal()])
+    expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, failed: 'WALLET', alert: 'raised' })
+    expect(await ensurePickup(wed('17:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, failed: 'WALLET', alert: 'already' })
+    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Thu, 17 Dec: the wallet is too low.', orders: [10321, 10322],
+      lines: ['Delhivery refused the pickup: Client wallet balance is 135.98 which is less than 500.0', 'Delhivery: 2 parcels wait for it.', `Top up the Delhivery wallet. ${EVENING}`] }])
     expect(w.state.size).toBe(0)
-    expect(await ensurePickup(wed('11:00'), w.deps)).toMatchObject({ day: '2026-12-17', id: 900000101 }) // topped up
-    expect(w.requests).toEqual([['2026-12-17', 1], ['2026-12-17', 1], ['2026-12-17', 1]])
+    expect(await ensurePickup(ist('2026-12-17', '08:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, id: 900000101, existed: false })
+    expect(w.requests).toEqual([['2026-12-17', 2], ['2026-12-17', 2], ['2026-12-17', 2]])
     expect(w.events.map(([event]) => event)).toEqual(['pickup.failed', 'pickup.failed', 'pickup.requested'])
   })
   it('any other failure: its own reason, one alert, asked again next run', async () => {
     const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000002')], [new CourierError('unknown', 'Delhivery did not answer the pickup request.', 'NO_ANSWER')])
-    expect(await ensurePickup(wed('10:00'), w.deps)).toMatchObject({ failed: 'NO_ANSWER', alert: 'raised' })
+    expect(await ensurePickup(wed('16:30'), w.deps)).toMatchObject({ failed: 'NO_ANSWER', alert: 'raised' })
     expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:NO_ANSWER', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked yet.', orders: [10321, 10322],
-      lines: ['Delhivery did not answer the pickup request.', 'Delhivery: 2 parcels wait for it.', 'Loupe asks again every 30 minutes until 5 pm. If it still fails, book it on Delhivery One.'] }])
+      lines: ['Delhivery did not answer the pickup request.', 'Delhivery: 2 parcels wait for it.', EVENING] }])
+    expect(await ensurePickup(wed('17:00'), w.deps)).toMatchObject({ day: '2026-12-17', id: 900000101 })
   })
   it('Delhivery naming another day is not stored for the asked one: an alert says which', async () => {
-    const moved = pickupWorld([today(10321, '53190000000001')], [{ id: 900000103, existed: false, day: '2026-12-18' }, { id: 900000104, existed: true, day: '18 Dec' }, { id: 900000105, existed: false, day: '' }])
-    expect(await ensurePickup(wed('10:00'), moved.deps)).toMatchObject({ failed: 'MOVED', alert: 'raised' })
-    await ensurePickup(wed('10:30'), moved.deps); await ensurePickup(wed('11:00'), moved.deps)
+    const moved = pickupWorld([today(10321, '53190000000001')], [{ id: 900000103, existed: false, day: '2026-12-18' }, { id: 900000104, existed: true, day: '18 Dec' }])
+    expect(await ensurePickup(wed('16:30'), moved.deps)).toMatchObject({ failed: 'MOVED', alert: 'raised' })
+    await ensurePickup(wed('17:00'), moved.deps)
     expect(moved.alerts.map(alert => alert.headline)).toEqual(['Delhivery put pickup 900000103 on Fri, 18 Dec, not Thu, 17 Dec.'])
     expect(moved.state.size).toBe(0)
     for (const answer of [{ id: 900000104, existed: true, day: '18 Dec' }, { id: 900000105, existed: false, day: '' }]) {
       const w = pickupWorld([today(10321, '53190000000001')], [answer])
-      await ensurePickup(wed('10:00'), w.deps)
+      await ensurePickup(wed('16:30'), w.deps)
       expect(w.alerts[0]!.headline).toBe(`Delhivery put pickup ${answer.id} on ${answer.day || 'a day it did not name'}, not Thu, 17 Dec.`)
     }
   })
-  it('an earlier day\'s parcel waits for today\'s pickup until its 14:00 slot; with no pickup today it is asked for at once', async () => {
-    const todays = { 'pickup:delhivery:2026-12-16': { by: 'delhivery-pickup', at: ist('2026-12-15', '10:00').toISOString(), id: 900000100, count: 1 } }
-    const w = pickupWorld([earlier(10300, '53190000000009')], [], todays)
-    expect(await ensurePickup(wed('10:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 0 })
-    expect(await ensurePickup(wed('13:59'), w.deps)).toEqual({ day: '2026-12-17', parcels: 0 })
-    expect(await ensurePickup(wed('14:00'), w.deps)).toMatchObject({ day: '2026-12-17', parcels: 1 }) // missed by today's pickup
-    const none = pickupWorld([earlier(10300, '53190000000009')])
-    expect(await ensurePickup(wed('08:30'), none.deps)).toMatchObject({ day: '2026-12-17', parcels: 1 })
-    // Booked today as well, before 14:00 with today's pickup stored: only today's parcel is counted.
-    const both = pickupWorld([earlier(10300, '53190000000009'), today(10321, '53190000000001')], [], todays)
-    expect(await ensurePickup(wed('10:00'), both.deps)).toMatchObject({ parcels: 1 }); expect(both.requests).toEqual([['2026-12-17', 1]])
-  })
-  it('Saturday books Monday; on Sunday Monday already has its id', async () => {
+  it('Saturday evening books Monday; Sunday asks nothing; Monday morning has its pickup already', async () => {
     const w = pickupWorld([{ order: 10500, number: '53190000000010', day: '2026-12-19' }])
-    expect(await ensurePickup(ist('2026-12-19', '11:00'), w.deps)).toMatchObject({ day: '2026-12-21', parcels: 1 })
-    expect(await ensurePickup(ist('2026-12-20', '11:00'), w.deps)).toEqual({ day: '2026-12-21', stored: true })
+    expect(await ensurePickup(ist('2026-12-19', '16:30'), w.deps)).toMatchObject({ day: '2026-12-21', parcels: 1 })
+    expect(await ensurePickup(ist('2026-12-20', '09:00'), w.deps)).toEqual({ day: '2026-12-20', skipped: QUIET })
+    expect(await ensurePickup(ist('2026-12-20', '16:30'), w.deps)).toEqual({ day: '2026-12-21', stored: true })
+    expect(await ensurePickup(ist('2026-12-21', '08:30'), w.deps)).toEqual({ day: '2026-12-21', stored: true })
     expect(w.requests).toEqual([['2026-12-21', 1]])
+  })
+})
+
+describe('rule 4 (lead\'s ruling): the morning rescue asks for today\'s 14:00 pickup', () => {
+  it('08:30 to 13:00: an earlier day\'s parcels wait and today has no pickup id: one request for today, stored under today', async () => {
+    const w = pickupWorld([earlier(10300, '53190000000009'), today(10321, '53190000000001')])
+    expect(await ensurePickup(wed('08:30'), w.deps)).toEqual({ day: '2026-12-16', parcels: 1, id: 900000101, existed: false })
+    expect([w.asked, w.requests]).toEqual([[['2026-12-09', '2026-12-15']], [['2026-12-16', 1]]]) // today's own parcels go tomorrow
+    expect(w.state.get('pickup:delhivery:2026-12-16')).toMatchObject({ id: 900000101, count: 1 })
+    expect(await ensurePickup(wed('09:00'), w.deps)).toEqual({ day: '2026-12-16', stored: true })
+  })
+  it('13:00 is the last run; never on a Sunday, never when today has its pickup, nothing when no earlier parcel waits', async () => {
+    const late = pickupWorld([earlier(10300, '53190000000009')])
+    for (const time of ['13:30', '14:00', '16:00']) expect(await ensurePickup(wed(time), late.deps)).toEqual({ day: '2026-12-16', skipped: QUIET })
+    expect(await ensurePickup(wed('13:00'), late.deps)).toMatchObject({ day: '2026-12-16', parcels: 1 })
+    const sunday = pickupWorld([{ order: 10500, number: '53190000000010', day: '2026-12-19' }])
+    expect(await ensurePickup(ist('2026-12-20', '09:00'), sunday.deps)).toEqual({ day: '2026-12-20', skipped: QUIET })
+    const stored = pickupWorld([earlier(10300, '53190000000009')], [], TODAYS)
+    expect(await ensurePickup(wed('09:00'), stored.deps)).toEqual({ day: '2026-12-16', stored: true })
+    const none = pickupWorld([today(10321, '53190000000001')])
+    expect(await ensurePickup(wed('09:00'), none.deps)).toEqual({ day: '2026-12-16', parcels: 0 })
+    expect([late.requests, sunday.requests, stored.requests, none.requests]).toEqual([[['2026-12-16', 1]], [], [], []])
+  })
+  it('a refusal says what comes next: every 30 minutes until 1 pm, then Delhivery One before 2 pm', async () => {
+    const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 1.0 which is less than 500.0', 'WALLET')
+    const w = pickupWorld([earlier(10300, '53190000000009')], [refusal(), refusal()], {}, 0)
+    await ensurePickup(wed('09:00'), w.deps)
+    expect(w.alerts[0]).toMatchObject({ key: 'no_pickup:request:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Wed, 16 Dec: the wallet is too low.' })
+    expect(w.alerts[0]!.lines!.at(-1)).toBe('Top up the Delhivery wallet. Loupe asks again every 30 minutes until 1 pm; after that, book it on Delhivery One before 2 pm.')
+    const last = pickupWorld([earlier(10300, '53190000000009')], [], {}, 1)
+    await ensurePickup(wed('13:00'), last.deps)
+    expect(last.alerts[0]!.lines!.at(-1)).toBe('Book it on Delhivery One before 2 pm.')
   })
 })
 
 describe('rule 4: the 12:00 check, Loupe booking the pickups', () => {
   const NOON = wed('12:00')
-  const check = (waiting: BookedOn[], over: Partial<PickupDeps> = {}) => {
+  const check = (waiting: BookedOn[] | CourierError, over: Partial<PickupDeps> = {}) => {
     const alerts: AlertInput[] = [], asked: [string, string][] = []
-    const deps: PickupDeps = { booking: true, booked: async () => { throw new Error('the manual check is not asked') }, waiting: async (from, to) => { asked.push([from, to]); return waiting }, state: async () => null, alert: async input => { alerts.push(input); return 'raised' }, ...over }
+    const deps: PickupDeps = { booking: true, booked: async () => { throw new Error('the manual check is not asked') }, waiting: async (from, to) => { asked.push([from, to]); if (waiting instanceof CourierError) throw waiting; return waiting }, state: async () => null, alert: async input => { alerts.push(input); return 'raised' }, ...over }
     return { alerts, asked, run: (at = NOON) => pickupCheck(at, deps) }
   }
   it('earlier days\' parcels still in the office and no pickup stored for today: one alert, book today\'s before 2 pm', async () => {
@@ -185,12 +227,18 @@ describe('rule 4: the 12:00 check, Loupe booking the pickups', () => {
     expect(c.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:2026-12-16', headline: 'No Delhivery pickup is booked for today.', orders: [10300, 10301, 10302],
       lines: ['Delhivery: 2 parcels wait in the office', 'Book a pickup for today on Delhivery One before 2 pm.'] }])
   })
-  it('no alert when today has its pickup or nothing waits', async () => {
-    const stored = check([earlier(10300, '53190000000009')], { state: async () => ({ by: 'delhivery-pickup', at: '2026-12-15T05:00:00.000Z', id: 900000100, count: 1 }) })
-    expect(await stored.run()).toEqual({ day: '2026-12-16', parcels: 1, marked: true })
+  it('no alert when today has its pickup (its parcels are then not read) or nothing waits', async () => {
+    const stored = check([earlier(10300, '53190000000009')], { state: async () => TODAYS['pickup:delhivery:2026-12-16'] })
+    expect(await stored.run()).toEqual({ day: '2026-12-16', marked: true })
     const none = check([])
     expect(await none.run()).toEqual({ day: '2026-12-16', parcels: 0 })
-    expect([stored.alerts, none.alerts]).toEqual([[], []])
+    expect([stored.alerts, stored.asked, none.alerts]).toEqual([[], [], []])
+  })
+  it('a failed track read with no pickup for today: the owner hears it, since Loupe cannot tell what waits', async () => {
+    const c = check(trackDown())
+    expect(await c.run()).toEqual({ day: '2026-12-16', track: 'failed', alert: 'raised' })
+    expect(c.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:2026-12-16', headline: 'No Delhivery pickup is booked for today.',
+      lines: ['Delhivery\'s tracking did not answer, so Loupe could not see which parcels wait.', 'If Delhivery parcels wait in the office, book a pickup for today on Delhivery One before 2 pm.'] }])
   })
   it('review 2: on a Sunday Saturday\'s parcels wait for Monday by design, so no alert; on Monday the check runs', async () => {
     const saturday = { order: 10500, number: '53190000000010', day: '2026-12-19' }
