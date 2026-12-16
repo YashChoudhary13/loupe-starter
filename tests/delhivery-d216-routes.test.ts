@@ -5,13 +5,13 @@ import type { BookedOn, PickupDeps, PickupRequestDeps } from '@/lib/flow/morning
 // in the office, and Print slips drops the manual button, each only with DELHIVERY_PICKUP=on. Stores and Delhivery are fakes.
 const SECRET = 'a'.repeat(64)
 const mocks = vi.hoisted(() => ({
-  requests: [] as [string, number][], alerts: [] as unknown[], parcels: [] as BookedOn[], pickupDeps: vi.fn(), pickupToday: vi.fn(async () => null), env: {} as Record<string, unknown>,
+  requests: [] as [string, number][], alerts: [] as unknown[], parcels: [] as BookedOn[], pickupDeps: vi.fn(), pickupToday: vi.fn(async () => null), env: {} as Record<string, unknown>, broken: false,
 }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: async (input: unknown) => { mocks.alerts.push(input); return 'raised' } }))
 vi.mock('@/lib/flow/morning-store', () => ({
   pickupRequestDeps: (): PickupRequestDeps => ({
-    waiting: async () => mocks.parcels, request: async (day, count) => { mocks.requests.push([day, count]); return { id: 900000101, existed: false, day } },
+    waiting: async () => { if (mocks.broken) throw new Error('The courier check could not read its rows.'); return mocks.parcels }, request: async (day, count) => { mocks.requests.push([day, count]); return { id: 900000101, existed: false, day } },
     state: async () => null, saveOnce: async () => true, alert: async () => 'raised', record: async () => {},
   }),
   pickupDeps: (booking: boolean, courier?: unknown): PickupDeps => { mocks.pickupDeps(booking, courier); return { booking, booked: async () => [], state: async () => null, alert: async () => 'raised' } },
@@ -31,7 +31,7 @@ const call = (route: typeof WALLET, path: string, env: Record<string, string>) =
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map(key => [key, process.env[key]]))
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-16T16:30:00+05:30')) // the evening run (lead's ruling)
-  mocks.requests.length = 0; mocks.alerts.length = 0; mocks.parcels = [{ order: 10321, number: '53190000000001', day: '2026-12-16' }]
+  mocks.requests.length = 0; mocks.alerts.length = 0; mocks.broken = false; mocks.parcels = [{ order: 10321, number: '53190000000001', day: '2026-12-16' }]
 })
 afterEach(() => {
   vi.useRealTimers(); vi.restoreAllMocks(); mocks.pickupDeps.mockClear(); mocks.pickupToday.mockClear()
@@ -56,6 +56,15 @@ describe('the wallet cron books the next working day\'s pickup beside the wallet
     expect(response.status).toBe(500)
     expect(mocks.requests).toEqual([['2026-12-17', 1]])
     expect(fake).toHaveBeenCalledTimes(1) // the wallet's sign-in only: the pickup request is the fake store's
+  })
+  it('review 6: a failure inside the pickup step raises no_pickup:request:<today>:ERROR (kept once a day by its key), not only a log', async () => {
+    mocks.broken = true
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const body = await (await call(WALLET, 'delhivery-wallet', { DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' })).json()
+    expect(body).toMatchObject({ ok: true, pickup: { error: 'The Delhivery pickup could not be checked; it is tried again at the next run.', alert: 'raised' } })
+    expect(mocks.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:ERROR', headline: 'The Delhivery pickup could not be checked.',
+      lines: ['Loupe tries again at its next run (every 30 minutes, 08:30 to 17:00). If this repeats, check the pickups on Delhivery One.'] }])
+    expect(mocks.requests).toEqual([])
   })
 })
 

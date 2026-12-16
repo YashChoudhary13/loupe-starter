@@ -1,6 +1,8 @@
 import { serverEnv } from '@/lib/env'
 import { createCronPostHandler } from '@/lib/cron/handler'
 import type { DelhiveryCourier } from '@/lib/couriers/delhivery'
+import { istDay } from '@/lib/flow/day'
+import type { AlertInput } from '@/lib/flow/types'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -14,20 +16,23 @@ const handlePost = createCronPostHandler({
     const { checkWallet, delhiveryCourier } = await import('@/lib/couriers/delhivery')
     const { raiseAlert: alert } = await import('@/lib/flow/alerts') // D198: stored under its key, sent to the owner and the wallet list
     const courier = delhiveryCourier({ apiKey: serverEnv.delhiveryApiKey, one: serverEnv.delhiveryOne })
-    const pickup = serverEnv.delhiveryPickup && serverEnv.delhiveryApiKey ? ensure(courier) : Promise.resolve({ skipped: 'DELHIVERY_PICKUP is not on, or DELHIVERY_API_KEY is empty' })
+    const pickup = serverEnv.delhiveryPickup && serverEnv.delhiveryApiKey ? ensure(courier, alert) : Promise.resolve({ skipped: 'DELHIVERY_PICKUP is not on, or DELHIVERY_API_KEY is empty' })
     const wallet = await checkWallet(courier, alert).finally(() => pickup)
     return { ...wallet, pickup: await pickup }
   },
 })
 
-/** Never throws: its own failures are alerts inside, a read that broke is said here and tried again in 30 minutes. */
-async function ensure(courier: DelhiveryCourier): Promise<Record<string, unknown>> {
+/** Never throws: its own failures are alerts inside; anything else that broke (a database read) is one alert a day under
+ * reason ERROR (review 6) and is tried again at the next run. */
+async function ensure(courier: DelhiveryCourier, alert: (input: AlertInput) => Promise<unknown>): Promise<Record<string, unknown>> {
   try {
     const [{ ensurePickup }, { pickupRequestDeps }] = await Promise.all([import('@/lib/flow/morning'), import('@/lib/flow/morning-store')])
     return await ensurePickup(new Date(), pickupRequestDeps(courier))
   } catch (cause) {
     console.error('delhivery pickup not checked:', cause instanceof Error ? cause.message : String(cause))
-    return { error: 'The Delhivery pickup could not be checked; it is tried again in 30 minutes.' }
+    const raised = await alert({ kind: 'no_pickup', key: `no_pickup:request:${istDay(new Date())}:ERROR`, headline: 'The Delhivery pickup could not be checked.',
+      lines: ['Loupe tries again at its next run (every 30 minutes, 08:30 to 17:00). If this repeats, check the pickups on Delhivery One.'] }).catch(() => 'failed')
+    return { error: 'The Delhivery pickup could not be checked; it is tried again at the next run.', alert: raised }
   }
 }
 
