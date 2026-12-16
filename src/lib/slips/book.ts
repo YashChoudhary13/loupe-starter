@@ -501,7 +501,7 @@ async function ask(ctx: Ctx, page: SlipPage, older: number, answers: Readonly<Re
 async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Promise<void> {
   const strip = ctx.strips.get(order.id)
   for (const { courier, number } of strip ? liveNumbers(strip) : []) { // its further boxes too (R5.5)
-    await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by })
+    if (await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by }) === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
     const was = ctx.strips.get(order.id)!, t = was.tracking!
     ctx.strips.set(order.id, { ...was, tracking: { ...t, number: t.number === number ? '' : t.number, ...(t.boxes ? { boxes: t.boxes.filter(box => box.number !== number) } : {}), cancelled: [...new Set([...(t.cancelled ?? []), number])] } })
     ctx.out.pages.push({ order: order.name, cancelled: number, courier, reason })

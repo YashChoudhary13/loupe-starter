@@ -11,7 +11,7 @@ export class NewPageQueued extends Error { constructor(message: string) { super(
 export interface ReprintDeps {
   readOrders: PrintDeps['readOrders']
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
 }
 /** One order's slip again (D181), as stored: Reprint never books (D192). A slip whose order got its address since it printed
@@ -26,7 +26,7 @@ export async function reprintOne(orderNumber: number, by: string, deps: ReprintD
   const gotAddress = stored.strip.flags.includes(NEED_ADDRESS) && !!order.shippingAddress?.address1
   const live = stored.strip.tracking?.number, moved = !!live && stored.strip.tracking!.addressKey !== addressKey(order)
   if (open && (gotAddress || moved)) {
-    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) // its further boxes too (R5.5)
+    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) if (await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) === 'kept') throw new NewPageQueued(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner.`) // its further boxes too (R5.5); D215
     const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })
     throw new NewPageQueued(`${order.name}'s address ${gotAddress ? 'arrived' : 'changed'} after its slip printed${moved ? `, so its number ${live} is cancelled` : ''}. ${queued === 'already' ? 'Its new slip is already waiting' : 'A new slip is queued'}: it prints with the next print (press Print, or the office PC within 3 minutes).`)
   }

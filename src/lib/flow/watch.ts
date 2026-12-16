@@ -8,7 +8,7 @@ import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
-import { requestCancel, type CancelInput } from './cancels'
+import { isKept, keepPicked, requestCancel, type CancelInput } from './cancels'
 import { istDay, windowDay } from './day'
 import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
@@ -73,7 +73,7 @@ export interface WatchDeps {
   dropPages(orderId: string, reason: string, by: string): Promise<number>
   /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. 'unknown': the row no
    * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
   /** H (D198): stores the alert, then sends it; never throws. 'already' = this key was raised before (no change);
    * 'failed' = it could not be stored, so the tick stops this order and raises it again next time. */
@@ -343,25 +343,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       if (error) throw new Error('The watcher state could not be saved.')
     },
     queuePage, dropPages, requestCancel, raiseAlert,
-    ...(serverEnv.autoFulfil === 'on' ? { proof: liveProof(shop) } : {}),
+    ...(serverEnv.autoFulfil === 'on' ? { proof: liveProof() } : {}),
   }
 }
 
-/** D215 (review, defect 1): P3's proof with the couriers' keys (`proofReader`), and the `picked_up` cancel that keeps a number live. */
-function liveProof(shop: string): LateProof {
-  const cancels = () => supabaseServer().from('number_cancels')
-  return {
-    read: proofReader(serverEnv),
-    kept: async (courier, number) => {
-      const { data, error } = await cancels().select('id').eq('shop_domain', shop).eq('courier', courier).eq('number', number).eq('state', 'picked_up').limit(1)
-      if (error) throw new Error(READ_FAILED)
-      return (data ?? []).length > 0
-    },
-    keep: async input => {
-      const { error } = await cancels().upsert({ shop_domain: shop, order_id: input.orderId, order_number: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason, state: 'picked_up', created_by: input.by, done_at: new Date().toISOString(), last_error: 'the courier has the parcel: a late hold, not cancelled' }, { onConflict: 'shop_domain,courier,number', ignoreDuplicates: true })
-      if (error) throw new Error('The number could not be kept as picked up.')
-    },
-  }
+/** D215 (review, defect 1): P3's proof with the couriers' keys (`proofReader`), and the `picked_up` cancel that keeps a number live (`cancels.ts`). */
+function liveProof(): LateProof {
+  return { read: proofReader(serverEnv), kept: isKept, keep: keepPicked }
 }
 
 /** The cron route's tick. Alerts go through package H's `raiseAlert` (D198): stored first, then sent, awaited inside the tick. */

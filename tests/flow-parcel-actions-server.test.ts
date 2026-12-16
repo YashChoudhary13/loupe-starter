@@ -79,6 +79,12 @@ describe('Change courier (R5.4)', () => {
     expect(m.cancel).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, courier: 'DTDC', number: X1, reason: 'courier', by: OWNER.email })
     expect(m.queue).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, kind: 'courier', detail: { courier: 'Speed Post' }, by: OWNER.email })
   })
+  it('D215 re-check 3, fix 3: a number kept with the courier: nothing cancelled, nothing queued, the owner told why', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    m.cancel.mockResolvedValueOnce('kept')
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: false, message: `Qimati9801's parcel is already with DTDC (${X1}). Loupe changed nothing. Ask the owner.` })
+    expect(m.queue).not.toHaveBeenCalled()
+  })
   it('a queue that fails after the cancel is never silent, and the second press queues it', async () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
     m.queue.mockRejectedValueOnce(new Error('The page could not be queued. Try again.'))

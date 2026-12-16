@@ -1,8 +1,10 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
+import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
+import { raiseAlert } from './alerts'
 import type { AlertInput, CancelReason } from './types'
 
 /**
@@ -28,10 +30,27 @@ const record = async (cancelId: string | null, event: string, detail: Record<str
   if (error) console.error('number cancel event not written', event, error.message)
 }
 
+/** D215 (review, defect 1): a number found with the courier after a late hold: a `picked_up` row (R4.3's state) that never
+ * cancelled it, so the number stays live and P3 fulfils it. `isKept` reads it, `keepPicked` writes it once. */
+export async function isKept(courier: CourierId, number: string): Promise<boolean> {
+  const { data, error } = await supabaseServer().from('number_cancels').select('id').eq('shop_domain', shop()).eq('courier', courier).eq('number', number).eq('state', 'picked_up').limit(1)
+  if (error) throw new Error('The cancels could not be read.')
+  return (data ?? []).length > 0
+}
+export async function keepPicked(input: CancelInput): Promise<void> {
+  const { error } = await supabaseServer().from('number_cancels').upsert({ shop_domain: shop(), order_id: input.orderId, order_number: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason, state: 'picked_up', created_by: input.by, done_at: new Date().toISOString(), last_error: 'the courier has the parcel: a late hold, not cancelled' }, { onConflict: 'shop_domain,courier,number', ignoreDuplicates: true })
+  if (error) throw new Error('The number could not be kept as picked up.')
+}
+
 /** Queues the cancel and takes the number off the row (tracking.number or a box → tracking.cancelled) in one statement.
  * 'already' when this number was queued before; the row is still made safe. 'unknown': the row never held this number
- * (review-b N2), so nothing is queued. */
-export async function requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'> {
+ * (review-b N2), so nothing is queued. 'kept' (D215, AUTO_FULFIL on): the courier has the parcel; nothing is cancelled or
+ * moved, and the owner and the team are told once; a page that wanted it gone stops rather than books a second number. */
+export async function requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'> {
+  if (serverEnv.autoFulfil === 'on' && await isKept(input.courier, input.number)) {
+    void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [input.orderNumber] })
+    return 'kept'
+  }
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
   if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)

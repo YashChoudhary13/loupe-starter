@@ -7,7 +7,10 @@ import type { ShopifyClient } from '@/lib/shopify/client'
 type Row = Record<string, unknown>
 const db = vi.hoisted(() => ({ tables: { slip_prints: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[], number_cancels: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, reads: [] as string[] }))
 vi.mock('server-only', () => ({}))
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'shop' } } }))
+const alerts = vi.hoisted(() => [] as { kind: string; key: string; headline: string; lines?: readonly string[] }[])
+vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: async (input: { kind: string; key: string; headline: string }) => { alerts.push(input); return 'raised' } }))
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: async (fn: string) => { db.reads.push(`rpc:${fn}`); return { data: 'requested', error: null } }, from: (table: string) => {
   const path = (row: Row, col: string): unknown => col.split(/->>?/).reduce<unknown>((value, key) => (value && typeof value === 'object' ? (value as Row)[key] : undefined), row)
   const q = { fields: '*', filters: [] as ((row: Row) => boolean)[] }
   const pick = (row: Row) => Object.fromEntries(q.fields.split(',').map(field => { const [alias, col] = field.includes(':') ? field.split(':') : [field.split(/->>?/).at(-1)!, field]; return [alias!, path(row, col!)] }).filter(([, value]) => value !== undefined))
@@ -19,11 +22,13 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   b.not = (col: string) => { q.filters.push(row => path(row, col) != null); return b }
   b.in = (col: string, values: unknown[]) => { q.filters.push(row => values.map(String).includes(String(path(row, col)))); return b }
   b.limit = () => b
+  b.insert = () => Promise.resolve({ data: null, error: null }) // the events row
   // number_cancels' unique (shop_domain, courier, number), as `ignoreDuplicates` meets it
   b.upsert = (row: Row) => { if (!db.tables[table]!.some(other => other.shop_domain === row.shop_domain && other.courier === row.courier && other.number === row.number)) db.tables[table]!.push(row); db.reads.push(`${table}:upsert`); return Promise.resolve({ data: null, error: null }) }
   b.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: db.tables[table]!.filter(row => q.filters.every(test => test(row))).map(pick), error: null }).then(resolve)
   return b
 } }) }))
+import { requestCancel } from '@/lib/flow/cancels'
 import { supabaseWatchDeps } from '@/lib/flow/watch'
 
 const gid = (n: number) => `gid://shopify/Order/${n}`
@@ -32,6 +37,7 @@ const deps = () => supabaseWatchDeps(client, async () => 'raised')
 beforeEach(() => {
   db.reads.length = 0
   db.tables.number_cancels = []
+  alerts.length = 0
   // Printed PACK at 10:30 IST with X100; held, released and printed again by the button at 17:00 IST with X200 (X100 cancelled).
   db.tables.slip_prints = [{ id: 'r1', shop_domain: 'shop', order_id: gid(9801), order_name: 'Qimati9801', order_number: 9801, mark: 'PACK', printed_at: '2026-12-07T05:00:00Z', window_day: '2026-12-07', held_at: null, address_key: 'k', lines: [], settled_at: null,
     strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number: 'X200', addressKey: 'k', cancelled: ['X100'], boxes: [{ number: 'X201' }] } } }]
@@ -74,5 +80,25 @@ describe('D215 review, defect 1b: the watcher\'s proof, given only with AUTO_FUL
     expect(db.tables.number_cancels).toEqual([expect.objectContaining({ number: 'X200', state: 'picked_up', reason: 'hold', order_number: 9801 })])
     expect(await proof.kept('DTDC', 'X200')).toBe(true)
     expect(db.tables.slip_prints[0]!.strip).toMatchObject({ tracking: { number: 'X200' } }) // kept live on the slip
+  })
+})
+
+describe('D215 re-check 3, fix 3: requestCancel never cancels or moves a number kept with the courier', () => {
+  const cancel = { orderId: gid(9801), orderNumber: 9801, courier: 'DTDC' as const, number: 'X200', reason: 'address' as const, by: 'order-watch' }
+  it('on, kept: answers kept, never asks the database to move it, and tells the owner and the team once', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' })
+    expect(await requestCancel(cancel)).toBe('kept')
+    expect(db.reads.filter(read => read.startsWith('rpc:'))).toEqual([])
+    expect(alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X200:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X200).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] }])
+  })
+  it('not kept, or the switch not on: the database moves and queues it as before', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    expect(await requestCancel(cancel)).toBe('requested')
+    vi.stubEnv('AUTO_FULFIL', '')
+    db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' })
+    db.reads.length = 0
+    expect(await requestCancel(cancel)).toBe('requested')
+    expect(db.reads).toEqual(['rpc:flow_request_cancel']) // off: not even read
   })
 })

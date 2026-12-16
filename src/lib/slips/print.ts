@@ -100,7 +100,9 @@ export interface PrintStore {
   setTracking(orderId: string, tracking: Record<string, unknown>, patch?: Record<string, unknown>): Promise<SlipStrip | null>
   book(input: BookInput): Promise<SlipStrip | null>
   patchStrip(orderId: string, patch: Record<string, unknown>): Promise<SlipStrip | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
+  /** D215 (re-check 3, fix 3): a number proven with the courier at release, kept as the watcher's `ask` keeps it (`keepPicked`). */
+  keep(input: CancelInput): Promise<void>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
   /** A page made already claimed by this request (`followPage`); null when the order has one of that kind waiting. */
   followPage(input: QueuePageInput, token: string): Promise<SlipPage | null>
@@ -292,7 +294,10 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     if (done.quiet) {
       const on = done.strip.ridesOn, reason = on ? `released: rides on Qimati${on.order} (${on.number}), no new page` : `released: the courier has its parcel (${done.booked}), no new page`
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
-      if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
+      if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) {
+        quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason })
+        if (!on && done.booked) await store.keep({ orderId: done.order.id, orderNumber: num(done.order.name), courier: done.strip.tracking?.courier ?? 'DTDC', number: done.booked, reason: 'hold', by }).catch(cause => console.error('kept number not recorded', done.order.name, why(cause)))
+      }
     } else {
       // D215 (R4.5 as the owner changed it on 16 Dec): with RELEASE_STRIP=on a released page prints only the order, the strip and
       // the label, no items; the page says so when it settles, and its reprint and the paper date follow that. It also names the

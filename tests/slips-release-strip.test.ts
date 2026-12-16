@@ -327,3 +327,28 @@ describe('D215 re-check 3, fix 2: the release\'s courier read keeps inside the p
     expect([dtdc.calls, w.pagesOf(1).find(p => p.kind === 'released')!.red_code]).toEqual([[], 'PROOF_UNREAD'])
   })
 })
+
+describe('D215 re-check 3, fix 3: a number proven at release is kept, and no later page cancels or books over it', () => {
+  const keptWorld = async () => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 1, 'X1000000001')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
+    w.state.now = new Date('2026-12-08T03:35:00Z')
+    await released(w, 1); await print(w).catch(() => null)
+    return w
+  }
+  it('kept as the watcher\'s ask keeps it (a picked_up cancel row), the number still live', async () => {
+    const w = await keptWorld()
+    expect([[...w.state.kept], w.row(1).strip.tracking?.number]).toEqual([['X1000000001'], 'X1000000001'])
+  })
+  it('an address page later: not cancelled at the courier, not moved off the slip, no second number; the page says why', async () => {
+    const w = await keptWorld()
+    w.advance(3_600_000)
+    w.state.open = [order(1, {}, { address1: '9 New Road' })]
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number]).toEqual([[], [], 'X1000000001'])
+    expect(w.pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_reason: expect.stringContaining('Qimati1\'s parcel is already with DTDC (X1000000001). Loupe changed nothing. Ask the owner.') })
+  })
+})

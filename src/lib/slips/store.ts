@@ -1,7 +1,7 @@
 import 'server-only'
 import type { LinedSlipRow } from '@/lib/dispatch/scan-plan'
 import { ridersOf } from '@/lib/dispatch/scan-slips'
-import { requestCancel } from '@/lib/flow/cancels'
+import { keepPicked, requestCancel } from '@/lib/flow/cancels'
 import { followPage, queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
 import type { PageDetail } from '@/lib/flow/types'
 import { paperWatchOn } from '@/lib/print-relay/client'
@@ -233,7 +233,7 @@ const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<Slip
 /** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
 export function supabasePrintStore(): PrintStore {
   return {
-    printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, rowsByNumbers: async numbers => rowsOf((await loadRowsByNumbers(numbers)).map(row => row.order_id)), requestCancel, queuePage, followPage,
+    printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, rowsByNumbers: async numbers => rowsOf((await loadRowsByNumbers(numbers)).map(row => row.order_id)), requestCancel, keep: keepPicked, queuePage, followPage,
     claimNew: async (batchId, rows, by) => {
       if (!rows.length) return new Set()
       const { data, error } = await db().rpc('slip_claim', { p_shop: shop(), p_batch: batchId, p_by: by, p_rows: rows.map(row => ({ order_id: row.orderId, order_name: row.orderName, order_number: row.orderNumber, mark: row.mark, strip: row.strip, window_day: row.windowDay })) })
