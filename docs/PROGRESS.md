@@ -112,6 +112,16 @@ fix): fac63fc late-page window 2 h / 4 h; 6c4e26d alert wording per reason; 6462
 08:50 and `toldOrders` reading this job's keys; b72e43a the DTDC answer's number, the day report kept per channel with a
 21:20 retry, three guards tested; 029dc0a `pickedUp` for P1 (`readStates` moved to `couriers/proof.ts`).
 
+**Clubs ruling, same evening** (owner through the lead: no scanning at hand-over at all): 5a87798 sets `CLUBS_BY_JOB`
+true and makes the club path strict (D217, "Clubs and boxes"): the guard's marks read for every order the engine puts in
+the parcel and every number, a hold now or a hold mark on any order stops the whole parcel with one alert, an R7.8 partner
+is a person's (Type box, confirm), every box proven; the daily hand-over alert and the day report's hand-over line are
+gone. `tests/dispatch-auto-clubs.test.ts` reproduces the partner's failure 1 on P1's own print and watcher (`printSlips`,
+`watch`, unchanged): nothing fulfilled, one alert; once B's release page prints, a late page, still nothing. Clean clubs
+(printed together, or B 6 h before the scan) send both with A's number, one fulfilment each. Six rules broken on purpose
+(guard on the carrying order only, no R7.8 exception, the switch off, the late page on the carrying order only, a fresh
+hold ignored, one box enough) each failed tests. The shared test world moved to `tests/helpers/auto-world.ts`.
+
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
 **Goal this session:** package P2 of the fulfil-auto design (`Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`) for the
