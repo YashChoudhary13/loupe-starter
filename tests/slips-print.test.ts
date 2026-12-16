@@ -20,7 +20,7 @@ describe('the print queue books and prints (D192)', () => {
     const w = printWorld({ open: [order(1)] })
     const outcome = await print(w)
     expect(outcome).toMatchObject({ printed: 1, booked: { Qimati1: 'X9000000001' }, red: [], marks: { PACK: 1 } })
-    expect(w.dtdc!.calls.book).toEqual([{ reference: 'Qimati1', orders: [expect.objectContaining({ name: 'Qimati1' })], pieces: 2 }])
+    expect(w.dtdc!.calls.book).toEqual([{ reference: 'Qimati1', orders: [expect.objectContaining({ name: 'Qimati1' })], pieces: 2, packed: [expect.objectContaining({ name: 'Qimati1' })] }]) // D216: `packed`
     expect(w.row(1).strip.tracking).toEqual({ number: 'X9000000001', ref: 'Qimati1', courier: 'DTDC', addressKey: addressKey(order(1)), label: expect.objectContaining({ courier: 'DTDC', org: 'Q01' }) })
     expect(w.pagesOf(1)[0]).toMatchObject({ state: 'printed', booked_number: 'X9000000001', batch_id: outcome.batchId })
     expect(w.row(1)).toMatchObject({ progress: 'marked', window_day: '2026-12-07', lines: [{ key: 'RS1|Ring|', title: 'Ring', sku: 'RS1', quantity: 2 }], address_key: expect.stringMatching(/^[0-9a-f]{64}$/) })

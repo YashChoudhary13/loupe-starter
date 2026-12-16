@@ -37,6 +37,7 @@ export const WALLET_FLOOR = 1000
 export const PARCEL = { grams: 500, cm: [24, 17, 6] } as const
 /** A Delhivery waybill: all digits (DTDC's numbers start with a letter). */
 export const WAYBILL = /^\d{10,16}$/
+type DelhiveryLabel = Extract<CourierLabel, { courier: 'Delhivery' }>
 /** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
 /** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have
@@ -73,7 +74,7 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'The order has no name or address. Correct it in Shopify.', 'OUR_DATA')
   if (phone.length !== 10) throw new CourierError('account', 'The order has no ten-digit phone. Correct it in Shopify.', 'OUR_DATA')
   if (pin.length !== 6) throw new CourierError('account', 'The order has no six-digit pincode. Correct it in Shopify.', 'OUR_DATA')
-  const names = parcel.orders.map(order => order.name), { desc, hsn } = contents(parcel.orders)
+  const names = parcel.orders.map(order => order.name), { desc, hsn } = contents(parcel.packed ?? parcel.orders)
   return {
     name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
     order: parcel.reference, payment_mode: 'Prepaid', cod_amount: '0', order_date: first.createdAt,
@@ -106,7 +107,7 @@ export function readBooking(json: unknown): string {
 /** Delhivery's packing slip as JSON (not the PDF): the sort code it routes by, and the few other label fields the slip
  * prints. Throws a plain Error without the sort code (and `label()` a CourierError when the call fails): the caller
  * catches both, the slip prints its plain header and the number stays good. */
-export function readLabel(json: unknown, number: string): CourierLabel {
+export function readLabel(json: unknown, number: string): DelhiveryLabel {
   const pkg = (json as { packages?: Record<string, unknown>[] } | null)?.packages?.find(item => String(item?.wbn) === number)
   if (!pkg || typeof pkg.sort_code !== 'string' || !pkg.sort_code.trim()) throw new Error(`Delhivery label for ${number} without its sort code`)
   const fields: Record<string, string> = {}
@@ -234,14 +235,22 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
   }
   const track = (query: string) => express(`/api/v1/packages/json/?${query}`)
   const one = config.one
+  /** D216: this adapter's own bookings (one print request), by waybill: the contents words the label keeps. */
+  const bookings = new Map<string, { desc: string }>()
   return {
     id: 'Delhivery',
     book: async parcel => {
       const data = JSON.stringify({ shipments: [shipment(parcel)], pickup_location: { name: PICKUP_LOCATION } })
-      return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
+      const waybill = readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
+      bookings.set(waybill, { desc: contents(parcel.packed ?? parcel.orders).desc })
+      return waybill
     },
     findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
-    label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number),
+    // D216: a label of this request's own booking keeps the booked contents words, for the slip and every reprint of it.
+    label: async number => {
+      const label = readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number), own = bookings.get(number)
+      return own ? { ...label, fields: { ...label.fields, desc: own.desc } } : label
+    },
     cancel: async number => readCancel(await express('/api/p/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ waybill: number, cancellation: 'true' }) }), number),
     track: async numbers => {
       const out = new Map<string, Tracked>()
