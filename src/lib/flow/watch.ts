@@ -273,11 +273,12 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
         riders.set(Number(rider.on), [...(riders.get(Number(rider.on)) ?? []), { order_id: rider.order_id, order_number: rider.order_number, held_at: rider.held_at }])
     }
     // Ruling 5 (owner, 16 Dec): a rider's parcel, its carrier and every rider of it, so the watcher knows which order is the newest.
+    const on = serverEnv.autoFulfil === 'on' // the newest-order read below is the switch's alone: off or shadow, the watcher reads what main reads
     const members = new Map<number, number[]>()
     for (const part of chunks(unique(rows.flatMap(row => (row.strip.ridesOn ? [row.strip.ridesOn.order] : []))))) {
       for (const carrying of await read<{ order_number: number; cancelled: string[] | null }>(prints('order_number,cancelled:strip->tracking->cancelled').in('order_number', part)))
         cancelled.set(carrying.order_number, carrying.cancelled ?? [])
-      for (const rider of await read<{ order_number: number; on: string }>(prints('order_number,on:strip->ridesOn->>order').in('strip->ridesOn->>order', part.map(String))))
+      if (on) for (const rider of await read<{ order_number: number; on: string }>(prints('order_number,on:strip->ridesOn->>order').in('strip->ridesOn->>order', part.map(String))))
         members.set(Number(rider.on), [...(members.get(Number(rider.on)) ?? []), rider.order_number])
     }
     // H4 (lead): a slip numbered by hand gets the rows its `with` names, and the rows theirs name (H4b: its own slip may be
@@ -290,7 +291,6 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     // D215: with AUTO_FULFIL on, when the page that booked each live number printed (the earliest, if two did): `react` judges a
     // late hold by that number's own slip, never by the row's first print.
     const booked = new Map<string, string>()
-    const on = serverEnv.autoFulfil === 'on'
     if (on) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
       for (const page of await read<{ booked_number: string; printed_at: string }>(db().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop).in('booked_number', part).not('printed_at', 'is', null)))
         if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
