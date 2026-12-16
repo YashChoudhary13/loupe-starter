@@ -5477,7 +5477,9 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     staying on A's kept parcel and C's number sending C alone.
   - *Shadow is the trial beside the staff's scan.* In shadow a parcel whose row was settled today is still read; once its
     courier proves it, a parcel someone else fulfilled gets the job's own checks once (`auto.after_staff`: `send`, `held`,
-    `kept`, `late_page`), then is read no more. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
+    `kept`, `partner`, `late_page`), then is read no more. `send` needs every member fulfilled with this very number and none
+    held when the slip printed (else `partner`, re-check 4). The trial counts a parcel judged so as sent by someone (Shopify
+    admin leaves no Dispatch event), and "no courier scan read" counts only X and Delhivery numbers. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
     the same number (and with other orders), would send and staff did not, staff sent and the job would not (by reason), with
     the courier and sent by nobody, staff sent with no courier scan read. `scripts/auto-trial.ts <day>` prints the lists in
     full, read only. In shadow the 21:05 note goes to the owner's bot only (re-check 4: a trial note would confuse the desk);
