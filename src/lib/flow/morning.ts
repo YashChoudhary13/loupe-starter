@@ -302,6 +302,8 @@ export async function pickupCheck(now: Date, deps: PickupDeps): Promise<Record<s
   const day = istDay(now)
   if (!deps.booking) return { day, skipped: 'Delhivery booking is off' }
   if (istMinutes(now) < PICKUP_BY - 5) return { day, skipped: 'before 12:00 IST' } // a few minutes' slack: the cron fires once a day
+  // D216 (review 2): Saturday's parcels wait for Monday by design, so on a Sunday no pickup is due.
+  if (deps.waiting && !pickupDay(day)) return { day, skipped: 'no Delhivery pickup is due today' }
   const booked = deps.waiting ? await deps.waiting(daysBefore(day, WAIT_DAYS), daysBefore(day, 1)) : await deps.booked(day), parcels = new Set(booked.map(parcel => parcel.number)).size
   if (!parcels) return { day, parcels: 0 }
   if (await deps.state(pickupKey(day))) return { day, parcels, marked: true }
@@ -319,6 +321,8 @@ export function nextWorkingDay(day: string): string {
   const next = new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS)
   return new Date(next.getTime() + (next.getUTCDay() === 0 ? DAY_MS : 0)).toISOString().slice(0, 10)
 }
+/** A day Delhivery picks up on: the next working day of the day before (every day but Sunday). */
+const pickupDay = (day: string): boolean => nextWorkingDay(daysBefore(day, 1)) === day
 /** Today's pickup comes in its 14:00 slot (Delhivery's scans 11:55 to 13:57): until then earlier days' parcels wait for it. */
 export const PICKUP_SLOT = 14 * 60
 export const PICKUP_ACTOR = 'delhivery-pickup'

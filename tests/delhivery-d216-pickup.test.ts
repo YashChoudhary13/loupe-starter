@@ -176,7 +176,7 @@ describe('rule 4: the 12:00 check, Loupe booking the pickups', () => {
   const check = (waiting: BookedOn[], over: Partial<PickupDeps> = {}) => {
     const alerts: AlertInput[] = [], asked: [string, string][] = []
     const deps: PickupDeps = { booking: true, booked: async () => { throw new Error('the manual check is not asked') }, waiting: async (from, to) => { asked.push([from, to]); return waiting }, state: async () => null, alert: async input => { alerts.push(input); return 'raised' }, ...over }
-    return { alerts, asked, run: () => pickupCheck(NOON, deps) }
+    return { alerts, asked, run: (at = NOON) => pickupCheck(at, deps) }
   }
   it('earlier days\' parcels still in the office and no pickup stored for today: one alert, book today\'s before 2 pm', async () => {
     const c = check([earlier(10300, '53190000000009'), earlier(10301, '53190000000009'), earlier(10302, '53190000000008')])
@@ -191,5 +191,13 @@ describe('rule 4: the 12:00 check, Loupe booking the pickups', () => {
     const none = check([])
     expect(await none.run()).toEqual({ day: '2026-12-16', parcels: 0 })
     expect([stored.alerts, none.alerts]).toEqual([[], []])
+  })
+  it('review 2: on a Sunday Saturday\'s parcels wait for Monday by design, so no alert; on Monday the check runs', async () => {
+    const saturday = { order: 10500, number: '53190000000010', day: '2026-12-19' }
+    const sunday = check([saturday])
+    expect(await sunday.run(ist('2026-12-20', '12:00'))).toEqual({ day: '2026-12-20', skipped: 'no Delhivery pickup is due today' })
+    expect([sunday.alerts, sunday.asked]).toEqual([[], []])
+    const monday = check([saturday])
+    expect(await monday.run(ist('2026-12-21', '12:00'))).toEqual({ day: '2026-12-21', parcels: 1, marked: false, alert: 'raised' })
   })
 })
