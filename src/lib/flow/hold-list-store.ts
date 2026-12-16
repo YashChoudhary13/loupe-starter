@@ -2,7 +2,9 @@ import 'server-only'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
+import { serverEnv } from '@/lib/env'
 import { holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
+import { gapOf, holdListCheck, loadCheck } from './last-check-store'
 
 /** `hold_lists` and the slip rows the hold list reads (D197). One list per shop and day. */
 const FIELDS = 'id,day,rows,printed_at,printed_by,auto_printed_at,checked_at,checked_by'
@@ -10,11 +12,18 @@ const READ_FAILED = 'The hold list could not be read. Reload and try again.'
 const shop = () => new ShopifyClient().config.storeDomain
 interface Raw { id: string; day: string; rows: HoldRow[]; printed_at: string | null; printed_by: string | null; auto_printed_at: string | null; checked_at: string | null; checked_by: string | null }
 const toList = (raw: Raw): HoldList => ({ id: raw.id, day: raw.day, rows: raw.rows, printedAt: raw.printed_at, printedBy: raw.printed_by, autoPrintedAt: raw.auto_printed_at, checkedAt: raw.checked_at, checkedBy: raw.checked_by })
+/** D215, AUTO_FULFIL on: the list with its last check's gap, when that check could not be completed. A failed read of it says
+ * nothing (the check's own alert went to the owner and the team). Off: the list as it always was. */
+async function withGap(list: HoldList): Promise<HoldList> {
+  if (serverEnv.autoFulfil !== 'on') return list
+  const gap = gapOf(await loadCheck('all', list.day).catch(cause => { console.error('hold list: last check not read', cause instanceof Error ? cause.message : String(cause)); return null }))
+  return gap ? { ...list, check: gap } : list
+}
 
 async function load(day: string): Promise<HoldList | null> {
   const { data, error } = await supabaseServer().from('hold_lists').select(FIELDS).eq('shop_domain', shop()).eq('day', day).maybeSingle()
   if (error) throw new Error(READ_FAILED)
-  return data ? toList(data as Raw) : null
+  return data ? withGap(toList(data as Raw)) : null
 }
 /** Sets `<what>_at` (and `<what>_by`) only while empty, so the first print, the PC's one copy and the first press are the ones kept. */
 async function markOnce(day: string, what: 'printed' | 'auto_printed' | 'checked', by: string | null): Promise<boolean> {
@@ -30,7 +39,7 @@ export const holdListStore: HoldListStore = {
   async save(day, rows, by) {
     const { data, error } = await supabaseServer().from('hold_lists').upsert({ shop_domain: shop(), day, rows, made_by: by }, { onConflict: 'shop_domain,day', ignoreDuplicates: true }).select(FIELDS)
     if (error) throw new Error('The hold list could not be stored, so nothing was printed. Try again.')
-    if (data?.length) return { list: toList(data[0] as Raw), made: true }
+    if (data?.length) return { list: await withGap(toList(data[0] as Raw)), made: true }
     const stored = await load(day)
     if (!stored) throw new Error(READ_FAILED)
     return { list: stored, made: false }
@@ -55,11 +64,12 @@ async function slips(orderIds: readonly string[]): Promise<HoldSlip[]> {
   return out
 }
 
+/** D215: with AUTO_FULFIL on, the list made at 4:30 pm carries the last check's lines on top. */
 export function holdListDeps(): HoldListDeps {
   const client = new ShopifyClient()
-  return { ...holdListStore, openOrders: () => listOpenOrders(client), slips }
+  return { ...holdListStore, openOrders: () => listOpenOrders(client), slips, ...(serverEnv.autoFulfil === 'on' ? { check: holdListCheck } : {}) }
 }
 /** §2.10 for the Dispatch screens: the stored list of a day, or null before it is made. */
 export const holdListFor = (day: string): Promise<HoldList | null> => load(day)
 /** For the Print slips auto page (package B's file calls this): whether the office PC prints the hold list on this read. Never throws. */
-export const holdListDueToday = (): Promise<boolean> => holdListDueNow(new Date(), load)
+export const holdListDueToday = (): Promise<boolean> => holdListDueNow(new Date(), load, serverEnv.autoFulfil !== 'on')

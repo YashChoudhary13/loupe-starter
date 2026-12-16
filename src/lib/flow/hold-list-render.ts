@@ -1,6 +1,7 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
-import { CHECK_TITLES, checkNote, isCheck, SECTION_ORDER, type HoldList, type HoldRow, type HoldSection } from './hold-list'
+import type { CourierId } from '@/lib/couriers/types'
+import { CHECK_TITLES, checkNote, isCheck, SECTION_ORDER, type CheckGap, type HoldList, type HoldRow, type HoldSection } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
  * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
@@ -9,10 +10,27 @@ import { CHECK_TITLES, checkNote, isCheck, SECTION_ORDER, type HoldList, type Ho
  * opened on its own the page has a Print button. */
 const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES, brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
 
-/** `late`: this paper goes out after 5:00 pm of its day (`holdListLate`). */
+/** The words of one kind of paper: the hold list, or a courier's last check before its pickup (D215). */
+interface Paper { title: string; label: string; count: string; end: string }
+const HOLD_PAPER = (count: string): Paper => ({ title: 'Qimati hold list', label: 'HOLD LIST', count, end: 'Every order ticked and its parcel set aside? Press Hold list checked in Dispatch.' })
+/** D215: the line that says the last check could not be completed, never a silent short list (lead, ruling 3). */
+export const gapLine = (gap: CheckGap): string => `The check could not be completed: ${gap.unread ? 'Loupe could not read the parcels.' : `${gap.unchecked} parcel${gap.unchecked === 1 ? '' : 's'} not checked.`}`
+
+/** `late`: this paper goes out after 5:00 pm of its day (`holdListLate`). With the last check's lines on it (D215, AUTO_FULFIL
+ * on) the count says "to check"; with the switch off it is byte for byte the paper it always was. */
 export function renderHoldList(list: HoldList, late = false, backHref = '/dispatch'): string {
+  return sheet(list, late, backHref, HOLD_PAPER(`${list.rows.length} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`))
+}
+/** D215: a courier's last check before its pickup, printed by the office PC only when it has a line (or could not be
+ * completed). The hold list's look; its header names the courier and "before the pickup". */
+export function renderCourierCheck(list: HoldList, courier: CourierId, backHref = '/dispatch/print'): string {
+  return sheet(list, false, backHref, { title: `Qimati check before the ${courier} pickup`, label: `${courier.toUpperCase()} · BEFORE THE PICKUP`, count: `${list.rows.length} to check`,
+    end: 'Every line ticked: kept back, taken out or checked? Then the parcels can go.' })
+}
+
+function sheet(list: HoldList, late: boolean, backHref: string, paper: Paper): string {
   const date = new Date(`${list.day}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
-  const held = `${list.rows.length} held`
+  const held = paper.count
   const sections = SECTION_ORDER.map(section => {
     const rows = list.rows.filter(row => row.section === section)
     if (!rows.length) return ''
@@ -20,8 +38,9 @@ export function renderHoldList(list: HoldList, late = false, backHref = '/dispat
     const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${note(row)}</td></tr>`).join('')
     return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')
+  const gap = list.check ? `<p style="margin:8mm 0 0;padding:2mm 3mm;border:2px solid #000;font-size:15px;font-weight:700">${esc(gapLine(list.check))}</p>` : ''
   const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qimati hold list ${esc(list.day)}</title><style>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(paper.title)} ${esc(list.day)}</title><style>
 @page{size:A4;margin:0}
 body{font:12px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#000;margin:0;background:#fff}
 .toolbar{font-size:14px;line-height:1.5;padding:16px 20px;max-width:760px;margin:auto}.toolbar h1{font-size:18px;margin:0 0 6px}.toolbar button{background:#111;color:#fff;border:0;border-radius:999px;padding:10px 22px;cursor:pointer;font:inherit}.toolbar a{color:#111;margin-left:14px}
@@ -36,7 +55,7 @@ td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white
 .end{margin-top:8mm;font-size:12px}
 @media screen{body{background:#e9e7e3}.sheet{background:#fff;max-width:150mm;margin:16px auto;padding:12mm 30mm 14mm;box-shadow:0 1px 4px rgba(0,0,0,.15)}}
 @media print{.toolbar{display:none}.sheet{padding:12mm 24mm 14mm;box-sizing:border-box}}
-</style></head><body><div class="toolbar"><h1>Qimati hold list</h1><p>${esc(date)} · ${held}${printed}</p><p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(backHref)}">Back to Dispatch</a></p></div>
-<main class="sheet"><div class="top"><b>HOLD LIST</b><span>${esc(date)}${late ? ' · PRINTED LATE' : ''}</span><strong>${held}</strong></div>
-${sections}<p class="end">Every order ticked and its parcel set aside? Press Hold list checked in Dispatch.</p></main></body></html>`
+</style></head><body><div class="toolbar"><h1>${esc(paper.title)}</h1><p>${esc(date)} · ${held}${printed}</p><p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(backHref)}">Back to Dispatch</a></p></div>
+<main class="sheet"><div class="top"><b>${esc(paper.label)}</b><span>${esc(date)}${late ? ' · PRINTED LATE' : ''}</span><strong>${held}</strong></div>
+${gap}${sections}<p class="end">${esc(paper.end)}</p></main></body></html>`
 }

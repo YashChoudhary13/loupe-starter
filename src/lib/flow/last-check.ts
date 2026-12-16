@@ -49,6 +49,10 @@ const RANK = ['DTDC', 'DELHIVERY']
 const text = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 export const scopeWords = (scope: CheckScope) => (scope === 'all' ? 'on today\'s hold list' : `before the ${scope} pickup`)
+export const UNREAD = 'Loupe could not read the parcels.'
+/** The one alert of a check that could not be completed: to the owner, and to the team (`team`, AUTO_FULFIL on). */
+export const gapAlert = (scope: CheckScope, day: string, what: string, orders: readonly number[]): AlertInput => ({ kind: 'hold_list_unchecked', key: `hold_list_unchecked:check:${scope}:${day}`,
+  team: true, orders, headline: `The check ${scopeWords(scope)} could not be completed: ${what}`, lines: ['Its paper lists what was checked. Check the other parcels at the table before they go.'] })
 
 /** Why an order stops its parcel, by the scan's own rules and in their order: cancelled (a refund too, R5.2), on hold, not
  * fully paid, the carrying order's address changed since its number was booked, edited after its slip printed. */
@@ -121,8 +125,7 @@ export function tidy(rows: readonly HoldRow[]): HoldRow[] {
 export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, budget: number): Promise<LastCheck> {
   const clock = deps.clock ?? Date.now, end = clock() + budget, day = istDay(now), at = now.toISOString()
   const mine = (courier: CourierId) => scope === 'all' || courier === scope
-  const told = async (headline: string, orders: number[]) => deps.alert({ kind: 'hold_list_unchecked', key: `hold_list_unchecked:check:${scope}:${day}`, team: true, orders,
-    headline: `The check ${scopeWords(scope)} could not be completed: ${headline}`, lines: ['Its paper lists what was checked. Check the other parcels at the table before they go.'] })
+  const told = (what: string, orders: number[]) => deps.alert(gapAlert(scope, day, what, orders))
   let facts: Facts
   const parcels: AutoParcel[] = [], gone: CheckSlip[] = []
   try {
@@ -137,7 +140,7 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
     await deps.prefetch(ids)
   } catch (cause) {
     console.error('last check: not read', text(cause))
-    await told('Loupe could not read the parcels.', [])
+    await told(UNREAD, [])
     return { at, scope, rows: [], parcels: 0, unchecked: 0, unread: true }
   }
   const lines: HoldRow[] = [], missed: number[] = []

@@ -17,8 +17,13 @@ export type HoldSection = CheckSection | 'brought' | 'window' | 'older' | 'unpai
 /** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. */
 export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number }
-/** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. */
-export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; autoPrintedAt: string | null; checkedAt: string | null; checkedBy: string | null }
+/** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
+ * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
+ * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
+export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; autoPrintedAt: string | null; checkedAt: string | null; checkedBy: string | null; check?: CheckGap }
+export interface CheckGap { unchecked: number; unread?: true }
+/** Something to put on paper: a line, or the line saying the last check could not be completed (never a silent short list). */
+export const printable = (list: Pick<HoldList, 'rows' | 'check'>): boolean => list.rows.length > 0 || !!list.check
 /** `dTracking` (D186), `ridesOn`, `roll` and the International carrier arrive on the strip with package B. */
 type FlowStrip = SlipStrip & { dTracking?: boolean; ridesOn?: { order: number; number: string; courier: string }; roll?: true }
 /** What the list reads from an order's stored slip row. `heldAt`: when Loupe saw the current hold (B at print, E after). */
@@ -121,12 +126,13 @@ export const listDue = (now: Date): boolean => istMinutes(now) > CUTOFF_IST
  * its copy. A print from Dispatch does not count: its dialog may have been cancelled on a phone. From 16:31 to midnight,
  * so a PC switched on at 16:50 (or 18:00) still prints it the same evening; the next morning it does not print
  * yesterday's list by itself (Dispatch offers it, `printHoldList` with a day). */
-export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'autoPrintedAt'> | null): boolean => listDue(now) && (!list || (list.rows.length > 0 && !list.autoPrintedAt))
+export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'autoPrintedAt' | 'check'> | null, make = true): boolean => listDue(now) && (list ? printable(list) && !list.autoPrintedAt : make)
 /** The Print slips auto page asks this on every read. Never throws: a failed read prints nothing, and the 5:00 pm alert
- * still fires for a list nobody checked. Before 16:31 it reads nothing. */
-export async function holdListDueNow(now: Date, load: HoldListStore['load']): Promise<boolean> {
+ * still fires for a list nobody checked. Before 16:31 it reads nothing. `make` false (D215, AUTO_FULFIL on): the PC prints
+ * only a list the 16:31 cron made, so it never runs the last check a second time beside the cron's. */
+export async function holdListDueNow(now: Date, load: HoldListStore['load'], make = true): Promise<boolean> {
   if (!listDue(now)) return false
-  try { return holdListDue(now, await load(istDay(now))) } catch (cause) { console.error('hold list due not read:', cause instanceof Error ? cause.message : String(cause)); return false }
+  try { return holdListDue(now, await load(istDay(now)), make) } catch (cause) { console.error('hold list due not read:', cause instanceof Error ? cause.message : String(cause)); return false }
 }
 /** The page's hook: print at most once per server read, and not while another print is on the page. */
 export const shouldPrintHoldList = (due: boolean, busy: boolean, read: string | undefined, tried: string | null): boolean => due && !busy && !!read && read !== tried
@@ -154,6 +160,9 @@ export interface HoldListStore {
 export interface HoldListDeps extends HoldListStore {
   openOrders(): Promise<{ orders: SlipOrder[]; truncated: boolean }>
   slips(orderIds: readonly string[]): Promise<HoldSlip[]>
+  /** D215, given only with AUTO_FULFIL on: the last check over every courier (`last-check.ts`), its facts recorded before the
+   * list is stored, so the list read back carries its gap. Never throws. */
+  check?(day: string): Promise<{ rows: readonly HoldRow[] }>
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -166,7 +175,10 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   if (stored) return stored
   const { orders, truncated } = await deps.openOrders()
   if (truncated) throw new Error('Shopify has more open orders than Loupe reads in one go, so the hold list would be incomplete. Archive old fulfilled orders in Shopify.')
-  const rows = holdList(day, orders, await deps.slips(orders.map(order => order.id)))
+  const held = holdList(day, orders, await deps.slips(orders.map(order => order.id)))
+  // D215: the last check's lines on top; an order already on today's sections stays there, once (lead: one list).
+  const check = deps.check ? await deps.check(day) : null
+  const rows = check ? [...check.rows.filter(row => !held.some(other => other.orderName === row.orderName)), ...held] : held
   const { list, made } = await deps.save(day, rows, by)
   if (made) await deps.record(list.id, 'hold_list.made', { day, held: rows.length, ...count(rows) }, by)
   return list
@@ -182,7 +194,7 @@ export async function printHoldList(now: Date, by: string, deps: HoldListDeps, {
   if (day === today && !listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
   const list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
   if (!list) throw new HoldListRefused('No hold list was made that day.')
-  if (!list.rows.length) throw new HoldListRefused(day === today ? 'No held orders today. Nothing to print.' : 'No held orders that day. Nothing to print.')
+  if (!printable(list)) throw new HoldListRefused(day === today ? 'No held orders today. Nothing to print.' : 'No held orders that day. Nothing to print.')
   if (auto && !(await deps.markAutoPrinted(day))) throw new HoldListRefused('The office PC already printed today\'s hold list.')
   const first = await deps.markPrinted(day, by)
   await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, held: list.rows.length, ...(auto ? { auto } : {}) }, by)
@@ -194,7 +206,7 @@ export async function checkHoldList(day: string, by: string, deps: HoldListStore
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HoldListRefused('Reload Dispatch and try again.')
   const list = await deps.load(day)
   if (!list) throw new HoldListRefused('There is no hold list for that day yet.')
-  if (!list.rows.length) throw new HoldListRefused('No held orders that day. Nothing to check.')
+  if (!printable(list)) throw new HoldListRefused('No held orders that day. Nothing to check.')
   if (!list.printedAt) throw new HoldListRefused('Print the hold list first, tick each order on the paper, then press Hold list checked.')
   const already = (who: string | null, at: string | null) => `Already checked${who ? ` by ${who}` : ''}${at ? ` at ${istClock(new Date(at))} IST` : ''}.`
   if (list.checkedAt) return already(list.checkedBy, list.checkedAt)
@@ -211,7 +223,7 @@ export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(in
   if (!listDue(now)) return { day, skipped: 'before 4:31 pm IST' }
   let list: HoldList | null = null, failed: string | null = null
   try { list = await ensureHoldList(day, CRON_ACTOR, deps) } catch (cause) { failed = cause instanceof Error ? cause.message : String(cause) }
-  if (list && !list.rows.length) {
+  if (list && !printable(list)) {
     await deps.alert({ kind: 'hold_list_none', key: `hold_list_none:${day}`, headline: 'Hold list: none today' })
     return { day, held: 0, alert: 'hold_list_none' }
   }

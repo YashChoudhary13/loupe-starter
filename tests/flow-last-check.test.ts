@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { CourierId } from '@/lib/couriers/types'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
-import type { HoldList } from '@/lib/flow/hold-list'
-import { renderHoldList } from '@/lib/flow/hold-list-render'
+import { holdListDue, printHoldList, runHoldListCron, type CheckGap, type HoldList, type HoldListDeps, type HoldRow } from '@/lib/flow/hold-list'
+import { renderCourierCheck, renderHoldList } from '@/lib/flow/hold-list-render'
 import { lastCheck, type CheckDeps, type CheckSlip } from '@/lib/flow/last-check'
 import type { AlertInput, PageKind } from '@/lib/flow/types'
-import type { SlipPrintRow } from '@/lib/slips/types'
+import type { SlipOrder, SlipPrintRow } from '@/lib/slips/types'
 import { X, X2 } from './helpers/scan-case'
 import { gid, shopOrder, slip, world } from './helpers/scan-world'
 
@@ -171,5 +171,73 @@ describe('with the switch not on, the hold list paper is byte for byte today\'s'
   it('as printed late by the office PC, and as opened plainly from Dispatch', () => {
     expect(renderHoldList(list, true)).toBe(fixture('hold-list-paper-late.html'))
     expect(renderHoldList({ ...list, printedAt: null, printedBy: null, rows: list.rows.slice(1, 3) }, false, '/dispatch?tab=hold')).toBe(fixture('hold-list-paper-plain.html'))
+  })
+})
+
+describe('the 4:30 pm hold list carries the last check on top (AUTO_FULFIL on)', () => {
+  const DAY = '2026-12-16', IST = (hhmm: string) => new Date(`${DAY}T${hhmm}:00+05:30`)
+  const held = (n: number): SlipOrder => ({ id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-16T05:00:00Z', note: null, tags: [], email: null, phone: null, financialStatus: 'PAID', fulfillmentStatus: 'ON_HOLD', total: 100,
+    customer: null, billingAddress: null, shippingAddress: null, fulfillmentOrders: [{ id: `fo${n}`, status: 'ON_HOLD', holdReasons: [] }], lines: [] })
+  const keep = (n: number, reason = 'on hold'): HoldRow => ({ orderName: `Qimati${n}`, courier: 'DTDC', reason, section: 'keep' })
+  /** The hold list's store in memory; `check` given as the store gives it with the switch on, its gap read back with the list. */
+  function listWorld(orders: SlipOrder[], check?: { rows: HoldRow[]; gap?: CheckGap }) {
+    const lists = new Map<string, HoldList>(), alerts: AlertInput[] = []
+    const withGap = (list: HoldList): HoldList => (check?.gap ? { ...list, check: check.gap } : list)
+    const deps: HoldListDeps & { alert(input: AlertInput): Promise<void> } = {
+      load: async day => (lists.has(day) ? withGap({ ...lists.get(day)! }) : null),
+      save: async (day, rows) => {
+        if (!lists.has(day)) { lists.set(day, { id: `list-${day}`, day, rows: [...rows], printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null }); return { list: withGap({ ...lists.get(day)! }), made: true } }
+        return { list: withGap({ ...lists.get(day)! }), made: false }
+      },
+      markPrinted: async () => true, markAutoPrinted: async () => true, markChecked: async () => true, record: async () => {},
+      openOrders: async () => ({ orders, truncated: false }), slips: async () => [], alert: async input => { alerts.push(input) },
+      ...(check ? { check: async () => ({ rows: check.rows }) } : {}),
+    }
+    return { deps, lists, alerts }
+  }
+  it('puts the check\'s lines on top of today\'s sections; an order already on today\'s sections stays there, once', async () => {
+    const w = listWorld([held(10310)], { rows: [keep(10305), keep(10310), { orderName: 'Qimati10301', courier: 'DELHIVERY', reason: 'cancelled number', section: 'keep' }] })
+    const list = await printHoldList(IST('16:31'), 'pc@example.test', w.deps)
+    expect(list.rows.map(row => [row.section, row.orderName])).toEqual([['keep', 'Qimati10305'], ['keep', 'Qimati10301'], ['window', 'Qimati10310']])
+  })
+  it('with the switch not on (no check given) the list is today\'s, row for row', async () => {
+    const off = await printHoldList(IST('16:31'), 'pc@example.test', listWorld([held(10310)]).deps)
+    expect(off.rows).toEqual([{ orderName: 'Qimati10310', courier: 'No slip', reason: 'on hold in Shopify', section: 'window' }]); expect(off.check).toBeUndefined()
+  })
+  it('a check that could not be completed prints even with no line, its paper says so, and no "Hold list: none today" goes', async () => {
+    const w = listWorld([], { rows: [], gap: { unchecked: 12 } })
+    expect(await runHoldListCron(IST('16:31'), w.deps)).toMatchObject({ held: 0 }); expect(w.alerts).toEqual([])
+    expect(holdListDue(IST('16:35'), { rows: [], autoPrintedAt: null, check: { unchecked: 12 } }, false)).toBe(true)
+    const html = renderHoldList(await printHoldList(IST('16:40'), 'pc@example.test', w.deps, { auto: true }))
+    expect(html).toContain('The check could not be completed: 12 parcels not checked.')
+    const none = listWorld([], { rows: [] })
+    await runHoldListCron(IST('16:31'), none.deps); expect(none.alerts.map(alert => alert.kind)).toEqual(['hold_list_none'])
+  })
+  it('with the switch on the office PC waits for the list the 16:31 cron makes, so the check never runs twice at once', () => {
+    expect(holdListDue(IST('16:31'), null, false)).toBe(false)
+    expect(holdListDue(IST('16:33'), { rows: [keep(1)], autoPrintedAt: null }, false)).toBe(true)
+    expect(holdListDue(IST('16:31'), null)).toBe(true) // switch off: as today
+  })
+  it('on paper: each check line in fixed words with the parcel it is in, "to check" on top, today\'s lines as they were', () => {
+    const list: HoldList = { id: 'l1', day: DAY, printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null, check: { unchecked: 1 }, rows: [
+      keep(10305), { orderName: 'Qimati10307', courier: 'DTDC', reason: 'cancelled', section: 'out', parcel: 10306 },
+      { orderName: 'Qimati10304', courier: 'DELHIVERY', reason: 'held at print, goes with it', section: 'first', parcel: 10308 },
+      { orderName: 'Qimati10309', courier: 'DTDC', reason: 'Hold -> In progress', section: 'pages' },
+      { orderName: 'Qimati10310', courier: 'DTDC', reason: 'on hold in Shopify', section: 'window', parcel: 10311 }] }
+    const html = renderHoldList(list)
+    expect(html).toContain('<strong>5 to check</strong>')
+    expect(html).toContain('The check could not be completed: 1 parcel not checked.')
+    expect(html.indexOf('Keep back · 1')).toBeLessThan(html.indexOf('Take out · 1')); expect(html.indexOf('Pages not printed yet · 1')).toBeLessThan(html.indexOf("Today's orders on hold · 1"))
+    expect(html).toContain('<td class=no>10305</td><td class=co>DTDC<small>on hold</small></td>')
+    expect(html).toContain('<td class=no>10307</td><td class=co>DTDC<small>Take out 10307&#39;s pieces from 10306&#39;s parcel: cancelled</small></td>')
+    expect(html).toContain('<td class=no>10304</td><td class=co>DELHIVERY<small>held at print, goes with it · in 10308&#39;s parcel</small></td>')
+    expect(html).toContain('<td class=no>10309</td><td class=co>DTDC<small>Hold -&gt; In progress</small></td>')
+    expect(html).toContain('<td class=no>10310</td><td class=co>DTDC<small>in 10311&#39;s parcel: lift the hold or take it out</small></td>')
+    expect(html).not.toMatch(/Test Buyer|Lane|\+91/)
+  })
+  it('a courier\'s check on paper names the courier and "before the pickup"', () => {
+    const html = renderCourierCheck({ id: 'check', day: DAY, printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null, rows: [keep(10305)] }, 'DTDC')
+    expect(html).toContain('<b>DTDC · BEFORE THE PICKUP</b>'); expect(html).toContain('<title>Qimati check before the DTDC pickup 2026-12-16</title>'); expect(html).toContain('<strong>1 to check</strong>')
+    expect(html).not.toContain('HOLD LIST'); expect(html).not.toContain('Hold list checked')
   })
 })
