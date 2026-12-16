@@ -72,7 +72,8 @@ async function photo(texts: string[]): Promise<Buffer> {
   const layers = await Promise.all(texts.map(async (text, at) => ({ input: await bar(text), left: 150 + at * 650, top: 200 + at * 250 })))
   return sharp({ create: { width: 1600, height: 900, channels: 3, background: '#c9b28f' } }).composite(layers).jpeg({ quality: 80 }).toBuffer()
 }
-const clubSlip = { order_number: 10306, printed_at: '2026-12-16T05:00:00Z', strip: { with: [{ number: 10307, status: 'PACK' }, { number: 10301, status: 'HOLD' }] } } as unknown as SlipPrintRow
+// A D tracking slip (numbered by hand) whose strip sends 10307 and keeps 10301 out (HOLD).
+const clubSlip = { order_number: 10306, printed_at: '2026-12-16T05:00:00Z', strip: { carrier: 'DTDC', dTracking: true, with: [{ number: 10307, status: 'PACK' }, { number: 10301, status: 'HOLD' }] } } as unknown as SlipPrintRow
 const inserted = (table: string) => db.writes.filter(write => write.table === table && write.op === 'insert').map(write => write.value as Record<string, unknown>)
 const updated = () => db.writes.filter(write => write.table === 'parcel_photos' && write.op === 'update')
 /** The bot's request, then the decoding that follows its answer. */
@@ -135,6 +136,18 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
     expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: 'Arrived after its tracking window was read.' })])
     expect(updated()).toEqual([])
     expect(inserted('events')).toEqual([])
+  })
+  it('on: files a pair under a held order its booked slip brings into the parcel, never one a hand-numbered slip keeps out', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    // A booked slip (its own X number): a HOLD entry is an older order brought from hold into this parcel (R3.4, R7.8).
+    mocks.slips.mockResolvedValue([{ ...clubSlip, strip: { ...clubSlip.strip, dTracking: undefined, tracking: { number: 'X1011864850', addressKey: 'k' } } }])
+    await store(['Qimati10306', 'D1029635237'], 'wa-40.jpg')
+    expect(updated()[0].value).toMatchObject({ order_numbers: [10306, 10307, 10301] })
+    // A D tracking slip, numbered by hand: a HOLD entry stays out of the parcel.
+    db.writes = []
+    mocks.slips.mockResolvedValue([clubSlip])
+    await store(['Qimati10306', 'D1029635237'], 'wa-41.jpg')
+    expect(updated()[0].value).toMatchObject({ order_numbers: [10306, 10307] })
   })
   it('on: a pair whose slip cannot be read is filed under its order alone', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')

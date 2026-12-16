@@ -11,6 +11,7 @@ import { slipMarks } from '@/lib/dispatch/scan-slips'
 import { supabasePushStore } from '@/lib/dispatch/store'
 import { typedDeps } from '@/lib/dispatch/typed'
 import { handList } from '@/lib/flow/dispatch-views'
+import { handCourier } from '@/lib/flow/summary'
 import { makeThumbnail } from '@/lib/images/image'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -321,12 +322,15 @@ function decodeLater(id: string, storageKey: string): void {
     .finally(() => { decodingNow.delete(id) })
 }
 
-/** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph: never one it lists as
- * staying out (HOLD), which Find would then show in a parcel it was never in. None when the slip is unreadable. */
+/** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph. A HOLD entry means two
+ * things: on a slip numbered by hand (D tracking, Tirupati, India Post …) an order that stays out, never filed here, or Find
+ * would show it in a parcel it was never in; on a booked slip an older order brought from hold into the parcel (R3.4,
+ * R7.8), filed with it. None when the slip is unreadable. */
 async function stripOrders(order: number): Promise<number[]> {
   try {
     const [slip] = (await loadRowsByNumbers([order])).sort((a, b) => b.printed_at.localeCompare(a.printed_at))
-    return [...new Set((slip?.strip.with ?? []).filter(item => item.status !== 'HOLD').map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
+    const byHand = !!slip && !!handCourier(slip.strip)
+    return [...new Set((slip?.strip.with ?? []).filter(item => !(byHand && item.status === 'HOLD')).map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
   } catch { return [] }
 }
 
