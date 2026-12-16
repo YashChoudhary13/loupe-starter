@@ -52,13 +52,10 @@ export async function listDispatchOrders(client: ShopifyClient): Promise<{ order
   return { orders, truncated: true }
 }
 
-/** One order, fresh, for a push or a scan (D191): fulfilment orders (with their holds' reasons, R7.8) and fulfilments, and
+/** One order as a push or a scan reads it (D191): fulfilment orders (with their holds' reasons, R7.8) and fulfilments, and
  * what a scan also checks — payment, what the packing list's hold rule reads (status, note, tags), and the delivery address
- * the DTDC number was booked for. */
-export async function readDispatchOrder(client: ShopifyClient, id: string): Promise<DispatchOrderDetail> {
-  const data = await client.graphql<{ order: RawOrder | null }>(`
-    query LoupeDispatchOrder($id: ID!) {
-      order(id: $id) {
+ * the DTDC number was booked for. One fragment for one order and for many (`readDispatchOrders`). */
+const DISPATCH_ORDER = `
         id name closed cancelledAt displayFinancialStatus displayFulfillmentStatus note tags phone
         shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
@@ -66,11 +63,8 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
         fulfillmentOrders(first: 10) {
           nodes { id status fulfillmentHolds { id reason } supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage }
-        }
-      }
-    }`, { id: orderGid(id) })
-  const order = data.order
-  if (!order) throw new OrderUnavailableError()
+        }`
+function toDetail(order: RawOrder): DispatchOrderDetail {
   return {
     id: order.id, name: order.name, closed: order.closed, cancelledAt: order.cancelledAt,
     financialStatus: order.displayFinancialStatus ?? '', fulfillmentStatus: order.displayFulfillmentStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
@@ -84,6 +78,33 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
     // ED2: the very fields `slip-orders.ts` maps for a slip (its image aside), so `slipLines` builds the same keys.
     ...(order.lineItems ? { lines: order.lineItems.nodes.map((line): SlipLine => ({ title: line.title, variantTitle: line.variantTitle, sku: line.sku, quantity: line.quantity, unfulfilledQuantity: line.unfulfilledQuantity, requiresShipping: line.requiresShipping, imageUrl: null })), linesComplete: !order.lineItems.pageInfo.hasNextPage } : {}),
   }
+}
+
+/** One order, fresh, for a push or a scan (D191). */
+export async function readDispatchOrder(client: ShopifyClient, id: string): Promise<DispatchOrderDetail> {
+  const data = await client.graphql<{ order: RawOrder | null }>(`
+    query LoupeDispatchOrder($id: ID!) {
+      order(id: $id) {${DISPATCH_ORDER}
+      }
+    }`, { id: orderGid(id) })
+  if (!data.order) throw new OrderUnavailableError()
+  return toDetail(data.order)
+}
+
+/** D215 (the last check on paper): these orders, `size` a call through `nodes`, each as `readDispatchOrder` reads it, by
+ * order id. One Shopify does not return (deleted, too old for the app) is absent. A call Shopify refuses throws; the
+ * caller reads one by one instead. */
+export async function readDispatchOrders(client: ShopifyClient, ids: readonly string[], size = 25): Promise<Map<string, DispatchOrderDetail>> {
+  const orders = new Map<string, DispatchOrderDetail>()
+  for (let start = 0; start < ids.length; start += size) {
+    const data = await client.graphql<{ nodes: (RawOrder | null)[] }>(`
+    query LoupeDispatchOrdersById($ids: [ID!]!) {
+      nodes(ids: $ids) { ... on Order {${DISPATCH_ORDER}
+      } }
+    }`, { ids: ids.slice(start, start + size).map(orderGid) })
+    for (const raw of data.nodes) if (raw?.id) orders.set(raw.id, toDetail(raw))
+  }
+  return orders
 }
 
 /** Releases the named holds of each fulfilment order (D191, R7.8: an older order held at print leaving with its customer's

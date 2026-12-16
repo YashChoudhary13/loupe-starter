@@ -14,7 +14,7 @@ const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asi
  * to pickup scan took up to 1.5 h and more for 21 parcels; a hub inscan as the first proof came up to 3.44 h after it). */
 export const LATE_PICKUP_MS = 2 * 3_600_000
 export const LATE_HUB_MS = 4 * 3_600_000
-/** When a parcel can first leave the office, IST minutes: DTDC's van from 15:00, Delhivery's from 11:30, P1's departure window
+/** When a parcel can first leave the office, IST minutes: DTDC's van from 15:00, Delhivery's from 10:45, P1's departure window
  * (flow/react.ts, D215), one value for the late-hold guard and this job (lead, 16 Dec, partner round 4). */
 export const LEAVES_FROM: Readonly<Record<CourierId, number>> = { DTDC: DTDC_WINDOW_FROM, Delhivery: DELHIVERY_WINDOW_FROM }
 /** The first moment the parcel could have left: its courier's window start on the IST day its slip printed, or the print

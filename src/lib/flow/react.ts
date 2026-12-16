@@ -33,6 +33,8 @@ export interface WatchRow {
   travellers?: readonly Traveller[]
   /** D215: when the page that booked each live number printed, read only with AUTO_FULFIL on; a number not in it never waits. */
   booked?: Readonly<Record<string, string>>
+  /** Ruling 5 (owner, 16 Dec): for a rider, the order numbers of every order of its parcel, its carrier and every rider, itself too. */
+  parcelOrders?: readonly number[]
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
  * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). `added`: the orders with an `added` page
@@ -66,6 +68,8 @@ const active = (f: FlowFulfilment) => !['CANCELLED', 'ERROR', 'FAILURE'].include
 const clean = (number: string | null | undefined): string => (number ?? '').replace(/\s+/g, '').toUpperCase()
 const courierName = (strip: SlipStrip): string => (strip.carrier === 'Speed Post' ? 'India Post' : strip.carrier ?? 'no courier chosen')
 const gone = (o: FlowOrder) => !!o.cancelledAt || GONE.has(o.financialStatus)
+/** Ruling 5: the newest order of a parcel goes: In progress, not held, not cancelled, not sent. */
+const leaves = (o: FlowOrder) => !gone(o) && !heldReason(o) && o.fulfillmentStatus !== 'FULFILLED' && o.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
 /** Fulfilments made at or after `from`: a part fulfilment from before the slip printed is not this parcel leaving. */
 const sentSince = (o: FlowOrder, from: number) => o.fulfillments.filter(f => active(f) && Date.parse(f.createdAt) >= from)
 
@@ -79,29 +83,38 @@ export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
 }
 
 /** D215, the departure window (partner round 4): from these IST times until 09:00 the next morning a courier may hold any parcel
- * printed before: DTDC records pickup scans from 15:54, so 15:00; Delhivery picks up from 11:55, so 11:30. Every day counts. */
-export const DTDC_WINDOW_FROM = 15 * 60, DELHIVERY_WINDOW_FROM = 11 * 60 + 30
-const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: DTDC_WINDOW_FROM, say: '3:00 pm' }, Delhivery: { at: DELHIVERY_WINDOW_FROM, say: '11:30 am' } }
+ * printed before. The owner (16 Dec): Delhivery picks up between 11:00 and 14:00, so 10:45; the DTDC partner once came between
+ * 15:30 and 16:00, so 15:00 stays. There is never a pickup on Sunday: no window opens that day (`pickupDay`). */
+export const DTDC_WINDOW_FROM = 15 * 60, DELHIVERY_WINDOW_FROM = 10 * 60 + 45
+const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: DTDC_WINDOW_FROM, say: '3:00 pm' }, Delhivery: { at: DELHIVERY_WINDOW_FROM, say: '10:45 am' } }
 const MORNING_IST = 9 * 60 // the 09:00 morning check
+const DAY_MS = 86_400_000
 const istAt = (day: string, minutes: number): number => Date.parse(`${day}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}:00+05:30`)
+/** A courier may come that IST day: every day but Sunday (owner, 16 Dec). */
+export const pickupDay = (day: string): boolean => new Date(`${day}T12:00:00+05:30`).getUTCDay() !== 0
 /** D215 seam C (partner review 3, failure 3): an automatic cancel, asked `now`, of a number whose page printed at `printedAt`: in a
- * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; by day after such a night the courier is asked
- * first ('ask'); null: before its first pickup, as today. */
+ * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; outside every window, a parcel on paper
+ * before the last window that opened closed is asked about first ('ask': by day after such a night, and since no window opens
+ * on a Sunday, from Sunday's pickup time to Monday's); null: never exposed to a pickup, as today. */
 export function lateCancel(courier: CourierId, printedAt: string | undefined, now: Date): Date | 'ask' | null {
-  const minutes = istMinutes(now), day = minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at
-  return lateHold(courier, printedAt, now) ?? (day && lateHold(courier, printedAt, new Date(istAt(istDay(now), MORNING_IST) - 1)) ? 'ask' : null)
+  const late = lateHold(courier, printedAt, now)
+  if (late) return late
+  let closed = lastMorning(now) // the 09:00 that closed the last window that opened: the window of a Sunday never did
+  while (!pickupDay(istDay(new Date(closed - DAY_MS)))) closed -= DAY_MS
+  return printedAt === undefined || Date.parse(printedAt) < closed ? 'ask' : null
 }
 /** The most recent 09:00 IST at or before `now` (epoch ms): where every departure window ends. */
-export const lastMorning = (now: Date): number => { const today = istAt(istDay(now), MORNING_IST); return now.getTime() >= today ? today : today - 86_400_000 }
+export const lastMorning = (now: Date): number => { const today = istAt(istDay(now), MORNING_IST); return now.getTime() >= today ? today : today - DAY_MS }
 /** The words of a page whose cancel `requestCancel` holds back (seam C). */
 export const WAITS = { morning: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).', unread: 'Waits for the courier\'s status. Loupe asks again by itself.' } as const
 /** D215: a hold or change first seen (`seen`) inside the departure window, on a number whose page printed before it (`printedAt`,
  * when the page that booked it printed; none known is protected, round 4), may find the parcel with the courier: its cancel waits
- * until the next 09:00, the moment returned. null: R4.1, cancelled at once. */
+ * until the next 09:00, the moment returned. null: R4.1, cancelled at once; no window opens on a Sunday. */
 export function lateHold(courier: CourierId, printedAt: string | undefined, seen: Date): Date | null {
   const minutes = istMinutes(seen)
   if ((minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at) || (printedAt !== undefined && Date.parse(printedAt) >= seen.getTime())) return null
-  return new Date(istAt(istDay(minutes < MORNING_IST ? seen : new Date(seen.getTime() + 86_400_000)), MORNING_IST))
+  if (!pickupDay(istDay(minutes < MORNING_IST ? new Date(seen.getTime() - DAY_MS) : seen))) return null // the window would have opened on a Sunday
+  return new Date(istAt(istDay(minutes < MORNING_IST ? seen : new Date(seen.getTime() + DAY_MS)), MORNING_IST))
 }
 
 /** R6.3: each fulfilment made since the slip printed and since the watcher started, against the number Loupe assigned.
@@ -173,9 +186,21 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
   // D215 partner round 5, item e: with AUTO_FULFIL on there is no hand-over scan to say "Cancelled, take its items out" (R7.7), so
   // a printed rider cancelled before it left is told at once, at any hour (inside the departure window with the line for a parcel gone).
-  const rides = row.strip.ridesOn, told: Action[] = ctx.autoFulfil && rides && !live.length && cancelledUnsent(fresh) ? [{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:cancelled`, headline: `${row.order_name} was cancelled.`, lines: [`Take its pieces out of Qimati${rides.order}'s parcel (${rides.number}).`, ...(lateHold(rides.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } }] : []
+  // Ruling 5 (c, owner, 16 Dec): no piece is taken out of a clubbed parcel, and a cancelled order's pieces must not ship: the whole parcel waits.
+  const rides = row.strip.ridesOn, told: Action[] = ctx.autoFulfil && rides && !live.length && cancelledUnsent(fresh) ? [{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:cancelled`, headline: `${row.order_name} was cancelled and is packed in Qimati${rides.order}'s parcel (${rides.number}).`, lines: ['Keep the whole parcel back.', ...(lateHold(rides.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : []), 'Ask the owner.'], orders: [row.order_number] } }] : []
   if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...told, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
+    // Ruling 5 (owner, 16 Dec 22:30), AUTO_FULFIL on: no piece is taken out of a clubbed parcel; its newest order (the highest order
+    // number among its carrier and riders) decides for it all. An older order held while the newest goes is cancelled, told and
+    // marked in nothing: the parcel goes complete, P3's job releasing that hold. A rider's parcel unknown: it is told as the newest.
+    // Holds only (lead, 16 Dec): an order not fully paid does not ship (R1.3) and keeps the rules from before, the alerts too.
+    const on = row.strip.ridesOn, rider = !!on && !live.length, hold = !!holdReason(fresh) && PAID.has(fresh.financialStatus)
+    const clubbed = !!ctx.autoFulfil && hold && (rider || (live.length > 0 && (riders.length > 0 || row.strip.with.length > 0)))
+    const top = Math.max(...(rider ? row.parcelOrders ?? [row.order_number] : [row.order_number, ...riders.map(r => r.order_number)]))
+    if (clubbed && top > row.order_number) {
+      const newest = riders.find(r => r.order_number === top)?.order
+      if (rider || (newest && leaves(newest))) return edits(row, fresh, ctx) // an older rider: the newest order's own row speaks
+    }
     // D215: with AUTO_FULFIL on, a number whose own slip printed before the pickup time keeps its number until 09:00 the next
     // morning when the hold is first seen late (`lateHold`), as its parcel may be in the van; from then on, R4.1 as before.
     const seen = row.held_at ? new Date(row.held_at) : now
@@ -186,17 +211,29 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     const out: Action[] = [...(going.some(n => due(n)) ? [{ do: 'ask', courier: going[0]!.courier, numbers: going.map(n => n.number) } as Action] : going.map(({ courier, number }): Action => ({ do: 'cancel', courier, number, reason: 'hold' }))), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
     if (row.held_at) return out
     const numbers = (some: readonly HeldNumber[]) => some.map(n => `${n.courier} number ${n.number}`).join(', ')
+    const cancelledWhen = () => `Its ${numbers(late)} is cancelled ${istDay(wait(late[0])!) === istDay(now) ? 'this' : 'tomorrow'} morning if the courier never scans it.`
+    // Ruling 5 (a), D215 seam D: the newest order of a clubbed parcel held, switch on: told at once to the owner and the team, at any
+    // hour (no hand-over scan now), to keep the whole parcel back; inside the departure window it may have left (round 4, item 5:
+    // its release then waits for the morning read, so its hold mark stays and P3 leaves the parcel to a person). A carrier that is
+    // not the newest says nothing: the newest's own row does.
+    if (clubbed) {
+      if (top <= row.order_number) {
+        const number = rider ? on!.number : live[0].number, others = [...new Set([...row.strip.with.map(item => item.number), ...riders.map(r => r.order_number)])].filter(n => n !== row.order_number)
+        const headline = rider ? `${row.order_name} is on hold and is packed in Qimati${on!.order}'s parcel (${number}).` : `${row.order_name} is on hold; ${others.map(n => `Qimati${n}`).join(', ')} ${others.length === 1 ? 'is' : 'are'} packed in its parcel (${number}).`
+        const lines = ['Keep the whole parcel back.', ...(lateHold(rider ? on!.courier : live[0].courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : []), ...(late.length ? [cancelledWhen()] : [])]
+        out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:${rider ? 'rider' : 'club'}`, headline, lines, orders: [row.order_number] } })
+      }
+      return [...out, ...handOver(row), { do: 'held', at }]
+    }
     // D215: told at once, office open or not, under a key that names the numbers (a later hold with another number is told too).
     if (late.length) {
-      const until = wait(late[0])!, lines = ['If the parcel is still in the office, take it out.', `Its ${numbers(late)} is cancelled ${istDay(until) === istDay(now) ? 'this' : 'tomorrow'} morning if the courier never scans it.`]
+      const lines = ['If the parcel is still in the office, take it out.', cancelledWhen()]
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:${late.map(n => n.number).join(',')}`, headline: `${row.order_name} was put on hold after ${PICKUP_FROM[late[0].courier].say}.`, lines, orders: [row.order_number] } })
     }
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
-    const on = row.strip.ridesOn // D215 seam D: a printed rider held, switch on: told at once, at any hour (no hand-over scan now)
-    // Round 4, item 5: inside the departure window its carrier's parcel may have left; its release then waits for the morning read
-    // (rideWaits in book.ts), so its hold mark stays and P3 leaves the parcel to a person.
-    if (ctx.autoFulfil && on && !live.length) out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:rider`, headline: `${row.order_name} was put on hold.`, lines: [`Take its pieces out of Qimati${on.order}'s parcel (${on.number}).`, ...(lateHold(on.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } })
+    // D215 seam D, a printed rider not fully paid (the holds are ruling 5's, above): told at once, at any hour, as before.
+    if (ctx.autoFulfil && rider) out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:rider`, headline: `${row.order_name} was put on hold.`, lines: [`Take its pieces out of Qimati${on!.order}'s parcel (${on!.number}).`, ...(lateHold(on!.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } })
     else if (ctx.officeClosed && (going.length || !live.length)) {
       const lines = [going.length ? `Its ${numbers(going)} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })

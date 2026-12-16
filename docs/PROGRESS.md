@@ -27,6 +27,65 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D215: the owner's answers (22:10) in the last check and the window (package P1, dormant)
+
+**Goal this session:** apply the owner's answers on how the floor works: pickup times and Sundays, a paper of only the parcels
+to pull out of the packed stack, and clubbing inside the window before 4:30 pm by one courier read.
+
+**Built:**
+- `flow/react.ts` → `DELHIVERY_WINDOW_FROM` 10:45; `pickupDay` (no window on Sunday); `lateCancel` asks about a parcel exposed to
+  the last window that opened (Saturday's, over a Sunday).
+- `flow/last-check.ts` → checks at 10:30 (Delhivery) and 15:15 (DTDC), none on Sunday; only Keep back and Pages not printed
+  yet, each line the order number, the label's tracking number, the reason and "Take it out of the packed stack. Put it with the
+  hold parcels."; Check first gone; a partner the scan takes out puts its whole parcel on the list.
+- `slips/paper.ts`, `slips/book.ts` → `readsAtPrint`: inside the window before 4:30 pm the print's own courier read decides
+  whether a new order may ride (every number unproven); from 4:30 pm frozen as built.
+
+**Verified:** whole suite 2882 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as main; tsc and eslint clean.
+
+**Not finished / known broken:**
+- The two timed jobs move: Delhivery `0 5 * * *`, DTDC `45 9 * * *` (UTC), both `/api/cron/last-check`, 295 s (not installed).
+- Address change as a strip: design only (report). Ruling 5 (holds in a club) awaits the owner.
+
+**Surprises:** none.
+
+**Ruling 5 (16 Dec 22:30), built after:** the newest order of a clubbed parcel decides for it all (`react.ts`, `watch.ts` reads a
+rider's `parcelOrders`, `last-check.ts`): the newest held is told at once ("Keep the whole parcel back."), an older one held while
+the newest goes is neither cancelled, told nor marked, a cancelled rider keeps the parcel back. Suite 2891 passed, 2 failed (the
+HMAC pair), the same 23 failing files as main.
+
+**Next session should start with:** the lead's word on R3.8, R4.1, R4.4 and R7.7 (ruling 5 departs from them) and on today's hold list.
+
+## 2026-12-16 — D215: the last check on paper (package P1, dormant until AUTO_FULFIL on)
+
+**Goal this session:** build the lead's decision on the last check before the pickup: one list, an early check per
+courier, P3's dry scan as the engine, never a silent short list, and the Qimati10200 state carried every day.
+
+**Built:**
+- `src/lib/flow/last-check.ts` → the check (pure): every parcel through `dryScan`, every order In progress whose only
+  numbers are cancelled; Keep back / Take out / Check first / Pages not printed yet in fixed words; time-bounded reads,
+  the gap counted and alerted once; each courier's check time (`DTDC_CHECK_AT` 15:40, `DELHIVERY_CHECK_AT` 11:15) and print.
+- `src/lib/flow/last-check-store.ts` → its reads (unsettled slip rows, waiting pages, orders 25 a call with a one-by-one
+  fallback, P3's scan wiring), its facts and the PC's print claim in `order_flow_state`.
+- `src/lib/shopify/dispatch-orders.ts` → `readDispatchOrders` with the scan's own fragment (shared with `readDispatchOrder`).
+- `hold-list.ts`, `-render.ts`, `-store.ts`, `HoldList.tsx` → the four sections on top with the switch on; the gap line;
+  `printable`; the PC waits for the cron's list; the courier check's own header.
+- `/api/cron/last-check`, `/api/slips/last-check`, the Print slips page and `useHoldListPrint(path)` → the courier checks.
+
+**Verified:** `npx vitest run`: 2871+ passed, 2 failed, the same 23 failing files as main's baseline (database tests);
+`tsc --noEmit` and `eslint src` clean; `next build` passed. The switch-off paper equals today's byte for byte
+(`tests/fixtures/hold-list-paper-*.html`, captured before the change).
+
+**Not finished / known broken:**
+- The owner adds the two timed jobs (lead's report): `loupe-last-check-delhivery` 05:45 UTC and `loupe-last-check-dtdc`
+  10:10 UTC, both `/api/cron/last-check`, 295 s. Not in `scripts/lib/cron-jobs.ts` yet.
+- Shopify's cost cap on 25 dispatch orders a call is unproven on the real store (the run falls back to one by one).
+- No Dispatch button to reprint a courier's check (the route takes `courier=`).
+
+**Surprises:** a direct send held back by `dryScan` answers as a Stop with `wrote: 'send'` (P3 reads `wrote` first; so does the check).
+
+**Next session should start with:** one read-only call of `readDispatchOrders` with 25 real order ids on the server, to see the cost.
+
 ## 2026-12-16 — D215: released page as order + label; late-hold guard (package P1, dormant)
 
 **Goal this session:** package P1 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: the released page without items

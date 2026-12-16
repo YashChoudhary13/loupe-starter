@@ -138,13 +138,21 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'picked_up', done_at: NOW.toISOString(), last_error: 'the courier has the parcel: not cancelled' } }])
     expect([w.events, w.alerts]).toEqual([[{ id: 'c-X1', event: 'cancel.kept' }], [{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:not_sent' }]])
     // Re-check 7, item 2: the request already took X1 off its slip, so Loupe's hand list refuses it: the owner is told what to do.
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1.'] }])
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Fulfil Qimati9801 in Shopify with X1.'] }])
   })
   it('re-check 7, item 2: the slip now carries another live number (its replacement page booked it): the alert names it to cancel', async () => {
     const w = asked(PROVEN)
     w.d.liveOf = async () => ['X9']
     await runDueCancels(NOW, w.d)
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1, and cancel the unused booking X9.'] }])
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Fulfil Qimati9801 in Shopify with X1, and cancel the unused booking X9.'] }])
+  })
+  it('final look: an order cancelled in Shopify, or put on hold, gets no fulfil instruction: the owner is asked', async () => {
+    for (const [reason, why] of [['cancelled', 'it was cancelled in Shopify'], ['hold', 'it was put on hold']] as const) {
+      const w = asked(PROVEN, cancel('X1', { reason, order_number: 9801 }))
+      w.d.liveOf = async () => ['X9']
+      await runDueCancels(NOW, w.d)
+      expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', `Why it was to be cancelled: ${why}.`, 'Ask the owner.'] }])
+    }
   })
   it('unproven, not read, or the read failing: sent as today', async () => {
     for (const answer of [{ state: 'unproven' }, { state: 'unknown', why: 'not read' }] as Picked[]) {
@@ -175,8 +183,8 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
 describe('D215 partner round 5, item b: the executor decides per order, as the requests do', () => {
   // His replay: both of Qimati9801's boxes queued while unproven; at execution the main reads proven and the extra unknown.
   const PROVEN: Picked = { state: 'proven', at: Date.parse('2026-12-07T10:40:00Z'), by: 'pickup_completed' }
-  const order = (answers: Record<string, Picked>) => {
-    const rows = [cancel('X1', { order_number: 9801, state: 'due' }), cancel('X2', { order_number: 9801, state: 'due' })]
+  const order = (answers: Record<string, Picked>, reason: NumberCancel['reason'] = 'hold') => {
+    const rows = [cancel('X1', { order_number: 9801, state: 'due', reason }), cancel('X2', { order_number: 9801, state: 'due', reason })]
     const w = deps([...rows]), state = new Map(rows.map(r => [r.number, { number: r.number, state: r.state, done_at: r.done_at }]))
     const settle = w.d.settle
     w.d.settle = async (id, token, fields) => { const ok = await settle(id, token, fields), r = rows.find(row => row.id === id)!; if (ok) state.set(r.number, { number: r.number, state: fields.state, done_at: fields.done_at ?? null }); return ok }
@@ -190,6 +198,14 @@ describe('D215 partner round 5, item b: the executor decides per order, as the r
       const w = order({ X1: PROVEN, X2: extra })
       expect(await runDueCancels(NOW, w.d)).toMatchObject({ due: 2, done: 0, pickedUp: 2 })
       expect([w.courier.calls.cancel, w.settled.map(s => s.fields.state), [...new Set(w.alerts.map(a => a.key))]]).toEqual([[], ['picked_up', 'picked_up'], ['picked_up_while_cancelling:DTDC:9801:not_sent']])
+    }
+  })
+  it('partner round 6: a mixed parcel never gets a fulfil instruction, whatever the reason; one box and the other are named', async () => {
+    for (const [reason, why] of [['hold', 'it was put on hold'], ['cancelled', 'it was cancelled in Shopify'], ['address', 'its address changed']] as const) {
+      const w = order({ X1: PROVEN, X2: { state: 'unproven' } }, reason), told: { headline: string; lines?: readonly string[] }[] = []
+      const raise = w.d.alert; w.d.alert = async input => { told.push({ headline: input.headline, lines: input.lines }); return raise(input) }
+      await runDueCancels(NOW, w.d)
+      expect(told[0]).toEqual({ headline: 'One box of Qimati9801 is with DTDC (X1), the other is not (X2).', lines: ['Nothing was cancelled.', `Why it was to be cancelled: ${why}.`, 'Ask the owner.'] })
     }
   })
   it('the extra proven and the main not (the reverse): the same; both unproven: both sent as today', async () => {

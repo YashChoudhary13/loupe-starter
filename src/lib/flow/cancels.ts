@@ -183,10 +183,20 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
         await deps.record(cancel.id, 'cancel.kept', what)
         // Re-check 7, item 2: the request took these numbers off the slip, so Loupe's hand list refuses them; until a guarded write
         // can put them back (a migration), the owner is told exactly what to do, naming a booking a replacement page made.
-        const left = [...new Set([...rows.filter(row => row.state === 'picked_up').map(row => row.number), ...numbers])], many = left.length > 1
+        const kept = rows.filter(row => row.state === 'picked_up').map(row => row.number), left = [...new Set([...kept, ...numbers])], many = left.length > 1
+        // Partner round 6: a parcel only partly with the courier (a box not proven, or not read) is never told to be fulfilled.
+        const away = left.filter(n => kept.includes(n) || answers?.get(n)?.state === 'proven'), here = left.filter(n => !away.includes(n)), why = `Why it was to be cancelled: ${WHY[cancel.reason]}.`
+        const key = `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`
+        if (here.length) {
+          await deps.alert({ kind: 'picked_up_while_cancelling', key, headline: away.length === 1 && here.length === 1 ? `One box of Qimati${cancel.order_number} is with ${cancel.courier} (${away[0]}), the other is not (${here[0]}).` : `Some boxes of Qimati${cancel.order_number} are with ${cancel.courier} (${away.join(', ')}), the others are not (${here.join(', ')}).`, lines: ['Nothing was cancelled.', why, 'Ask the owner.'], orders: [cancel.order_number] })
+          return
+        }
         const unused = (deps.liveOf ? await deps.liveOf(cancel.order_id).catch(() => []) : []).filter(n => !left.includes(n))
-        await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} on ${left.join(', ')} (${many ? 'the labels that left' : 'the label that left'}).`,
-          lines: [`${many ? 'Their cancels were' : 'Its cancel was'} not sent.`, `Fulfil Qimati${cancel.order_number} in Shopify with ${left.join(', ')}${unused.length ? `, and cancel the unused booking${unused.length > 1 ? 's' : ''} ${unused.join(', ')}` : ''}.`], orders: [cancel.order_number] })
+        await deps.alert({ kind: 'picked_up_while_cancelling', key, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} on ${left.join(', ')} (${many ? 'the labels that left' : 'the label that left'}).`,
+          // Final look: the reason stays, and only an address or courier change (the parcel still goes to the customer) gets the fulfil
+          // instruction; an order cancelled in Shopify, put on hold or moved by a club rule asks the owner.
+          lines: [`${many ? 'Their cancels were' : 'Its cancel was'} not sent.`, why,
+            cancel.reason === 'address' || cancel.reason === 'courier' ? `Fulfil Qimati${cancel.order_number} in Shopify with ${left.join(', ')}${unused.length ? `, and cancel the unused booking${unused.length > 1 ? 's' : ''} ${unused.join(', ')}` : ''}.` : 'Ask the owner.'], orders: [cancel.order_number] })
         return
       }
     }

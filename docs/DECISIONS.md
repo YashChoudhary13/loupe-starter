@@ -5432,14 +5432,66 @@ unread is told, and a printed rider cancelled before it left is told at once ("T
 Known limits: a number the executor keeps was already moved off its slip by the request (`flow_request_cancel`), so the slip
 reads it as cancelled and a replacement page may already have booked; moving it back needs a guarded SQL write (a
 migration). Until then the executor's alert tells the owner what to do (re-check 7): "Qimati<N>'s parcel is already with
-<courier> on <X> (the label that left)." / "Its cancel was not sent." / "Fulfil Qimati<N> in Shopify with <X>, and cancel the
-unused booking <Y>." (Y only when the slip carries another live number, `liveOf`). After re-check 7 a cancel the window
+<courier> on <X> (the label that left)." / "Its cancel was not sent." / "Why it was to be cancelled: <reason>." / then, for an
+address or courier change only, "Fulfil Qimati<N> in Shopify with <X>, and cancel the unused booking <Y>." (Y only when the
+slip carries another live number, `liveOf`); for an order cancelled in Shopify, put on hold or moved by a club rule, "Ask
+the owner." (final look). A parcel only partly with the courier is never told to be fulfilled (partner round 6): "One box of
+Qimati<N> is with <courier> (<X1>), the other is not (<X2>)." / "Nothing was cancelled." / the reason / "Ask the owner.". After re-check 7 a cancel the window
 held starts its 2 hours of refusals at the 09:00 that released it (`lastMorning`: every attempt inside a window is held,
 so a row requested before the last 09:00 and still due after it was released then). The owner's own Change courier and
 Send again cancels are still held by the executor's window like any other: the row carries no `deliberate` mark (the
 reason column's check has no owner value, and the print's own cancels carry a person as created_by too), so telling them
 apart needs a column or a reason value: a migration, to go with the slip write above. A rider page stopped KEPT is told
 once; KEEP_FAILED once a day.
+
+The last check on paper (lead's decision, 16 Dec, and the owner's answers of 16 Dec, 22:10; AUTO_FULFIL exactly on only, no
+migration). `flow/last-check.ts`: every parcel Loupe booked (P3's `parcelsOf` over every unsettled slip row) goes through P3's
+`dryScan` (the scan engine on reads only), and every order In progress whose only numbers are cancelled (`numberCancelled`, the
+scan's own "This number was cancelled" stop: Qimati10200, scanned twice on 15 Dec) is read. Every packed parcel sits in one stack
+and held parcels are kept apart (owner), so the paper carries only the parcels a person must pull out: each line the parcel's
+order number, the tracking number on its label (a cancelled one for Qimati10200's case), the reason in fixed words ("<order>
+<reason>" for another order of the parcel) and one action, "Take it out of the packed stack. Put it with the hold parcels.", in
+two sections sorted by courier then order number: Keep back (the scan stops it; cancelled, on hold, unpaid, address changed,
+edited, cancelled number, else "ask the owner"; or an order of it the scan would take out: the whole parcel comes out, no piece
+is taken out at the stack) and Pages not printed yet (a page of an order of it still to print, by its top line, for pages whose
+parcel is in the stack: not a release or a re-send, whose parcel is outside it). A parcel that may go is never on the paper (no
+"Check first": an R7.8 partner, one the scan leaves out, one sent already). The orders are read ahead 25 a call
+(`readDispatchOrders`, the scan's own fragment) and the engine's `readOrder` answers from them; a refused batch call ends batching
+for the run. Every read is bounded by the check's time (70 s inside the 4:30 pm list, 240 s for a courier's check): a parcel not
+reached, or whose read failed or hung, is counted, the paper says "The check could not be completed: <n> parcels not checked."
+and one alert (`hold_list_unchecked`, `team`) goes; a check that read nothing says so. The 4:30 pm list gains the sections on top
+(an order already on today's sections stays there, once); its gap is kept in `order_flow_state` (`last_check:all:<day>`) and
+read back with the list, so a list with nothing but the gap still prints and sends no "Hold list: none today"; the office PC
+prints only the list the 16:31 cron made. Each courier's own check (`DELHIVERY_CHECK_AT` 10:30, `DTDC_CHECK_AT` 15:15, IST, the
+owner's times; none on Sunday; one route, `/api/cron/last-check`, made once a day, a missed minute still runs within the hour)
+prints from the office PC's Print slips page ("DTDC · BEFORE THE PICKUP") only when it has a line or a gap, its one copy claimed
+in `order_flow_state` (`last_check:<courier>:<day>:printed`); an empty check prints and sends nothing; after 4:30 pm the hold
+list carries the lines. Switch not on: no check, no read, and the hold list and its paper byte for byte as before (fixture test).
+Known limits: a change after the paper printed is the alerts' and the window's; a parcel already proven picked up still shows
+when its order is held (its alert has gone already); a re-sent parcel is not checked; the gap alert reuses the kind "Hold list
+not checked" (a new kind needs a migration); whether Shopify takes 25 dispatch orders in one call (its query cost cap) is not yet
+seen on the real store: if it refuses, the run reads one by one and may run out of its time.
+
+The owner's times (16 Dec): Delhivery picks up between 11:00 and 14:00, so its window opens at 10:45 (`DELHIVERY_WINDOW_FROM`;
+P3's `LEAVES_FROM` follows the shared constant); the DTDC partner once came between 15:30 and 16:00, so DTDC's stays at 15:00.
+There is never a pickup on Sunday: no window opens that day (`pickupDay`), and a parcel on paper before Saturday's window closed is
+still asked about first on Sunday evening and Monday morning (`lateCancel` reads back to the last window that opened). Club rule
+4a after the owner's answer: inside the window before 4:30 pm a printed parcel is no longer frozen outright; this request's own
+courier read decides, as for a parcel exposed to last night's window (`readsAtPrint`): every number unproven opens it (the day's
+club rules, R3.3; with a held carrier R3.4 moves its rider into the new parcel, as by day), proven or unknown keeps it shut (own
+number, PACK, the line). From 4:30 pm inside the window it stays shut as built; kept numbers and kept-back orders at any hour.
+Ruling 5 (the owner, 16 Dec 22:30; AUTO_FULFIL on): pieces are never taken out of a clubbed parcel; its newest order (the highest
+order number among its carrier and riders) decides for the whole parcel. The watcher (`react`, a rider's parcel read as
+`parcelOrders`): the newest held, rider or carrier, tells the owner and the team at once, at any hour, "Qimati<B> is on hold and
+is packed in Qimati<A>'s parcel (<number>). Keep the whole parcel back." (a carrier: "Qimati<A> is on hold; Qimati<…> are packed
+in its parcel (<number>)."), inside the window with "If the parcel has already left, tell the owner.", a carrier's number going
+as before and its wait said in the same alert; an older order held (a hold, never one merely not fully paid: R1.3, it does not
+ship and keeps the rules from before, lead 16 Dec) while the newest is In progress and not held is cancelled, told and marked in nothing (until now an older carrier's number was cancelled, R3.8, and the whole parcel
+waited), so the parcel goes complete and P3's job releases the hold; an older order whose newest does not go says nothing, the
+newest's own row speaks. A printed rider cancelled: "Qimati<B> was cancelled and is packed in Qimati<A>'s parcel (<number>).
+Keep the whole parcel back. Ask the owner." The last check names a parcel for its newest held, for any order cancelled or not fully
+paid, never for an older one held while the newest goes. Unchanged: the scan's own partner lines, By hand, QC and Find still say "take its
+items out" (not this package's words); today's hold list may still list an older held order that now leaves complete.
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 

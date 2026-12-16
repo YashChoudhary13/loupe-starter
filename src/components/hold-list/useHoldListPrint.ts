@@ -12,15 +12,15 @@ export const SETTLE_MS = 1_000
  * (the page's clock); `busy` is true while the page prints something else; `print` is the page's own
  * print-from-a-route. It waits SETTLE_MS and for an idle page, then tries at most once per read: a try that did not
  * print is made again on the next read; once the PC's copy is out the server stops saying due, and a second tab or PC
- * is refused it. */
-export function useHoldListPrint(due: boolean, read: string | undefined, busy: boolean, print: (path: string, init: RequestInit) => Promise<unknown>): void {
+ * is refused it. `path` (D215): the same for a courier's last check before its pickup, `/api/slips/last-check`. */
+export function useHoldListPrint(due: boolean, read: string | undefined, busy: boolean, print: (path: string, init: RequestInit) => Promise<unknown>, path = '/api/slips/hold-list'): void {
   const tried = useRef<string | null>(null)
   useEffect(() => {
     if (!shouldPrintHoldList(due, busy, read, tried.current)) return
     const timer = setTimeout(() => {
       tried.current = read ?? null
-      void print('/api/slips/hold-list', { method: 'POST', body: new URLSearchParams({ auto: '1' }) }) // the PC's copy: one a day, whatever else printed it
+      void print(path, { method: 'POST', body: new URLSearchParams({ auto: '1' }) }) // the PC's copy: one a day, whatever else printed it
     }, SETTLE_MS)
     return () => clearTimeout(timer) // the page turned busy (or the read changed) before the wait was over
-  }, [due, read, busy]) // eslint-disable-line react-hooks/exhaustive-deps -- `print` is a new function on every render
+  }, [due, read, busy, path]) // eslint-disable-line react-hooks/exhaustive-deps -- `print` is a new function on every render
 }

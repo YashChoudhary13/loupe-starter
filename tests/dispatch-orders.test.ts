@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createFulfillment, dispatchShopifyError, listDispatchOrders, readDispatchOrder, releaseHolds } from '@/lib/shopify/dispatch-orders'
+import { createFulfillment, dispatchShopifyError, listDispatchOrders, readDispatchOrder, readDispatchOrders, releaseHolds } from '@/lib/shopify/dispatch-orders'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { toOrder, type RawLine, type RawOrder } from '@/lib/shopify/slip-orders'
@@ -112,5 +112,26 @@ describe('releasing a hold (D191, R7.8)', () => {
     const one = [{ fulfillmentOrderId: 'x', holdIds: ['h'] }]
     await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: { userErrors: [{ field: ['id'], message: 'The fulfillment order is not on hold.' }] } })), one)).rejects.toThrow('The fulfillment order is not on hold.')
     await expect(releaseHolds(client(vi.fn().mockResolvedValue({ fulfillmentOrderReleaseHold: null })), one)).rejects.toThrow('Shopify did not answer the hold release.')
+  })
+})
+
+describe('reading many orders at once (D215, the last check on paper)', () => {
+  const raw = (n: number) => ({ id: `gid://shopify/Order/${n}`, name: `Qimati${n}`, closed: false, cancelledAt: null, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'IN_PROGRESS', note: null, tags: [], phone: null, shippingAddress: null,
+    fulfillments: [], fulfillmentOrders: { nodes: [fo()], pageInfo: { hasNextPage: false } }, lineItems: { nodes: [], pageInfo: { hasNextPage: false } } })
+  it('reads 25 orders a call with the very fields one order is read with, and maps each as readDispatchOrder does', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `gid://shopify/Order/${i + 1}`)
+    const graphql = vi.fn(async (_query: string, { ids: asked }: { ids: string[] }) => ({ nodes: asked.map(id => raw(Number(id.split('/').pop()))) }))
+    const orders = await readDispatchOrders(client(graphql), ids)
+    expect(graphql.mock.calls.map(([, variables]) => variables.ids.length)).toEqual([25, 5])
+    expect(graphql.mock.calls.every(([query]) => query.includes('nodes(ids: $ids)') && !query.includes('mutation'))).toBe(true)
+    const one = await readDispatchOrder(client(vi.fn().mockResolvedValue({ order: raw(7) })), '7')
+    expect(orders.get('gid://shopify/Order/7')).toEqual(one)
+    expect(orders.size).toBe(30)
+    for (const part of ['fulfillmentHolds { id reason }', 'supportedActions { action }', 'lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } }', 'fulfillments(first: 50)']) expect(graphql.mock.calls[0][0]).toContain(part)
+  })
+  it('leaves out an order Shopify does not return (deleted, or too old for the app)', async () => {
+    const graphql = vi.fn().mockResolvedValue({ nodes: [raw(1), null] })
+    const orders = await readDispatchOrders(client(graphql), ['gid://shopify/Order/1', 'gid://shopify/Order/2'])
+    expect([...orders.keys()]).toEqual(['gid://shopify/Order/1'])
   })
 })

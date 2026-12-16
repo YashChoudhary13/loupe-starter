@@ -516,18 +516,24 @@ describe('D215 round 4, item 4 (a, b, d): inside the departure window a parcel p
     w.state.now = new Date(at)
     return w
   }
-  const AFTERNOON = '2026-12-07T10:00:00Z', EARLY = '2026-12-07T09:00:00Z' // 15:30 and 14:30 IST
-  it('(a) from 15:00 a new order of the same customer books its own number; before 15:00, or the switch not on, it rides as R3.3', async () => {
+  const AFTERNOON = '2026-12-07T10:00:00Z', EARLY = '2026-12-07T09:00:00Z', EVENING = '2026-12-07T11:30:00Z' // 15:30, 14:30 and 17:00 IST
+  it('(a) inside the window from 4:30 pm a new order of the same customer books its own number; before 4:30 pm the read decides (here unproven: it rides); before 15:00, or the switch not on, it rides as R3.3', async () => {
     const ride = { order: 7314, number: 'X1000007314', courier: 'DTDC' }
     const at = async (on: boolean, when: string) => { const w = world([as(7314), as(7316)], on, when); await print(w).catch(() => null); return [w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number] }
-    expect(await at(true, AFTERNOON)).toEqual([undefined, 'X9000000001'])
-    expect([await at(true, EARLY), await at(false, AFTERNOON)]).toEqual([[ride, undefined], [ride, undefined]])
+    expect(await at(true, EVENING)).toEqual([undefined, 'X9000000001'])
+    expect([await at(true, AFTERNOON), await at(true, EARLY), await at(false, AFTERNOON)]).toEqual([[ride, undefined], [ride, undefined], [ride, undefined]])
   })
-  it('(b) a rider is never taken out of a printed parcel, also before the carrier\'s hold mark has landed', async () => {
-    const w = world([onHold(as(7314)), as(7315), as(7316)], true, AFTERNOON) // A held in Shopify; the watcher has not marked it yet
-    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
-    await print(w).catch(() => null)
-    expect([w.row(7315).strip.ridesOn, w.row(7316).strip.tracking?.number, w.state.cancels]).toEqual([{ order: 7314, number: 'X1000007314', courier: 'DTDC' }, 'X9000000001', []])
+  it('(b) inside the window from 4:30 pm a rider is never taken out of a printed parcel, also before the carrier\'s hold mark has landed', async () => {
+    const run = async (when: string) => {
+      const w = world([onHold(as(7314)), as(7315), as(7316)], true, when) // A held in Shopify; the watcher has not marked it yet
+      seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+      await print(w).catch(() => null)
+      return [w.row(7315).strip.ridesOn, w.row(7316).strip.tracking?.number, w.state.cancels]
+    }
+    expect(await run(EVENING)).toEqual([{ order: 7314, number: 'X1000007314', courier: 'DTDC' }, 'X9000000001', []])
+    // Before 4:30 pm with the read unproven (the parcel still on the table) the club rules are the day's: R3.4 moves the rider into
+    // the new order's parcel, as at 14:30 (the owner's ruling 5 on held orders in a club may change this).
+    expect(await run(AFTERNOON)).toEqual(await run(EARLY))
   })
   it('a parcel this request booked is not on paper yet: a release printing with it still joins it (R4.5)', async () => {
     const w = printWorld({ open: [as(7314), as(7316)], decide: decideParcel })
@@ -542,6 +548,36 @@ describe('D215 round 4, item 4 (a, b, d): inside the departure window a parcel p
     w.state.kept.add('X1000007314')
     await print(w).catch(() => null)
     expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number]).toEqual([undefined, 'X9000000001'])
+  })
+})
+
+describe('the owner (16 Dec): inside the window and before 4:30 pm, one courier read at print decides whether a new order may still ride', () => {
+  // A (7314) printed PACK at 10:30 IST with X1000007314; C (7316), the same customer, prints its first slip later the same day.
+  const LINE = 'Same customer as Qimati7314. Pack this one separately; do not put it in Qimati7314\'s parcel.'
+  const ride = { order: 7314, number: 'X1000007314', courier: 'DTDC' }
+  const at = async (ist: string, answer: Picked | 'none') => {
+    const w = printWorld({ open: [as(7314), as(7316)], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    const asked: string[][] = []
+    w.deps.pickedUp = async (_courier, numbers) => { asked.push([...numbers]); return new Map(answer === 'none' ? [] : numbers.map(n => [n, answer])) }
+    w.state.now = new Date(`2026-12-07T${ist}:00+05:30`)
+    await print(w).catch(() => null)
+    return { mark: w.row(7316).mark, rides: w.row(7316).strip.ridesOn ?? null, number: w.row(7316).strip.tracking?.number ?? null, words: w.row(7316).strip.words ?? null, asked }
+  }
+  it('15:30, the read says unproven: the parcel is still on the table, so C rides on it as R3.3 (one read, of every number)', async () => {
+    expect(await at('15:30', { state: 'unproven' })).toEqual({ mark: 'CLUB', rides: ride, number: null, words: expect.any(String), asked: [['X1000007314']] })
+  })
+  it('15:30, the read says proven or cannot tell: C books its own number and prints PACK with the line', async () => {
+    for (const answer of [{ state: 'proven', at: Date.parse('2026-12-07T09:45:00Z'), by: 'pickup_completed' } as Picked, { state: 'unknown', why: 'not read' } as Picked, 'none' as const]) {
+      expect(await at('15:30', answer)).toMatchObject({ mark: 'PACK', rides: null, number: 'X9000000001', words: LINE })
+    }
+  })
+  it('from 4:30 pm the window keeps it shut as built: no read, C books its own number', async () => {
+    expect(await at('16:30', { state: 'unproven' })).toMatchObject({ mark: 'PACK', rides: null, number: 'X9000000001', words: LINE, asked: [] })
+  })
+  it('before the window (14:30) nothing is read and C rides, as by day', async () => {
+    expect(await at('14:30', { state: 'proven', at: 0, by: 'pickup_completed' } as Picked)).toMatchObject({ mark: 'CLUB', rides: ride, asked: [] })
   })
 })
 
@@ -635,8 +671,9 @@ describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen
 })
 
 describe('D215, the lead\'s ruling after re-check 5: an order alone only because the customer\'s other parcel is frozen prints PACK', () => {
-  // A (7314) printed PACK at 10:30 IST with X1000007314; its customer's new order C (7316) prints at 15:30 (inside the window).
-  // Re-check 6: at 15:40 "may have left" reads wrong while A is still on the table.
+  // A (7314) printed PACK at 10:30 IST with X1000007314; its customer's new order C (7316) prints at 17:00 (inside the window,
+  // after 4:30 pm: frozen as built; before 4:30 pm a read decides, the owner, 16 Dec). Re-check 6: "may have left" reads wrong
+  // while A is still on the table.
   const LINE = 'Same customer as Qimati7314. Pack this one separately; do not put it in Qimati7314\'s parcel.'
   const run = async (open: SlipOrder[], on = true, rider = false) => {
     const w = printWorld({ open, decide: decideParcel })
@@ -644,7 +681,7 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
     onPaper(w, 7314, 'X1000007314')
     if (rider) seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
     if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
-    w.state.now = new Date('2026-12-07T10:00:00Z')
+    w.state.now = new Date('2026-12-07T11:30:00Z')
     const outcome = await print(w)
     return { w, outcome }
   }
