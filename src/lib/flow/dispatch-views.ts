@@ -1,6 +1,7 @@
 import 'server-only'
 import { cache } from 'react'
 import { listParcels, parcelRowsOf } from '@/lib/dispatch/store'
+import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
@@ -10,6 +11,7 @@ import { openAlerts } from './alerts'
 import { istDay } from './day'
 import { holdListLate, listDue, type HoldList } from './hold-list'
 import { holdListFor } from './hold-list-store'
+import { nextWorkingDay } from './morning'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
 import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
@@ -97,11 +99,13 @@ async function watchStamp(): Promise<string | null> {
 export const pickupKey = (day: string) => `pickup:delhivery:${day}`
 export const morningKey = (day: string) => `morning:${day}`
 async function jAnswers(day: string): Promise<{ picked: { dtdc: PickedUp | null; delhivery: PickedUp | null }; pickupToday: boolean }> {
-  const { data, error } = await db().from('order_flow_state').select('key,value').eq('shop_domain', shop()).in('key', [pickupKey(day), morningKey(day)])
+  // D216 (review 7): with Loupe booking the pickups, the day's parcels go with the next working day's pickup.
+  const pickup = pickupKey(serverEnv.delhiveryPickup ? nextWorkingDay(day) : day)
+  const { data, error } = await db().from('order_flow_state').select('key,value').eq('shop_domain', shop()).in('key', [pickup, morningKey(day)])
   if (error) throw new Error(READ_FAILED)
   const rows = Array.isArray(data) ? (data as { key: string; value: unknown }[]) : []
   const morning = rows.find(row => row.key === morningKey(day))?.value
-  return { picked: { dtdc: pickedOf(morning, 'DTDC'), delhivery: pickedOf(morning, 'Delhivery') }, pickupToday: rows.some(row => row.key === pickupKey(day)) }
+  return { picked: { dtdc: pickedOf(morning, 'DTDC'), delhivery: pickedOf(morning, 'Delhivery') }, pickupToday: rows.some(row => row.key === pickup) }
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/

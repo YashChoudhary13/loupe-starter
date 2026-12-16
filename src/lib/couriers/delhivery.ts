@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { istDay } from '@/lib/flow/day'
 import type { AlertInput } from '@/lib/flow/types'
-import { parcelGuess } from '@/lib/slips/dtdc'
+import { isBag } from '@/lib/slips/bags'
+import { lines } from '@/lib/slips/plan'
+import type { SlipOrder } from '@/lib/slips/types'
 import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
 
 /**
  * Delhivery at the slip printer (D194, R1.5): a parcel that goes by Delhivery is booked when its slip prints, the slip
  * carries Delhivery's label content and barcode, and the prepaid wallet is watched (R2.5). The calls are the ones the
  * owner's Mac scripts proved (`delhivery_book.py`, `delhivery_mcp.py`, the `d1-mcp-mint` proxy); the answers are read
- * in the shapes saved in `Qimati SHIPPING/delhivery-bookings` and Delhivery's public API pages. Never a pickup (R1.10).
+ * in the shapes saved in `Qimati SHIPPING/delhivery-bookings` and Delhivery's public API pages. A pickup only through
+ * `pickup`, for the next working day, when the wallet cron asks for one (D216, DELHIVERY_PICKUP).
  * Every failure is a CourierError whose kind decides R2.1: `account` waits in red with an alert, `order` moves the
  * parcel to the next courier, `unknown` may have booked (the caller asks `findByReference` first).
  */
@@ -19,13 +22,22 @@ const BASE = 'https://track.delhivery.com'
 const TIMEOUT_MS = 30_000
 /** One booking call waits at most 20 s (design 2.4 point 35); a later answer is a lost one (`unknown`). */
 const BOOK_TIMEOUT_MS = 20_000
+/** D216: one label read waits at most 10 s, so the print request's three reads stay well inside its time. */
+const LABEL_TIMEOUT_MS = 10_000
 /** The registered Delhivery One facility (302004), as `delhivery_book.py` books. */
 export const PICKUP_LOCATION = 'Qimati'
+/** D216: the pickup time Loupe asks for, the 14:00 slot of every saved answer. */
+export const PICKUP_TIME = '14:00:00'
 /** Every Loupe booking goes Express, as the Mac books by default. */
 export const MODE = 'Express'
 /** R2.5: below this many rupees the owner and the two team numbers are told. */
 export const WALLET_FLOOR = 1000
-const WAYBILL = /^\d{10,16}$/
+/** D216 (owner, 16 Dec): every Delhivery parcel is booked as 0.5 kg in a 24x17x6 cm box, whatever it holds. The guessed
+ * 30x22x12 box was billed as 1.584 kg, Rs 402 instead of Rs 109. Delhivery weighs again at its hub; DTDC keeps parcelGuess. */
+export const PARCEL = { grams: 500, cm: [24, 17, 6] } as const
+/** A Delhivery waybill: all digits (DTDC's numbers start with a letter). */
+export const WAYBILL = /^\d{10,16}$/
+type DelhiveryLabel = Extract<CourierLabel, { courier: 'Delhivery' }>
 /** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
 /** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have
@@ -42,6 +54,17 @@ const STATE: Readonly<Record<string, string>> = {
 /** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
 const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
+/** D216 (owner, 16 Dec): what a parcel holds, from its pieces still to send (a re-send of a fulfilled order: its pieces),
+ * by the bag sub-categories (`isBag`, the bag rule's titles in slips/bags.ts): bags only "Bags", jewellery only "Artificial
+ * jewellery", both "Bags and artificial jewellery". Any bag makes it HSN 4202, else 7117. The booking sends these words and
+ * the slip's label prints them. */
+export function contents(orders: readonly SlipOrder[]): { desc: string; hsn: string } {
+  const left = orders.flatMap(order => lines(order)), pieces = left.length ? left : orders.flatMap(order => order.lines.filter(line => line.requiresShipping))
+  const bags = pieces.filter(isBag).length
+  if (!bags) return { desc: 'Artificial jewellery', hsn: '7117' }
+  return { desc: bags === pieces.length ? 'Bags' : 'Bags and artificial jewellery', hsn: '4202' }
+}
+
 /** One shipment in the shape `delhivery_book.py` books. Our own data missing (no name or address, no ten-digit phone, no
  * six-digit pincode) throws `OUR_DATA` (B's code, as DTDC's adapter) before any call: no courier refused it, so it never moves courier (design 2.4
  * point 34); the print pipeline checks the same first and shows what to correct in Shopify. */
@@ -51,13 +74,13 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'The order has no name or address. Correct it in Shopify.', 'OUR_DATA')
   if (phone.length !== 10) throw new CourierError('account', 'The order has no ten-digit phone. Correct it in Shopify.', 'OUR_DATA')
   if (pin.length !== 6) throw new CourierError('account', 'The order has no six-digit pincode. Correct it in Shopify.', 'OUR_DATA')
-  const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
+  const names = parcel.orders.map(order => order.name), { desc, hsn } = contents(parcel.packed ?? parcel.orders)
   return {
     name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
     order: parcel.reference, payment_mode: 'Prepaid', cod_amount: '0', order_date: first.createdAt,
     total_amount: String(Math.round(parcel.orders.reduce((sum, order) => sum + order.total, 0) * 100) / 100),
-    products_desc: names.length > 1 ? `Artificial jewellery (${names.join(', ')})` : 'Artificial jewellery', hsn_code: '7117', quantity: String(parcel.pieces),
-    weight: String(Math.round(kg * 1000)), shipment_length: cm[0], shipment_width: cm[1], shipment_height: cm[2],
+    products_desc: names.length > 1 ? `${desc} (${names.join(', ')})` : desc, hsn_code: hsn, quantity: String(parcel.pieces),
+    weight: String(PARCEL.grams), shipment_length: PARCEL.cm[0], shipment_width: PARCEL.cm[1], shipment_height: PARCEL.cm[2],
     shipping_mode: MODE, address_type: 'home', seller_name: 'Qimati', seller_inv: first.name,
   }
 }
@@ -84,7 +107,7 @@ export function readBooking(json: unknown): string {
 /** Delhivery's packing slip as JSON (not the PDF): the sort code it routes by, and the few other label fields the slip
  * prints. Throws a plain Error without the sort code (and `label()` a CourierError when the call fails): the caller
  * catches both, the slip prints its plain header and the number stays good. */
-export function readLabel(json: unknown, number: string): CourierLabel {
+export function readLabel(json: unknown, number: string): DelhiveryLabel {
   const pkg = (json as { packages?: Record<string, unknown>[] } | null)?.packages?.find(item => String(item?.wbn) === number)
   if (!pkg || typeof pkg.sort_code !== 'string' || !pkg.sort_code.trim()) throw new Error(`Delhivery label for ${number} without its sort code`)
   const fields: Record<string, string> = {}
@@ -169,7 +192,32 @@ export function readWallet(text: string): number {
   return pick.amount
 }
 
-export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): Courier {
+/** A pickup request's answer (D216): the pickup id; `existed` when Delhivery already held one (the request is idempotent);
+ * `day`: the pickup day the answer names, the asked day when it names that one, else Delhivery's own words ('' for none). */
+export interface PickupAnswer { id: number; existed: boolean; day: string }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** Delhivery's answer to `fm/request/new` in the three shapes saved in `Qimati SHIPPING/delhivery-bookings`: a new pickup
+ * (`pickup_id` and its `pickup_date`, which Delhivery moves on its own: a Sunday or a late hour went to the next day), one
+ * that already exists (`pr_exist`, error 669, "... Already Exist for 17 Nov in slot 14:00 - 18:00"), and the wallet
+ * refusal (HTTP 400, `prepaid`: "Client wallet balance is 135.98 which is less than 500.0"). Read from the body, whatever
+ * the status: an id is an answer. Anything else throws, its code the alert's reason (WALLET, HTTP_<n>, REFUSED). */
+export function readPickup(json: unknown, status: number, asked: string): PickupAnswer {
+  const answer = (json && typeof json === 'object' ? json : {}) as { pickup_id?: unknown; pickup_date?: unknown; pr_exist?: unknown; prepaid?: unknown; rmk?: unknown; data?: { message?: unknown } | null; error?: unknown }
+  const error = answer.error && typeof answer.error === 'object' ? (answer.error as { message?: unknown }).message : answer.error
+  const said = mask(String([answer.prepaid, answer.data?.message, error, answer.rmk].find(text => typeof text === 'string' && text.trim()) ?? '')).slice(0, 200)
+  const id = Number(answer.pickup_id)
+  if (Number.isSafeInteger(id) && id > 0) {
+    if (answer.pr_exist !== true) return { id, existed: false, day: typeof answer.pickup_date === 'string' ? answer.pickup_date.slice(0, 10) : '' }
+    const at = new Date(`${asked}T00:00:00Z`), named = `${String(at.getUTCDate()).padStart(2, '0')} ${MONTHS[at.getUTCMonth()]}`
+    return { id, existed: true, day: said.includes(`for ${named} `) ? asked : /\bfor (\d{1,2} [A-Z][a-z]{2})\b/.exec(said)?.[1] ?? '' }
+  }
+  if (/wallet|balance/i.test(said)) throw new CourierError('account', `Delhivery refused the pickup: ${said}`, 'WALLET')
+  throw new CourierError('account', `Delhivery did not book the pickup: ${said || `it answered ${status}`}`, status >= 200 && status < 300 ? 'REFUSED' : `HTTP_${status}`)
+}
+
+/** Delhivery's adapter: the Courier, plus the pickup request no other courier has (D216). */
+export interface DelhiveryCourier extends Courier { pickup(day: string, count: number): Promise<PickupAnswer> }
+export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): DelhiveryCourier {
   /** One request; a network failure or a refused HTTP status becomes a classified CourierError. */
   const request = async (url: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> => {
     let response: Response
@@ -187,19 +235,45 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
   }
   const track = (query: string) => express(`/api/v1/packages/json/?${query}`)
   const one = config.one
+  /** D216: this adapter's own bookings (one print request), by waybill: the contents words the label keeps, and the sort
+   * code the booking answer carried (every saved answer has it), the label's fallback. */
+  const bookings = new Map<string, { desc: string; sort?: string }>()
   return {
     id: 'Delhivery',
     book: async parcel => {
       const data = JSON.stringify({ shipments: [shipment(parcel)], pickup_location: { name: PICKUP_LOCATION } })
-      return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
+      const answer = await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS)
+      const waybill = readBooking(answer), sort = (answer as { packages?: { sort_code?: unknown }[] } | null)?.packages?.[0]?.sort_code
+      bookings.set(waybill, { desc: contents(parcel.packed ?? parcel.orders).desc, ...(typeof sort === 'string' && sort.trim() ? { sort: sort.trim() } : {}) })
+      return waybill
     },
     findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
-    label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`), number),
+    // D216: a label of this request's own booking keeps the booked contents words, for the slip and every reprint of it; a
+    // packing slip that cannot be read falls back to the sort code the booking answered (review 3), so it costs one read.
+    label: async number => {
+      const own = bookings.get(number)
+      let label: DelhiveryLabel
+      try { label = readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number) } catch (cause) {
+        if (!own?.sort) throw cause
+        label = { courier: 'Delhivery', fields: { sort_code: own.sort } }
+      }
+      return own ? { ...label, fields: { ...label.fields, desc: own.desc } } : label
+    },
     cancel: async number => readCancel(await express('/api/p/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ waybill: number, cancellation: 'true' }) }), number),
     track: async numbers => {
       const out = new Map<string, Tracked>()
       for (let at = 0; at < numbers.length; at += 50) for (const [number, tracked] of readTrack(await track(`waybill=${numbers.slice(at, at + 50).map(encodeURIComponent).join(',')}`))) out.set(number, tracked)
       return out
+    },
+    // D216: the fields `delhivery_book.py` sends (lines 144-145). Asked again it answers pr_exist, so a retry never makes two.
+    pickup: async (day, count) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(count) || count < 1) throw new CourierError('account', 'A pickup needs a day and a parcel count.', 'OUR_DATA')
+      let response: Response
+      try {
+        response = await send(`${BASE}/fm/request/new/`, { method: 'POST', headers: { Authorization: `Token ${config.apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pickup_time: PICKUP_TIME, pickup_date: day, pickup_location: PICKUP_LOCATION, expected_package_count: count }), signal: AbortSignal.timeout(TIMEOUT_MS) })
+      } catch { throw new CourierError('unknown', 'Delhivery did not answer the pickup request.', 'NO_ANSWER') }
+      return readPickup(await response.json().catch(() => null), response.status, day)
     },
     // The wallet lives only behind the Delhivery One MCP gateway (design risk 4): a client_credentials token, then one
     // tools/call with the headers `d1-mcp-mint` sends. ponytail: a token minted per read; cache it if reads get frequent.
@@ -217,9 +291,6 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
     } : {}),
   }
 }
-
-/** Delhivery's pickups are not readable yet (design risk 4): null = not known, until a read of the gateway is found. */
-export const pickupToday = async (): Promise<boolean | null> => null
 
 /** R2.5: one wallet read; below Rs 1,000 a `wallet_low` alert (owner's bot and the two team numbers), keyed by the IST day
  * so it goes once a day however often the cron reads. Without the gateway settings nothing is read and the answer says so. */

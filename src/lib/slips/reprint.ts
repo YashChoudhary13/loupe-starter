@@ -1,3 +1,4 @@
+import type { CourierLabel } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import type { QueuePageInput } from '@/lib/flow/pages'
 import { liveNumbers } from '@/lib/flow/numbers'
@@ -13,6 +14,8 @@ export interface ReprintDeps {
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
   requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
+  /** D216: Delhivery's label, read again for a slip that printed without it. */
+  label?(number: string): Promise<CourierLabel>
 }
 /** One order's slip again (D181), as stored: Reprint never books (D192). A slip whose order got its address since it printed
  * as Need Address, or whose live number was booked for another address, is not reprinted: an `address` page is queued (the
@@ -29,6 +32,13 @@ export async function reprintOne(orderNumber: number, by: string, deps: ReprintD
     if (moved) for (const { courier, number } of liveNumbers(stored.strip)) await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) // its further boxes too (R5.5)
     const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })
     throw new NewPageQueued(`${order.name}'s address ${gotAddress ? 'arrived' : 'changed'} after its slip printed${moved ? `, so its number ${live} is cancelled` : ''}. ${queued === 'already' ? 'Its new slip is already waiting' : 'A new slip is queued'}: it prints with the next print (press Print, or the office PC within 3 minutes).`)
+  }
+  // D216: a Delhivery slip that printed without its label reads it again here; still unreadable, it prints as stored.
+  // ponytail: the label read here is not saved on the row; a batch reprint still prints the plain header.
+  const tracking = stored.strip.tracking
+  if (tracking?.courier === 'Delhivery' && tracking.number && !tracking.label && deps.label) {
+    const label = await deps.label(tracking.number).catch(() => null)
+    if (label) return { row: { ...stored, strip: { ...stored.strip, tracking: { ...tracking, label } } }, order }
   }
   return { row: stored, order }
 }

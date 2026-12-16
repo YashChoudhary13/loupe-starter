@@ -49,7 +49,7 @@ describe('Delhivery booking (R1.5): the shipment Loupe sends', () => {
     expect(shipment(parcel())).toMatchObject({
       name: 'Buyer 9001', add: '9001 Test Lane, Block B', pin: '560001', city: 'Testpur', state: 'Karnataka', country: 'India', phone: '9000000001', order: 'Qimati9001',
       payment_mode: 'Prepaid', cod_amount: '0', total_amount: '1200.56', products_desc: 'Artificial jewellery', hsn_code: '7117', quantity: '10',
-      weight: '350', shipment_length: 20, shipment_width: 15, shipment_height: 5, shipping_mode: 'Express', seller_inv: 'Qimati9001',
+      weight: '500', shipment_length: 24, shipment_width: 17, shipment_height: 6, shipping_mode: 'Express', seller_inv: 'Qimati9001', // D216: always 0.5 kg, 24x17x6
     })
   })
   it('sends the state by name, as the Mac books, from the new and the old province codes; an unknown code as it is', () => {
@@ -58,7 +58,7 @@ describe('Delhivery booking (R1.5): the shipment Loupe sends', () => {
   })
   it('names every order of a club, sums their totals and keeps the later reference of a re-booking', () => {
     const s = shipment(parcel({ reference: 'Qimati9001-2', orders: [order(9001), order(8990, { total: 100 })], pieces: 33 }))
-    expect(s).toMatchObject({ order: 'Qimati9001-2', products_desc: 'Artificial jewellery (Qimati9001, Qimati8990)', total_amount: '1300.56', weight: '930', shipment_length: 24, seller_inv: 'Qimati9001' })
+    expect(s).toMatchObject({ order: 'Qimati9001-2', products_desc: 'Artificial jewellery (Qimati9001, Qimati8990)', total_amount: '1300.56', weight: '500', shipment_length: 24, seller_inv: 'Qimati9001' })
   })
   it('refuses our own missing data before any call, as OUR_DATA that never moves courier (design 2.4 point 34)', async () => {
     const { seen, send } = network(() => json(created))
@@ -290,7 +290,7 @@ describe('Delhivery label on the slip (R1.5)', () => {
 })
 
 describe('the wallet cron route', () => {
-  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'DELHIVERY_BOOKING', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
+  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'DELHIVERY_BOOKING', 'DELHIVERY_PICKUP', 'DELHIVERY_API_KEY', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
   const raised: AlertInput[] = []
   const call = async (env: Record<string, string>, auth = `Bearer ${secret}`) => {
     vi.resetModules(); vi.doMock('server-only', () => ({}))

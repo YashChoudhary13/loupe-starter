@@ -23,9 +23,11 @@ export async function GET(_request: Request, context: Context) {
     const by = actorFor(await requireOperatorForAction())
     const orderNumber = Number((await context.params).number)
     if (!Number.isInteger(orderNumber) || orderNumber < 1 || orderNumber > 99_999_999) return text('Give the order number, for example 9058.', 400)
-    const client = new ShopifyClient()
-    const { row, order } = await reprintOne(orderNumber, by, { loadRow: loadRowByNumber, readOrders: ids => readOrders(client, ids), requestCancel, queuePage })
-    const live = couriers(serverEnv), why = notReprinted(row, await waitingOrders([row.order_id]), id => canBook(id, serverEnv) && !!live[id])
+    const client = new ShopifyClient(), live = couriers(serverEnv)
+    // D216: a Delhivery slip that printed without its label reads it again.
+    const label = (number: string) => (live.Delhivery ? live.Delhivery.label(number) : Promise.reject(new Error('Delhivery is not set up.')))
+    const { row, order } = await reprintOne(orderNumber, by, { loadRow: loadRowByNumber, readOrders: ids => readOrders(client, ids), requestCancel, queuePage, label })
+    const why = notReprinted(row, await waitingOrders([row.order_id]), id => canBook(id, serverEnv) && !!live[id])
     if (why) return text(`${row.order_name} is not reprinted: ${why}.`, 409) // point 37
     // D212 (lead's ruling 5): with the paper watch on, the order's own slip (its latest page that makes the slip, never an
     // add-on) must be on paper; while it is not, it is its batch's to print.

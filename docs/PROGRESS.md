@@ -108,6 +108,63 @@ fix): fac63fc late-page window 2 h / 4 h; 6c4e26d alert wording per reason; 6462
 08:50 and `toldOrders` reading this job's keys; b72e43a the DTDC answer's number, the day report kept per channel with a
 21:20 retry, three guards tested; 029dc0a `pickedUp` for P1 (`readStates` moved to `couriers/proof.ts`).
 
+## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
+
+**Goal this session:** package P2 of the fulfil-auto design (`Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`) for the
+17 Dec launch: Delhivery bookings at the owner's fixed size and true contents, no Delhivery slip without its label unseen,
+and the pickups booked by Loupe behind `DELHIVERY_PICKUP=on`; then the eight items of its review.
+
+**Built:** (rules in D216; branch `claude/auto-delhivery`, local only, never pushed; no migration)
+- `couriers/delhivery.ts` → `PARCEL` (0.5 kg, 24x17x6 cm on every booking; DTDC keeps `parcelGuess`); `contents()` (Bags /
+  Artificial jewellery / Bags and artificial jewellery, HSN 4202 or 7117, from `ParcelSpec.packed`); the booked words and the
+  booking answer's sort code kept by waybill, `label()` (10 s, falls back to that sort code, keeps the words in `desc`);
+  `pickup()` / `readPickup()` (new, pr_exist, wallet refusal); the dead `pickupToday` stub removed. `slips/bags.ts` → `isBag`.
+- `slips/book.ts` → `carry()` returns the orders it counts, booked as `packed`; `booked()` reads a label three times only
+  when neither source has the sort code, then the plain header and one alert per number. `slips/label-delhivery.ts` prints
+  the kept words. `slips/reprint.ts` + `api/slips/order/[number]` → Reprint one order reads a missing label again.
+- `flow/morning.ts` (pickup part) → `ensurePickup` (from the 16:30 run the next working day's pickup with every parcel then
+  waiting; the morning rescue for today, 08:30 to 13:00; TRACK on a failed track read), `pickupCheck` (never on a Sunday;
+  a failed track read alerts), `nextWorkingDay`, `stillHere`, `bookedOn`. `flow/morning-store.ts` → the paged booking-record
+  read and the track read (TRACK). `flow/dispatch-views.ts` → the Day tab shows the next working day's pickup. Routes: the
+  wallet cron runs `ensurePickup` (a failure of the step itself alerts ERROR); the 12:00 route hands Delhivery's track over
+  with the switch on. `env.ts` `delhiveryPickup`; `.env.local.example`; Print slips hides the manual button when on.
+- Commits: a6b67fe, d4ff2ef, be66a4b, 7e54499 (the package); review fixes d4babd9 (1, club contents), 1da4fc3 (2, Sunday),
+  a23072b (3, sort-code fallback), 0beaded (4 and 5, 16:30 and the rescue, TRACK), 17701b6 (6, ERROR alert), 33c0cde (7,
+  Day tab), 22f89d1 (8, tests); and the commit that brings this entry.
+
+**Verified:**
+- Tests: `delhivery-d216` (size, contents, label at print, Reprint one order), `-review` (club contents, the sort-code
+  fallback, the 10 s cap), `-pickup` (answer shapes, the request, `ensurePickup` run by run, the rescue, the 12:00 check),
+  `-store` (paged read past 1,000 pages, slips only for Delhivery numbers, TRACK), `-routes` (wallet cron wiring, ERROR
+  alert, the 12:00 route), `-page` (the button), `-dayview` (Day tab), `-reprint-route` (the route's label wiring).
+- Every review fix's test failed before its fix. Full `npx vitest run`: 2468 passed, 2 failed, 69 skipped; the 23 failing files are exactly those
+  that fail on untouched `f2cdd69` in this worktree without a `.env` (database tests, webhook HMAC). `tsc --noEmit` and
+  `eslint` clean on every changed file. 19 hand mutations on the package and the review's two survivors (the reprint
+  route's wiring, the 10 s cap) each fail their tests.
+
+**Not finished / known broken:**
+- Not proven without Delhivery: that `fm/request/new` takes Loupe's JSON as it takes the Mac script's; that pr_exist comes
+  with HTTP 2xx (Loupe reads the body whatever the status); the packing slip's shape and speed (the fallback covers it);
+  that 24x17x6 at 0.5 kg bills the 0.5 kg slab. Safe proof: switch on for one day, compare the stored pickup id and the
+  next day's invoice with Delhivery One.
+- Limits, written in D216: DTDC's label and booking still say Artificial jewellery for a small bag parcel; a label read
+  again by Reprint one order is not saved, so a batch reprint still prints the plain header; a second box's or a re-send's
+  missing label has no reprint path; a booking adopted after a lost answer has no booking answer (no fallback sort code,
+  and its words come from the carrying order); a pr_exist message whose day is not zero-padded would be read as another day
+  (every saved one is padded); one alert a day per reason, so a morning rescue refused and the same day's evening request
+  refused for the same reason make one alert.
+
+**Surprises:** Reprint one order rendered the stored row and never read the label; `flow_alerts.kind` is a checked list, so
+new alerts reuse `courier_down` and `no_pickup`; the saved answers show Delhivery moving a pickup's day itself (a 17:00
+request for 16 Oct came back for 17 Oct at 14:00; Sunday 6 Dec came back as Monday 7 Dec).
+
+**Next session should start with:** the go-live steps, each on the owner's word. Rules 1 to 3 have no switch of their own
+(the brief names none): they act on every Delhivery booking, so from the deploy while `DELHIVERY_BOOKING=on`, and not at
+all while it is off. Rule 4: `DELHIVERY_PICKUP=on` in `~/loupe/shared/.env` (and `.env.railway`), then
+`sudo systemctl restart loupe`, then reload Print slips on the office PC (the manual button goes). The wallet job already
+runs every 30 minutes, so no cron change; its 16:30 run stores `pickup:delhivery:<next working day>` in `order_flow_state`
+with Delhivery's pickup id.
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
