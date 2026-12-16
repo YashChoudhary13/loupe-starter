@@ -139,7 +139,9 @@ shadow as the trial beside the staff's scan (`auto.after_staff`, the trial lines
 change failed tests when broken on purpose (seventeen mutations). After re-check 3 (merged tree 8ca1a3f): 3ff6934 a quiet
 page is never late again (P1's test 881aed9 had failed and not compiled on the merged tree) and the departure window is
 P1's constants; 8d9c1b5 one box with the courier and the other not is told after 4 hours, owner and team; e497884 probe F2:
-B stays on A's kept parcel, C's number sends C alone (fails with P1's freeze undone).
+B stays on A's kept parcel, C's number sends C alone (fails with P1's freeze undone). After re-check 4 (merged 3e979ca):
+a606a53 the shadow trial note goes to the owner's bot only; 3703a38 a quiet settle is never late, and on P1's parcel of its
+test `kept` answers first (the R4.5 quiet ride is an R7.8 partner).
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
