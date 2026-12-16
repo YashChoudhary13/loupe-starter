@@ -19,7 +19,7 @@ import { gid, rider, shopOrder, slip } from './helpers/scan-world'
 // several orders or boxes too, but only when every order in it passes every check; one that fails stops the whole parcel
 // with one alert. Where it matters the state is P1's own: its print (`printSlips`) and its watcher (`watch`), unchanged,
 // over the in-memory print world. Invented orders and numbers only.
-const ist = (hhmm: string) => new Date(`2026-12-07T${hhmm}:00+05:30`)
+const ist = (hhmm: string, day = '2026-12-07') => new Date(`${day}T${hhmm}:00+05:30`)
 const held = (n: number) => ['Why: Qimati' + n + ' was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.', `Check whether Qimati${n}'s pieces went in the parcel. Ask the owner.`]
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -104,6 +104,20 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:late_page`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`,
       lines: ['Why: Qimati7402\'s page printed at 7 Dec, 04:45 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati7402\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
+  })
+  it('re-check 3, probe F2 (the partner\'s failure 2), on P1\'s print with its freeze (bc66705): A kept after a late hold; next morning C of the same person prints; B stays on A and nothing is fulfilled for B on C\'s number', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    const { pw, number: a } = await riding('11:00'), e = watcher(pw)
+    pw.state.now = ist('16:40'); e.change(7401, onHold); await e.tick() // a late hold: A keeps its number
+    expect(pw.row(7401).strip.tracking?.number).toBe(a)
+    pw.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unknown', why: 'not read' } as const]))
+    const parcelOfA = structuredClone(pw.row(7401).strip.with)
+    pw.state.now = ist('10:00', '2026-12-08'); pw.state.open.push(as(7403)); await print(pw)
+    const c = pw.row(7403).strip.tracking?.number
+    expect([c && c !== a, pw.row(7402).strip.ridesOn, pw.row(7401).strip.with]).toEqual([true, { order: 7401, number: a, courier: 'DTDC' }, parcelOfA])
+    const s = job(pw, { [c!]: trail(...BOOKED, ['pickup_completed', ist('17:24', '2026-12-08').toISOString()]) })
+    expect(await autoFulfil(ist('17:30', '2026-12-08'), s.deps)).toMatchObject({ fulfilled: 1 })
+    expect(s.w.calls).toEqual(['fulfil fo7403']) // C alone: B's pieces travel on A's kept number
   })
   it('a clean club: A and B In progress, B printed with A or more than 2 hours before the pickup scan: both fulfilled with A\'s number, one fulfilment each', async () => {
     const together = printWorld({ open: [as(7401), as(7402)], decide: decideParcel })
