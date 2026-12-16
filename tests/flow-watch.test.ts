@@ -389,6 +389,35 @@ describe('watch: the loop around react', () => {
   })
 })
 
+describe('D215: the late-hold guard in the loop', () => {
+  // The slip printed at 11:30 IST; t(195) is 16:45 IST, t(1169) 08:59 IST and t(1200) 09:30 IST the next day.
+  const run = async (autoFulfil: string) => {
+    vi.stubEnv('AUTO_FULFIL', autoFulfil)
+    try {
+      const w = world([order(9801)], [row(9801)])
+      await watch(t(0), w.deps)
+      w.change(9801, t(190), hold)
+      const seen = [...(await watch(t(195), w.deps)).failed, ...w.cancels]
+      await watch(t(1169), w.deps)
+      const night = [...w.cancels]
+      await watch(t(1200), w.deps)
+      return { w, seen, night }
+    } finally { vi.unstubAllEnvs() }
+  }
+  it('AUTO_FULFIL=on: a hold seen at 16:45 keeps its number overnight; the sweep cancels it from 09:00 the next morning', async () => {
+    const { w, seen, night } = await run('on')
+    expect([seen, night]).toEqual([[], []])
+    expect([...w.alerts.values()].map(alert => alert.headline)).toEqual(['Qimati9801 was put on hold after 4:30 pm.'])
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(195).toISOString())
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
+  })
+  it('off: the same hold cancels at once, as today', async () => {
+    const { w, seen } = await run('')
+    expect(seen).toEqual([{ number: 'X9801', reason: 'hold' }])
+    expect(w.cancels).toHaveLength(1)
+  })
+})
+
 describe('the watcher\'s Shopify reads', () => {
   const raw = (n: number, changes: Record<string, unknown> = {}) => ({
     id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', cancelledAt: null, closed: false, note: null, tags: [], email: null, phone: null,

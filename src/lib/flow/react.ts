@@ -4,7 +4,7 @@ import { bulky } from '@/lib/slips/bags'
 import { personKey } from '@/lib/slips/club'
 import { holdReason, mayTravel, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
-import { windowDay } from './day'
+import { istDay, windowDay } from './day'
 import { addressHash, assignedNumber, lineChanges, liveNumbers, slipLines, type StoredLine } from './numbers'
 import { cancelledUnsent, handCourier, openOrder, paperTravellers } from './summary'
 import type { AlertInput, CancelReason, PageDetail } from './types'
@@ -70,6 +70,24 @@ export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
   cutoff.setUTCHours(0, CUTOFF_IST - 330, 0, 0) // 16:30 IST is 11:00 UTC
   if (cutoff > now) cutoff.setUTCDate(cutoff.getUTCDate() - 1)
   return !(lastPrintAt && new Date(lastPrintAt) > cutoff && istMinutes(new Date(lastPrintAt)) < CUTOFF_IST)
+}
+
+/** D215: package P3's switch (`AUTO_FULFIL` in env.ts, on its branch), read here until the two are joined. Only `on` counts. */
+const autoFulfil = (): boolean => process.env.AUTO_FULFIL === 'on'
+/** D215 (partner review 2, risk 1): from this IST time a courier may already hold that day's parcels: DTDC's van from the 4:30 pm
+ * cutoff (R0), Delhivery's pickup from 11:55, so from 11:30. Any day counts, the print day included. */
+const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: CUTOFF_IST, say: '4:30 pm' }, Delhivery: { at: 11 * 60 + 30, say: '11:30 am' } }
+const MORNING_IST = 9 * 60 // the 09:00 morning check
+const istAt = (day: string, minutes: number): number => Date.parse(`${day}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}:00+05:30`)
+/** D215: a hold first seen (`seen`) from the courier's pickup time until 09:00 IST the next morning, on a number whose slip
+ * printed before that pickup time (that day or earlier), may find the parcel with the courier: its cancel waits until that
+ * 09:00, the moment returned. null: R4.1, the number is cancelled at once. `printedAt` is the row's first print, so a number
+ * booked on a later page only ever waits longer, and never past the 09:00 before the next pickup. */
+export function lateHold(courier: CourierId, printedAt: string, seen: Date): Date | null {
+  const from = PICKUP_FROM[courier].at, minutes = istMinutes(seen)
+  if (minutes >= MORNING_IST && minutes < from) return null
+  const day = istDay(minutes < MORNING_IST ? new Date(seen.getTime() - 86_400_000) : seen)
+  return Date.parse(printedAt) < istAt(day, from) ? new Date(istAt(day, MORNING_IST) + 86_400_000) : null
 }
 
 /** R6.3: each fulfilment made since the slip printed and since the watcher started, against the number Loupe assigned.
@@ -141,13 +159,20 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
   if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
-    const out = [...cancel('hold'), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
+    // D215: with AUTO_FULFIL on, a late hold (`lateHold`, judged from when it was first seen) keeps its number until 09:00 the
+    // next morning, as the parcel may be in the van; from then on, R4.1 as before. The team and the owner are told at once.
+    const until = autoFulfil() && live.length ? lateHold(live[0].courier, row.printed_at, row.held_at ? new Date(row.held_at) : now) : null
+    const out = [...(until && now < until ? [] : cancel('hold')), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
     if (row.held_at) return out
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
-    if (ctx.officeClosed) {
-      const lines = [live.length ? `Its ${live.map(n => `${n.courier} number ${n.number}`).join(', ')} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
-      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
+    // D215: a late hold is told at once, office open or not, in place of R4.8's words (its number is not being cancelled).
+    if (until || ctx.officeClosed) {
+      const numbers = live.map(n => `${n.courier} number ${n.number}`).join(', ')
+      const lines = until ? ['If the parcel is still in the office, take it out.', `Its ${numbers} is cancelled ${istDay(until) === istDay(now) ? 'this' : 'tomorrow'} morning if the courier never scans it.`]
+        : [live.length ? `Its ${numbers} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
+      const headline = until ? `${row.order_name} was put on hold after ${PICKUP_FROM[live[0].courier].say}.` : `${row.order_name} was put on hold after the 4:30 pm cutoff.`
+      out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline, lines, orders: [row.order_number] } })
     }
     return [...out, ...handOver(row), { do: 'held', at }] // H4: with the held mark, so once
   }
