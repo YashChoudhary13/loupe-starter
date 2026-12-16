@@ -76,7 +76,7 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unread' | null> {
   const { data, error } = await supabaseServer().from('slip_pages').select('printed_at').eq('shop_domain', shop()).eq('booked_number', input.number).not('printed_at', 'is', null).order('printed_at').limit(1)
   if (error) throw new Error('The slip pages could not be read.')
-  const booked = (data?.[0] as { printed_at?: string } | undefined)?.printed_at, late = booked ? lateCancel(input.courier, booked, new Date()) : null
+  const booked = (data?.[0] as { printed_at?: string } | undefined)?.printed_at, late = lateCancel(input.courier, booked, new Date()) // round 4: none known is protected
   if (late instanceof Date) {
     void raiseAlert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${input.orderNumber}:${istDay(late)}:${input.number}:${input.reason}`, headline: `Qimati${input.orderNumber} changed after the pickup time: ${WHY[input.reason]}.`, lines: [`Its ${input.courier} number ${input.number} is not cancelled, and no new number is booked.`, `If the parcel is still in the office, keep it back. Loupe asks ${input.courier} from 9:00 am.`], orders: [input.orderNumber] })
     return 'morning'

@@ -78,28 +78,28 @@ export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
   return !(lastPrintAt && new Date(lastPrintAt) > cutoff && istMinutes(new Date(lastPrintAt)) < CUTOFF_IST)
 }
 
-/** D215 (partner review 2, risk 1): from this IST time a courier may already hold that day's parcels: DTDC's van from the 4:30 pm
- * cutoff (R0), Delhivery's pickup from 11:55, so from 11:30. Any day counts, the print day included. */
-const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: CUTOFF_IST, say: '4:30 pm' }, Delhivery: { at: 11 * 60 + 30, say: '11:30 am' } }
+/** D215, the departure window (partner round 4): from these IST times until 09:00 the next morning a courier may hold any parcel
+ * printed before: DTDC records pickup scans from 15:54, so 15:00; Delhivery picks up from 11:55, so 11:30. Every day counts. */
+export const DTDC_WINDOW_FROM = 15 * 60, DELHIVERY_WINDOW_FROM = 11 * 60 + 30
+const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: DTDC_WINDOW_FROM, say: '3:00 pm' }, Delhivery: { at: DELHIVERY_WINDOW_FROM, say: '11:30 am' } }
 const MORNING_IST = 9 * 60 // the 09:00 morning check
 const istAt = (day: string, minutes: number): number => Date.parse(`${day}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}:00+05:30`)
-/** D215: a hold first seen (`seen`) from the courier's pickup time until 09:00 IST the next morning, on a number whose slip
- * printed before that pickup time (that day or earlier: `printedAt`, when the page that booked that number printed), may find
- * the parcel with the courier: its cancel waits until that 09:00, the moment returned. null: R4.1, cancelled at once. */
 /** D215 seam C (partner review 3, failure 3): an automatic cancel, asked `now`, of a number whose page printed at `printedAt`: in a
  * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; by day after such a night the courier is asked
  * first ('ask'); null: before its first pickup, as today. */
-export function lateCancel(courier: CourierId, printedAt: string, now: Date): Date | 'ask' | null {
+export function lateCancel(courier: CourierId, printedAt: string | undefined, now: Date): Date | 'ask' | null {
   const minutes = istMinutes(now), day = minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at
   return lateHold(courier, printedAt, now) ?? (day && lateHold(courier, printedAt, new Date(istAt(istDay(now), MORNING_IST) - 1)) ? 'ask' : null)
 }
 /** The words of a page whose cancel `requestCancel` holds back (seam C). */
 export const WAITS = { morning: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).', unread: 'Waits for the courier\'s status. Loupe asks again by itself.' } as const
-export function lateHold(courier: CourierId, printedAt: string, seen: Date): Date | null {
-  const from = PICKUP_FROM[courier].at, minutes = istMinutes(seen)
-  if (minutes >= MORNING_IST && minutes < from) return null
-  const day = istDay(minutes < MORNING_IST ? new Date(seen.getTime() - 86_400_000) : seen)
-  return Date.parse(printedAt) < istAt(day, from) ? new Date(istAt(day, MORNING_IST) + 86_400_000) : null
+/** D215: a hold or change first seen (`seen`) inside the departure window, on a number whose page printed before it (`printedAt`,
+ * when the page that booked it printed; none known is protected, round 4), may find the parcel with the courier: its cancel waits
+ * until the next 09:00, the moment returned. null: R4.1, cancelled at once. */
+export function lateHold(courier: CourierId, printedAt: string | undefined, seen: Date): Date | null {
+  const minutes = istMinutes(seen)
+  if ((minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at) || (printedAt !== undefined && Date.parse(printedAt) >= seen.getTime())) return null
+  return new Date(istAt(istDay(minutes < MORNING_IST ? seen : new Date(seen.getTime() + 86_400_000)), MORNING_IST))
 }
 
 /** R6.3: each fulfilment made since the slip printed and since the watcher started, against the number Loupe assigned.
@@ -174,7 +174,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     // D215: with AUTO_FULFIL on, a number whose own slip printed before the pickup time keeps its number until 09:00 the next
     // morning when the hold is first seen late (`lateHold`), as its parcel may be in the van; from then on, R4.1 as before.
     const seen = row.held_at ? new Date(row.held_at) : now
-    const due = (n: HeldNumber) => { const booked = ctx.autoFulfil ? row.booked?.[n.number] : undefined; return booked ? lateHold(n.courier, booked, seen) : null }
+    const due = (n: HeldNumber) => (ctx.autoFulfil ? lateHold(n.courier, row.booked?.[n.number], seen) : null)
     const wait = (n: HeldNumber) => { const until = due(n); return until && now < until ? until : null }
     const late = live.filter(n => wait(n)), going = live.filter(n => !late.includes(n))
     // Review, defect 1: once that wait has ended the courier is asked first (`ask`), never cancelled blind.

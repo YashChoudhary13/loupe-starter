@@ -143,6 +143,8 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
     vi.stubEnv('AUTO_FULFIL', 'on')
     at('2026-12-07T12:00:00Z') // 17:30 IST
     expect(await ask('X100')).toBe('morning')
+    expect([await ask('X200'), await ask('X300')]).toEqual(['morning', 'morning']) // round 4: printed at 17:00, before the change; no print time at all
+    alerts.splice(1)
     at('2026-12-07T20:30:00Z') // 02:00 IST
     expect(await ask('X100', 'cancelled')).toBe('morning')
     expect(rpcs()).toEqual([])
@@ -151,10 +153,12 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
       expect.objectContaining({ key: 'hold_after_cutoff:9801:2026-12-08:X100:cancelled', headline: 'Qimati9801 changed after the pickup time: it was cancelled in Shopify.' }),
     ])
   })
-  it('as before: the owner\'s own button, a number printed after the pickup, the switch not on (slip_pages not even read)', async () => {
+  it('as before: the owner\'s own button, a cancel asked before the window, the switch not on (slip_pages not even read)', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     at('2026-12-07T12:00:00Z')
-    expect([await ask('X100', 'address', { deliberate: true }), await ask('X200')]).toEqual(['requested', 'requested'])
+    expect(await ask('X100', 'address', { deliberate: true })).toBe('requested')
+    at('2026-12-07T09:00:00Z') // 14:30 IST, before the 15:00 window (round 4)
+    expect(await ask('X100')).toBe('requested')
     vi.stubEnv('AUTO_FULFIL', 'shadow'); db.reads.length = 0
     expect(await ask('X100')).toBe('requested')
     expect(db.reads).toEqual(['rpc:flow_request_cancel'])

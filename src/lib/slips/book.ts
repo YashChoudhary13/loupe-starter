@@ -187,7 +187,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
  * the release goes on as before. */
 async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredRow): Promise<Ready | null | undefined> {
   const strip = ctx.strips.get(order.id) ?? row.strip, seen = new Date(row.held_at!), live = liveNumbers(strip)
-  const kept = live.filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, seen))
+  const kept = live.filter(held => !!lateHold(held.courier, row.booked?.[held.number], seen)) // round 4: none known is protected
   if (!kept.length) return undefined
   // Every box of the parcel is asked about (re-check 3, fix 4): it is quiet only when the courier has them all.
   const answers = await ctx.deps.pickedUp!(kept[0]!.courier, live.map(held => held.number), new Map(live.flatMap(held => (row.booked?.[held.number] ? [[held.number, Date.parse(row.booked[held.number]!)] as [string, number]] : []))), ctx.deadline)
@@ -196,7 +196,7 @@ async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredR
   // Red kind `check` (re-check 3, fix 1): the Day tab and Print slips show these words and a Retry; `wait` reads as a booking
   // that failed. Not known, or only some boxes proven, waits; so does no scan before the 09:00 that ends the hold's wait.
   if (states.some(state => state !== 'unproven')) return red(ctx, page, 'check', 'Waits for the courier\'s status. Loupe asks again by itself.', 'PROOF_UNREAD')
-  if (ctx.now < lateHold(courier, row.booked![kept[0]!.number]!, seen)!) return red(ctx, page, 'check', 'Waits for the courier\'s morning status (from 9:00 am).', 'PROOF_MORNING')
+  if (ctx.now < lateHold(courier, row.booked?.[kept[0]!.number], seen)!) return red(ctx, page, 'check', 'Waits for the courier\'s morning status (from 9:00 am).', 'PROOF_MORNING')
   return undefined
 }
 

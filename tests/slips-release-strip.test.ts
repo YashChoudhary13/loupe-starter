@@ -272,10 +272,10 @@ describe('D215 review, defect 1c: a release of a number the late-hold guard kept
 describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hold\'s wait, only a proof is acted on', () => {
   // The courier's own lag: a parcel in the van reads unproven for up to 3.43 h, so "not scanned" means nothing the same evening.
   const HELD = '2026-12-07T11:20:00Z', EVENING = new Date('2026-12-07T12:10:00Z'), MORNING = new Date('2026-12-08T03:35:00Z') // 16:50, 17:40, 09:05 IST
-  const keptLiveAt = async (answer: Picked, at: Date) => {
+  const keptLiveAt = async (answer: Picked, at: Date, paper = true) => {
     const w = printWorld({ open: [order(1)] })
     seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: HELD })
-    onPaper(w, 1, 'X1000000001')
+    if (paper) onPaper(w, 1, 'X1000000001')
     w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, answer]))
     w.state.now = new Date(at) // lifted at 17:30; the button prints at `at`
     await released(w, 1)
@@ -285,6 +285,11 @@ describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hol
     const { w } = await keptLiveAt({ state: 'unproven' }, EVENING)
     expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Waits for the courier\'s morning status (from 9:00 am).' })
     expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
+  })
+  it('round 4: a number with no booking page on paper (a row from before the print queue) is protected the same way', async () => {
+    const { w } = await keptLiveAt({ state: 'unproven' }, EVENING, false)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'PROOF_MORNING' })
+    expect([w.state.cancels, w.dtdc!.calls.book]).toEqual([[], []])
   })
   it('17:40, proven: settled quietly and In progress at once', async () => {
     const { w, outcome } = await keptLiveAt({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, EVENING)
