@@ -59,7 +59,12 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   Re-check 4, after merging auto-main 9522154: 881aed9 (P3's d9e63a7 confirmed on the next-morning quiet settle), 8d5e263
   (riders stay on a carrier whose cancel did not go), 540d67e (unread told once a day to the owner and the team), fe33091
   (the read keeps to the print request's deadline). Full suite after: 2752 passed, the same 23 files failing; tsc and eslint
-  clean. Branch frozen.
+  clean.
+  The departure window (partner round 4): 99ac6c4 (window from 15:00 DTDC / 11:30 Delhivery, every number printed before the
+  change, none known protected), fdd6340 (the executor asks the courier before any cancel), c50c613 (an order's numbers
+  decided together), 926d7a8 (printed parcels frozen in the window; kept numbers never joinable), fc6d0e2 (a frozen rider's
+  own pages wait), 42b9e8c (a held rider in the window: second line, mark kept until morning), 1368087 (a waiting rider page
+  alerts once). Full suite after: 2774 passed, the same 23 files failing; tsc, eslint and next build clean.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
