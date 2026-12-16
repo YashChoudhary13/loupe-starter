@@ -8,6 +8,7 @@ import { istMinutes } from '@/lib/slips/auto'
 import { holdReason, num, PAID } from '@/lib/slips/plan'
 import { istDay } from './day'
 import { HoldListRefused, listDue, type CheckGap, type CheckSection, type HoldList, type HoldRow } from './hold-list'
+import { pickupDay } from './react'
 import type { MorningSlip } from './morning'
 import { cancelledOrRefunded, numberCancelled, openOrder } from './summary'
 import { TOP_LINE, type AlertInput, type PageKind } from './types'
@@ -178,17 +179,18 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
 
 // --- each courier's check before its pickup (lead, ruling 2) ----------------------------------------------------------
 
-/** When each courier's check runs, IST minutes: a named constant each, to move with the courier's van (pickup scans of 8 to
- * 15 Dec: DTDC's earliest 15:54, Delhivery's 11:49). The owner's timed jobs call the route at these minutes. */
-export const DTDC_CHECK_AT = 15 * 60 + 40
-export const DELHIVERY_CHECK_AT = 11 * 60 + 15
+/** When each courier's check runs, IST minutes: a named constant each, to move with the courier's van (the owner, 16 Dec:
+ * Delhivery comes 11:00 to 14:00, the DTDC partner once at 15:30). The owner's timed jobs call the route at these minutes. */
+export const DTDC_CHECK_AT = 15 * 60 + 15
+export const DELHIVERY_CHECK_AT = 10 * 60 + 30
 export const CHECK_AT: Readonly<Record<CourierId, number>> = { DTDC: DTDC_CHECK_AT, Delhivery: DELHIVERY_CHECK_AT }
 /** A check missed at its minute (the server down) still runs within the hour; after that its van has come. */
 const RUNS_FOR = 60
 /** Its time inside the route's 300 s (its timed job waits 295 s). */
 export const COURIER_CHECK_MS = 240_000
 const COURIERS: readonly CourierId[] = ['Delhivery', 'DTDC']
-export const courierChecksDue = (now: Date): CourierId[] => COURIERS.filter(courier => istMinutes(now) >= CHECK_AT[courier] && istMinutes(now) < CHECK_AT[courier] + RUNS_FOR)
+/** None on a Sunday: no courier comes (`pickupDay`). */
+export const courierChecksDue = (now: Date): CourierId[] => (pickupDay(istDay(now)) ? COURIERS.filter(courier => istMinutes(now) >= CHECK_AT[courier] && istMinutes(now) < CHECK_AT[courier] + RUNS_FOR) : [])
 export interface CourierCheckDeps {
   /** A check of this courier was made this IST day (its facts are kept). */
   ran(courier: CourierId, day: string): Promise<boolean>

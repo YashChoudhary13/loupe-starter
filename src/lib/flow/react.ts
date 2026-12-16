@@ -79,29 +79,38 @@ export function officeClosed(now: Date, lastPrintAt: string | null): boolean {
 }
 
 /** D215, the departure window (partner round 4): from these IST times until 09:00 the next morning a courier may hold any parcel
- * printed before: DTDC records pickup scans from 15:54, so 15:00; Delhivery picks up from 11:55, so 11:30. Every day counts. */
-export const DTDC_WINDOW_FROM = 15 * 60, DELHIVERY_WINDOW_FROM = 11 * 60 + 30
-const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: DTDC_WINDOW_FROM, say: '3:00 pm' }, Delhivery: { at: DELHIVERY_WINDOW_FROM, say: '11:30 am' } }
+ * printed before. The owner (16 Dec): Delhivery picks up between 11:00 and 14:00, so 10:45; the DTDC partner once came between
+ * 15:30 and 16:00, so 15:00 stays. There is never a pickup on Sunday: no window opens that day (`pickupDay`). */
+export const DTDC_WINDOW_FROM = 15 * 60, DELHIVERY_WINDOW_FROM = 10 * 60 + 45
+const PICKUP_FROM: Readonly<Record<CourierId, { at: number; say: string }>> = { DTDC: { at: DTDC_WINDOW_FROM, say: '3:00 pm' }, Delhivery: { at: DELHIVERY_WINDOW_FROM, say: '10:45 am' } }
 const MORNING_IST = 9 * 60 // the 09:00 morning check
+const DAY_MS = 86_400_000
 const istAt = (day: string, minutes: number): number => Date.parse(`${day}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}:00+05:30`)
+/** A courier may come that IST day: every day but Sunday (owner, 16 Dec). */
+export const pickupDay = (day: string): boolean => new Date(`${day}T12:00:00+05:30`).getUTCDay() !== 0
 /** D215 seam C (partner review 3, failure 3): an automatic cancel, asked `now`, of a number whose page printed at `printedAt`: in a
- * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; by day after such a night the courier is asked
- * first ('ask'); null: before its first pickup, as today. */
+ * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; outside every window, a parcel on paper
+ * before the last window that opened closed is asked about first ('ask': by day after such a night, and since no window opens
+ * on a Sunday, from Sunday's pickup time to Monday's); null: never exposed to a pickup, as today. */
 export function lateCancel(courier: CourierId, printedAt: string | undefined, now: Date): Date | 'ask' | null {
-  const minutes = istMinutes(now), day = minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at
-  return lateHold(courier, printedAt, now) ?? (day && lateHold(courier, printedAt, new Date(istAt(istDay(now), MORNING_IST) - 1)) ? 'ask' : null)
+  const late = lateHold(courier, printedAt, now)
+  if (late) return late
+  let closed = lastMorning(now) // the 09:00 that closed the last window that opened: the window of a Sunday never did
+  while (!pickupDay(istDay(new Date(closed - DAY_MS)))) closed -= DAY_MS
+  return printedAt === undefined || Date.parse(printedAt) < closed ? 'ask' : null
 }
 /** The most recent 09:00 IST at or before `now` (epoch ms): where every departure window ends. */
-export const lastMorning = (now: Date): number => { const today = istAt(istDay(now), MORNING_IST); return now.getTime() >= today ? today : today - 86_400_000 }
+export const lastMorning = (now: Date): number => { const today = istAt(istDay(now), MORNING_IST); return now.getTime() >= today ? today : today - DAY_MS }
 /** The words of a page whose cancel `requestCancel` holds back (seam C). */
 export const WAITS = { morning: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).', unread: 'Waits for the courier\'s status. Loupe asks again by itself.' } as const
 /** D215: a hold or change first seen (`seen`) inside the departure window, on a number whose page printed before it (`printedAt`,
  * when the page that booked it printed; none known is protected, round 4), may find the parcel with the courier: its cancel waits
- * until the next 09:00, the moment returned. null: R4.1, cancelled at once. */
+ * until the next 09:00, the moment returned. null: R4.1, cancelled at once; no window opens on a Sunday. */
 export function lateHold(courier: CourierId, printedAt: string | undefined, seen: Date): Date | null {
   const minutes = istMinutes(seen)
   if ((minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at) || (printedAt !== undefined && Date.parse(printedAt) >= seen.getTime())) return null
-  return new Date(istAt(istDay(minutes < MORNING_IST ? seen : new Date(seen.getTime() + 86_400_000)), MORNING_IST))
+  if (!pickupDay(istDay(minutes < MORNING_IST ? new Date(seen.getTime() - DAY_MS) : seen))) return null // the window would have opened on a Sunday
+  return new Date(istAt(istDay(minutes < MORNING_IST ? seen : new Date(seen.getTime() + DAY_MS)), MORNING_IST))
 }
 
 /** R6.3: each fulfilment made since the slip printed and since the watcher started, against the number Loupe assigned.

@@ -4,7 +4,7 @@ import { ALERT_CHANNELS } from '@/lib/flow/types'
 import type { SlipStrip } from '@/lib/slips/types'
 
 /** D215 (partner round 4, the departure window): with AUTO_FULFIL=on a hold first seen from the window's start (DTDC 15:00,
- * Delhivery 11:30 IST) until 09:00 the next morning, on a number whose page printed before it (or with no print time), keeps its
+ * Delhivery 10:45 IST since the owner's times of 16 Dec; never on a Sunday) until 09:00 the next morning, on a number whose page printed before it (or with no print time), keeps its
  * number until that 09:00 and tells the team and the owner at once. Invented orders and numbers; times are IST. */
 const ist = (day: number, hhmm: string) => new Date(`2026-12-${String(day).padStart(2, '0')}T${hhmm}:00+05:30`)
 const OPEN: WatchContext = { compareFrom: '2026-12-01T00:00:00Z', officeClosed: false }
@@ -92,19 +92,19 @@ describe('D215: AUTO_FULFIL=on, DTDC (from 15:00, partner round 4)', () => {
     expect([lateHold('DTDC', at, ist(7, '15:00')), lateHold('DTDC', at, ist(8, '08:59')), lateHold('DTDC', ist(7, '16:30').toISOString(), ist(7, '20:00'))]).toEqual([ist(8, '09:00'), ist(8, '09:00'), ist(8, '09:00')])
     expect([lateHold('DTDC', at, ist(7, '14:59')), lateHold('DTDC', at, ist(8, '09:00')), lateHold('DTDC', ist(7, '20:00').toISOString(), ist(7, '20:00'))]).toEqual([null, null, null])
     expect([lateHold('DTDC', undefined, ist(7, '15:30')), lateHold('DTDC', undefined, ist(7, '14:00'))]).toEqual([ist(8, '09:00'), null])
-    expect([lateHold('Delhivery', at, ist(7, '11:30')), lateHold('Delhivery', ist(7, '09:00').toISOString(), ist(7, '11:29'))]).toEqual([ist(8, '09:00'), null])
+    expect([lateHold('Delhivery', at, ist(7, '10:45')), lateHold('Delhivery', ist(7, '09:00').toISOString(), ist(7, '10:44'))]).toEqual([ist(8, '09:00'), null])
   })
 })
 
-describe('D215: AUTO_FULFIL=on, Delhivery (from 11:30, its pickup comes from 11:55)', () => {
+describe('D215: AUTO_FULFIL=on, Delhivery (from 10:45, it picks up 11:00 to 14:00)', () => {
   it('printed at 10:00 and held at 11:45: not cancelled, told at once; cancelled from 09:00 the next morning', () => {
     const printed = ist(7, '10:00'), answer = react(row(printed, DELHIVERY), onHold, ist(7, '11:45'), ON_OPEN)
-    expect(answer).toEqual([late('hold_after_cutoff:9801:2026-12-07:53190000000001', 'Qimati9801 was put on hold after 11:30 am.', 'Its Delhivery number 53190000000001 is cancelled tomorrow morning if the courier never scans it.'), held(ist(7, '11:45'))])
+    expect(answer).toEqual([late('hold_after_cutoff:9801:2026-12-07:53190000000001', 'Qimati9801 was put on hold after 10:45 am.', 'Its Delhivery number 53190000000001 is cancelled tomorrow morning if the courier never scans it.'), held(ist(7, '11:45'))])
     expect(react(after(row(printed, DELHIVERY), answer), onHold, ist(7, '18:00'), ON_CLOSED)).toEqual([])
     expect(react(after(row(printed, DELHIVERY), answer), onHold, ist(8, '09:00'), ON_OPEN)).toEqual([lateCancel('53190000000001')])
   })
-  it('before 11:30: today\'s rule; round 4: a slip printed at 12:00 and held at 13:00 is late too', () => {
-    expect(react(row(ist(7, '10:00'), DELHIVERY), onHold, ist(7, '11:29'), ON_OPEN)).toEqual([cancel('53190000000001'), held(ist(7, '11:29'))])
+  it('before 10:45: today\'s rule; round 4: a slip printed at 12:00 and held at 13:00 is late too', () => {
+    expect(react(row(ist(7, '10:00'), DELHIVERY), onHold, ist(7, '10:44'), ON_OPEN)).toEqual([cancel('53190000000001'), held(ist(7, '10:44'))])
     expect(react(row(ist(6, '14:00'), DELHIVERY), onHold, ist(7, '10:00'), ON_OPEN)).toEqual([cancel('53190000000001'), held(ist(7, '10:00'))])
     expect(react(row(ist(7, '12:00'), DELHIVERY), onHold, ist(7, '13:00'), ON_OPEN).map(a => a.do)).toEqual(['alert', 'held'])
   })
@@ -215,9 +215,9 @@ describe('D215 seam C (partner review 3, failure 3): when an automatic cancel of
   it('round 4: no print time is protected, never a bypass', () => {
     expect([cancelWhen('DTDC', undefined, ist(7, '15:30')), cancelWhen('DTDC', undefined, ist(8, '10:00')), cancelWhen('Delhivery', undefined, ist(8, '10:00'))]).toEqual([ist(8, '09:00'), 'ask', 'ask'])
   })
-  it('Delhivery, printed at 10:00: from its 11:30 window', () => {
+  it('Delhivery, printed at 10:00: from its 10:45 window', () => {
     const printed = ist(7, '10:00').toISOString()
-    expect([cancelWhen('Delhivery', printed, ist(7, '11:00')), cancelWhen('Delhivery', printed, ist(7, '12:00')), cancelWhen('Delhivery', printed, ist(8, '10:00'))]).toEqual([null, ist(8, '09:00'), 'ask'])
+    expect([cancelWhen('Delhivery', printed, ist(7, '10:44')), cancelWhen('Delhivery', printed, ist(7, '12:00')), cancelWhen('Delhivery', printed, ist(8, '10:00'))]).toEqual([null, ist(8, '09:00'), 'ask'])
   })
 })
 
@@ -232,5 +232,29 @@ describe('D215 partner round 5, item e: a printed rider cancelled in Shopify is 
   it('on, before the window (11:00): the same alert in one line; not on: as today, a silent drop and settle', () => {
     expect(react(riding, cancelled, ist(7, '11:00'), ON_OPEN)[1]).toEqual(told('hold_after_cutoff:9801:2026-12-07:cancelled', false))
     expect(react(riding, cancelled, ist(7, '17:00'), CLOSED).map(a => a.do)).toEqual(['drop', 'settle'])
+  })
+})
+
+describe('the owner\'s times (16 Dec): Delhivery from 10:45, DTDC from 15:00, never a pickup on Sunday', () => {
+  // 12 Dec 2026 is a Saturday, 13 Dec a Sunday, 14 Dec a Monday.
+  it('Delhivery\'s window opens at 10:45 (it picks up 11:00 to 14:00)', () => {
+    const at = ist(9, '09:00').toISOString()
+    expect([lateHold('Delhivery', at, ist(9, '10:44')), lateHold('Delhivery', at, ist(9, '10:45'))]).toEqual([null, ist(10, '09:00')])
+    expect([cancelWhen('Delhivery', at, ist(9, '10:44')), cancelWhen('Delhivery', at, ist(9, '10:45'))]).toEqual([null, ist(10, '09:00')])
+  })
+  it('no window opens on a Sunday: a hold seen Sunday afternoon or that night on a parcel printed on Sunday is cancelled at once', () => {
+    const sunday = ist(13, '10:00').toISOString()
+    expect([lateHold('DTDC', sunday, ist(13, '16:00')), lateHold('DTDC', sunday, ist(14, '02:00')), lateHold('Delhivery', sunday, ist(13, '12:00'))]).toEqual([null, null, null])
+    expect([cancelWhen('DTDC', sunday, ist(13, '16:00')), cancelWhen('DTDC', sunday, ist(14, '02:00')), cancelWhen('DTDC', sunday, ist(14, '10:00'))]).toEqual([null, null, null])
+  })
+  it('Saturday\'s window still runs to Sunday 09:00, and a parcel printed before it is asked about until a window that existed is past it', () => {
+    const saturday = ist(12, '10:30').toISOString()
+    expect([lateHold('DTDC', saturday, ist(12, '16:00')), lateHold('DTDC', saturday, ist(13, '08:00'))]).toEqual([ist(13, '09:00'), ist(13, '09:00')])
+    // It may have gone with Saturday's van: on Sunday, that night and on Monday by day the courier is asked first, never a blind cancel.
+    expect([cancelWhen('DTDC', saturday, ist(13, '10:00')), cancelWhen('DTDC', saturday, ist(13, '16:00')), cancelWhen('DTDC', saturday, ist(14, '02:00')), cancelWhen('DTDC', saturday, ist(14, '10:00'))]).toEqual(['ask', 'ask', 'ask', 'ask'])
+    expect(cancelWhen('DTDC', undefined, ist(13, '16:00'))).toBe('ask') // no print time is protected, Sundays too
+  })
+  it('the watcher: a hold seen on Sunday at 16:00 on a slip printed that morning cancels at once and tells no late hold', () => {
+    expect(react(row(ist(13, '10:00')), onHold, ist(13, '16:00'), ON_OPEN)).toEqual([cancel(), held(ist(13, '16:00'))])
   })
 })

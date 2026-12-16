@@ -23,15 +23,18 @@ const keep = (n: number): HoldRow => ({ orderName: `Qimati${n}`, courier: 'DTDC'
 const checkOf = (scope: CourierId, rows: HoldRow[], extra: Partial<LastCheck> = {}): LastCheck => ({ at: IST('15:40').toISOString(), scope, rows, parcels: 3, unchecked: 0, ...extra })
 
 describe('when each courier\'s check runs', () => {
-  it('two named times, defaults DTDC 15:40 and Delhivery 11:15; a check missed at its minute still runs within the hour', () => {
-    expect([DTDC_CHECK_AT, DELHIVERY_CHECK_AT]).toEqual([15 * 60 + 40, 11 * 60 + 15])
-    expect(['11:14', '11:15', '12:14', '12:15', '15:39', '15:40', '16:39', '16:40'].map(t => courierChecksDue(IST(t)))).toEqual([[], ['Delhivery'], ['Delhivery'], [], [], ['DTDC'], ['DTDC'], []])
+  it('two named times, the owner\'s (16 Dec): Delhivery 10:30, DTDC 15:15; a check missed at its minute still runs within the hour', () => {
+    expect([DTDC_CHECK_AT, DELHIVERY_CHECK_AT]).toEqual([15 * 60 + 15, 10 * 60 + 30])
+    expect(['10:29', '10:30', '11:29', '11:30', '15:14', '15:15', '16:14', '16:15'].map(t => courierChecksDue(IST(t)))).toEqual([[], ['Delhivery'], ['Delhivery'], [], [], ['DTDC'], ['DTDC'], []])
+  })
+  it('never on a Sunday: no courier comes', () => {
+    expect(['10:30', '15:15'].map(t => courierChecksDue(new Date(`2026-12-13T${t}:00+05:30`)))).toEqual([[], []])
   })
   it('the timed job checks the courier due, once a day; a second call the same day makes nothing again', async () => {
     const ran = new Set<string>(), run = vi.fn(async (courier: CourierId, day: string) => { ran.add(`${courier}:${day}`); return checkOf(courier, [keep(1)]) })
     const deps = { ran: async (courier: CourierId, day: string) => ran.has(`${courier}:${day}`), run }
-    expect(await runCourierChecks(IST('15:40'), deps)).toEqual({ day: DAY, DTDC: { parcels: 3, lines: 1, unchecked: 0 } })
-    expect(await runCourierChecks(IST('15:41'), deps)).toEqual({ day: DAY, DTDC: 'already made today' })
+    expect(await runCourierChecks(IST('15:15'), deps)).toEqual({ day: DAY, DTDC: { parcels: 3, lines: 1, unchecked: 0 } })
+    expect(await runCourierChecks(IST('15:16'), deps)).toEqual({ day: DAY, DTDC: 'already made today' })
     expect(await runCourierChecks(IST('14:00'), deps)).toEqual({ day: DAY, skipped: 'no courier\'s check is due now' })
     expect(run.mock.calls).toEqual([['DTDC', DAY]])
   })
@@ -46,7 +49,7 @@ describe('the office PC prints a courier\'s check only when it has a line', () =
     expect(courierCheckToPrint(IST('15:41'), [paper('DTDC', checkOf('DTDC', [], { unread: true }))])).toBe('DTDC')
     expect(courierCheckToPrint(IST('15:41'), [paper('DTDC', checkOf('DTDC', [keep(1)]), true)])).toBeNull()
     expect(courierCheckToPrint(IST('16:31'), [paper('DTDC', checkOf('DTDC', [keep(1)]))])).toBeNull() // the hold list carries it now
-    expect(courierCheckToPrint(IST('11:14'), [paper('Delhivery', checkOf('Delhivery', [keep(1)]))])).toBeNull()
+    expect(courierCheckToPrint(IST('10:29'), [paper('Delhivery', checkOf('Delhivery', [keep(1)]))])).toBeNull()
   })
   it('the PC\'s copy is claimed once and recorded; a second PC or tab is refused; nothing due is refused', async () => {
     const claimed = new Set<string>(), record = vi.fn(async () => {})
@@ -64,7 +67,7 @@ describe('the two routes, inert unless AUTO_FULFIL is exactly on', () => {
   const cron = (secret = SECRET) => CRON(new Request('https://loupe.example.test/api/cron/last-check', { method: 'POST', headers: { authorization: `Bearer ${secret}` } }))
   const print = (body = 'auto=1', origin = 'https://ship.qimati-eng.site') => PRINT(new Request('https://ship.qimati-eng.site/api/slips/last-check', { method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' }, body }))
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(IST('15:40'))
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(IST('15:15'))
     mocks.operator.mockResolvedValue({ email: 'pc@example.test' }); mocks.ran.mockResolvedValue(false); mocks.run.mockResolvedValue(checkOf('DTDC', [keep(10305)]))
     mocks.papers.mockResolvedValue([{ courier: 'Delhivery', check: null, printed: false }, { courier: 'DTDC', check: checkOf('DTDC', [keep(10305)]), printed: false }]); mocks.claim.mockResolvedValue(true); mocks.record.mockResolvedValue(undefined)
   })
