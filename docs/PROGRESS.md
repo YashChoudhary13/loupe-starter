@@ -31,26 +31,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Goal this session:** package P5 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: a TRACKING window's photographs
 fulfil D and Tirupati parcels from an exact pair of decoded barcodes, only through the hand list's own engine, and the
-sender gets one report listing only what needs a person; behind `PHOTO_FULFIL`, off by default.
+sender gets one report; behind `PHOTO_FULFIL`, off by default. Then review 1 (independent, Opus) with the lead's rulings.
 
 **Built:** (rules in D218; branch `claude/auto-photos`, local only, never pushed)
-- `src/lib/find/decode.ts` → zxing-wasm 3.1.8 (new dependency, .wasm read from node_modules) with sharp: four turns, two
-  scales, a contrast pass; `classify`, `codesOf`, `pairOf` (order `Qimati<n>`; stickers D, X, V, Tirupati, Delhivery).
-- `src/lib/find/photos.ts` → `photoMode`, `planPair` (pure, one exact pair), `judgePhotos` (the window: `fulfilTyped`
-  with actor `partner photo` and the row's travellers), `photoReport`.
-- `src/lib/find/server.ts` → `storeWindowPhoto` queues the decoding after the bot's answer (one photograph at a time);
-  an exact pair is filed under its order without Claude; `parcel.decoded` / `parcel.photo` events; `finishWindow` waits
-  for the queue, decides and saves the new report, or today's report with a note if the decisions cannot run.
+- `src/lib/find/decode.ts` → zxing-wasm 3.1.8 (new dependency, .wasm read from node_modules, imported on first use) with
+  sharp: four turns, two scales, a contrast pass; `classify`, `codesOf`, `pairOf`.
+- `src/lib/find/photos.ts` → `photoMode`, `stray` and `planPair` (pure), `judgePhotos` (the window: `fulfilTyped` with
+  actor `partner photo` and the row's travellers), `photoReport` (today's checks kept).
+- `src/lib/find/server.ts` → `storeWindowPhoto` queues the decoding after the bot's answer (storage keys, one photograph
+  at a time; event first, then the filing); `finishWindow` waits for the queue, decides, records the report before sending
+  it (one report a window); the runner's last try takes the lease first.
 - `.env.local.example` → `PHOTO_FULFIL=`.
 
 **Verified:**
 - The decoder on the partner's 11 photographs of 16 Dec (throwaway script outside the repo): 21 of 22 barcodes, 10 exact
   pairs (6 D, 3 Tirupati, 1 V), about 0.65 s a photograph; the 22nd is an older slip printed without an order barcode.
   The installed @zxing/library read 10 of 22.
-- `npx vitest run`: 208 files pass; the 23 that fail are the database and Shopify-secret tests that refuse on this Mac
-  (no .env, the server-3 marker), the same 23 files on f2cdd69. New: `find-decode` (12), `find-photos` (25),
-  `find-window-photos` (12), all on drawn barcodes and stand-ins, never a real photograph or a live system.
-- `npx tsc --noEmit` clean; `npx eslint src/lib/find tests/find-*.test.ts` clean; `npx next build` passes.
+- Review 1: six findings, one commit each, each with a test that failed before its fix (afbd48d, 8ec531e, 76d6269,
+  7d5d68d, 5105139, 0556ed9), and the two test gaps closed (223f507: the real `pushParcel` and `handPlan` under the window;
+  shadow and on decide the same).
+- New tests: `find-decode` (12), `find-photos` (33), `find-window-photos` (15), `find-routes-import` (2), on drawn barcodes
+  and stand-ins, never a real photograph or a live system. Whole suite: 209 files pass, the 23 that fail are the database
+  and Shopify-secret tests that refuse on this Mac, the same 23 on f2cdd69. tsc, eslint and next build clean.
 
 **Not finished / known broken:**
 - Not proven without live systems: a real window end to end (burst timing, the runner, the bot's delivery), Shopify's
