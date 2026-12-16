@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { dtdcTrails } from '@/lib/couriers/proof'
+import { dtdcTrails, type Trail } from '@/lib/couriers/proof'
 import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, LEAVES_FROM, leftFrom, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
@@ -296,18 +296,26 @@ describe('the run itself', () => {
     for (let run = 1; run < 4; run++) expect(missed[run].some(n => missed[run - 1].includes(n))).toBe(false) // never the same twice running
     expect(s.last()[number(19)]).toMatchObject({ decision: 'wait' }) // read at the second run
   })
-  it('a parcel waiting on a box (one proven, one not): a line at 21:05, one alert at the 08:50 run if it still waits; never in shadow', async () => {
-    const make = (mode: AutoMode = 'on') => setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED, [X2]: WAITING } })
-    const s = make()
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, fulfilled: 0, alerts: { raised: 0 } }) // 17:30: it waits quietly
+  it('one box with the courier and the other not, 4 hours after the first box\'s scan: one alert to the owner and the team; a line at 21:05; never in shadow', async () => {
+    const make = (first: Trail, mode: AutoMode = 'on') => {
+      const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: first, [X2]: WAITING } })
+      s.deps.team = vi.fn(async () => undefined)
+      return s
+    }
+    const told = [{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: 'One box of Qimati1 is with DTDC, the other is not.',
+      lines: [`${X2}: no scan; ${X}: scanned at 7 Dec, 05:24 pm.`, 'Nothing is fulfilled.', OWNER] }]
+    const s = make(PICKED) // the first box scanned 17:24
+    for (const at of ['2026-12-07T12:00:00Z', '2026-12-07T15:30:00Z']) expect(await autoFulfil(new Date(at), s.deps)).toMatchObject({ waiting: 1, fulfilled: 0, alerts: { raised: 0 } }) // 17:30, 21:00
     expect(s.last()[X]).toMatchObject({ decision: 'wait', boxes: [X2] })
     expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 1 } }) // 08:50 the next day
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`,
-      lines: [`Why: ${X2} has no scan from DTDC yet, though the parcel's other box has; it waits.`, OWNER] }])
-    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
-    const quiet = make('shadow')
+    expect([...s.raised.values()]).toEqual(told); expect(s.deps.team).toHaveBeenCalledTimes(1); expect(s.deps.team).toHaveBeenCalledWith(told[0])
+    expect(await autoFulfil(new Date('2026-12-08T11:30:00Z'), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } }); expect(s.deps.team).toHaveBeenCalledTimes(1) // 17:00
+    // A first box scanned at 15:54: the 20:00 run tells it.
+    const early = make(trail(...BOOKED, ['pickup_completed', '2026-12-07T10:24:00Z']))
+    expect(await autoFulfil(new Date('2026-12-07T14:30:00Z'), early.deps)).toMatchObject({ alerts: { raised: 1 } })
+    const quiet = make(PICKED, 'shadow')
     await autoFulfil(new Date('2026-12-08T03:20:00Z'), quiet.deps)
-    expect(quiet.alertCalls).toEqual([])
+    expect([quiet.alertCalls, vi.mocked(quiet.deps.team!).mock.calls]).toEqual([[], []])
   })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
@@ -388,8 +396,8 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait' }) // the second box not read
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', boxes: [X2] }) // every box proven, or it waits
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X] })
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', boxes: [X2], first: at }) // every box proven, or it waits
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X], first: at })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, PICKED]]), booked)).toEqual({ kind: 'scan', at, by: 'pickup_completed' })
     expect(beforeScan(parcel({ mismatch: true, courier: 'Delhivery' }), new Map([[X, PICKED]]), booked)).toMatchObject({ kind: 'alert', reason: 'courier_mismatch', at, by: 'pickup_completed' })
     // No booking page (a slip before the print queue): the slip row's own print stands in.
@@ -454,7 +462,7 @@ describe('the rules, one by one', () => {
     // The partner's round 4, failure 2: 16:45 is more than 2 hours before an 18:50 proof, but after 15:00.
     expect(said(latePage([booking, page(1, '2026-12-07T11:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T13:20:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/^Qimati1's page printed at 7 Dec, 04:45 pm, after the parcel could have left \(from 7 Dec, 03:00 pm\); its pieces may not be in the parcel\.$/)
     expect(late(page(1, '2026-12-07T09:31:00Z', 'b2'))).toMatch(/after the parcel could have left/) // 15:01
-    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toMatch(/after the parcel could have left/) // a quiet page counts too
+    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toBeNull() // a quiet page put no paper in the office: never late
     expect(late(page(1, '2026-12-07T09:29:00Z', 'b2'))).toBeNull() // 14:59, and more than 2 hours before the scan
     expect(late(page(1, '2026-12-07T12:00:00Z', 'b2'))).toMatch(/after DTDC's pickup scan at 7 Dec, 05:24 pm/)
     expect(late(page(1, null, null, null, 'red'))).toBe('Qimati1 has a page waiting to print; its pieces may not be in the parcel.')
