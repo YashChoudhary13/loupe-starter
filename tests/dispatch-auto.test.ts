@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dtdcTrails, type Trail } from '@/lib/couriers/proof'
-import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, LEAVES_FROM, leftFrom, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
+import { ACTOR, autoFulfil, beforeScan, bookedTimes, courierScan, dryScan, latePage, LEAVES_FROM, leftFrom, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -212,6 +212,17 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:50:00Z']) } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } }); expect(s.alertCalls).toEqual([])
   })
+  it('the partner\'s round 5, reused number: one live slip, yesterday\'s booking and proof, today\'s booking of the same number: never sent on yesterday\'s proof', async () => {
+    const today = { ...slip(2, { number: X }), printed_at: '2026-12-08T05:00:00Z' } // 10:30 IST on the 8th
+    const yesterday = page(1, PRINTED, 'b0', X), rebooked = page(2, '2026-12-08T05:00:00Z', 'b1', X)
+    for (const pages of [[yesterday, rebooked], [rebooked, yesterday]]) {
+      const s = setup({ orders: [shopOrder(2)], slips: [today], trails: { [X]: PICKED }, pages }) // PICKED: the 7th, 17:24
+      expect(await autoFulfil(new Date('2026-12-08T12:00:00Z'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+      expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:2:${X}:early_proof`, orders: [2], headline: `DTDC's tracking of ${X} needs a look; Qimati2 was not fulfilled.`,
+        lines: [`Why: DTDC's pickup scan of ${X} (7 Dec, 05:24 pm) is older than Loupe's booking of it.`, OWNER] }])
+    }
+    expect(bookedTimes([yesterday, rebooked])).toEqual(new Map([[X, '2026-12-08T05:00:00Z']])) // the store's choice: the latest booking
+  })
   it('a pickup scan older than Loupe\'s booking of the number', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, '2026-12-07T11:55:00Z', 'b1', X)] })
     await autoFulfil(NOW, s.deps)
@@ -318,6 +329,37 @@ describe('the run itself', () => {
     for (let run = 1; run < 4; run++) expect(missed[run].some(n => missed[run - 1].includes(n))).toBe(false) // never the same twice running
     expect(s.last()[number(19)]).toMatchObject({ decision: 'wait' }) // read at the second run
   })
+  it('the partner\'s round 5, failure 7: four runs whose every call times out reach all 26 parcels in turn, never the same first 18 (reads ordered by the last attempt)', async () => {
+    const ns = Array.from({ length: 26 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_400 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    let t = 0
+    const tried: string[][] = []
+    s.deps.clock = () => t
+    s.deps.trails.DTDC = async numbers => { tried.at(-1)!.push(...numbers); t += RUN_MS / 18; return new Map() } // each call times out: no answer
+    for (const run of [0, 1, 2, 3]) { tried.push([]); await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps) }
+    expect(tried.map(run => new Set(run).size)).toEqual([18, 18, 18, 18])
+    expect(new Set(tried[0])).toEqual(new Set(ns.slice(0, 18).map(number)))
+    expect(new Set(tried[1])).toEqual(new Set([...ns.slice(18), ...ns.slice(0, 10)].map(number))) // never tried first, then the longest since a try
+    expect(new Set([...tried[0], ...tried[1]]).size).toBe(26)
+    for (const n of ns) expect(tried.filter(run => run.includes(number(n))).length).toBeGreaterThanOrEqual(2) // every number tried in turn
+    expect(s.last()[number(1)]).toMatchObject({ decision: 'unread' }); expect(s.last()[number(1)].askedAt).toBeUndefined() // never answered
+  })
+  it('a number its courier never answers on 3 runs in a row, while it answers others: the existing "could not be read" alert, once a day', async () => {
+    const s = setup({ orders: [1, 2, 3].map(n => shopOrder(n)), slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: 'X1000000003' })], trails: { [X]: WAITING, [X2]: WAITING } })
+    for (const run of [0, 1]) expect(await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)).toMatchObject({ alerts: { raised: 0 } })
+    expect(s.last()['X1000000003']).toMatchObject({ decision: 'unread', unread: 2 })
+    expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07', orders: [3], headline: 'DTDC\'s tracking of 1 number could not be read on 3 runs in a row.',
+      lines: ['X1000000003.', 'Its parcels are not fulfilled from the courier\'s scan while this lasts.', OWNER] }])
+    expect(await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
+  })
+  it('the partner\'s round 5: a box never read at all beside a proven main gets the 4-hour alert too', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED } }) // X2: never an answer
+    expect(await autoFulfil(new Date('2026-12-07T15:30:00Z'), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } }) // 21:00, 3 h 36 after
+    expect(s.last()[X]).toMatchObject({ decision: 'wait', boxes: [X2] })
+    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 1 } }) // 08:50
+    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:box_waits`, headline: 'One box of Qimati1 is with DTDC, the other is not.', lines: [`${X2}: no scan; ${X}: scanned at 7 Dec, 05:24 pm.`, 'Nothing is fulfilled.', OWNER] })
+  })
   it('one box with the courier and the other not, 4 hours after the first box\'s scan: one alert to the owner and the team; a line at 21:05; never in shadow', async () => {
     const make = (first: Trail, mode: AutoMode = 'on') => {
       const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: first, [X2]: WAITING } })
@@ -417,7 +459,7 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel({ number: W, read: 'Delhivery', courier: 'Delhivery' }), new Map([[W, { status: 'CN', events: [] }]]), booked)).toMatchObject({ kind: 'alert', reason: 'cancelled' })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait' }) // the second box not read
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X2], first: at }) // the second box not read: a box waiting too
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', boxes: [X2], first: at }) // every box proven, or it waits
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X], first: at })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, PICKED]]), booked)).toEqual({ kind: 'scan', at, by: 'pickup_completed' })

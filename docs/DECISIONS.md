@@ -5531,8 +5531,17 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     the courier and sent by nobody, staff sent with no courier scan read. `scripts/auto-trial.ts <day>` prints the lists in
     full, read only. In shadow the 21:05 note goes to the owner's bot only (re-check 4: a trial note would confuse the desk);
     on, to the owner and the team. The day report lives in `auto-report.ts` now (auto.ts under 500 lines).
-  - *Not covered here:* a hold placed and lifted between two watcher reads leaves no mark and no page, so neither the job nor
-    the scan sees it (P1's watcher, or Shopify's hold history, would have to).
+  - *Partner round 5.* Reads go by the last attempt, answered or not (`triedAt`; `askedAt` still on answers), so a number that
+    timed out waits behind the rest; a number sent and not answered on 3 runs in a row raises the existing "could not be
+    read" alert (per courier and day, naming the numbers); a box never read beside a proven main waits as a box and gets the
+    4-hour alert. At the send, a partner checked as already sent must still be fulfilled with this very number when the
+    engine reads it (`heldTo`), else `changed` and nothing sent; two R7.8 partners are both named. A number is booked when
+    its latest booking page printed (`bookedTimes`, the store and the late-page rule), so a proof older than a new booking of
+    a reused number is `early_proof`.
+  - *Not covered here:* a hold placed and lifted between two watcher reads leaves no mark and no page. Shopify keeps no hold
+    history on the fulfilment order (`fulfillmentHolds` lists current holds, without times); its `updatedAt` moves with any
+    change, and the `fulfillment_holds/added` (or `fulfillment_orders/placed_on_hold`) webhook reports every hold as it is
+    placed. Not built (lead, round 5): the answer and its cost are in the round-5 report.
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),

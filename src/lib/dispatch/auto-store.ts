@@ -13,7 +13,7 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder, releaseHolds, updateFulfilmentTracking } from '@/lib/shopify/dispatch-orders'
 import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
-import type { AutoDeps, AutoMode, PageFact } from './auto'
+import { bookedTimes, type AutoDeps, type AutoMode, type PageFact } from './auto'
 import { DAY_EVENTS, type DayEvent, type ReportDeps } from './auto-report'
 import type { ScanDeps } from './scan'
 import { extraSlips, ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
@@ -50,14 +50,7 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   return {
     mode, slips: morning.slips, state: morning.state, save: morning.save, record: morning.record, alert: raiseAlert, scan: courierScanDeps(),
     team: input => sendDoor('team', whatsappText({ headline: input.headline, lines: [...(input.lines ?? [])] }), `${input.kind}:${input.key}`, process.env, fetch),
-    booked: async numbers => {
-      const first = new Map<string, string>()
-      for (const page of await printedPages(domain, 'booked_number', numbers)) {
-        const was = page.booked_number ? first.get(page.booked_number) : undefined
-        if (page.booked_number && page.printed_at && (!was || Date.parse(page.printed_at) < Date.parse(was))) first.set(page.booked_number, page.printed_at)
-      }
-      return first
-    },
+    booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
     guard: async ({ courier, numbers, orderIds }) => {
       const held = orderIds.length ? await read<{ order_id: string }>(supabaseServer().from('slip_prints').select('order_id').eq('shop_domain', domain).in('order_id', [...orderIds]).not('held_at', 'is', null)) : []

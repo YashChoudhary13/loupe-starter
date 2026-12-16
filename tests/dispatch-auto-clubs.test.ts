@@ -241,12 +241,32 @@ describe('the checked parcel is the sent parcel (partner round 4, failure 6)', (
       expect(s.w.fulfil).not.toHaveBeenCalled()
     }
   })
+  it('the partner\'s round 5, failure 6: a partner\'s fulfilment moved from this number to another between the check and the send: "changed", nothing sent', async () => {
+    const sent = (number: string) => shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number }] }] })
+    const s = setup({ orders: [shopOrder(2), sent(X)], slips: [slip(2, { number: X }), rider(1, 2, X)], trails: { [X]: PICKED } })
+    const real = s.w.deps.readOrder
+    let reads = 0
+    s.w.deps.readOrder = async id => (id === gid(1) && ++reads > 1 ? sent('X1000000099') : real(id)) // the check reads it on X, the send on another
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:changed`, lines: [`Why: Qimati1 is no longer fulfilled with ${X}; nothing was sent.`, OWNER] }])
+    expect([s.w.fulfil.mock.calls, s.w.parcels, s.w.rows]).toEqual([[], [], []])
+  })
   it('a partner already fulfilled with another number is never "already": the whole parcel goes to the owner', async () => {
     const elsewhere = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1000000099' }] }] })
     const s = setup({ orders: [shopOrder(2), elsewhere], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:partner`, lines: ['Why: Qimati1: Qimati1 is already fulfilled with another number.', OWNER] }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
+  })
+  it('the partner\'s round 5: two R7.8 partners failing, the Type-box alert names both', async () => {
+    const pw = printWorld({ open: [onHold(as(7401)), onHold(as(7402)), as(7403)], decide: decideParcel })
+    await print(pw)
+    const number = pw.row(7403).strip.tracking!.number, s = job(pw, { [number]: PICKED })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()].map(alert => alert.lines)).toEqual([[
+      'Why: Qimati7401 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself. Qimati7402 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.',
+      `Qimati7403's parcel is with DTDC. Qimati7401 and Qimati7402 were on hold and go with it. Type ${number} at the scan in Dispatch (Type box) and confirm.`]])
+    expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
   })
   it('the Type box is named only when an R7.8 partner is the one thing that fails; with a hold, a kept number or another partner, the owner', async () => {
     const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
