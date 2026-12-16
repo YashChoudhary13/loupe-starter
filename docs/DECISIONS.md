@@ -5563,6 +5563,9 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     once a day ("A Shopify hold notice could not be read."). Loupe's own note and tag holds (`slips/plan.ts`, hold words in
     the note or a tag) make no Shopify hold, so no notice: they stay on the watcher alone. Each extra box keeps its own
     unread count (`unreadBoxes`, alerted per number at 3 runs), and a proven box beside an unread main warns after 4 hours.
+    Re-check 6: the "could not be read" alert is one per run for the numbers newly stuck (first 10 named, then "... and N
+    more"), each number named at most once a day (`unreadTold` in the state). Before the TOPICS line is merged, the app's
+    scopes are confirmed with the read-only `currentAppInstallation { accessScopes { handle } }` query.
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),

@@ -172,7 +172,8 @@ number a day; 3e41ee1 Shopify hold notices recorded by the webhook route and rea
 item 2; the topic is not registered: owner-run). Partner round 6 (merged d92b470): 07f571e notices count up to each send;
 b6be87c late-page alerts name every late order, never the Type box; 0925ea7 unreadable hold notices kept and told; 9335ba8
 extra boxes counted and told by number, a proven box beside an unread main warns. The read-only scan-stops query for the
-lead is in the scratchpad (not in the repo).
+lead is in the scratchpad (not in the repo). Re-check 6: ba794b2 the alert words move to auto-words.ts; 6079eb3 one "could
+not be read" alert a run, each number once a day.
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
