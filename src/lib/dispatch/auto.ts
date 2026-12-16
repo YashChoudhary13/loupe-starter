@@ -65,6 +65,8 @@ const BOX_WAIT_MS = 4 * 3_600_000
 const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { DTDC: { from: DTDC_FROM, least: 10 }, Delhivery: { from: 12 * 60, least: 3 } }
 /** A parcel whose checks fail this many runs in a row is told (review 3). */
 const ERRORS_TOLD = 3
+/** A number its courier was sent and did not answer on this many runs in a row is told (partner round 5). */
+const UNREAD_TOLD = 3
 
 /** A number Loupe booked whose parcel the courier may have: the live number of its carrying slip, read from the courier
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print;
@@ -110,11 +112,11 @@ export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; 
  * number's booking page printed (epoch ms); the slip row's print stands in for a number booked before the print queue. */
 export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, booked: ReadonlyMap<string, number>): Before {
   const prove = p.read === 'DTDC' ? dtdcProof : delhiveryProof
-  const found: { number: string; proof: Proof }[] = []
+  const found: { number: string; proof: Proof }[] = [], unread: string[] = []
   for (const number of [p.number, ...p.boxes]) {
     const trail = trails.get(number)
-    if (!trail) return { kind: 'wait' } // not read this run
-    found.push({ number, proof: prove(trail, booked.get(number) ?? Date.parse(p.printed)) })
+    if (trail) found.push({ number, proof: prove(trail, booked.get(number) ?? Date.parse(p.printed)) })
+    else unread.push(number) // not read this run
   }
   const alert = (reason: Reason, say: string, proof?: { at?: number; by?: string }): Before => ({ kind: 'alert', reason, say, ...(proof?.at !== undefined && proof.by ? { at: proof.at, by: proof.by } : {}) })
   for (const { number, proof } of found) {
@@ -128,7 +130,8 @@ export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, bo
   const wait: Before = { kind: 'wait', ...(unknown.length ? { unknown } : {}) }
   if (!proven.length) return wait
   const first = proven[0]
-  if (proven.length < found.length) return { ...wait, boxes: found.filter(({ proof }) => !proof.proven).map(({ number }) => number), first: first.at } // every box proven, or it waits
+  // Every box proven, or it waits: a box unproven, or never read at all (partner round 5), beside a proven one.
+  if (proven.length < found.length || unread.length) return { ...wait, boxes: [...found.filter(({ proof }) => !proof.proven).map(({ number }) => number), ...unread], first: first.at }
   if (p.mismatch) return alert('courier_mismatch', `Its slip records ${p.courier}, but ${p.number} is a ${p.read} number.`, first)
   return { kind: 'scan', at: first.at, by: first.by }
 }
@@ -262,9 +265,11 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
 
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
-/** `askedAt`: the last run its courier answered for it, for the order of the reads; `boxes`: its boxes still without a scan
- * beside a proven one; `verdict` (shadow): what the job's own checks said of a parcel someone else fulfilled. */
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; boxes?: string[]; verdict?: 'send' | Reason }
+/** `triedAt`: the last run its courier was sent it, answered or not, for the order of the reads (partner round 5: a number
+ * that timed out goes to the back); `askedAt`: the last run its courier answered for it; `unread`: runs in a row it was sent
+ * and not answered; `boxes`: its boxes still without a scan beside a proven one; `verdict` (shadow): what the job's own checks
+ * said of a parcel someone else fulfilled. */
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; boxes?: string[]; verdict?: 'send' | Reason }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -335,8 +340,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
   // The longest unread first, and among numbers never asked the oldest booking first, so no parcel is starved when one run
   // cannot read them all (partner round 3, "shared key").
-  const askedAt = (p: AutoParcel) => Date.parse(before[p.number]?.askedAt ?? '') || 0
-  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since) && !judged.includes(p)).sort((a, b) => askedAt(a) - askedAt(b) || bookedAt(a) - bookedAt(b))
+  // Partner round 5: ordered by the last attempt, answered or not, so a number that timed out waits behind the rest.
+  const triedAt = (p: AutoParcel) => Date.parse(before[p.number]?.triedAt ?? before[p.number]?.askedAt ?? '') || 0
+  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since) && !judged.includes(p)).sort((a, b) => triedAt(a) - triedAt(b) || bookedAt(a) - bookedAt(b))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
   /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
   const asked = new Set<string>(), answered: Record<CourierId, { asked: number; answered: number }> = { DTDC: { asked: 0, answered: 0 }, Delhivery: { asked: 0, answered: 0 } }
@@ -360,8 +366,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   for (const [i, p] of parcels.entries()) {
     if (i % BATCH === 0) trails = await readTrails(parcels.slice(i, i + BATCH))
     // `askedAt` moves only when the courier answered for it, so a number a slow run never reached is read first next time.
-    const was = before[p.number], lastAsked = trails.has(p.number) ? now.toISOString() : was?.askedAt
-    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}) }
+    const was = before[p.number], read = trails.has(p.number), sent = asked.has(p.number), lastAsked = read ? now.toISOString() : was?.askedAt
+    const tried = sent ? now.toISOString() : was?.triedAt, unread = read ? 0 : sent ? (was?.unread ?? 0) + 1 : was?.unread
+    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}), ...(tried ? { triedAt: tried } : {}), ...(unread ? { unread } : {}) }
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
     // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
@@ -453,10 +460,15 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     }
   }
   // A courier that answered nothing: once a day, so a silent evening is never mistaken for parcels still in the office.
+  // Or numbers it was sent and did not answer on 3 runs in a row while it answered others (partner round 5): the same alert.
   if (deps.mode === 'on') for (const id of ['DTDC', 'Delhivery'] as const) {
-    const { asked: count, answered: got } = answered[id], silent = SILENT[id]
-    if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:${id}:${day}`, orders: [],
+    const { asked: count, answered: got } = answered[id], silent = SILENT[id], key = `left_without_scan:auto:unread:${id}:${day}`
+    const stuck = Object.entries(entries).filter(([, entry]) => entry.courier === id && (entry.unread ?? 0) >= UNREAD_TOLD)
+    if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [],
       headline: `${id}'s tracking could not be read: 0 of ${count} numbers answered.`, lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
+    else if (stuck.length) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [...new Set(stuck.flatMap(([, entry]) => entry.orders))].sort((a, b) => a - b),
+      headline: `${id}'s tracking of ${stuck.length} number${stuck.length === 1 ? '' : 's'} could not be read on ${UNREAD_TOLD} runs in a row.`,
+      lines: [...Array.from({ length: Math.ceil(stuck.length / 15) }, (_, i) => `${stuck.slice(i * 15, i * 15 + 15).map(([number]) => number).join(', ')}.`), `${stuck.length === 1 ? 'Its parcels are' : 'Their parcels are'} not fulfilled from the courier's scan while this lasts.`, 'Ask the owner.'] })]++
   }
   // A courier event Loupe does not know, on a parcel with no proof yet: once a day per type, so a person classifies it.
   if (deps.mode === 'on') for (const { courier, type, number, order } of unknownTypes.values()) {
