@@ -287,11 +287,14 @@ describe('a window of photographs (judgePhotos)', () => {
     const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', cancelled.deps, URL)
     expect(cancelled.push).not.toHaveBeenCalled()
     expect(result.person).toEqual(['Qimati10306 was not fulfilled: Qimati10305 is cancelled. Take its items out of this parcel, then type D1029635237 for Qimati10306 on the hand list.'])
-    // A held order its parcel names stays behind, as on the hand list; the report says so.
+    // A held order its parcel names stays behind, as on the hand list; the report says so, in a trial too.
     const held = window(slips, [row(10306, 'D tracking', { held: ['Qimati10305'] })])
     const sent = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', held.deps, URL)
     expect(held.push).toHaveBeenCalledTimes(1)
     expect(sent.person).toEqual(["Qimati10305 is on hold. It does not go with D1029635237 (Qimati10306's parcel)."])
+    const trial = window(slips, [row(10306, 'D tracking', { held: ['Qimati10305'] })])
+    expect((await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'shadow', trial.deps, URL)).person).toEqual(["Qimati10305 is on hold. It does not go with D1029635237 (Qimati10306's parcel)."])
+    expect(trial.push).not.toHaveBeenCalled()
   })
   it('records a parcel\'s traveller photographed on the same sticker as carried with it, and says nothing more', async () => {
     const w = window(slips, rows)

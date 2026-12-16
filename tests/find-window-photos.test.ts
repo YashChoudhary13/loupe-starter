@@ -27,17 +27,24 @@ vi.mock('@/lib/find/photos', async original => ({ ...await original<typeof impor
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = {}; config = { storeDomain: 'test.myshopify.com' }; async graphql() { throw new Error('No Shopify in this test.') } } }))
 
 interface Op { op: string; args: unknown[] }
-const db = vi.hoisted(() => ({ window: {} as Record<string, unknown>, rows: [] as unknown[], events: [] as unknown[], writes: [] as { table: string; op: string; value: unknown; ops: Op[] }[], updateHits: true, eventFails: false }))
+// `window` is the window's row as stored; an update applies only where its filters hold (eq, is), as in PostgREST.
+// `staleWindow`: what a read returns when it was taken before another request changed the row.
+const db = vi.hoisted(() => ({ window: {} as Record<string, unknown>, staleWindow: null as Record<string, unknown> | null, rows: [] as unknown[], events: [] as unknown[], writes: [] as { table: string; op: string; value: unknown; ops: Op[] }[], eventFails: false }))
 vi.mock('@/lib/supabase/server', () => ({
   supabaseServer: () => ({
     from(table: string) {
       const ops: Op[] = []
       const answer = () => {
         const has = (op: string) => ops.some(item => item.op === op)
-        if (has('update') && has('select')) return { data: db.updateHits ? [{ id: 'row' }] : [], error: null } // a conditional update
+        if (table === 'parcel_windows' && has('update')) {
+          const holds = ops.every(item => (item.op === 'eq' ? db.window[item.args[0] as string] === item.args[1] : item.op === 'is' ? db.window[item.args[0] as string] == null : true))
+          if (holds) Object.assign(db.window, ops.find(item => item.op === 'update')!.args[0])
+          return has('select') ? { data: holds ? [{ id: db.window.id }] : [], error: null } : { error: null }
+        }
         if (table === 'events' && has('insert')) return { error: db.eventFails ? { message: 'events down' } : null }
         if (has('insert') || has('update') || has('upsert')) return { error: null }
-        if (table === 'parcel_windows') return { data: has('maybeSingle') || has('single') ? db.window : [db.window], error: null } // one row, or the list
+        const row = db.staleWindow ?? db.window
+        if (table === 'parcel_windows') return { data: has('maybeSingle') || has('single') ? row : [row], error: null } // one row, or the list
         if (table === 'events') return { data: db.events, error: null }
         return { data: has('limit') ? [] : db.rows, error: null } // the twin check, or the window's photographs
       }
@@ -78,7 +85,7 @@ async function store(texts: string[], filename = 'wa-1.jpg') {
 
 beforeEach(() => {
   db.window = { id: KEY.window, reply_to: KEY.to, phone_number_id: KEY.phoneNumberId, created_at: '2026-12-16T11:00:00Z', ended_at: '2026-12-16T11:30:00Z', claimed_at: null, claims: 1, reported_at: null, report: null, report_sent: null }
-  db.rows = []; db.events = []; db.writes = []; db.updateHits = true; db.eventFails = false; mocks.objects.clear(); mocks.reads = []
+  db.staleWindow = null; db.rows = []; db.events = []; db.writes = []; db.eventFails = false; mocks.objects.clear(); mocks.reads = []
   mocks.slips.mockReset().mockResolvedValue([clubSlip])
   mocks.judge.mockReset()
   vi.stubEnv('AUTH_BASE_URL', 'https://loupe.example')
@@ -194,7 +201,9 @@ describe('the end of the window (finishWindow)', () => {
     const windowWrites = db.writes.filter(write => write.table === 'parcel_windows')
     expect(windowWrites[0].value).toMatchObject({ claims: 7, runner: 'canada-1' })
     expect(windowWrites.at(-1)!.value).toMatchObject({ report: expect.stringContaining('could not read this window after several tries') })
-    db.writes = []; db.updateHits = false // another claim took it first: nothing is finished here
+    // Another runner read the window before this claim and tries to take it: the lease's filter (claims 6) no longer holds.
+    db.staleWindow = { ...db.window, claims: 6, claimed_at: null, reported_at: null }
+    db.writes = []
     expect(await claimWindow('canada-1')).toBeNull()
     expect(db.writes.filter(write => write.table === 'parcel_windows').map(write => write.value)).toEqual([expect.objectContaining({ claims: 7 })])
   })
@@ -207,7 +216,9 @@ describe('the end of the window (finishWindow)', () => {
     db.rows = [rows[1]]
     const first = await finishWindow(KEY.window)
     expect(first.sent).toBe(true)
-    db.updateHits = false // both read the window before either recorded its report
+    // A second finish that read the window before the first recorded its report: the stored row now has reported_at,
+    // so the one-report filter (reported_at is null) stops it from sending.
+    db.staleWindow = { ...db.window, reported_at: null, report: null, report_sent: null }
     const second = await finishWindow(KEY.window)
     expect(posts).toHaveBeenCalledTimes(1)
     expect(second.sent).toBe(false)
@@ -230,6 +241,7 @@ describe('the end of the window (finishWindow)', () => {
     for (const [value, scan] of [[' on ', true], ['on', true], ['shadow', false], ['ON', false], ['', false]] as const) {
       vi.stubEnv('AUTO_FULFIL', value)
       mocks.judge.mockClear()
+      db.window = { ...db.window, reported_at: null, report: null, report_sent: null } // a window not reported yet, each time
       await finishWindow(KEY.window)
       expect((mocks.judge.mock.calls[0][2] as { courierScan: boolean }).courierScan, value).toBe(scan)
     }
@@ -254,6 +266,13 @@ describe('the end of the window (finishWindow)', () => {
     expect(back.ops.find(op => op.op === 'in' && op.args[0] === 'id')?.args[1]).toEqual([rows[0].id])
     vi.unstubAllGlobals()
   })
+  it('hands a normal claim its photographs and never finishes it at once', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'off')
+    db.window = { ...db.window, claims: 1, created_at: new Date(Date.now() - 3_600_000).toISOString(), ended_at: new Date(Date.now() - 1_800_000).toISOString() }
+    db.rows = [{ id: rows[1].id, filename: 'wa-1.jpg', storage_key: 'parcels/2026-12-16/1.jpg' }]
+    expect(await claimWindow('canada-1')).toEqual({ id: KEY.window, photos: [{ id: rows[1].id, filename: 'wa-1.jpg', url: 'https://storage.example/x' }] })
+    expect(db.writes.filter(write => write.table === 'parcel_windows').map(write => write.value)).toEqual([expect.objectContaining({ claims: 2, runner: 'canada-1' })])
+  })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
     db.rows = [rows[1]]
@@ -265,7 +284,8 @@ describe('the end of the window (finishWindow)', () => {
 })
 
 describe('no wait without a limit (review 2 item 6)', () => {
-  const stuck = <T>(work: Promise<T>, ms = 3_000) => Promise.race([work, new Promise<'stuck'>(resolve => setTimeout(() => resolve('stuck'), ms))])
+  // Without the limits these never settle; the bound is generous because decoding is slow on a busy machine.
+  const stuck = <T>(work: Promise<T>, ms = 25_000) => Promise.race([work, new Promise<'stuck'>(resolve => setTimeout(() => resolve('stuck'), ms))])
   const waits = { ...WINDOW_WAITS }
   afterEach(() => { Object.assign(WINDOW_WAITS, waits); for (const release of mocks.stall.waiters.splice(0)) release(); mocks.stall.count = 0 })
   it('finishes a window while a photo is still being decoded, and hands that photo on as not read in time', async () => {

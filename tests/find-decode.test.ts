@@ -29,7 +29,9 @@ describe('reading the texts (classify)', () => {
     expect(classify('53192010000722')).toEqual({ kind: 'Delhivery', text: '53192010000722' })
   })
   it('calls everything else other: a near miss is never a sticker or an order', () => {
-    for (const text of ['Qimati0123', 'qimati10200', 'Qimati 10200', '#10200', 'D102963523', 'D10296352355', 'X1011864850A', 'ER123456789IN', '24160051647', '', 'hello']) {
+    for (const text of ['Qimati0123', 'qimati10200', 'Qimati 10200', '#10200', 'D102963523', 'D10296352355', 'X1011864850A', 'ER123456789IN', '24160051647', '', 'hello',
+      // Anchored at both ends: nothing before the order or sticker, nothing after it.
+      'XQimati10200', 'Qimati10200X', 'Qimati10200 2', 'Qimati102001234', 'AD1029635235', 'D1029635235A', 'x241600516470', '2416005164701', '531920100007221']) {
       expect(classify(text).kind, text).toBe('other')
     }
   })
