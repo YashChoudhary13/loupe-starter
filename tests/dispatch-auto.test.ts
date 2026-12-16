@@ -454,7 +454,7 @@ describe('the rules, one by one', () => {
     // The partner's round 4, failure 2: 16:45 is more than 2 hours before an 18:50 proof, but after 15:00.
     expect(said(latePage([booking, page(1, '2026-12-07T11:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T13:20:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/^Qimati1's page printed at 7 Dec, 04:45 pm, after the parcel could have left \(from 7 Dec, 03:00 pm\); its pieces may not be in the parcel\.$/)
     expect(late(page(1, '2026-12-07T09:31:00Z', 'b2'))).toMatch(/after the parcel could have left/) // 15:01
-    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toMatch(/after the parcel could have left/) // a quiet page counts too
+    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toBeNull() // a quiet page put no paper in the office: never late
     expect(late(page(1, '2026-12-07T09:29:00Z', 'b2'))).toBeNull() // 14:59, and more than 2 hours before the scan
     expect(late(page(1, '2026-12-07T12:00:00Z', 'b2'))).toMatch(/after DTDC's pickup scan at 7 Dec, 05:24 pm/)
     expect(late(page(1, null, null, null, 'red'))).toBe('Qimati1 has a page waiting to print; its pieces may not be in the parcel.')

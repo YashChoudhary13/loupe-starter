@@ -267,7 +267,7 @@ describe('the late-hold guard\'s marks (D215), on any order or number of the par
 })
 
 describe('P1\'s proven release (D215, the partner\'s "proven release" seam)', () => {
-  it('P1\'s real quiet release keeps the number as with the courier: the job alerts "kept" and sends nothing (its quiet page is late too)', async () => {
+  it('P1\'s real quiet release keeps the number as with the courier: the job alerts "kept" and sends nothing (its quiet page is never late)', async () => {
     // P1's own print run: Qimati1 printed with X1000000001 at 10:30 IST, held at 16:50, lifted; at 17:40 its released page
     // asks the courier, which has the parcel, so it settles quietly (printed, in no batch) and records the number as kept.
     const pw = printWorld({ open: [slipOrder(1)] })
@@ -280,7 +280,7 @@ describe('P1\'s proven release (D215, the partner\'s "proven release" seam)', ()
     expect([...pw.state.kept]).toEqual([X])
     const pages: PageFact[] = pw.pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at!, state: p.state }))
     expect(pages).toContainEqual({ order_id: gid(1), booked_number: null, batch_id: null, printed_at: '2026-12-07T12:10:00.000Z', state: 'printed' })
-    expect(latePage(pages, X, [{ id: gid(1), name: 'Qimati1', printed: SEEDED.toISOString() }], { at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC', SEEDED.getTime())?.say).toMatch(/after DTDC's pickup scan/)
+    expect(latePage(pages, X, [{ id: gid(1), name: 'Qimati1', printed: SEEDED.toISOString() }], { at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC', SEEDED.getTime())).toBeNull()
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages })
     s.deps.guard = vi.fn<AutoDeps['guard']>(async ({ numbers }) => ({ held: [], kept: numbers.filter(n => pw.state.kept.has(n)) }))
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
