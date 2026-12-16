@@ -5470,8 +5470,10 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     (`LEAVES_FROM`, `leftFrom`: that window start on the day the number's slip printed, or the print itself when later), P1's
     own window constants (`DTDC_WINDOW_FROM`, `DELHIVERY_WINDOW_FROM`, flow/react.ts). A page still waiting to print (queued,
     working, red, a question: a held release, a `PROOF_*` page) is late too. A page settled quietly (no batch) never counts:
-    it put no paper in the office (P1's test, re-check 4 defect 2; a proven release keeps its number and is told `kept`, a
-    quiet ride is an R7.8 partner). The alert is the late page's.
+    it is bookkeeping, not paper (lead's ruling after re-check 4; d9e63a7 stands; P1's test 881aed9). The two quiet settles
+    are held otherwise: a proven release keeps its number, and `kept` is the check that answers (tested on P1's own parcel);
+    an older order held at print released into the parcel (R4.5) is an R7.8 partner, a person's. The alert is the late
+    page's.
   - *The checked parcel is the sent parcel (failure 6).* The read-only run reports the orders the engine put in the parcel
     (its row reads) and the carrying slip's boxes. Boxes other than those whose scans were read stop the parcel at the check
     and again at the send (`heldTo`: the live engine's first read, before any write), and every live send carries the parcel
@@ -5490,10 +5492,13 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     staying on A's kept parcel and C's number sending C alone.
   - *Shadow is the trial beside the staff's scan.* In shadow a parcel whose row was settled today is still read; once its
     courier proves it, a parcel someone else fulfilled gets the job's own checks once (`auto.after_staff`: `send`, `held`,
-    `kept`, `late_page`), then is read no more. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
+    `kept`, `partner`, `late_page`), then is read no more. `send` needs every member fulfilled with this very number and none
+    held when the slip printed (else `partner`, re-check 4). The trial counts a parcel judged so as sent by someone (Shopify
+    admin leaves no Dispatch event), and "no courier scan read" counts only X and Delhivery numbers. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
     the same number (and with other orders), would send and staff did not, staff sent and the job would not (by reason), with
     the courier and sent by nobody, staff sent with no courier scan read. `scripts/auto-trial.ts <day>` prints the lists in
-    full, read only. The day report lives in `auto-report.ts` now (auto.ts under 500 lines).
+    full, read only. In shadow the 21:05 note goes to the owner's bot only (re-check 4: a trial note would confuse the desk);
+    on, to the owner and the team. The day report lives in `auto-report.ts` now (auto.ts under 500 lines).
   - *Not covered here:* a hold placed and lifted between two watcher reads leaves no mark and no page, so neither the job nor
     the scan sees it (P1's watcher, or Shopify's hold history, would have to).
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`

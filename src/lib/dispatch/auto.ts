@@ -7,7 +7,7 @@ import { numbersOf, type MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { istMinutes } from '@/lib/slips/auto'
-import { holdReason } from '@/lib/slips/plan'
+import { holdReason, num } from '@/lib/slips/plan'
 import { DELHIVERY_WAYBILL } from './carrier'
 import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
 import { sameNumber, scanCarrier, type ScanExpectation, type ScanKind } from './scan-plan'
@@ -67,8 +67,9 @@ const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { D
 const ERRORS_TOLD = 3
 
 /** A number Loupe booked whose parcel the courier may have: the live number of its carrying slip, read from the courier
- * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print. */
-export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string }
+ * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print;
+ * `held`: the orders its slip recorded as held when it printed. */
+export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string; held?: number[] }
 /** A page of an order, printed (`printed_at`; no batch: settled quietly, no paper) or waiting to print (`state` queued, working,
  * red or a question; `printed_at` null). A fact without `state` is a printed page. */
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string | null; state?: string }
@@ -97,7 +98,8 @@ export function parcelsOf(rows: readonly MorningSlip[], settledSince?: string): 
     if (!read) continue
     // Every order the booking record puts in the parcel: listed on its slip (held ones too), or riding on its number or order.
     const riders = rows.filter(other => other.order_number !== row.order_number && (other.strip.ridesOn?.number === own || other.strip.ridesOn?.order === row.order_number)).map(other => other.order_number)
-    out.set(own, { number: own, courier, read, mismatch: carrier === 'mismatch', boxes, order: row.order_number, orderId: row.order_id, orders: [...new Set([row.order_number, ...row.strip.with.map(item => item.number), ...row.strip.heldWith, ...riders])].sort((a, b) => a - b), printed: row.printed_at })
+    out.set(own, { number: own, courier, read, mismatch: carrier === 'mismatch', boxes, order: row.order_number, orderId: row.order_id, orders: [...new Set([row.order_number, ...row.strip.with.map(item => item.number), ...row.strip.heldWith, ...riders])].sort((a, b) => a - b), printed: row.printed_at,
+      held: [...new Set([...row.strip.heldWith, ...row.strip.with.filter(item => item.status === 'HOLD').map(item => item.number)])] })
   }
   return [...out.values()]
 }
@@ -401,10 +403,17 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       const marks = await deps.guard({ courier: p.read, numbers: [p.number, ...p.boxes], orderIds: members })
       const plain = plainOf(dry, { id: p.orderId, name: `Qimati${p.order}`, number: p.number, courier: p.read }, marks)
       if (plain.kind === 'done') {
-        // Shadow: fulfilled by someone else (the engine's checks were their scan's); what the job's own checks say, once.
-        const late = trial && !marks.held.length && !marks.kept.length ? latePage(await deps.pages(members), p.number, named(), pre, p.read, bookedAt(p)) : null
-        const verdict = trial ? (marks.held.length ? 'held' : marks.kept.length ? 'kept' : late ? 'late_page' : 'send') : undefined
-        if (verdict) await deps.record('auto.after_staff', { number: p.number, courier: p.read, orders: p.orders, proof, verdict, say: late?.say ?? null }, ACTOR)
+        // Shadow: fulfilled by someone else, what the job would have done, once. Their scan ran the engine's checks on what
+        // they sent, so the job sends only if every member went with this very number (a member left out, as for a partner at
+        // another address, is the live job's `partner`) and none was held when the slip printed (R7.8 is a person's); then its
+        // own checks: hold marks, kept numbers, late pages (re-check 4, trial defect 1).
+        const name = (id: string) => dry.orders?.get(id)?.name ?? id
+        const out = members.find(id => { const order = dry.orders?.get(id); return !order || !sameNumber(order, p.number) })
+        const travelled = members.find(id => id !== p.orderId && !!dry.orders?.get(id) && !!p.held?.includes(num(name(id))))
+        const partner = out ? `${name(out)} is not fulfilled with ${p.number}.` : travelled ? oddSay(name(travelled), 'lifted', '') : null
+        const late = trial && !marks.held.length && !marks.kept.length && !partner ? latePage(await deps.pages(members), p.number, named(), pre, p.read, bookedAt(p)) : null
+        const verdict = trial ? (marks.held.length ? 'held' : marks.kept.length ? 'kept' : partner ? 'partner' : late ? 'late_page' : 'send') : undefined
+        if (verdict) await deps.record('auto.after_staff', { number: p.number, courier: p.read, orders: p.orders, proof, verdict, say: verdict === 'partner' ? partner : late?.say ?? null }, ACTOR)
         set('done', { proof, ...(verdict ? { verdict } : {}) }); n.done++; continue
       }
       if (plain.kind === 'alert' && !plain.travels) { await skip(plain.reason, plain.say, proof, plain.next); continue }

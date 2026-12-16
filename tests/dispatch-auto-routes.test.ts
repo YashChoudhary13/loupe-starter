@@ -74,17 +74,23 @@ describe('the day report (D217)', () => {
       { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X8', reason: 'kept', orders: [10], proof } },
       { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X9', reason: 'late_page', orders: [11], proof } }, { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X9', orders: ['Qimati11'], proof } },
       { event: 'dispatch.pushed', actor: ACTOR, detail: { tracking: 'X10', carrier: 'DTDC', orders: [{ order: 'Qimati12', kind: 'fulfil', status: 'fulfilled' }] } }, // the job's own: not staff
+      // Sent in Shopify admin (no Dispatch event): the job judged it after the fact, so someone sent it (re-check 4, defect 3).
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X12', courier: 'DTDC', orders: [14], proof, verdict: 'send' } },
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X13', courier: 'DTDC', orders: [15], proof, verdict: 'late_page' } },
+      // Numbers the job never covers (hand list D, Tirupati, India Post): never "no courier scan read" (re-check 4, defect 2).
+      staff('D1017550054', 'Qimati16'), { event: 'dispatch.pushed', actor: 'desk@example.test', detail: { tracking: 'TIR0012345', carrier: 'Tirupati Courier', orders: [{ order: 'Qimati17', status: 'fulfilled' }] } },
+      staff('53190000000099', 'Qimati18'),
     ]
     const trial = trialOf(day, { numbers: { X11: { courier: 'DTDC', orders: [13], booked: '', decision: 'wait', proof } } } as unknown as AutoState)
-    expect(trial).toEqual({ agree: ['X1', 'X2', 'X6'], differ: ['X2 (job Qimati2 Qimati3; staff Qimati2)'], jobOnly: ['X3', 'X9'], refused: { held: ['X4'], late_page: ['X5'] }, nobody: ['X11', 'X3', 'X8', 'X9'], unseen: ['X7'] })
+    expect(trial).toEqual({ agree: ['X1', 'X12', 'X2', 'X6'], differ: ['X2 (job Qimati2 Qimati3; staff Qimati2)'], jobOnly: ['X3', 'X9'], refused: { held: ['X4'], late_page: ['X13', 'X5'] }, nobody: ['X11', 'X3', 'X8', 'X9'], unseen: ['53190000000099', 'X7'] })
     const lines = dayReport({ day: '2026-12-07', mode: 'shadow', now: NOW, events: day, state: null, held: null, alerts: [] }).lines
     expect(lines.slice(-6)).toEqual([
-      'Trial: the courier\'s scan would have sent 5; staff sent 3 of them with the same number.',
+      'Trial: the courier\'s scan would have sent 6; staff sent 4 of them with the same number.',
       'With other orders than the job\'s: 1 (X2 (job Qimati2 Qimati3; staff Qimati2)).',
       'Would have sent, staff did not: 2 (X3, X9).',
-      'Staff sent, the courier\'s scan would not: 2 (held 1, late_page 1).',
+      'Staff sent, the courier\'s scan would not: 3 (held 1, late_page 2).',
       'With the courier, sent by nobody: 3 (X3, X8, X9).',
-      'Staff sent, no courier scan read by the job yet: 1.',
+      'Staff sent, no courier scan read by the job yet: 2.',
     ])
     expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events: day, state: null, held: null, alerts: [] }).lines.some(line => line.startsWith('Trial'))).toBe(false)
   })
@@ -105,6 +111,19 @@ describe('the day report (D217)', () => {
     expect(await sendDayReport(NOW, deps('on'))).toEqual({ mode: 'on', day: '2026-12-07', sent: 'already' })
     expect(send).toHaveBeenCalledTimes(2); expect(record).toHaveBeenCalledWith('auto.day_report', expect.objectContaining({ day: '2026-12-07' }), ACTOR)
     expect(kept.get('auto:report:2026-12-07')).toMatchObject({ channels: { owner: 'sent', team: 'sent' } })
+  })
+  it('shadow: the trial note goes to the owner\'s bot only, never to the team\'s WhatsApp door (lead, re-check 4); on: both, as ruled', async () => {
+    const make = (mode: AutoMode) => {
+      const kept = new Map<string, unknown>(), send = vi.fn(async (_report: { headline: string; lines: string[] }, _key: string, channels: readonly string[]) => Object.fromEntries(channels.map(channel => [channel, 'sent'])))
+      return { send, deps: { mode, events: async () => events, state: async (key: string) => kept.get(key) ?? null, held: async () => null, alerts: async () => [], send, record: async () => {}, save: async (key: string, value: unknown) => { kept.set(key, value) } } as ReportDeps }
+    }
+    const shadow = make('shadow')
+    expect(await sendDayReport(NOW, shadow.deps)).toMatchObject({ mode: 'shadow', channels: { owner: 'sent' } })
+    expect(shadow.send.mock.calls.map(([, , channels]) => channels)).toEqual([['owner']])
+    expect(await sendDayReport(NOW, shadow.deps)).toMatchObject({ sent: 'already' }); expect(shadow.send).toHaveBeenCalledTimes(1) // 21:20: nothing more
+    const on = make('on')
+    await sendDayReport(NOW, on.deps)
+    expect(on.send.mock.calls.map(([, , channels]) => channels)).toEqual([['owner', 'team']])
   })
   it('a channel that is not set up, or refused for good, is not tried again', async () => {
     const kept = new Map<string, unknown>(), send = vi.fn(async () => ({ owner: 'off', team: 'failed' }))
