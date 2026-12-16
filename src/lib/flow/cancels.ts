@@ -122,8 +122,12 @@ export interface CancelDeps {
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
   newToken(): string
-  /** D215 round 4, item 2 (AUTO_FULFIL on only): P3's strict proof for one number, read before its cancel is sent. */
-  proof?(courier: CourierId, number: string): Promise<Picked>
+  /** D215 round 4, item 2 (AUTO_FULFIL on only): P3's strict proof for these numbers, read before a cancel is sent. */
+  proof?(courier: CourierId, numbers: readonly string[]): Promise<Map<string, Picked>>
+  /** D215 partner round 5, item b (with `proof`): every cancel row of the order, to decide on its parcel as one. */
+  orderCancels?(orderId: string): Promise<{ number: string; state: CancelState; done_at: string | null }[]>
+  /** D215 partner round 5, item c (with `proof`): when the page that booked each number printed (none known is protected). */
+  booked?(numbers: readonly string[]): Promise<Map<string, string>>
   /** How long one run works (40 s: the cron's call goes through Cloudflare's 100 s). Tests shorten it. */
   budgetMs?: number
 }
@@ -147,13 +151,37 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     // D215 round 4, item 2: the last line before any cancel goes to a courier, automatic, queued before the window, or the owner's
-    // own button: the courier is asked once; proven is never cancelled, unknown or unproven goes on as before.
-    if (!cancel.done_at && deps.proof && (await deps.proof(cancel.courier, cancel.number).catch(() => null))?.state === 'proven') {
-      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
-      run.pickedUp++
-      await deps.record(cancel.id, 'cancel.kept', what)
-      await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${cancel.number}): its cancel was not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
-      return
+    // own button: the courier is asked once; proven is never cancelled, unknown or unproven goes on as before. Round 5, item b:
+    // about the order's whole parcel: every number of it not sent yet, and one already kept keeps the rest (one alert).
+    if (!cancel.done_at && deps.proof) {
+      const rows = deps.orderCancels ? await deps.orderCancels(cancel.order_id).catch(() => []) : []
+      const numbers = [...new Set([cancel.number, ...rows.filter(row => !row.done_at && (row.state === 'due' || row.state === 'working')).map(row => row.number)])]
+      const kept = rows.some(row => row.state === 'picked_up')
+      // Round 5, item c: the departure window holds a queued cancel as it holds a new request: inside it no cancel goes (a parcel
+      // may have left while the courier reads it as booked), from 09:00 only an unproven read sends it.
+      const booked = deps.booked ? await deps.booked(numbers).catch(() => new Map<string, string>()) : new Map<string, string>()
+      const lates = numbers.map(n => lateCancel(cancel.courier, booked.get(n), now)), until = lates.find((late): late is Date => late instanceof Date), list = numbers.join(', ')
+      if (!kept && until) {
+        if (!(await deps.settle(cancel.id, token, { state: 'due', next_try_at: until.toISOString(), last_error: 'waits for the courier\'s morning status (asked inside the departure window)' }))) return
+        run.retried++
+        await deps.record(cancel.id, 'cancel.waits', what)
+        await deps.alert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${cancel.order_number}:${istDay(until)}:${numbers.join(',')}:${cancel.reason}`, headline: `Qimati${cancel.order_number} changed before the pickup time (${WHY[cancel.reason]}), but its cancel reached the courier after it.`, lines: [`Its ${cancel.courier} number${numbers.length > 1 ? 's' : ''} ${list} ${numbers.length > 1 ? 'are' : 'is'} not cancelled yet.`, `If the parcel is still in the office, keep it back. Loupe asks ${cancel.courier} from 9:00 am.`], orders: [cancel.order_number] })
+        return
+      }
+      const answers = kept ? null : await deps.proof(cancel.courier, numbers).catch(() => null)
+      if (!kept && lates.includes('ask') && !numbers.every(n => answers?.get(n)?.state === 'unproven') && !numbers.some(n => answers?.get(n)?.state === 'proven')) {
+        if (!(await deps.settle(cancel.id, token, { state: 'due', next_try_at: new Date(now.getTime() + RETRY_MS).toISOString(), last_error: `${cancel.courier} could not be read: not sent` }))) return
+        run.retried++
+        await deps.alert({ kind: 'cancel_failed', key: `cancel_failed:${cancel.courier}:${cancel.number}:unread:${istDay(now)}`, headline: `Qimati${cancel.order_number}'s ${cancel.courier} number${numbers.length > 1 ? 's' : ''} ${list} could not be read from ${cancel.courier}; nothing was cancelled.`, lines: [`It was to be cancelled: ${WHY[cancel.reason]}.`, 'Loupe asks again by itself.'], orders: [cancel.order_number], team: true })
+        return
+      }
+      if (kept || numbers.some(n => answers?.get(n)?.state === 'proven')) {
+        if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
+        run.pickedUp++
+        await deps.record(cancel.id, 'cancel.kept', what)
+        await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${numbers.join(', ')}): ${numbers.length > 1 ? 'its cancels were' : 'its cancel was'} not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
+        return
+      }
     }
     let error: string
     try {
@@ -211,7 +239,21 @@ export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert'
   const read = serverEnv.autoFulfil === 'on' ? proofReader(serverEnv, fetch, 8_000) : null
   return {
     couriers, alert, newToken: randomUUID,
-    ...(read ? { proof: async (courier: CourierId, number: string): Promise<Picked> => (await read(courier, [number], new Map(), Date.now() + 10_000)).get(number) ?? { state: 'unknown', why: 'not read' } } : {}),
+    ...(read ? {
+      proof: (courier: CourierId, numbers: readonly string[]): Promise<Map<string, Picked>> => read(courier, numbers, new Map(), Date.now() + 10_000),
+      orderCancels: async (orderId: string) => {
+        const { data, error } = await supabaseServer().from('number_cancels').select('number,state,done_at').eq('shop_domain', shop()).eq('order_id', orderId)
+        if (error) throw new Error('The cancels could not be read.')
+        return (data ?? []) as { number: string; state: CancelState; done_at: string | null }[]
+      },
+      booked: async (numbers: readonly string[]) => {
+        const { data, error } = await supabaseServer().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop()).in('booked_number', [...numbers]).not('printed_at', 'is', null)
+        if (error) throw new Error('The slip pages could not be read.')
+        const out = new Map<string, string>()
+        for (const page of (data ?? []) as { booked_number: string; printed_at: string }[]) if (!out.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(out.get(page.booked_number)!)) out.set(page.booked_number, page.printed_at)
+        return out
+      },
+    } : {}),
     claim: async (token, limit) => {
       const { data, error } = await supabaseServer().rpc('flow_claim_cancels', { p_shop: shop(), p_token: token, p_lease_seconds: 120, p_limit: limit })
       if (error) throw new Error('The cancels due could not be read.')

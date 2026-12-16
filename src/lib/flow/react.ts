@@ -169,7 +169,10 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     .sort((a, b) => a.order_number - b.order_number)[0]
   const club: Action[] = next ? [{ do: 'queue', kind: 'club', order: { id: next.order_id, number: next.order_number } }] : []
   // R5.2. Settled only once no rider still going rides on it, so a rider cancelled before its page printed hands it on.
-  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...(club.length ? [] : [{ do: 'settle', at } as Action])]
+  // D215 partner round 5, item e: with AUTO_FULFIL on there is no hand-over scan to say "Cancelled, take its items out" (R7.7), so
+  // a printed rider cancelled before it left is told at once, at any hour (inside the departure window with the line for a parcel gone).
+  const rides = row.strip.ridesOn, told: Action[] = ctx.autoFulfil && rides && !live.length && cancelledUnsent(fresh) ? [{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:cancelled`, headline: `${row.order_name} was cancelled.`, lines: [`Take its pieces out of Qimati${rides.order}'s parcel (${rides.number}).`, ...(lateHold(rides.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } }] : []
+  if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...told, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     // D215: with AUTO_FULFIL on, a number whose own slip printed before the pickup time keeps its number until 09:00 the next
     // morning when the hold is first seen late (`lateHold`), as its parcel may be in the van; from then on, R4.1 as before.

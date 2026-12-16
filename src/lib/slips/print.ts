@@ -7,7 +7,7 @@ import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
-import { drop, FIRST, patch, stopped, why, work, type CourierHealth, type Ctx, type Ready } from './book'
+import { drop, FIRST, patch, red, stopped, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
@@ -295,11 +295,14 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   for (const done of ready) {
     if (done.quiet) {
       const on = done.strip.ridesOn, reason = on ? `released: rides on Qimati${on.order} (${on.number}), no new page` : `released: the courier has its parcel (${done.booked}), no new page`
-      // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
-      if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) {
-        quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason })
-        if (!on && done.booked) await store.keep({ orderId: done.order.id, orderNumber: num(done.order.name), courier: done.strip.tracking?.courier ?? 'DTDC', number: done.booked, reason: 'hold', by }).catch(cause => console.error('kept number not recorded', done.order.name, why(cause)))
+      // D215 partner round 5, item d: a release kept with the courier clears its hold mark only once the kept number is saved; if the
+      // save fails the page waits red and the mark stays, so P3 never sends on a failed save.
+      if (!on && done.booked && !(await store.keep({ orderId: done.order.id, orderNumber: num(done.order.name), courier: done.strip.tracking?.courier ?? 'DTDC', number: done.booked, reason: 'hold', by }).then(() => true, cause => { console.error('kept number not recorded', done.order.name, why(cause)); return false }))) {
+        await red(ctx, done.page, 'check', `${done.order.name}'s parcel is with the courier (${done.booked}), but Loupe could not record it. It tries again in 5 minutes.`, 'KEEP_FAILED')
+        continue
       }
+      // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
+      if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
     } else {
       // D215 (R4.5 as the owner changed it on 16 Dec): with RELEASE_STRIP=on a released page prints only the order, the strip and
       // the label, no items; the page says so when it settles, and its reprint and the paper date follow that. It also names the

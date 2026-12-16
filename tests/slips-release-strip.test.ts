@@ -636,7 +636,8 @@ describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen
 
 describe('D215, the lead\'s ruling after re-check 5: an order alone only because the customer\'s other parcel is frozen prints PACK', () => {
   // A (7314) printed PACK at 10:30 IST with X1000007314; its customer's new order C (7316) prints at 15:30 (inside the window).
-  const LINE = 'Same customer as Qimati7314: that parcel may have left. Pack this one separately.'
+  // Re-check 6: at 15:40 "may have left" reads wrong while A is still on the table.
+  const LINE = 'Same customer as Qimati7314. Pack this one separately; do not put it in Qimati7314\'s parcel.'
   const run = async (open: SlipOrder[], on = true, rider = false) => {
     const w = printWorld({ open, decide: decideParcel })
     seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
@@ -652,7 +653,7 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
     expect([w.row(7316).mark, w.row(7316).strip.words, w.row(7316).strip.with, w.row(7316).strip.tracking?.number]).toEqual(['PACK', LINE, [], 'X9000000001'])
     expect([outcome.marks.PACK, outcome.marks.CLUB, w.row(7316).strip.apart]).toEqual([1, 0, [7314]]) // `apart`: QC's club pill follows it
     expect(docOf(outcome)).toContain(`<div class=l><b>PACK</b></div>`)
-    expect(docOf(outcome)).toContain(`<div class=say>${LINE}</div>`)
+    expect(docOf(outcome)).toContain(`<div class=say>${LINE.replace(/'/g, '&#39;')}</div>`)
   })
   it('the ruling after it: a later page that clubs it (its release rides on the parcel the next morning) clears `apart`', async () => {
     const { w } = await run([as(7314), as(7316)])
@@ -670,5 +671,101 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
     expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order, together.w.row(7316).strip.apart]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316, undefined])
     const off = await run([as(7314), as(7316)], false)
     expect([off.w.row(7316).mark, off.w.row(7316).strip.ridesOn?.order, off.w.row(7316).strip.words]).toEqual(['CLUB', 7314, 'Goes in 7314\'s parcel, under 7314\'s number.'])
+  })
+})
+
+describe('D215 re-check 6, defect 1: a number this request booked is never kept back', () => {
+  // 7316 printed HOLD and was lifted; its release prints in the same request as 7317's first slip, the same customer, at 10:00 IST.
+  it('the release books and names 7317 in its parcel; 7317 rides on that number, not a second parcel with the opposite words', async () => {
+    const w = printWorld({ open: [as(7316), as(7317)], decide: decideParcel })
+    seedRow(w, as(7316), { carrier: 'DTDC' }, T0.toISOString(), 'HOLD') // held_at = its print, cleared only once its release prints
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date('2026-12-07T04:30:00Z')
+    await released(w, 7316); await print(w).catch(() => null)
+    expect([w.row(7316).strip.tracking?.number, w.row(7317).strip.ridesOn?.number, w.row(7317).strip.tracking?.number || null, w.row(7317).mark, w.row(7317).strip.apart ?? null]).toEqual(['X9000000001', 'X9000000001', null, 'CLUB', null])
+  })
+})
+
+describe('D215 partner round 5, item a: a proof read that decides a parcel asks about the whole order, main and boxes', () => {
+  // A (7314) printed PACK at 10:30 IST on 7 Dec with X1000007314 and a second box X1000007399 (printed with it); the same
+  // customer's C (7316) prints at 09:30 on 8 Dec. The partner's replay: main unproven, extra proven, and C joined A.
+  const PROVEN: Picked = { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }
+  const boxed = async (answers: Record<string, Picked>) => {
+    const w = printWorld({ open: [as(7314), as(7316)], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314', boxes: [{ number: 'X1000007399' }] } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    const seed = w.state.pages.get('seedpageQimati7314')!
+    w.state.pages.set('boxpageQimati7314', { ...seed, id: 'boxpageQimati7314', kind: 'box', booked_number: 'X1000007399' })
+    const asked: string[] = []
+    w.deps.pickedUp = async (_courier, numbers) => { asked.push(...numbers); return new Map(numbers.map(n => [n, answers[n] ?? { state: 'unknown', why: 'not read' } as Picked])) }
+    w.state.now = new Date('2026-12-08T04:00:00Z')
+    await print(w).catch(() => null)
+    return { w, asked }
+  }
+  it('main unproven, box proven (his replay): C does not join A; it books its own number; both numbers were asked', async () => {
+    const { w, asked } = await boxed({ X1000007314: { state: 'unproven' }, X1000007399: PROVEN })
+    expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number, asked.sort()]).toEqual([undefined, 'X9000000001', ['X1000007314', 'X1000007399']])
+  })
+  it('a box not read keeps it closed too; both unproven: C joins A as R3.3', async () => {
+    expect((await boxed({ X1000007314: { state: 'unproven' } })).w.row(7316).strip.tracking?.number).toBe('X9000000001')
+    expect((await boxed({ X1000007314: { state: 'unproven' }, X1000007399: { state: 'unproven' } })).w.row(7316).strip.ridesOn?.order).toBe(7314)
+  })
+  it('a rider of a kept parcel never books by its own page, whatever a read says (his replay: an unproven address-page read)', async () => {
+    // A new address and phone (B4): another customer now, so its carrier's row is read for the page (not in the print's own rows).
+    const MOVED: SlipOrder = { ...as(7315), phone: '9111111111', shippingAddress: { ...as(7315).shippingAddress!, address1: '9 New Road', phone: '9111111111' } }
+    const w = printWorld({ open: [as(7314), MOVED], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    w.state.kept.add('X1000007314')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date('2026-12-08T04:00:00Z')
+    await w.store.queuePage({ orderId: gid(7315), orderNumber: 7315, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    expect(w.pagesOf(7315).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'KEPT', next_try_at: null })
+    expect([w.dtdc!.calls.book, w.row(7315).strip.ridesOn?.number]).toEqual([[], 'X1000007314'])
+  })
+})
+
+describe('D215 partner round 5, item d: a quiet release clears its hold mark only once the kept number is saved', () => {
+  // His sequence: held at 16:45, released after the proof, the kept-number save fails. The quiet release still cleared held_at,
+  // and P3 sent the parcel with no alert.
+  const release = async (saves: boolean) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 1, 'X1000000001')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
+    if (!saves) w.store.keep = async () => { throw new Error('The number could not be kept as picked up.') }
+    w.state.now = new Date('2026-12-07T12:10:00Z') // 17:40 IST
+    await released(w, 1); await print(w).catch(() => null)
+    return w
+  }
+  it('the save fails: the page stays red and the hold mark stays, so P3 never sends; nothing reported In progress', async () => {
+    const w = await release(false)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'KEEP_FAILED', red_reason: 'Qimati1\'s parcel is with the courier (X1000000001), but Loupe could not record it. It tries again in 5 minutes.' })
+    expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual(['2026-12-07T11:15:00Z', [], []])
+  })
+  it('the save goes through: settled quietly as before, the mark cleared, In progress', async () => {
+    const w = await release(true)
+    expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual([null, ['X1000000001'], ['fo1']])
+  })
+})
+
+describe('D215 partner round 5, item e: a rider\'s page that waits with the courier unread raises its alert', () => {
+  // His replay: B (7315), riding on A (7314), moved at 16:29; the watcher queued its address page at 16:32; the first print was the
+  // next morning with the courier unread: a red page and zero alerts.
+  it('09:05, unread: the page waits PROOF_UNREAD and the owner and the team are told once', async () => {
+    const MOVED: SlipOrder = { ...as(7315), shippingAddress: { ...as(7315).shippingAddress!, address1: '9 New Road' } }
+    const w = printWorld({ open: [as(7314), MOVED], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unknown', why: 'not read' } as Picked]))
+    w.state.now = new Date('2026-12-08T03:35:00Z')
+    await w.store.queuePage({ orderId: gid(7315), orderNumber: 7315, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    expect(w.pagesOf(7315).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
+    expect(w.state.alerts.filter(alert => alert.key === 'hold_after_cutoff:7315:2026-12-08:address')).toEqual([{ kind: 'hold_after_cutoff', key: 'hold_after_cutoff:7315:2026-12-08:address',
+      headline: 'Qimati7315 changed after the pickup time: its address changed.', lines: ['It rides in Qimati7314\'s parcel (X1000007314); DTDC could not be read.', 'Its new page waits; Loupe asks again by itself.'], orders: [7315, 7314] }])
   })
 })

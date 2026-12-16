@@ -1,6 +1,6 @@
 import type { CourierId } from '@/lib/couriers/types'
 import type { SlipPage } from '@/lib/flow/pages'
-import { assignedNumber } from '@/lib/flow/numbers'
+import { assignedNumber, liveNumbers } from '@/lib/flow/numbers'
 import { lateCancel } from '@/lib/flow/react'
 import { family, handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
@@ -385,8 +385,12 @@ export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'mark
 }
 /** D215 (re-check 3, item 5): with AUTO_FULFIL on (the print route then gives the proof reader), an order whose row still has
  * `held_at` and a live number is a parcel the late-hold guard keeps, its release not settled (only the guard leaves both): for
- * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel. */
-export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips'>, o: SlipOrder): boolean => !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!(ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
+ * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel.
+ * Never a number this request booked (re-check 6): a release that books keeps `held_at` until it prints. */
+export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'out'>, o: SlipOrder): boolean => {
+  const number = (ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
+  return !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!number && !Object.values(ctx.out.booked).includes(number)
+}
 /** D215: a frozen parcel, with AUTO_FULFIL on: no new order joins it and no club rule moves or cancels anything in it, the orders
  * riding on its number included (`club` in book.ts, `customerParcel`). A kept-back order's at any hour (partner review 3, failure 2);
  * a kept number's, which the courier has, at any hour (round 4, 4d); and inside the departure window any parcel whose number
@@ -394,18 +398,22 @@ export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips'>, o: SlipOrde
  * on paper yet. */
 export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open' | 'now' | 'out' | 'proofs'>, o: SlipOrder): boolean {
   const p = ctx.deps.pickedUp ? parcelOf(ctx, o) : null
-  if (!p) return false
-  if ((p.carrier && keptBack(ctx, p.carrier)) || p.row?.kept?.includes(p.number)) return true
-  if (Object.values(ctx.out.booked).includes(p.number)) return false
-  // Re-check 5: a parcel exposed to last night's window ('ask') stays frozen until this request's morning read says unproven.
-  const late = lateCancel(p.courier, p.row?.booked?.[p.number], ctx.now)
-  return late instanceof Date || (late === 'ask' && ctx.proofs.get(p.number) !== 'unproven')
+  if (!p || Object.values(ctx.out.booked).includes(p.number)) return false // a number this request booked is not on paper yet
+  if ((p.carrier && keptBack(ctx, p.carrier)) || p.numbers.some(n => p.row?.kept?.includes(n))) return true
+  // Re-check 5: a parcel exposed to last night's window ('ask') stays frozen until this request's morning read says unproven, for
+  // every box of it (round 5, item a: one box with the courier, or not read, keeps the whole parcel closed).
+  const lates = p.numbers.map(n => lateCancel(p.courier, p.row?.booked?.[n], ctx.now))
+  return lates.some(late => late instanceof Date) || (lates.includes('ask') && p.numbers.some(n => ctx.proofs.get(n) !== 'unproven'))
 }
-/** The parcel an order is in for the club rules: its own live number or the number it rides on, that number's courier, its
- * carrying order if open here, and the carrier's stored row (its booking times and kept numbers). */
-export function parcelOf(ctx: Pick<Ctx, 'rows' | 'strips' | 'open'>, o: SlipOrder): { number: string; courier: CourierId; of: number; carrier?: SlipOrder; row?: StoredRow } | null {
+/** The parcel an order is in for the club rules: its own live number or the number it rides on, every live number of that parcel
+ * (its boxes too, round 5, item a), their courier, its carrying order if open here, and the carrier's stored row (its booking times
+ * and kept numbers). */
+export function parcelOf(ctx: Pick<Ctx, 'rows' | 'strips' | 'open'>, o: SlipOrder): { number: string; numbers: string[]; courier: CourierId; of: number; carrier?: SlipOrder; row?: StoredRow } | null {
   const strip = ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip, on = strip?.ridesOn, number = on?.number ?? strip?.tracking?.number, of = on?.order ?? num(o.name)
-  return number ? { number, courier: on?.courier ?? strip?.tracking?.courier ?? 'DTDC', of, carrier: on ? [...ctx.open.values()].find(c => num(c.name) === of) : o, row: [...ctx.rows.values()].find(r => r.order_number === of) } : null
+  if (!number) return null
+  const carrier = on ? [...ctx.open.values()].find(c => num(c.name) === of) : o, row = [...ctx.rows.values()].find(r => r.order_number === of)
+  const own = carrier ? ctx.strips.get(carrier.id) ?? row?.strip : row?.strip, live = own ? liveNumbers(own).map(n => n.number) : []
+  return { number, numbers: live.includes(number) ? live : [number], courier: on?.courier ?? strip?.tracking?.courier ?? 'DTDC', of, carrier, row }
 }
 /** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
  * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its
