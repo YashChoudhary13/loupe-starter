@@ -48,3 +48,30 @@ describe('review 1: a club parcel is described by every order whose pieces trave
     expect(renderSlipDocument({ rows: [row], orders: [order(1)], title: 't', printedBy: 'staff', printedAt: row.printed_at, backHref: '/' })).toContain('<span>Bags and artificial jewellery</span>')
   })
 })
+
+describe('review 3: the booking answer\'s sort code backs the label up', () => {
+  const spec: ParcelSpec = { reference: 'Qimati1-L', orders: [order(1)], pieces: 2 }
+  it('a packing slip that cannot be read (an error, a timeout, an answer without the sort code): one read, the booked sort code and words', async () => {
+    for (const slip of [() => json({}, 500), () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }), () => json({ packages_found: 0, packages: [] })]) {
+      const { asked, courier } = delhivery(slip)
+      await courier.book(spec)
+      expect(await courier.label(WAYBILL)).toEqual({ courier: 'Delhivery', fields: { sort_code: 'AAA/BBB', desc: 'Artificial jewellery' } })
+      expect(asked.filter(url => url.includes('/api/p/packing_slip'))).toHaveLength(1)
+    }
+  })
+  it('neither source: the failure stands (a booking answer without the sort code, a waybill another request booked)', async () => {
+    const bare = delhivery(() => json({}, 500), { ...BOOKED, packages: [{ ...BOOKED.packages[0], sort_code: '' }] })
+    await bare.courier.book(spec)
+    await expect(bare.courier.label(WAYBILL)).rejects.toMatchObject({ code: 'HTTP_500' })
+    await expect(delhivery(() => json({}, 500)).courier.label(WAYBILL)).rejects.toMatchObject({ code: 'HTTP_500' })
+  })
+  it('in the print: no second read, no pause, no alert, and the slip carries SORT', async () => {
+    const w = printWorld({ open: [order(10321)], carriers: { '400001': 'Delhivery' }, delhivery: {} })
+    w.deps.couriers = { ...w.deps.couriers, Delhivery: delhivery(() => json({}, 503)).courier }
+    const outcome = await printSlips('staff', null, w.deps)
+    expect(outcome).toMatchObject({ printed: 1, booked: { Qimati10321: WAYBILL }, red: [] })
+    expect([w.state.slept, w.state.alerts]).toEqual([[], []])
+    expect(w.row(10321).strip.tracking?.label).toEqual({ courier: 'Delhivery', fields: { sort_code: 'AAA/BBB', desc: 'Artificial jewellery' } })
+    expect(renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: 't', printedBy: 'staff', printedAt: outcome.printedAt, backHref: '/' })).toContain('<small>SORT</small><b>AAA/BBB</b>')
+  })
+})

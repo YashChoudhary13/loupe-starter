@@ -235,20 +235,28 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
   }
   const track = (query: string) => express(`/api/v1/packages/json/?${query}`)
   const one = config.one
-  /** D216: this adapter's own bookings (one print request), by waybill: the contents words the label keeps. */
-  const bookings = new Map<string, { desc: string }>()
+  /** D216: this adapter's own bookings (one print request), by waybill: the contents words the label keeps, and the sort
+   * code the booking answer carried (every saved answer has it), the label's fallback. */
+  const bookings = new Map<string, { desc: string; sort?: string }>()
   return {
     id: 'Delhivery',
     book: async parcel => {
       const data = JSON.stringify({ shipments: [shipment(parcel)], pickup_location: { name: PICKUP_LOCATION } })
-      const waybill = readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
-      bookings.set(waybill, { desc: contents(parcel.packed ?? parcel.orders).desc })
+      const answer = await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS)
+      const waybill = readBooking(answer), sort = (answer as { packages?: { sort_code?: unknown }[] } | null)?.packages?.[0]?.sort_code
+      bookings.set(waybill, { desc: contents(parcel.packed ?? parcel.orders).desc, ...(typeof sort === 'string' && sort.trim() ? { sort: sort.trim() } : {}) })
       return waybill
     },
     findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
-    // D216: a label of this request's own booking keeps the booked contents words, for the slip and every reprint of it.
+    // D216: a label of this request's own booking keeps the booked contents words, for the slip and every reprint of it; a
+    // packing slip that cannot be read falls back to the sort code the booking answered (review 3), so it costs one read.
     label: async number => {
-      const label = readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number), own = bookings.get(number)
+      const own = bookings.get(number)
+      let label: DelhiveryLabel
+      try { label = readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number) } catch (cause) {
+        if (!own?.sort) throw cause
+        label = { courier: 'Delhivery', fields: { sort_code: own.sort } }
+      }
       return own ? { ...label, fields: { ...label.fields, desc: own.desc } } : label
     },
     cancel: async number => readCancel(await express('/api/p/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ waybill: number, cancellation: 'true' }) }), number),
