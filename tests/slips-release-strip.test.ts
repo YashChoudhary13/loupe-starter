@@ -672,3 +672,15 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
     expect([off.w.row(7316).mark, off.w.row(7316).strip.ridesOn?.order, off.w.row(7316).strip.words]).toEqual(['CLUB', 7314, 'Goes in 7314\'s parcel, under 7314\'s number.'])
   })
 })
+
+describe('D215 re-check 6, defect 1: a number this request booked is never kept back', () => {
+  // 7316 printed HOLD and was lifted; its release prints in the same request as 7317's first slip, the same customer, at 10:00 IST.
+  it('the release books and names 7317 in its parcel; 7317 rides on that number, not a second parcel with the opposite words', async () => {
+    const w = printWorld({ open: [as(7316), as(7317)], decide: decideParcel })
+    seedRow(w, as(7316), { carrier: 'DTDC' }, T0.toISOString(), 'HOLD') // held_at = its print, cleared only once its release prints
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date('2026-12-07T04:30:00Z')
+    await released(w, 7316); await print(w).catch(() => null)
+    expect([w.row(7316).strip.tracking?.number, w.row(7317).strip.ridesOn?.number, w.row(7317).strip.tracking?.number || null, w.row(7317).mark, w.row(7317).strip.apart ?? null]).toEqual(['X9000000001', 'X9000000001', null, 'CLUB', null])
+  })
+})
