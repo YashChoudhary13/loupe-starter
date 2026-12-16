@@ -8,7 +8,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, ownDataProblem, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers } from './club'
 import { addressKey, dParcel } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, goesIn, handTravellers, passClub, riderPaper, stopRiding, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, passClub, riderPaper, stopRiding, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -208,7 +208,7 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   // one only when its own courier, worked out as for a slip, is this one.
   const same = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key && (ctx.rows.has(o.id) || ctx.printing.has(o.id)))
   const orders: SlipOrder[] = []
-  for (const o of same) if (await sameCourier(ctx, o, courier)) orders.push(o)
+  for (const o of same) if (!frozen(ctx, o) && await sameCourier(ctx, o, courier)) orders.push(o) // D215: a kept-back parcel is frozen
   const group = orders.map(o => clubMember(ctx, o)), answers = ctx.answers.get(key) ?? page.detail.answers ?? {}
   const decision = ctx.deps.decide(self, group, ctx.now, answers)
   const byNumber = (n: number) => orders.find(o => num(o.name) === n)

@@ -378,12 +378,18 @@ export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'mark
   const key = personKey(order), mine = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key), rides = (o: SlipOrder) => ctx.rows.get(o.id)?.strip.ridesOn?.order
   const left = (n: number | undefined) => n !== undefined && ctx.answers.get(key)?.[n] === 'left'
   const goes = (o: SlipOrder) => { const k = [order, ...mine].find(c => num(c.name) === rides(o)); return heldNow(order) ? mayTravel(o) : !!k && goesIn(ctx, o, k) }
-  return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && !keptBack(ctx, o) && (!heldNow(o) || goes(o)))]
+  return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && !frozen(ctx, o) && (!heldNow(o) || goes(o)))]
 }
 /** D215 (re-check 3, item 5): with AUTO_FULFIL on (the print route then gives the proof reader), an order whose row still has
  * `held_at` and a live number is a parcel the late-hold guard keeps, its release not settled (only the guard leaves both): for
  * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel. */
 export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips'>, o: SlipOrder): boolean => !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!(ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
+/** D215 (partner review 3, failure 2): the whole parcel of a kept-back order is frozen, the orders riding on its number too: no new
+ * order takes them, no club rule moves or cancels them (`club` in book.ts, `customerParcel`). */
+export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open'>, o: SlipOrder): boolean {
+  const on = (ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.ridesOn?.order, carrier = on === undefined ? undefined : [...ctx.open.values()].find(c => num(c.name) === on)
+  return keptBack(ctx, o) || (!!carrier && keptBack(ctx, carrier))
+}
 /** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
  * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its
  * paper. It stops riding itself, unless its carrier is here with its number cancelled: that order's own page boxes it. */

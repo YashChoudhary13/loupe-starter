@@ -413,3 +413,26 @@ describe('D215 re-check 3, item 5: a parcel the guard keeps counts as held for t
     expect((await kept(false, { bags: true })).w.pagesOf(7314).some(p => p.kind === 'courier')).toBe(true)
   })
 })
+
+describe('D215 seam A (partner review 3, failure 2): the whole parcel of a kept-back order is frozen, its riders too', () => {
+  // A (7314) carries B (7315), who joined after A's slip; A gets a late hold, so its number is kept; then C (7316) of the same
+  // customer prints at 17:50 IST.
+  const parcel = async (on: boolean) => {
+    const w = printWorld({ open: [onHold(as(7314)), as(7315), as(7316)], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 7314, 'X1000007314')
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date('2026-12-07T12:20:00Z')
+    await print(w).catch(() => null)
+    return w
+  }
+  it('C books its own parcel and leaves B riding on A: nothing moved, nothing cancelled', async () => {
+    const w = await parcel(true)
+    expect([w.row(7316).strip.tracking?.number, w.row(7316).strip.ridesOn]).toEqual(['X9000000001', undefined])
+    expect([w.row(7315).strip.ridesOn, w.row(7316).strip.with.map(item => item.number).includes(7315), w.state.cancels]).toEqual([{ order: 7314, number: 'X1000007314', courier: 'DTDC' }, false, []])
+  })
+  it('switch not on: main\'s rules (C takes B into its parcel)', async () => {
+    expect((await parcel(false)).row(7315).strip.ridesOn).toEqual({ order: 7316, number: 'X9000000001', courier: 'DTDC' })
+  })
+})
