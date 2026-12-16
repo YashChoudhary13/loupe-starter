@@ -31,7 +31,7 @@ describe('the rules, one by one', () => {
     const carrying = { id: gid(1), name: 'Qimati1', number: X, courier: 'DTDC' as const }
     const card = (title: string, confirm?: DryAnswer['outcome']['confirm'], lines: DryAnswer['outcome']['lines'] = []): DryAnswer['outcome'] => ({ tone: 'amber', title, say: `${title} said.`, number: X, order: 'Qimati1', lines, fulfilled: 0, ...(confirm ? { confirm } : {}) })
     const confirmOf = (...kinds: [number, string][]): DryAnswer => ({ outcome: card('Confirm', { number: X, lines: kinds.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, kinds.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` }))), wrote: null })
-    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }], confirm: { number: X, lines: [{ orderId: gid(1), kind: 'fulfil' }] } })
+    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }], release: [], confirm: { number: X, lines: [{ orderId: gid(1), kind: 'fulfil' }] } })
     expect(plainOf({ outcome: card('Not finished'), wrote: 'update' }, carrying)).toMatchObject({ kind: 'alert', reason: 'resent' })
     expect(plainOf({ outcome: card('Stop'), wrote: 'release' }, carrying)).toMatchObject({ kind: 'alert', reason: 'partner' })
     expect(plainOf(confirmOf([2, 'fulfil'], [1, 'fulfil']), carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2), name: 'Qimati2' }, { id: gid(1), name: 'Qimati1' }], confirm: { number: X } })
@@ -40,35 +40,50 @@ describe('the rules, one by one', () => {
     // Already sent, but with another number (partner round 4, failure 6): the whole parcel is a person's.
     expect(plainOf({ ...confirmOf([1, 'fulfil'], [2, 'already']), orders: new Map([[gid(2), sent(2, 'X1000000099')]]) }, carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2: Qimati2 line.' })
     for (const kind of ['out', 'skip', 'block']) expect(plainOf(confirmOf([2, 'fulfil'], [1, kind]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1: Qimati1 line.' })
-    // R7.8: held at print, released or lifted since, sent only at a person's confirm, with its own words.
-    const travels = 'Qimati1\'s parcel is with DTDC. Qimati2 was on hold and goes with it. Type X1000000001 at the scan in Dispatch (Type box) and confirm.'
-    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'release']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.', next: [travels], travels: true })
-    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'lifted']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed; only a person sends it with this parcel.', next: [travels], travels: true })
+    // R7.8, an older order held at print, the newest order free (owner, 16 Dec): it goes; a hold still on is released by the engine.
+    const second = { ...carrying, id: gid(2), name: 'Qimati2' }, lines = (kind: string) => [{ orderId: gid(2), kind: 'fulfil' }, { orderId: gid(1), kind }]
+    expect(plainOf(confirmOf([2, 'fulfil'], [1, 'release']), second)).toEqual({ kind: 'fulfil', send: [{ id: gid(2), name: 'Qimati2' }, { id: gid(1), name: 'Qimati1' }], release: [{ id: gid(1), name: 'Qimati1' }], confirm: { number: X, lines: lines('release') } })
+    expect(plainOf(confirmOf([2, 'fulfil'], [1, 'lifted']), second)).toEqual({ kind: 'fulfil', send: [{ id: gid(2), name: 'Qimati2' }, { id: gid(1), name: 'Qimati1' }], release: [], confirm: { number: X, lines: lines('lifted') } })
     expect(plainOf({ ...confirmOf([1, 'already'], [2, 'already']), orders: new Map([[gid(2), sent(2)]]) }, carrying)).toEqual({ kind: 'done' })
     expect(plainOf({ outcome: card('Already fulfilled'), wrote: null }, carrying)).toEqual({ kind: 'done' })
     for (const title of ['Stop', 'Not a Loupe number', 'Send as usual']) expect(plainOf({ outcome: card(title), wrote: null }, carrying)).toEqual({ kind: 'alert', reason: 'stop', say: `${title} said.` })
   })
-  it('plainOf with the guard\'s marks: one failing order stops the parcel; a hold first, then a kept number, the engine\'s reasons, R7.8', () => {
-    const carrying = { id: gid(1), name: 'Qimati1', number: X, courier: 'DTDC' as const }
+  it('plainOf with the guard\'s marks: the newest order decides (owner, 16 Dec); a hold on it first, then a kept number, then any other order\'s reason', () => {
+    // Qimati2 carries the number; Qimati1 is older, Qimati3 a newer rider: the newest is Qimati3, by its order number.
+    const carrying = { id: gid(2), name: 'Qimati2', number: X, courier: 'DTDC' as const }
     const confirm = (lines: [number, string][], orders: [number, string][] = []): DryAnswer => ({ wrote: null, orders: new Map(orders.map(([n, status]) => [gid(n), shopOrder(n, status)])),
-      outcome: { tone: 'amber', title: 'Confirm', say: '', number: X, order: 'Qimati1', fulfilled: 0, confirm: { number: X, lines: lines.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, lines: lines.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` })) } })
+      outcome: { tone: 'amber', title: 'Confirm', say: '', number: X, order: 'Qimati2', fulfilled: 0, confirm: { number: X, lines: lines.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, lines: lines.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` })) } })
     const mark = (held: number[], kept: string[] = []) => ({ held: held.map(gid), kept })
     const pending = (n: number) => ({ kind: 'alert', reason: 'held', say: `Qimati${n} was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.`, next: [`Check whether Qimati${n}'s pieces went in the parcel. Ask the owner.`] })
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([2]))).toEqual(pending(2)) // the partner's failure 1
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([1]))).toEqual(pending(1))
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'out']], [[2, 'ON_HOLD']]), carrying)).toEqual({ ...pending(2), say: 'Qimati2 is on hold (on hold in Shopify).' }) // a hold after print the watcher has not seen
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'release']], [[2, 'ON_HOLD']]), carrying, mark([2]))).toMatchObject({ reason: 'partner', next: [expect.stringMatching(/^Qimati1's parcel is with DTDC\. Qimati2 was on hold/)] }) // its mark is its print's
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'lifted']]), carrying, mark([2]))).toEqual(pending(2)) // lifted, its release page waits
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([], [X]))).toEqual({ kind: 'alert', reason: 'kept', say: `Its number ${X} was kept live after a late hold.` })
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'skip'], [3, 'fulfil']]), carrying, mark([3], [X]))).toMatchObject({ reason: 'held', say: expect.stringMatching(/^Qimati3 /) })
-    expect(plainOf(confirm([[1, 'fulfil'], [2, 'release'], [3, 'skip']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
-    expect(plainOf(confirm([[1, 'already'], [2, 'fulfil']]), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2) }] }) // already sent with this number
-    // No confirm: the carrying order alone.
-    const card = (title: string, wrote: DryAnswer['wrote'], orders: [number, string][] = []): DryAnswer => ({ wrote, orders: new Map(orders.map(([n, status]) => [gid(n), shopOrder(n, status)])), outcome: { tone: 'red', title, say: `${title} said.`, number: X, order: 'Qimati1', lines: [], fulfilled: 0 } })
-    expect(plainOf(card('Busy', 'send'), carrying, mark([1]))).toEqual(pending(1))
-    expect(plainOf(card('Busy', 'send'), carrying, mark([], [X]))).toMatchObject({ reason: 'kept' })
-    expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), carrying, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
-    expect(plainOf(card('Already fulfilled', null), carrying, mark([1]))).toEqual({ kind: 'done' })
+    const three: [number, string][] = [[2, 'fulfil'], [1, 'release'], [3, 'fulfil']]
+    expect(plainOf(confirm(three), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', release: [{ id: gid(1) }] }) // its HOLD slip's own mark
+    expect(plainOf(confirm(three), carrying, mark([2]))).toMatchObject({ kind: 'fulfil' }) // the carrying order is older than Qimati3
+    expect(plainOf(confirm(three), carrying, mark([3]))).toMatchObject({ kind: 'alert', reason: 'held', say: expect.stringMatching(/^Qimati3 /) })
+    expect(plainOf(confirm(three), carrying, { held: [], kept: [], noticed: [{ id: gid(1), at: 0 }] })).toMatchObject({ kind: 'fulfil' })
+    expect(plainOf(confirm(three), carrying, { held: [], kept: [], noticed: [{ id: gid(3), at: 0 }] })).toMatchObject({ kind: 'alert', reason: 'held' })
+    expect(plainOf(confirm([[2, 'fulfil'], [3, 'fulfil']]), carrying, mark([3]))).toEqual(pending(3)) // the partner's failure 1
+    expect(plainOf(confirm([[2, 'fulfil'], [1, 'lifted']]), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', release: [] }) // lifted, its release page waits
+    expect(plainOf(confirm([[2, 'fulfil'], [3, 'out']], [[3, 'ON_HOLD']]), carrying)).toEqual({ ...pending(3), say: 'Qimati3 is on hold (on hold in Shopify).' }) // a hold after print the watcher has not seen
+    // An older order on hold that the engine leaves: it releases only a hold the slip recorded at print.
+    expect(plainOf(confirm([[2, 'fulfil'], [1, 'out']], [[1, 'ON_HOLD']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1 is on hold (on hold in Shopify), and the courier\'s scan cannot release this hold.' })
+    expect(plainOf(confirm([[2, 'fulfil'], [3, 'fulfil']]), carrying, mark([], [X]))).toEqual({ kind: 'alert', reason: 'kept', say: `Its number ${X} was kept live after a late hold.` })
+    expect(plainOf(confirm([[2, 'fulfil'], [1, 'skip'], [3, 'fulfil']]), carrying, mark([3], [X]))).toMatchObject({ reason: 'held', say: expect.stringMatching(/^Qimati3 /) })
+    expect(plainOf(confirm([[2, 'fulfil'], [1, 'release'], [3, 'skip']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
+    expect(plainOf(confirm([[2, 'already'], [3, 'fulfil']]), carrying, mark([2]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(3) }] }) // already sent with this number
+    // The newest already left with this number: a mark on it stops nothing (it went), the older order follows it.
+    const left = shopOrder(3, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f3', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    expect(plainOf({ ...confirm([[2, 'fulfil'], [3, 'already']]), orders: new Map([[gid(3), left]]) }, carrying, mark([3]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2) }] })
+    // A newer order the slip recorded as held at print, not riding on it, keeps its own slip: never the newest.
+    expect(plainOf(confirm([[2, 'fulfil'], [3, 'skip']], [[3, 'ON_HOLD']]), { ...carrying, outside: [3] })).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
+    // No confirm: the carrying order alone, or a stop with the orders the engine read.
+    const single = { ...carrying, id: gid(1), name: 'Qimati1' }
+    const card = (title: string, wrote: DryAnswer['wrote'], orders: [number, string][] = [], members?: number[]): DryAnswer => ({ wrote, orders: new Map(orders.map(([n, status]) => [gid(n), shopOrder(n, status)])), ...(members ? { members: members.map(gid) } : {}), outcome: { tone: 'red', title, say: `${title} said.`, number: X, order: 'Qimati1', lines: [], fulfilled: 0 } })
+    expect(plainOf(card('Busy', 'send'), single, mark([1]))).toEqual(pending(1))
+    expect(plainOf(card('Busy', 'send'), single, mark([], [X]))).toMatchObject({ reason: 'kept' })
+    expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), single, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
+    expect(plainOf(card('Stop', null, [[1, 'ON_HOLD'], [2, 'IN_PROGRESS']], [1, 2]), single)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1 is on hold (on hold in Shopify), and the courier\'s scan cannot release this hold.' })
+    expect(plainOf(card('Stop', null, [[1, 'IN_PROGRESS'], [2, 'ON_HOLD']], [1, 2]), single)).toMatchObject({ kind: 'alert', reason: 'held', say: 'Qimati2 is on hold (on hold in Shopify).' })
+    expect(plainOf(card('Already fulfilled', null), single, mark([1]))).toEqual({ kind: 'done' })
   })
   it('leftFrom: the first moment the parcel could have left, DTDC from 15:00, Delhivery from 11:30, or its slip printed inside the window', () => {
     expect([leftFrom('DTDC', ms('2026-12-07T05:00:00Z')), leftFrom('DTDC', ms('2026-12-07T10:30:00Z')), leftFrom('Delhivery', ms('2026-12-07T05:00:00Z')), leftFrom('Delhivery', ms('2026-12-07T06:30:00Z'))].map(t => new Date(t).toISOString()))

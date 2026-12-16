@@ -8,21 +8,23 @@ import { istMinutes } from '@/lib/slips/auto'
 import { holdReason, num } from '@/lib/slips/plan'
 import { DELHIVERY_WAYBILL } from './carrier'
 import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
-import { sameNumber, scanCarrier, type ScanExpectation, type ScanKind } from './scan-plan'
+import { sameNumber, scanCarrier, SENDS, type ScanExpectation, type ScanKind } from './scan-plan'
 import type { DispatchOrderDetail } from './types'
 import { latePage, type PageFact } from './auto-pages'
-import { alertOf, boxesAlert, holdNext, nextOf, noticedSay, oddSay, r78 } from './auto-words'
+import { alertOf, boxesAlert, cannotRelease, holdNext, nextOf, noticedSay, oddSay } from './auto-words'
 import { idTail } from './hold-notice'
 export { bookedTimes, LATE_HUB_MS, LATE_PICKUP_MS, latePage, LEAVES_FROM, leftFrom, type PageFact } from './auto-pages'
 
 /**
  * Fulfilment from the courier's scan (D217, design P3). This file decides WHEN; the scan engine (`scanParcel`, unchanged)
  * fulfils, with the actor "courier scan". A number Loupe booked is fulfilled only when its courier's trail proves the
- * pickup of every box (`couriers/proof.ts`), the engine, run first on reads only, would send the parcel plainly (the carrying
- * order at once, or a confirm whose every other order is In progress and simply sent), no order of it carries a hold mark
- * and no number of it was kept live (the late-hold guard, D215), and no order of it had a page printed after the parcel's
- * own and shortly before the proof (2 h before a pickup scan, 4 h before a later first scan). One order that fails stops
- * the whole parcel (owner, 16 Dec): one alert to the owner and an `auto.skipped` event, never a fulfilment.
+ * pickup of every box (`couriers/proof.ts`), the engine, run first on reads only, would send the parcel (the carrying order at
+ * once, or a confirm whose every other order is sent: In progress, or older and held at print, R7.8), the parcel's newest
+ * order is not on hold and carries no hold mark or notice (owner, 16 Dec: the newest order decides for the whole parcel;
+ * pieces are never taken out of a clubbed parcel), no number of it was kept live (the late-hold guard, D215), and no order
+ * of it had a page printed after the parcel's own and shortly before the proof (2 h before a pickup scan, 4 h before a later
+ * first scan). One order that fails stops the whole parcel (owner, 16 Dec): one alert and an `auto.skipped` event, never a
+ * fulfilment.
  * AUTO_FULFIL: off (nothing runs), shadow (decides and records, sends nothing, alerts nothing), on.
  */
 export const ACTOR = 'courier scan'
@@ -59,10 +61,11 @@ const UNREAD_TOLD = 3
 
 /** A number Loupe booked whose parcel the courier may have: the live number of its carrying slip, read from the courier
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print;
- * `held`: the orders its slip recorded as held when it printed. */
-export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string; held?: number[] }
-/** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). `held`: an order of
- * the parcel is on hold or carries a hold mark; `kept`: a number of it was kept live (D215). `changed`: the parcel the engine
+ * `outside`: the orders its slip recorded as held when it printed that are newer than the carrying order and do not ride on
+ * it: they keep their own slip, so their pieces are not in the parcel and none is its newest order. */
+export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string; outside?: number[] }
+/** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). `held`: the parcel's
+ * newest order is on hold or carries a hold mark or notice; `kept`: a number of it was kept live (D215). `changed`: the parcel the engine
  * would send is not the one the job checked. `box_waits`: a box still without a scan 4 hours after another's. `club`, `boxes`:
  * CLUBS_BY_JOB off. */
 export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors' | 'changed' | 'box_waits'
@@ -86,8 +89,9 @@ export function parcelsOf(rows: readonly MorningSlip[], settledSince?: string): 
     if (!read) continue
     // Every order the booking record puts in the parcel: listed on its slip (held ones too), or riding on its number or order.
     const riders = rows.filter(other => other.order_number !== row.order_number && (other.strip.ridesOn?.number === own || other.strip.ridesOn?.order === row.order_number)).map(other => other.order_number)
+    const held = [...new Set([...row.strip.heldWith, ...row.strip.with.filter(item => item.status === 'HOLD').map(item => item.number)])]
     out.set(own, { number: own, courier, read, mismatch: carrier === 'mismatch', boxes, order: row.order_number, orderId: row.order_id, orders: [...new Set([row.order_number, ...row.strip.with.map(item => item.number), ...row.strip.heldWith, ...riders])].sort((a, b) => a - b), printed: row.printed_at,
-      held: [...new Set([...row.strip.heldWith, ...row.strip.with.filter(item => item.status === 'HOLD').map(item => item.number)])] })
+      outside: held.filter(number => number > row.order_number && !riders.includes(number)) })
   }
   return [...out.values()]
 }
@@ -130,35 +134,30 @@ export interface DryAnswer { outcome: ScanOutcome; wrote: 'send' | 'release' | '
  * release page has not printed yet), and the parcel's numbers kept live (a `picked_up` cancel row). `noticed`: orders Shopify
  * reported a hold on after their last slip printed (partner item 2; `hold-notice.ts`), with the hold's time. */
 export interface Marks { held: readonly string[]; kept: readonly string[]; noticed?: readonly { id: string; at: number }[] }
-/** `confirm`: the parcel as checked, handed to the live engine, which sends nothing if it finds another (`Changed`). `next`:
- * what a person does, where the reason alone does not say it; `travels`: the one failing thing is an R7.8 partner. */
-export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; confirm: ScanExpectation } | { kind: 'done' } | { kind: 'alert'; reason: Reason; say: string; next?: string[]; travels?: true }
+/** `confirm`: the parcel as checked, handed to the live engine, which sends nothing if it finds another (`Changed`); `release`:
+ * the older orders held at print whose hold the engine releases at that send (R7.8). `next`: what a person does, where the
+ * reason alone does not say it. */
+export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; release: { id: string; name: string }[]; confirm: ScanExpectation } | { kind: 'done' } | { kind: 'alert'; reason: Reason; say: string; next?: string[] }
 const NO_MARKS: Marks = { held: [], kept: [] }
+/** The carrying order and its number; `outside`: AutoParcel's. */
+export interface Carrying { id: string; name: string; number: string; courier: CourierId; outside?: readonly number[] }
+/** The parcel's newest order, which decides for the whole parcel (owner, 16 Dec): the highest order number among its orders,
+ * the carrying order and every partner or rider. The order number decides, never a print time. */
+export const newestOf = <T extends { name: string }>(orders: readonly T[]): T => orders.reduce((a, b) => (num(b.name) > num(a.name) ? b : a))
 /** The engine's side and the guard's marks, pure: what the job sends, nothing left to send, or the one reason it sends
- * nothing (owner, 16 Dec: one order that fails stops the whole parcel, the carrying order too). Every order the engine puts
- * in the parcel (each line of a confirm; on a direct send the carrying order and its partners, all already sent) is In
- * progress and plainly sent, or already sent with this very number (one sent with another is a person's, partner round 4);
- * none is on hold or carries a hold mark, but an R7.8 partner held at print, whose release is a person's; no number is kept
- * live. Named first: a hold (its pieces may be on the shelf), then a kept number, the engine's other reasons, R7.8 last. */
-export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying: { id: string; name: string; number: string; courier: CourierId }, marks: Marks = NO_MARKS): Plain {
+ * nothing (owner, 16 Dec: one order that fails stops the whole parcel, the carrying order too). The newest order decides
+ * (owner, 16 Dec, from how the floor works: pieces are never taken out of a clubbed parcel): on hold, or with a hold mark or a
+ * hold noticed after its slip, it stops the parcel; an older order's hold, mark or notice does not, and an older order held at
+ * print (R7.8) is released by the engine at the send, as at a person's confirm. Every other order the engine puts in the
+ * parcel is sent (each line of a confirm; on a direct send the carrying order and its partners, all already sent), or already
+ * sent with this very number (one sent with another is a person's, partner round 4); an older order on hold whose line the
+ * engine leaves stops the parcel (the engine cannot release that hold); no number is kept live. Named first: the newest
+ * order's hold, then a kept number, then the other reasons. */
+export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying: Carrying, marks: Marks = NO_MARKS): Plain {
   if (wrote === 'update') return { kind: 'alert', reason: 'resent', say: 'It was sent again; Loupe does not change the tracking of a re-send by itself.' }
-  if (wrote === 'release') return { kind: 'alert', reason: 'partner', say: 'A hold would be released; Loupe never lifts a hold by itself.' }
-  type Fail = { rank: number; reason: Reason; say: string; next?: string[]; name?: string }
-  const held = (id: string, name: string): Fail | null => {
-    const now = orders?.get(id), hold = now ? holdReason(now) : '', noticed = marks.noticed?.find(one => one.id === id)
-    if (!hold && !marks.held.includes(id) && !noticed) return null
-    const say = hold ? `${name} is on hold (${hold}).` : marks.held.includes(id) ? `${name} was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.`
-      : noticedSay(name, noticed!.at)
-    return { rank: 0, reason: 'held', say, next: holdNext(name) }
-  }
-  const kept: Fail | null = marks.kept.length ? { rank: 1, reason: 'kept', say: `Its number ${marks.kept.join(', ')} was kept live after a late hold.` } : null
-  const first = (fails: readonly (Fail | null)[]): Plain | null => {
-    const all = fails.filter((one): one is Fail => !!one).sort((a, b) => a.rank - b.rank), fail = all[0]
-    if (!fail) return null
-    if (fail.rank < 3) return { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}) }
-    // Only R7.8 partners fail: each is named, in one alert (partner round 5).
-    return { kind: 'alert', reason: 'partner', say: all.map(one => one.say).join(' '), next: [r78(carrying, all.map(one => one.name!))], travels: true }
-  }
+  // The engine releases a hold only at a confirm, which its read-only run never sends.
+  if (wrote === 'release') return { kind: 'alert', reason: 'partner', say: 'The engine would release a hold without a confirm; nothing was sent.' }
+  type Fail = { rank: number; reason: Reason; say: string; next?: string[] }
   type Line = { orderId: string; kind: ScanKind; name: string; say: string }
   const lines: Line[] | null = outcome.confirm
     ? outcome.confirm.lines.map((line, i) => ({ ...line, name: outcome.lines[i]?.orderName ?? line.orderId, say: outcome.lines[i]?.say ?? '' }))
@@ -166,18 +165,38 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
       const name = orders?.get(id)?.name ?? id
       return { orderId: id, kind: 'already', name, say: `${name} is already fulfilled with another number.` }
     })] : null
+  // Every order of the parcel as the engine put it together (on a stop, the orders it read), but one that keeps its own slip.
+  const inside = (lines ?? (members?.length ? members : [carrying.id]).map(id => ({ orderId: id, name: orders?.get(id)?.name ?? (id === carrying.id ? carrying.name : id) })))
+    .filter(one => !carrying.outside?.includes(num(one.name)))
+  const newest = newestOf(inside), holdOf = (id: string) => { const now = orders?.get(id); return now ? holdReason(now) : '' }
+  const top = ((): Fail | null => {
+    if (lines?.find(line => line.orderId === newest.orderId)?.kind === 'already') return null // it left already
+    const hold = holdOf(newest.orderId), noticed = marks.noticed?.find(one => one.id === newest.orderId)
+    const say = hold ? `${newest.name} is on hold (${hold}).` : marks.held.includes(newest.orderId) ? `${newest.name} was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.`
+      : noticed ? noticedSay(newest.name, noticed.at) : ''
+    return say ? { rank: 0, reason: 'held', say, next: holdNext(newest.name) } : null
+  })()
+  const kept: Fail | null = marks.kept.length ? { rank: 1, reason: 'kept', say: `Its number ${marks.kept.join(', ')} was kept live after a late hold.` } : null
+  const stuck = (id: string, name: string): Fail | null => {
+    const hold = id !== newest.orderId && inside.some(one => one.orderId === id) ? holdOf(id) : ''
+    return hold ? { rank: 2, reason: 'partner', say: cannotRelease(name, hold) } : null
+  }
+  const first = (fails: readonly (Fail | null)[]): Plain | null => {
+    const fail = fails.filter((one): one is Fail => !!one).sort((a, b) => a.rank - b.rank)[0]
+    return fail ? { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}) } : null
+  }
   if (!lines) {
     if (outcome.title === 'Already fulfilled' || outcome.title === 'Fulfilled') return { kind: 'done' }
-    return first([held(carrying.id, carrying.name), kept]) ?? { kind: 'alert', reason: 'stop', say: outcome.say }
+    return first([top, kept, stuck(carrying.id, carrying.name)]) ?? { kind: 'alert', reason: 'stop', say: outcome.say }
   }
-  const travels = (line: Line): Fail => ({ rank: 3, reason: 'partner', say: oddSay(line.name, line.kind, line.say), name: line.name })
   const sentHere = (id: string) => { const now = orders?.get(id); return !!now && !!sameNumber(now, carrying.number) }
-  const fail = first([kept, ...lines.map((line): Fail | null => (line.kind === 'already' ? (line.orderId === carrying.id || sentHere(line.orderId) ? null : { rank: 2, reason: 'partner', say: oddSay(line.name, line.kind, line.say) })
-    : line.kind === 'release' ? travels(line)
-      : held(line.orderId, line.name) ?? (line.kind === 'lifted' ? travels(line) : line.kind === 'fulfil' ? null : { rank: 2, reason: 'partner', say: oddSay(line.name, line.kind, line.say) })))])
+  const odd = (line: Line): Fail => ({ rank: 2, reason: 'partner', say: oddSay(line.name, line.say) })
+  const fail = first([top, kept, ...lines.map((line): Fail | null => (line.kind === 'already' ? (line.orderId === carrying.id || sentHere(line.orderId) ? null : odd(line))
+    : SENDS.includes(line.kind) ? null : stuck(line.orderId, line.name) ?? odd(line)))])
   if (fail) return fail
-  const send = lines.filter(line => line.kind === 'fulfil').map(line => ({ id: line.orderId, name: line.name }))
-  return send.length ? { kind: 'fulfil', send, confirm: outcome.confirm ?? { number: carrying.number, lines: lines.map(line => ({ orderId: line.orderId, kind: line.kind })) } } : { kind: 'done' }
+  const pick = (kinds: readonly ScanKind[]) => lines.filter(line => kinds.includes(line.kind)).map(line => ({ id: line.orderId, name: line.name }))
+  const send = pick(SENDS)
+  return send.length ? { kind: 'fulfil', send, release: pick(['release']), confirm: outcome.confirm ?? { number: carrying.number, lines: lines.map(line => ({ orderId: line.orderId, kind: line.kind })) } } : { kind: 'done' }
 }
 /** With CLUBS_BY_JOB off: a parcel of several boxes, or of several orders (booked so, or found so by the engine), is a person's. */
 export const outOfScope = (p: Pick<AutoParcel, 'boxes' | 'orders'>, partners: boolean, clubs: boolean = CLUBS_BY_JOB): Reason | null =>
@@ -223,10 +242,14 @@ export const heldTo = (live: ScanDeps, number: string, boxes: readonly string[],
     return order
   } })
 const boxesSay = (now: readonly string[]) => `Its boxes changed after Loupe read the courier's scans (${now.length ? `now ${now.join(', ')} beside its own number` : 'now no other box'}); nothing was sent.`
-/** The live engine without the two writes a courier's scan never makes, whatever reaches it: a hold release (R7.8 stays a
- * person's tap) and a re-send's tracking. `plainOf` already never confirms a parcel that needs either. */
-export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
-  releaseHolds: async () => { throw new Error('Loupe never lifts a hold from the courier\'s scan.') },
+/** The live engine without the writes a courier's scan never makes, whatever reaches it: a hold release of any fulfilment
+ * order but those the job checked (`release`: an older order's held at print, the newest order free; owner, 16 Dec) and a
+ * re-send's tracking. `plainOf` never confirms a parcel that needs another. */
+export const courierScan = (live: ScanDeps, release: readonly string[] = []): ScanDeps => ({ ...live,
+  releaseHolds: async holds => {
+    if (!holds.every(hold => release.includes(hold.fulfillmentOrderId))) throw new Error('Loupe lifts from the courier\'s scan only the holds it checked.')
+    return live.releaseHolds(holds)
+  },
   updateTracking: async () => { throw new Error('Loupe never changes a re-send from the courier\'s scan.') } })
 
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
@@ -367,6 +390,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       const members = dry.members?.length ? dry.members : [p.orderId]
       // Every order of the parcel, as the engine put it together.
       const named = () => members.map(id => ({ id, name: dry.orders?.get(id)?.name ?? (id === p.orderId ? `Qimati${p.order}` : id), printed: printed.get(id) ?? null }))
+      // Its newest order, which decides for the whole parcel (owner, 16 Dec); never one that keeps its own slip.
+      const newest = () => newestOf(named().filter(order => !p.outside?.includes(num(order.name))))
       const [guarded, pages] = await Promise.all([deps.guard({ courier: p.read, numbers: [p.number, ...p.boxes], orderIds: members }), deps.pages(members)])
       // Shopify's hold notices on an order of the parcel after its last slip printed (partner item 2): a hold placed and lifted
       // between two watcher reads, which leaves no mark and no page. Its last paper page, else its row, else the booking.
@@ -380,41 +405,41 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
         return times.length ? [{ id, at: times[0] }] : []
       })
       const marks: Marks = { ...guarded, noticed: noticedIn(notices) }
-      const plain = plainOf(dry, { id: p.orderId, name: `Qimati${p.order}`, number: p.number, courier: p.read }, marks)
+      const plain = plainOf(dry, { id: p.orderId, name: `Qimati${p.order}`, number: p.number, courier: p.read, outside: p.outside ?? [] }, marks)
       if (plain.kind === 'done') {
         // Shadow: fulfilled by someone else, what the job would have done, once. Their scan ran the engine's checks on what
         // they sent, so the job sends only if every member went with this very number (a member left out, as for a partner at
-        // another address, is the live job's `partner`) and none was held when the slip printed (R7.8 is a person's); then its
-        // own checks: hold marks, kept numbers, late pages (re-check 4, trial defect 1).
-        const name = (id: string) => dry.orders?.get(id)?.name ?? id
+        // another address, is the live job's `partner`); then its own checks: a hold mark or notice on the newest order (an
+        // older order's, held at print or after, goes with the parcel: owner, 16 Dec), kept numbers, late pages.
+        const name = (id: string) => dry.orders?.get(id)?.name ?? id, top = newest().id
         const out = members.find(id => { const order = dry.orders?.get(id); return !order || !sameNumber(order, p.number) })
-        const travelled = members.find(id => id !== p.orderId && !!dry.orders?.get(id) && !!p.held?.includes(num(name(id))))
-        const partner = out ? `${name(out)} is not fulfilled with ${p.number}.` : travelled ? oddSay(name(travelled), 'lifted', '') : null
-        const heldMark = marks.held.length || marks.noticed?.length
+        const partner = out ? `${name(out)} is not fulfilled with ${p.number}.` : null
+        const heldMark = marks.held.includes(top) || !!marks.noticed?.some(one => one.id === top)
         const late = trial && !heldMark && !marks.kept.length && !partner ? latePage(pages, p.number, named(), pre, p.read, bookedAt(p)) : null
         const verdict = trial ? (heldMark ? 'held' : marks.kept.length ? 'kept' : partner ? 'partner' : late ? 'late_page' : 'send') : undefined
         if (verdict) await deps.record('auto.after_staff', { number: p.number, courier: p.read, orders: p.orders, proof, verdict, say: verdict === 'partner' ? partner : late?.say ?? null }, ACTOR)
         set('done', { proof, ...(verdict ? { verdict } : {}) }); n.done++; continue
       }
-      if (plain.kind === 'alert' && !plain.travels) { await skip(plain.reason, plain.say, proof, plain.next); continue }
+      if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }
       const late = latePage(pages, p.number, named(), pre, p.read, bookedAt(p))
       if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.names)); continue }
-      // An R7.8 partner is named only when it is the one thing that fails (partner round 4, failure 6).
-      if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }
       const scope = outOfScope(p, members.length > 1)
       if (scope) { await skip(scope, scope === 'boxes' ? `It has ${1 + p.boxes.length} boxes; the courier's scan does not fulfil a parcel of several boxes.` : 'It travels with other orders; the courier\'s scan does not fulfil a club.', proof); continue }
-      // A hold Shopify reported since this run's read, on an order of the parcel, read again just before the send (or, in
-      // shadow, before "would fulfil"): the parcel stops before anything is written (partner round 6, item 1).
-      const lately = deps.holds ? noticedIn(await deps.holds(readAt))[0] : undefined
-      if (lately) { const name = named().find(order => order.id === lately.id)!.name; await skip('held', noticedSay(name, lately.at), proof, holdNext(name)); continue }
+      // A hold Shopify reported since this run's read on the parcel's newest order (an older order's goes with the parcel),
+      // read again just before the send (or, in shadow, before "would fulfil"): the parcel stops before anything is written
+      // (partner round 6, item 1).
+      const top = newest(), lately = deps.holds ? noticedIn(await deps.holds(readAt)).find(one => one.id === top.id) : undefined
+      if (lately) { await skip('held', noticedSay(top.name, lately.at), proof, holdNext(top.name)); continue }
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof }); n.wouldFulfil++
-        if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), proof }, ACTOR)
+        if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), ...(plain.release.length ? { released: plain.release.map(order => order.name) } : {}), proof }, ACTOR)
         continue
       }
       // The parcel as checked: the engine sends nothing if it finds other orders or kinds (`Changed`), or other boxes.
       const already = plain.confirm.lines.filter(line => line.kind === 'already' && line.orderId !== p.orderId).map(line => line.orderId)
-      const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan), p.number, p.boxes, already), plain.confirm)
+      // The holds the engine may release at this send: those of the older orders held at print, as the job read them (R7.8).
+      const freed = plain.release.flatMap(order => (dry.orders?.get(order.id)?.fulfillmentOrders ?? []).filter(fo => fo.status === 'ON_HOLD').map(fo => fo.id))
+      const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan, freed), p.number, p.boxes, already), plain.confirm)
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
       if (live.fulfilled > 0) {
         set('fulfilled', { proof }); n.fulfilled += live.fulfilled

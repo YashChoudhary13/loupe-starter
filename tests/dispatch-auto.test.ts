@@ -64,14 +64,20 @@ describe('a plain parcel the courier proved picked up', () => {
     const alone = setup({ mode: 'shadow', orders: [sent(2), shopOrder(1, 'IN_PROGRESS', { shippingAddress: other })], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [2] })
     await autoFulfil(NOW, alone.deps)
     expect(alone.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['partner', `Qimati1 is not fulfilled with ${X}.`]])
-    // Both sent, but Qimati1 was on hold when the slip printed (R7.8): the live job leaves that to a person.
+    // Both sent, Qimati1 on hold when the slip printed (R7.8): the newest, Qimati2, was free, so the job would have sent both too.
     const travelled = setup({ mode: 'shadow', orders: [sent(2), sent(1)], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED }, settled: [1, 2] })
     await autoFulfil(NOW, travelled.deps)
-    expect(travelled.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['partner', 'Qimati1 was on hold when the slip printed; only a person sends it with this parcel.']])
+    expect(travelled.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['send', null]])
     // Every member sent with this number: "send".
     const both = setup({ mode: 'shadow', orders: [sent(2), sent(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [1, 2] })
     await autoFulfil(NOW, both.deps)
     expect(both.named('auto.after_staff').map(e => e.detail.verdict)).toEqual(['send'])
+  })
+  it('shadow, the trial: a parcel whose older order was held at print is recorded as would-fulfil with every order and the hold the engine would release; nothing is released or sent', async () => {
+    const s = setup({ mode: 'shadow', orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED } })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ wouldFulfil: 1, fulfilled: 0, skipped: 0 })
+    expect(s.named('auto.would_fulfil').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: ['Qimati2', 'Qimati1'], released: ['Qimati1'], proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' } }])
+    expect([s.w.calls, s.alertCalls]).toEqual([[], []])
   })
   it('shadow, the trial: a parcel staff sent with a page after the parcel could have left is judged "late_page"', async () => {
     const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
@@ -415,11 +421,15 @@ describe('the run itself', () => {
     const quiet = dtdc(10); quiet.deps.mode = 'shadow'
     expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), quiet.deps)).toMatchObject({ alerts: { raised: 0 } }); expect(quiet.alertCalls).toEqual([])
   })
-  it('the live engine handed to a fulfilment can never lift a hold or change a re-send', async () => {
-    const w = world([shopOrder(1)], [slip(1, { number: X })])
-    await expect(courierScan(w.deps).releaseHolds([{ fulfillmentOrderId: 'fo1', holdIds: ['h1'] }])).rejects.toThrow(/never lifts a hold/)
-    await expect(courierScan(w.deps).updateTracking({ fulfillmentId: 'f1', company: 'DTDC', number: X })).rejects.toThrow(/never changes a re-send/)
-    expect(w.releaseHolds).not.toHaveBeenCalled(); expect(w.updateTracking).not.toHaveBeenCalled()
+  it('the live engine handed to a fulfilment lifts only the holds the job checked (R7.8, the newest order free), and never changes a re-send', async () => {
+    const w = world([shopOrder(1, 'ON_HOLD'), shopOrder(2, 'ON_HOLD')], [slip(1, { number: X })])
+    await expect(courierScan(w.deps).releaseHolds([{ fulfillmentOrderId: 'fo1', holdIds: ['h1'] }])).rejects.toThrow(/only the holds it checked/)
+    await expect(courierScan(w.deps, ['fo1']).releaseHolds([{ fulfillmentOrderId: 'fo1', holdIds: ['h1'] }, { fulfillmentOrderId: 'fo2', holdIds: ['h1'] }])).rejects.toThrow(/only the holds it checked/)
+    expect(w.releaseHolds).not.toHaveBeenCalled()
+    await courierScan(w.deps, ['fo1']).releaseHolds([{ fulfillmentOrderId: 'fo1', holdIds: ['h1'] }])
+    expect(w.calls).toEqual(['release fo1'])
+    await expect(courierScan(w.deps, ['fo1']).updateTracking({ fulfillmentId: 'f1', company: 'DTDC', number: X })).rejects.toThrow(/never changes a re-send/)
+    expect(w.updateTracking).not.toHaveBeenCalled()
   })
   it('the read-only run of the engine writes nothing anywhere, and tells what it would have done', async () => {
     const plain = world([shopOrder(1)], [slip(1, { number: X })])
