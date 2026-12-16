@@ -136,7 +136,7 @@ describe('rule 4 (lead\'s ruling after review 4 and 5): the next working day\'s 
     const w = pickupWorld([today(10321, '53190000000001')], [], {}, 1)
     expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', failed: 'TRACK', alert: 'raised' })
     expect(w.requests).toEqual([])
-    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:TRACK', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked: Delhivery\'s tracking did not answer.', orders: [],
+    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:2026-12-17:TRACK', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked: Delhivery\'s tracking did not answer.', orders: [],
       lines: ['Delhivery\'s tracking did not answer: Delhivery answered 503.', EVENING] }])
     expect(await ensurePickup(wed('17:00'), w.deps)).toMatchObject({ day: '2026-12-17', parcels: 1, id: 900000101 })
   })
@@ -145,17 +145,26 @@ describe('rule 4 (lead\'s ruling after review 4 and 5): the next working day\'s 
     const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000002')], [refusal(), refusal()])
     expect(await ensurePickup(wed('16:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, failed: 'WALLET', alert: 'raised' })
     expect(await ensurePickup(wed('17:00'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, failed: 'WALLET', alert: 'already' })
-    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Thu, 17 Dec: the wallet is too low.', orders: [10321, 10322],
+    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:2026-12-17:WALLET', headline: 'Delhivery refused the pickup for Thu, 17 Dec: the wallet is too low.', orders: [10321, 10322],
       lines: ['Delhivery refused the pickup: Client wallet balance is 135.98 which is less than 500.0', 'Delhivery: 2 parcels wait for it.', `Top up the Delhivery wallet. ${EVENING}`] }])
     expect(w.state.size).toBe(0)
     expect(await ensurePickup(ist('2026-12-17', '08:30'), w.deps)).toEqual({ day: '2026-12-17', parcels: 2, id: 900000101, existed: false })
     expect(w.requests).toEqual([['2026-12-17', 2], ['2026-12-17', 2], ['2026-12-17', 2]])
     expect(w.events.map(([event]) => event)).toEqual(['pickup.failed', 'pickup.failed', 'pickup.requested'])
   })
+  it('review 2 (A): a morning rescue refused does not silence the evening request refused: each asked day alerts once', async () => {
+    const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 1.0 which is less than 500.0', 'WALLET')
+    const w = pickupWorld([earlier(10300, '53190000000009'), today(10321, '53190000000001')], [refusal(), { id: 900000106, existed: false, day: '2026-12-16' }, refusal(), refusal()])
+    expect(await ensurePickup(wed('09:00'), w.deps)).toMatchObject({ day: '2026-12-16', failed: 'WALLET', alert: 'raised' })
+    expect(await ensurePickup(wed('10:00'), w.deps)).toMatchObject({ day: '2026-12-16', id: 900000106 }) // topped up
+    expect(await ensurePickup(wed('16:30'), w.deps)).toMatchObject({ day: '2026-12-17', failed: 'WALLET', alert: 'raised' })
+    expect(await ensurePickup(wed('17:00'), w.deps)).toMatchObject({ day: '2026-12-17', failed: 'WALLET', alert: 'already' })
+    expect(w.alerts.map(alert => alert.key)).toEqual(['no_pickup:request:2026-12-16:2026-12-16:WALLET', 'no_pickup:request:2026-12-16:2026-12-17:WALLET'])
+  })
   it('any other failure: its own reason, one alert, asked again next run', async () => {
     const w = pickupWorld([today(10321, '53190000000001'), today(10322, '53190000000002')], [new CourierError('unknown', 'Delhivery did not answer the pickup request.', 'NO_ANSWER')])
     expect(await ensurePickup(wed('16:30'), w.deps)).toMatchObject({ failed: 'NO_ANSWER', alert: 'raised' })
-    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:NO_ANSWER', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked yet.', orders: [10321, 10322],
+    expect(w.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:2026-12-17:NO_ANSWER', headline: 'The Delhivery pickup for Thu, 17 Dec is not booked yet.', orders: [10321, 10322],
       lines: ['Delhivery did not answer the pickup request.', 'Delhivery: 2 parcels wait for it.', EVENING] }])
     expect(await ensurePickup(wed('17:00'), w.deps)).toMatchObject({ day: '2026-12-17', id: 900000101 })
   })
@@ -205,7 +214,7 @@ describe('rule 4 (lead\'s ruling): the morning rescue asks for today\'s 14:00 pi
     const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 1.0 which is less than 500.0', 'WALLET')
     const w = pickupWorld([earlier(10300, '53190000000009')], [refusal(), refusal()], {}, 0)
     await ensurePickup(wed('09:00'), w.deps)
-    expect(w.alerts[0]).toMatchObject({ key: 'no_pickup:request:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Wed, 16 Dec: the wallet is too low.' })
+    expect(w.alerts[0]).toMatchObject({ key: 'no_pickup:request:2026-12-16:2026-12-16:WALLET', headline: 'Delhivery refused the pickup for Wed, 16 Dec: the wallet is too low.' })
     expect(w.alerts[0]!.lines!.at(-1)).toBe('Top up the Delhivery wallet. Loupe asks again every 30 minutes until 1 pm; after that, book it on Delhivery One before 2 pm.')
     const last = pickupWorld([earlier(10300, '53190000000009')], [], {}, 1)
     await ensurePickup(wed('13:00'), last.deps)

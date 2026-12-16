@@ -5335,8 +5335,9 @@ migration.
   - an id is stored `{ by: 'delhivery-pickup', at, id, count }` insert-once under `pickup:delhivery:<day>`, only when
     Delhivery's answer names the asked day (a new pickup's `pickup_date`, pr_exist's "for DD Mon"); another day alerts
     MOVED. Never asked again for a day that has an id.
-  - failures: kind `no_pickup`, key `no_pickup:request:<today>:<reason>` (WALLET, HTTP_<n>, NO_ANSWER, REFUSED, MOVED,
-    TRACK, and ERROR from the route when the step itself breaks), so once a day per reason; asked again at the next run.
+  - failures: kind `no_pickup`, key `no_pickup:request:<today>:<asked day>:<reason>` (WALLET, HTTP_<n>, NO_ANSWER, REFUSED,
+    MOVED, TRACK), so once a day per asked day and reason; the route's own `no_pickup:request:<today>:ERROR` when the step
+    itself breaks. Asked again at the next run.
     Each alert says what comes next (5 pm and tomorrow's rescue, or every 30 minutes until 1 pm, then Delhivery One).
 - **12:00 check, switch on:** never on a Sunday (Saturday's parcels wait for Monday); nothing when today has a pickup id;
   else parcels of the 7 days before today still in the office → `no_pickup:<day>`, "No Delhivery pickup is booked for

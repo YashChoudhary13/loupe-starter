@@ -375,7 +375,7 @@ export async function ensurePickup(now: Date, deps: PickupRequestDeps): Promise<
   const failed = async (code: string, headline: string, lines: string[], orders: number[] = [], parcels?: number) => {
     const counted = parcels === undefined ? {} : { parcels }
     await deps.record('pickup.failed', { courier: 'Delhivery', day, code, ...counted }, PICKUP_ACTOR)
-    return { day, ...counted, failed: code, alert: await deps.alert({ kind: 'no_pickup', key: `no_pickup:request:${today}:${code}`, headline, lines, orders }) }
+    return { day, ...counted, failed: code, alert: await deps.alert({ kind: 'no_pickup', key: `no_pickup:request:${today}:${day}:${code}`, headline, lines, orders }) } // review 2 (A): per asked day
   }
   let all: BookedOn[]
   // The rescue counts earlier days' parcels only: today's own go with tomorrow's pickup.
