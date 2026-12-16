@@ -40,22 +40,24 @@ export function bookedTimes(pages: readonly Pick<PageFact, 'booked_number' | 'pr
  * be missing from the box: a rider that joined, a hold released into the parcel, items added. A page settled quietly (no
  * batch) put no paper in the office, so it never counts (partner round 3; P1's test, re-check 4 defect 2): a proven release
  * keeps its number and is told as `kept`, a quiet ride is an R7.8 partner. A row printed before the print queue has no
- * pages: its own print stands in. `booked`: when the number was booked (default: its booking page's print). */
-export function latePage(pages: readonly PageFact[], number: string, orders: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId, booked?: number): { name: string; say: string } | null {
+ * pages: its own print stands in. `booked`: when the number was booked (default: its booking page's print). Every late order
+ * is named (`names`). */
+export function latePage(pages: readonly PageFact[], number: string, orders: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId, booked?: number): { name: string; names: string[]; say: string } | null {
   const time = (page: PageFact) => Date.parse(page.printed_at ?? ''), paper = pages.filter(page => page.printed_at && page.batch_id !== null)
   const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(b) - time(a))[0] // the latest booking (partner round 5)
   const bookedAt = booking ? time(booking) : -Infinity, start = booked ?? (booking ? bookedAt : undefined)
   const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS, from = start === undefined ? Infinity : leftFrom(courier, start)
   const scan = `${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}`
-  for (const order of orders) {
+  // Every late order is named (partner round 6, item 4: naming only the first let the second leave unchecked).
+  const late = orders.flatMap((order): { name: string; say: string }[] => {
     const mine = pages.filter(page => page.order_id === order.id)
-    if (mine.some(page => !!page.state && WAITING_STATES.includes(page.state))) return { name: order.name, say: `${order.name} has a page waiting to print; its pieces may not be in the parcel.` }
+    if (mine.some(page => !!page.state && WAITING_STATES.includes(page.state))) return [{ name: order.name, say: `${order.name} has a page waiting to print; its pieces may not be in the parcel.` }]
     const latest = paper.filter(page => page.order_id === order.id).sort((a, b) => time(b) - time(a))[0]
     const printed = latest ? time(latest) : order.printed ? Date.parse(order.printed) : NaN
-    if (Number.isNaN(printed)) return { name: order.name, say: `Loupe cannot tell when ${order.name}'s slip printed.` }
-    if ((!!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id) || printed <= bookedAt) continue
+    if (Number.isNaN(printed)) return [{ name: order.name, say: `Loupe cannot tell when ${order.name}'s slip printed.` }]
+    if ((!!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id) || printed <= bookedAt) return []
     const when = printed > proof.at ? `after ${scan}` : printed >= from ? `after the parcel could have left (from ${at(from)})` : printed > proof.at - window ? `less than ${window / 3_600_000} hours before ${scan}` : null
-    if (when) return { name: order.name, say: `${order.name}'s page printed at ${at(printed)}, ${when}; its pieces may not be in the parcel.` }
-  }
-  return null
+    return when ? [{ name: order.name, say: `${order.name}'s page printed at ${at(printed)}, ${when}; its pieces may not be in the parcel.` }] : []
+  })
+  return late.length ? { name: late[0].name, names: late.map(one => one.name), say: late.map(one => one.say).join(' ') } : null
 }

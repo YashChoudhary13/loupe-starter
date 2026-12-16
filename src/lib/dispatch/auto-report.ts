@@ -104,7 +104,7 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
     if (mine.length) lines.push(`Waiting for ${courier}'s scan: ${mine.length} (${listed(mine)}).`)
   }
   // A parcel of boxes with a scan on some and not all (partner round 4, failure 7).
-  const boxes = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && entry.boxes?.length).map(([number, entry]) => `${number} (${entry.boxes!.join(', ')} not scanned)`)
+  const boxes = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => (entry.decision === 'wait' || entry.decision === 'unread') && entry.boxes?.length).map(([number, entry]) => `${number} (${entry.boxes!.join(', ')} not scanned)`)
   if (boxes.length) lines.push(`Waiting for a box's scan: ${boxes.length} (${listed(boxes, 5)}).`)
   const pending = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && entry.proof).map(([number]) => number)
   if (pending.length) lines.push(`Picked up, to be fulfilled at the next run: ${pending.length} (${listed(pending)}).`)

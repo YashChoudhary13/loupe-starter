@@ -5528,29 +5528,44 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   parcel, the carrying order too, with one alert that names the parcel, the order, the reason and what to do. A number is
   fulfilled only when (1) every number of the parcel, boxes too, is proven (one box proven, it waits); (2) the engine, run
   on reads only (every write held back, `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other
-  orders are all In progress (`fulfil`) or already sent with this number; (3) no order the engine puts in the parcel (each
-  confirm line, else the carrying order) is on hold now or carries a hold mark (`held_at` read for every order: on hold, or
-  its release page has not printed yet, the partner's failure 1), but an R7.8 partner held at print, and no number of the
-  parcel was kept live by the late-hold guard (a `picked_up` cancel row); (4) no order about to be sent had a page printed
+  orders are all In progress (`fulfil`), older and held at print (R7.8: `release`, `lifted`) or already sent with this
+  number; (3) the parcel's newest order is not on hold and carries no hold mark (`held_at`: on hold, or its release page has
+  not printed yet, the partner's failure 1) and no hold noticed after its slip (owner, 16 Dec 22:30: the newest order
+  decides; see below), and no number of the parcel was kept live by the late-hold guard (a `picked_up` cancel row); (4) no order about to be sent had a page printed
   in a later print than the page that booked the number and less than 2 hours before the courier's pickup scan
   (`pickup_completed`, `UD:X-PPOM`), or 4 hours before any later first proof (a hub inscan came up to 3.44 h after the
   hand-over), or after it: a rider joined, items added, a hold released into the box; a page settled quietly with no paper
   (no batch: P1's proven release) never counts. Then the engine runs live (the confirm handed back as the desk's tap
-  would), with hold releases and re-send changes refused outright. Named first when several orders fail: a hold (its
-  pieces may be on the shelf: "Check whether QimatiB's pieces went in the parcel. Ask the owner."), then a kept number,
-  the engine's other reasons in its own words, and last an R7.8 partner, released or lifted since, which only a person
-  sends ("QimatiA's parcel is with DTDC. QimatiB was on hold and goes with it. Type <number> at the scan in Dispatch (Type
-  box) and confirm."). `CLUBS_BY_JOB = false` would make every club or parcel of boxes an alert for the Type box.
+  would), with re-send changes refused outright and hold releases let through only for the fulfilment orders the job
+  checked (an older order held at print). Named first when several orders fail: the newest order's hold, then a kept
+  number, then the other reasons in the engine's own words. `CLUBS_BY_JOB = false` would make every club or parcel of boxes
+  an alert for the Type box.
+- **The newest order decides (owner, 16 Dec 22:30, from how the floor works: pieces are never taken out of a clubbed
+  parcel).** The newest order is the highest order number among the orders the engine puts in the parcel (the carrying
+  order and every partner or rider; on a stop, the orders it read), never one the slip recorded as held at print that is
+  newer than the carrying order and does not ride on it (it keeps its own slip). The order number decides, never a print
+  time. Newest In progress and free: the whole parcel goes, no alert, though an older order is on hold. An older order held
+  at print goes on its `release` line (the engine releases its Other holds at the send, after the carrying order, as at a
+  person's confirm; the live engine refuses any other fulfilment order) or its `lifted` line; an older order's hold mark or
+  hold notice stops nothing. Newest on hold, or with a hold mark or a hold noticed after its slip (at the check, or read
+  again just before the send): nothing is fulfilled, and a club gets one alert to the owner and the team: "QimatiB is on
+  hold and is packed in QimatiA's parcel (<number>). Keep the whole parcel back." (B carrying the number: "QimatiB is on
+  hold, and QimatiC is packed in its parcel (<number>)."); one order alone keeps its words. Not automatic still: an older
+  order on hold whose line the engine leaves (a hold placed after print and still on, a hold of a reason other than Other,
+  edited while held: `out`; the carrying order's own hold: `stop`): "QimatiB is on hold (...), and the courier's scan
+  cannot release this hold. Ask the owner." The engine (`scan.ts`, not this package's) releases only an R7.8 partner's
+  hold. Shadow records the holds it would release (`auto.would_fulfil.released`) and releases nothing; the trial judges a
+  parcel staff sent by its newest order's marks only.
 - **Never automatic, an alert instead** (kind `left_without_scan`, the owner's bot, key
-  `left_without_scan:auto:<order>:<number>:<reason>`, so one per parcel, number and reason): any stop of the engine; an
-  order of the parcel on hold or with a hold mark, or a number kept live; a partner to be released (R7.8), lifted, out or
-  skipped; a cancel or return leg in the trail; a proof older than the booking; the slip's courier against the number's
+  `left_without_scan:auto:<order>:<number>:<reason>`, so one per parcel, number and reason): any stop of the engine; the
+  newest order on hold, with a hold mark or a hold notice, or a number kept live; an older order on hold the engine cannot
+  release; a partner out or skipped; a cancel or return leg in the trail; a proof older than the booking; the slip's courier against the number's
   shape; a late page;
   Shopify not confirming; a parcel whose checks failed on 3 runs in a row (its own key, `:errors`). Each alert's last line
-  says what works: a late page, check the pieces are still here and hold the order first; a hold, check whether its pieces
-  went and ask the owner; a doubtful trail, the courier, a kept number or the three-run errors, ask the owner; an R7.8
-  partner, type the number in the Type box and confirm; another partner or a failed send, the scan's Type box; a stop,
-  the engine's own sentence only. An event Loupe does not know, beside
+  says what works: a late page, check the pieces are still here and hold the order first; a club's newest order held, keep
+  the whole parcel back (the team told too); one order's hold, check whether its pieces went and ask the owner; a doubtful
+  trail, the courier, a kept number, another partner, a failed send or the three-run errors, ask the owner; a stop, the
+  engine's own sentence only. An event Loupe does not know, beside
   a proof or not: the parcel waits, one alert per type a day. A courier that answers none of 10 or more DTDC numbers in a
   run after 16:35 (3 or more Delhivery after 12:00): one alert a day (`left_without_scan:auto:unread:<courier>:<day>`).
   No new alert kind: the `flow_alerts` kind check would need a migration. The morning check counts the orders of
@@ -5608,6 +5623,19 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     `TOPICS` in `shopify/webhooks.ts`; the 03:00 reconcile or Full reconciliation creates it; the app's
     `read_merchant_managed_fulfillment_orders` covers it). Residual: a notice that arrives after the parcel was sent, or
     never, cannot be seen. The "could not be read" alert names each stuck number, once a day per number.
+  - *Partner round 6.* A hold notice counts up to the moment of each send: the notices are read again just before every
+    send (and before "would fulfil" in shadow), with no cut-off from the run's start. A late-page alert names every late
+    order and never offers the Type box ("Check whether these orders' pieces went in the parcel: ... Ask the owner."). A hold
+    delivery Loupe cannot read is kept as `shopify.hold_unreadable` (topic, time, key names, ids; never a value) and told
+    once a day ("A Shopify hold notice could not be read."). Loupe's own note and tag holds (`slips/plan.ts`, hold words in
+    the note or a tag) make no Shopify hold, so no notice: they stay on the watcher alone. Each extra box keeps its own
+    unread count (`unreadBoxes`, alerted per number at 3 runs), and a proven box beside an unread main warns after 4 hours.
+    Re-check 6: the "could not be read" alert is one per run for the numbers newly stuck (first 10 named, then "... and N
+    more"), each number named at most once a day (`unreadTold` in the state). Before the TOPICS line is merged, the app's
+    scopes are confirmed with the read-only `currentAppInstallation { accessScopes { handle } }` query.
+    Re-check 7: a number is marked as told only when an alert named it (the first 10) and that alert was raised (not
+    `already` or `failed`), so the next run's alert names the rest. The unreadable-notice alert goes only with
+    AUTO_FULFIL on; the notice is kept in every mode.
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),

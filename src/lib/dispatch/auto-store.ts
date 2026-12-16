@@ -4,6 +4,7 @@ import { delhiveryTrailsOf, dtdcTrails } from '@/lib/couriers/proof'
 import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
 import { isKept } from '@/lib/flow/cancels'
+import { istDay } from '@/lib/flow/day'
 import { daySummary } from '@/lib/flow/dispatch-views'
 import { WAITING_STATES } from '@/lib/flow/summary'
 import { supabaseMorningDeps } from '@/lib/flow/morning-store'
@@ -15,7 +16,7 @@ import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
 import { bookedTimes, type AutoDeps, type AutoMode, type PageFact } from './auto'
 import { DAY_EVENTS, type DayEvent, type ReportDeps } from './auto-report'
-import { HOLD_EVENT, type HoldNotice } from './hold-notice'
+import { HOLD_EVENT, HOLD_UNREADABLE_EVENT, unreadableAlert, type HoldNotice, type UnreadableNotice } from './hold-notice'
 import type { ScanDeps } from './scan'
 import { extraSlips, ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
@@ -84,4 +85,12 @@ export async function recordHoldNotice(notice: HoldNotice): Promise<void> {
   const { error } = await supabaseServer().from('events').insert({ entity_type: HOLD_ENTITY, entity_id: null, event: HOLD_EVENT, actor: 'shopify',
     detail: { fulfillment_order: notice.fulfillmentOrder, order: notice.order ?? null, hold: notice.hold ?? null, reason: notice.reason ?? null, at: notice.at, topic: notice.topic } })
   if (error) throw new Error('The hold notice could not be recorded.')
+}
+/** A hold delivery Loupe could not read (partner round 6, item 5): kept as unreadable (ids and key names only) in every mode,
+ * and told to the owner once a day only with AUTO_FULFIL on (re-check 7). Throws when it could not be kept, so the route
+ * answers 500 and Shopify delivers it again. */
+export async function recordUnreadableHoldNotice(notice: UnreadableNotice): Promise<void> {
+  const { error } = await supabaseServer().from('events').insert({ entity_type: HOLD_ENTITY, entity_id: null, event: HOLD_UNREADABLE_EVENT, actor: 'shopify', detail: { ...notice } })
+  if (error) throw new Error('The unreadable hold notice could not be recorded.')
+  if (serverEnv.autoFulfil === 'on') await raiseAlert(unreadableAlert(istDay(new Date(notice.at))))
 }

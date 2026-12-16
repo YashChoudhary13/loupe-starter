@@ -1,5 +1,5 @@
-import { recordHoldNotice } from '@/lib/dispatch/auto-store'
-import { HOLD_TOPICS, parseHoldNotice } from '@/lib/dispatch/hold-notice'
+import { recordHoldNotice, recordUnreadableHoldNotice } from '@/lib/dispatch/auto-store'
+import { HOLD_TOPICS, parseHoldNotice, unreadableNotice } from '@/lib/dispatch/hold-notice'
 import { verifyShopifyWebhookHmac } from '@/lib/shopify/webhook-verify'
 import {
   handleProductsCreate,
@@ -31,15 +31,19 @@ export async function POST(request: Request): Promise<Response> {
   try {
     payload = JSON.parse(rawBody)
   } catch {
-    return new Response('ok', { status: 200 })
+    if (!HOLD_TOPICS.includes(topic)) return new Response('ok', { status: 200 })
+    payload = undefined // a hold delivery that is not JSON is kept as unreadable below
   }
 
   // D217 (partner item 2): a hold, recorded as it happens for the courier-scan job; one that could not be recorded answers 500,
   // so Shopify delivers it again with its original time. Nothing but ids, the reason and the time is kept.
   if (HOLD_TOPICS.includes(topic)) {
-    const notice = parseHoldNotice(topic, payload, request.headers.get('x-shopify-triggered-at'), new Date())
-    if (!notice) return new Response('ok', { status: 200 })
-    try { await recordHoldNotice(notice) } catch (cause) {
+    const triggeredAt = request.headers.get('x-shopify-triggered-at'), notice = parseHoldNotice(topic, payload, triggeredAt, new Date())
+    try {
+      // One Loupe cannot read is kept as unreadable and told, never dropped in silence (partner round 6, item 5).
+      if (notice) await recordHoldNotice(notice)
+      else await recordUnreadableHoldNotice(unreadableNotice(topic, payload, request.headers.get('x-shopify-webhook-id'), triggeredAt, new Date()))
+    } catch (cause) {
       console.error(`shopify webhook ${topic} not recorded:`, cause instanceof Error ? cause.message : String(cause))
       return new Response('not recorded', { status: 500 })
     }

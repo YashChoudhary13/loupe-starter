@@ -36,3 +36,17 @@ export function parseHoldNotice(topic: string, payload: unknown, triggeredAt: st
   const ofOrder = idTail(order?.order_id ?? body.order_id), holdId = idTail(hold?.id), reason = word(hold?.reason)
   return { fulfillmentOrder, at: new Date(triggered(triggeredAt) ?? now.getTime()).toISOString(), topic, ...(ofOrder ? { order: ofOrder } : {}), ...(holdId ? { hold: holdId } : {}), ...(reason ? { reason } : {}) }
 }
+
+/** A delivery of a hold topic Loupe could not read (partner round 6, item 5): never acknowledged and dropped in silence. Kept:
+ * the topic, the time, the payload's top-level key names (to see the format), and the hold's and the delivery's ids when
+ * present; never a value. */
+export const HOLD_UNREADABLE_EVENT = 'shopify.hold_unreadable'
+export interface UnreadableNotice { topic: string; at: string; keys: string[]; hold?: string; webhook?: string }
+export function unreadableNotice(topic: string, payload: unknown, webhookId: string | null, triggeredAt: string | null, now: Date): UnreadableNotice {
+  const body = obj(payload), keys = Object.keys(body ?? {}).filter(key => /^[A-Za-z_]{1,40}$/.test(key)).sort().slice(0, 20)
+  const hold = idTail(obj(body?.fulfillment_hold)?.id ?? obj(body?.created_fulfillment_hold)?.id), webhook = webhookId && /^[\w-]{1,80}$/.test(webhookId.trim()) ? webhookId.trim() : ''
+  return { topic, at: new Date(triggered(triggeredAt) ?? now.getTime()).toISOString(), keys, ...(hold ? { hold } : {}), ...(webhook ? { webhook } : {}) }
+}
+/** One owner alert a day for unreadable hold notices (an `:auto:` key: the morning check reads it as told). */
+export const unreadableAlert = (day: string) => ({ kind: 'left_without_scan' as const, key: `left_without_scan:auto:hold_notice:${day}`, orders: [] as number[], headline: 'A Shopify hold notice could not be read.',
+  lines: ['Loupe kept its ids, not its contents. Until its format is known, a hold placed and lifted between two watcher reads may be missed.', 'Ask the owner.'] })
