@@ -63,6 +63,12 @@ export const serverEnv = {
   get paperWatch(): boolean {
     return process.env.PAPER_WATCH === 'on'
   },
+  /** D217: fulfilment from the courier's scan. `on` fulfils plain parcels the courier proved picked up; `shadow` decides and
+   * records what it would do, sends and alerts nothing; anything else is `off`: the job and the day report do nothing. */
+  get autoFulfil(): 'off' | 'shadow' | 'on' {
+    const value = (process.env.AUTO_FULFIL ?? '').trim()
+    return value === 'on' || value === 'shadow' ? value : 'off'
+  },
 
   /** Delhivery's API token, asked for pin-code serviceability on packing slips (D162). Empty = Delhivery is not
    * asked: a pin DTDC flags still prints DTDC and a pin DTDC does not serve prints CHECK COURIER. */

@@ -1,0 +1,93 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ACTOR, dayReport, PHOTO_ACTOR, sendDayReport, type AutoDeps, type AutoMode, type AutoState, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto'
+
+// D217: the day report (pure text, then its sending once a day) and the two cron routes behind AUTO_FULFIL.
+const SECRET = 'c'.repeat(40)
+const mocks = vi.hoisted(() => ({ mode: 'off' as AutoMode, auto: vi.fn(), report: vi.fn() }))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/env', () => ({ serverEnv: { cronSecret: 'c'.repeat(40), get autoFulfil() { return mocks.mode } } }))
+vi.mock('@/lib/dispatch/auto-store', () => ({ autoDeps: (mode: AutoMode) => mocks.auto(mode), reportDeps: (mode: AutoMode) => mocks.report(mode) }))
+import { POST as AUTO } from '@/app/api/cron/auto-fulfil/route'
+import { POST as REPORT } from '@/app/api/cron/day-report/route'
+
+const NOW = new Date('2026-12-07T15:35:00Z') // 21:05 IST
+const events: DayEvent[] = [
+  { event: 'dispatch.pushed', actor: ACTOR, detail: { carrier: 'DTDC', orders: [{ order: 'Qimati1', kind: 'fulfil', status: 'fulfilled' }, { order: 'Qimati2', kind: 'fulfil', status: 'fulfilled' }] } },
+  { event: 'dispatch.pushed', actor: ACTOR, detail: { carrier: 'DTDC', orders: [{ order: 'Qimati3', kind: 'already', status: 'fulfilled' }] } },
+  { event: 'dispatch.failed', actor: ACTOR, detail: { carrier: 'Delhivery', orders: [{ order: 'Qimati4', kind: 'fulfil', status: 'fulfilled' }, { order: 'Qimati5', kind: 'fulfil', status: 'failed' }] } },
+  { event: 'dispatch.pushed', actor: PHOTO_ACTOR, detail: { carrier: 'DTDC', orders: [{ order: 'Qimati6', status: 'fulfilled' }] } },
+  { event: 'dispatch.pushed', actor: 'desk@example.test', detail: { carrier: 'Tirupati Courier', orders: [{ order: 'Qimati7', status: 'fulfilled' }] } },
+  { event: 'dispatch.by_hand', actor: 'desk@example.test', detail: { order: 'Qimati8', orders: [{ order: 'Qimati8', outcome: 'fulfilled' }, { order: 'Qimati9', outcome: 'refused' }] } },
+  { event: 'dispatch.pushed', actor: 'desk@example.test', detail: { carrier: 'DTDC', orders: [{ order: 'Qimati10', kind: 'fulfil', status: 'fulfilled' }] } },
+]
+const entry = (courier: 'DTDC' | 'Delhivery', decision: string, booked: string, orders = [11]) => ({ courier, decision, booked, orders })
+const state = { at: NOW.toISOString(), mode: 'on', numbers: {
+  X1000000001: entry('DTDC', 'wait', '2026-12-07T05:00:00Z'), X1000000002: entry('DTDC', 'wait', '2026-12-05T05:00:00Z', [9801]),
+  '53190000000017': entry('Delhivery', 'wait', '2026-12-07T05:00:00Z'), X1000000003: entry('DTDC', 'skipped', '2026-12-07T05:00:00Z'), X1000000004: entry('DTDC', 'fulfilled', '2026-12-07T05:00:00Z'),
+} } as unknown as AutoState
+
+describe('the day report (D217)', () => {
+  it('by courier: how each order left, what still waits for its courier\'s scan, held, and the open alerts of the day', () => {
+    expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events, state, held: 6, alerts: [{ headline: 'a', orders: [10321] }, { headline: 'b', orders: [10330, 10321] }] })).toEqual({
+      headline: 'Day report 7 Dec: 3 orders fulfilled from the courier\'s scan.',
+      lines: [
+        'DTDC: 2 by the courier\'s scan, 1 by photo, 1 by hand or scan.',
+        'Delhivery: 1 by the courier\'s scan.',
+        'Tirupati: 1 by hand or scan.',
+        'By hand: 1.',
+        'Waiting for DTDC\'s scan: 2 (X1000000001, X1000000002).',
+        'Waiting for Delhivery\'s scan: 1 (53190000000017).',
+        'No courier scan for more than a day: 1 (X1000000002 Qimati9801).',
+        'Held: 6.',
+        'Alerts from today still open: 2 (Qimati10321, Qimati10330).',
+      ],
+    })
+  })
+  it('in shadow, what the courier\'s scan would have sent, beside what people sent', () => {
+    const would = [{ event: 'auto.would_fulfil', actor: ACTOR, detail: { courier: 'DTDC', orders: ['Qimati1', 'Qimati2'] } }, { event: 'auto.would_fulfil', actor: ACTOR, detail: { courier: 'DTDC', orders: ['Qimati2'] } }]
+    const report = dayReport({ day: '2026-12-07', mode: 'shadow', now: NOW, events: [...would, events[6]], state: null, held: null, alerts: [] })
+    expect(report).toEqual({ headline: 'Day report 7 Dec (trial): the courier\'s scan would have fulfilled 2 orders.', lines: ['DTDC: 1 by hand or scan, the courier\'s scan would have sent 2.'] })
+  })
+  it('a quiet day says so', () => {
+    expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events: [], state: null, held: null, alerts: [] }).lines).toEqual(['Nothing was fulfilled today and nothing waits.'])
+  })
+  it('is sent once a day, and not at all with AUTO_FULFIL off', async () => {
+    const kept = new Set<string>(), send = vi.fn(async () => ({ owner: 'sent', team: 'sent' })), record = vi.fn(async () => {})
+    const deps = (mode: AutoMode): ReportDeps => ({ mode, events: async () => events, state: async () => state, held: async () => 6, alerts: async () => [], send, record, once: async key => (kept.has(key) ? false : (kept.add(key), true)) })
+    expect(await sendDayReport(NOW, deps('off'))).toEqual({ mode: 'off', day: '2026-12-07' })
+    expect(await sendDayReport(NOW, deps('on'))).toMatchObject({ mode: 'on', day: '2026-12-07', headline: expect.stringMatching(/^Day report 7 Dec/), channels: { owner: 'sent', team: 'sent' } })
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ headline: expect.any(String), lines: expect.any(Array) }), 'day_report:2026-12-07')
+    expect(await sendDayReport(NOW, deps('on'))).toEqual({ mode: 'on', day: '2026-12-07', sent: 'already' })
+    expect(send).toHaveBeenCalledTimes(1); expect(record).toHaveBeenCalledWith('auto.day_report', expect.objectContaining({ day: '2026-12-07' }), ACTOR)
+  })
+})
+
+describe('the cron routes (D217)', () => {
+  const call = (route: typeof AUTO, path: string, secret = SECRET) => route(new Request(`https://loupe.example.test/api/cron/${path}`, { method: 'POST', headers: { authorization: `Bearer ${secret}` } }))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW)
+    mocks.auto.mockImplementation((mode: AutoMode): Partial<AutoDeps> & { mode: AutoMode } => ({ mode, slips: async () => [], booked: async () => new Map(), pages: async () => [], trails: {}, state: async () => null, save: async () => {}, alert: async () => 'raised', record: async () => {}, clock: () => 0, sleep: async () => {} }))
+    mocks.report.mockImplementation((mode: AutoMode): ReportDeps => ({ mode, events: async () => [], state: async () => null, held: async () => null, alerts: async () => [], once: async () => true, send: async () => ({ owner: 'off', team: 'off' }), record: async () => {} }))
+  })
+  afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+  it('refuse a call without the cron secret', async () => {
+    mocks.mode = 'on'
+    expect((await call(AUTO, 'auto-fulfil', 'x'.repeat(40))).status).toBe(401)
+    expect((await call(REPORT, 'day-report', 'x'.repeat(40))).status).toBe(401)
+    expect(mocks.auto).not.toHaveBeenCalled(); expect(mocks.report).not.toHaveBeenCalled()
+  })
+  it('AUTO_FULFIL off (the default): both answer and touch nothing', async () => {
+    mocks.mode = 'off'
+    expect(await (await call(AUTO, 'auto-fulfil')).json()).toEqual({ ok: true, mode: 'off', skipped: 'AUTO_FULFIL is off' })
+    expect(await (await call(REPORT, 'day-report')).json()).toEqual({ ok: true, mode: 'off', skipped: 'AUTO_FULFIL is off' })
+    expect(mocks.auto).not.toHaveBeenCalled(); expect(mocks.report).not.toHaveBeenCalled()
+  })
+  it('shadow and on run the job and the report on their stores', async () => {
+    for (const mode of ['shadow', 'on'] as const) {
+      mocks.mode = mode
+      expect(await (await call(AUTO, 'auto-fulfil')).json()).toMatchObject({ ok: true, mode, day: '2026-12-07', parcels: 0 })
+      expect(await (await call(REPORT, 'day-report')).json()).toMatchObject({ ok: true, mode, day: '2026-12-07', channels: { owner: 'off', team: 'off' } })
+    }
+    expect(mocks.auto.mock.calls.map(([mode]) => mode)).toEqual(['shadow', 'on'])
+  })
+})

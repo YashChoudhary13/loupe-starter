@@ -104,7 +104,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
  * door ran and broke, perhaps after sending, and a 404 that the door is not there: both fail for good and are shown.
  */
 interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; duplicate?: unknown; failed?: unknown; error?: unknown }
-async function sendDoor(list: 'team' | 'wallet', text: string, key: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
+export async function sendDoor(list: 'team' | 'wallet', text: string, key: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
   const beside = env.BOT_MISSING_WEBHOOK_URL?.trim() ?? '', secret = env.BOT_WEBHOOK_SECRET?.trim()
   const url = env.BOT_ALERT_WEBHOOK_URL?.trim() || (/\/loupe-missing\/?$/.test(beside) ? beside.replace(/loupe-missing(\/?)$/, 'loupe-alert$1') : '')
   if (!/^https:\/\//.test(url) || !URL.canParse(url) || !secret) return { state: 'off', note: 'WhatsApp is not set up (the bot\'s loupe-alert door, BOT_WEBHOOK_SECRET).' }
