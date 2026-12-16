@@ -5300,3 +5300,39 @@ its read of the account service's `GET /loupe/wants`, its sidebar entry and its 
 "Want this?" button and the Out of stock rows on the bags page go the same day, so nothing new is asked for. The account
 service keeps its table and its two addresses; `ACCOUNT_WANTS_URL` and `ACCOUNT_WANTS_SECRET` in the server's env file are
 no longer read and may stay.
+
+### D218 — Parcel photos fulfil D and Tirupati orders from an exact barcode pair (2026-12-16)
+
+Owner, 16 Dec 2026 (fulfil-auto design, package P5): the TRACKING ... END command stays; the window must fulfil and cross
+check, ask nothing, and send one report. `PHOTO_FULFIL`: `off` (default, today's behaviour and report), `shadow` (decides,
+reports what it would fulfil, sends nothing to Shopify), `on`. No migration: decoded barcodes and decisions are `events`
+rows (`parcel.decoded`, `parcel.photo`).
+
+- **Decoder:** zxing-wasm 3.1.8 (ZXing-C++) with sharp, Code 128 only, four turns x two scales x plain and contrast, every
+  barcode kept (`src/lib/find/decode.ts`). Its .wasm is read from `node_modules`; its default would fetch it from a CDN.
+  Rejected: the installed @zxing/library, 10 of 22 barcodes on the partner's 11 photographs against 21.
+- **When:** after the bot has its answer, one photograph at a time (a forwarded album is a hundred at once and a pass holds
+  megabytes); `finishWindow` waits for the queue. A restart loses what is queued: those photographs count as photographs
+  without barcodes. A photograph that arrives after its window was read is not decoded.
+- **Exact pair:** exactly one distinct order barcode `Qimati<n>` and exactly one distinct sticker (D, X, V: a letter and
+  10 digits; Tirupati: 12 digits; Delhivery: 14 digits). Filed under its order and the orders its strip names at once,
+  `confirmed_by` `barcode`, and not given to Claude (unless Claude read it first). Nothing a model read makes a pair.
+- **D or Tirupati sticker** (`planPair`): sent to `fulfilTyped` with actor `partner photo` and the hand list row's
+  travellers only when Shopify does not show the order cancelled or fulfilled; its slip's hand courier is exactly D tracking
+  or Tirupati; no photograph of the window shows the number with an order outside the parcel (the row, its travelling and
+  waiting orders) or the parcel with another number; the order is a row of its own on the hand list and In progress; no
+  Dispatch parcel or live slip outside the parcel holds the number and no slip cancelled it. Stricter than the hand list:
+  the owner's same-customer reuse of a D number (8 Dec) is never automatic. The engine then checks everything again.
+- **X or Delhivery sticker** equal to a number the slip travels on (its own, a box's, a re-send's, its carrier's): counted,
+  nothing sent; the scan fulfils it. **Everything else is a line:** V, a sticker that is not the slip's courier or booked
+  number, two orders or two numbers in one photograph, no order barcode (Claude's reading shown as a guess beside the
+  decoded sticker), no courier barcode on a parcel numbered by hand. A roll-sticker or DTDC slip without a number is typed,
+  never automatic. A line says to type the number on the hand list only where the row takes exactly that shape.
+- **Order of work:** rows first, two at a time (each order is in one row), then the rest; a parcel photographed twice, or
+  with its traveller on the same sticker, is one fulfilment. After 80 s no fulfilment starts (the runner's `done` request);
+  the rest are lines. If the decisions cannot run at all, the sender gets today's report and is told nothing was fulfilled.
+- **Report:** counts first (fulfilled, or would fulfil with the list in shadow; X and Delhivery; already fulfilled), then
+  only the lines for a person, each saying what to do.
+
+Go-live: push; `PHOTO_FULFIL=shadow` in `~/loupe/shared/.env` (and `.env.railway`) before a window opens; restart; after
+the shadow reports agree with the hand list, `on` and restart. No cron, no runner or bot change.

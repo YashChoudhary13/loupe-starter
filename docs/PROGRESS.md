@@ -27,6 +27,40 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D218: parcel photos fulfil D and Tirupati orders by barcode (package P5, switch off)
+
+**Goal this session:** package P5 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: a TRACKING window's photographs
+fulfil D and Tirupati parcels from an exact pair of decoded barcodes, only through the hand list's own engine, and the
+sender gets one report listing only what needs a person; behind `PHOTO_FULFIL`, off by default.
+
+**Built:** (rules in D218; branch `claude/auto-photos`, local only, never pushed)
+- `src/lib/find/decode.ts` → zxing-wasm 3.1.8 (new dependency, .wasm read from node_modules) with sharp: four turns, two
+  scales, a contrast pass; `classify`, `codesOf`, `pairOf` (order `Qimati<n>`; stickers D, X, V, Tirupati, Delhivery).
+- `src/lib/find/photos.ts` → `photoMode`, `planPair` (pure, one exact pair), `judgePhotos` (the window: `fulfilTyped`
+  with actor `partner photo` and the row's travellers), `photoReport`.
+- `src/lib/find/server.ts` → `storeWindowPhoto` queues the decoding after the bot's answer (one photograph at a time);
+  an exact pair is filed under its order without Claude; `parcel.decoded` / `parcel.photo` events; `finishWindow` waits
+  for the queue, decides and saves the new report, or today's report with a note if the decisions cannot run.
+- `.env.local.example` → `PHOTO_FULFIL=`.
+
+**Verified:**
+- The decoder on the partner's 11 photographs of 16 Dec (throwaway script outside the repo): 21 of 22 barcodes, 10 exact
+  pairs (6 D, 3 Tirupati, 1 V), about 0.65 s a photograph; the 22nd is an older slip printed without an order barcode.
+  The installed @zxing/library read 10 of 22.
+- `npx vitest run`: 208 files pass; the 23 that fail are the database and Shopify-secret tests that refuse on this Mac
+  (no .env, the server-3 marker), the same 23 files on f2cdd69. New: `find-decode` (12), `find-photos` (24),
+  `find-window-photos` (12), all on drawn barcodes and stand-ins, never a real photograph or a live system.
+- `npx tsc --noEmit` clean; `npx eslint src/lib/find tests/find-*.test.ts` clean; `npx next build` passes.
+
+**Not finished / known broken:**
+- Not proven without live systems: a real window end to end (burst timing, the runner, the bot's delivery), Shopify's
+  answers, the hand list read on live orders, the time a window's fulfilments take (estimated 2.5 s an order).
+- The four sentences Loupe gives the bot during a window (`gateWindow`) are unchanged: new wording was proposed to the lead.
+
+**Surprises:** a long barcode turned more than about 10 degrees is missed (its bars no longer share a row of pixels).
+
+**Next session should start with:** the go-live steps in D218, then compare the first shadow reports with the hand list.
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and

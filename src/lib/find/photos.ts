@@ -82,7 +82,8 @@ export function planPair(pair: Pair, f: PairFacts, seen: Seen): Plan {
   const strip = f.slip.strip
   if ((pair.kind === 'X' || pair.kind === 'Delhivery') && bookedOn(strip).has(number)) return { act: 'booked' }
   const want = pair.kind === 'D' ? 'D tracking' : pair.kind === 'Tirupati' ? 'Tirupati' : null
-  if (!want || handCourier(strip) !== want) return person(mismatch(n, number, strip, f.row))
+  // A slip printed with its own number (a D booking before 3 Dec) travels on that number only.
+  if (!want || handCourier(strip) !== want || (assignedNumber(strip) && assignedNumber(strip)?.number !== number)) return person(mismatch(n, number, strip, f.row))
   // A D or Tirupati sticker on its own courier's slip. The parcel is the row and the orders it sends or will send.
   const box = f.row ? [f.row.orderName, ...f.row.travelsWith, ...f.row.waiting] : [n]
   const strangers = [...(seen.orders.get(number) ?? [])].map(name).filter(other => !box.includes(other))
@@ -194,7 +195,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     else if (live?.shippedAt) already.add(order)
     else if (codes.stickers.length > 1) person.add(`${n}'s photo shows two numbers, ${list(codes.stickers.map(item => item.number))}. Ask the owner which one it left on.`)
     else if (slip && scannable(slip.strip)) booked.add(order)
-    else person.add(`${n}: its sticker could not be read. Read the number on its photo in Find, then type it on the hand list.`)
+    else person.add(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   }
   if (guesses.length) person.add(`${count(guesses.length, 'photo')} without an order barcode; Claude's guess: ${[...new Set(guesses)].join(', ')}. Check ${guesses.length === 1 ? 'it' : 'them'} in Find.`)
   if (unmatched) person.add(`${count(unmatched, 'photo')} could not be matched to an order. Check ${unmatched === 1 ? 'it' : 'them'} at ${parcelsUrl}.`)

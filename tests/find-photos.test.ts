@@ -56,6 +56,11 @@ describe('one exact pair (planPair)', () => {
     expect(plan(10200, 'D1029635235', { slip: xSlip(10200, 'X1011864850') })).toMatchObject({ act: 'person', say: expect.stringContaining('not on its booked X1011864850') })
     expect(plan(10200, 'X1011864859', { slip: xSlip(10200, 'X1011864850') })).toMatchObject({ act: 'person', say: expect.stringContaining('left on X1011864859, not on its booked X1011864850') })
   })
+  it('takes a D slip printed with its own D number only on that number', () => {
+    const booked = with_(slip(10240, { number: 'D1029600001' }), { dTracking: true })
+    expect(plan(10240, 'D1029600001', { slip: booked, row: row(10240, 'D tracking'), use: { orders: [], slips: ['Qimati10240'], cancelled: [] } })).toMatchObject({ act: 'fulfil' })
+    expect(plan(10240, 'D1029600002', { slip: booked, row: row(10240, 'D tracking') })).toMatchObject({ say: 'Qimati10240 left on D1029600002, not on its booked D1029600001, which is unused. Ask the owner.' })
+  })
   it('stops on a sticker that was cancelled on this slip, or a slip whose number was cancelled', () => {
     expect(plan(10200, 'X1011864850', { slip: slip(10200, { number: '', cancelled: ['X1011864850'] }) })).toMatchObject({ say: 'Qimati10200 left on X1011864850, which was cancelled. Ask the owner.' })
     expect(plan(10200, 'D1029635235', { slip: slip(10200, { number: '', cancelled: ['X1011864850'] }) })).toMatchObject({ say: expect.stringContaining('its number was cancelled and its new slip has not printed') })
@@ -244,7 +249,7 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(result.booked).toBe(1)
     expect(result.person).toEqual([
       `One photo shows Qimati10306 and Qimati10307 with D1029635237. Check it at ${URL}.`,
-      'Qimati10306: its sticker could not be read. Read the number on its photo in Find, then type it on the hand list.',
+      'Qimati10306: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.',
       "Qimati10299's photo shows two numbers, 241600516470 and 241600516471. Ask the owner which one it left on.",
       "1 photo without an order barcode; Claude's guess: Qimati10286 with D1029635235. Check it in Find.",
       `3 photos could not be matched to an order. Check them at ${URL}.`,
@@ -276,6 +281,6 @@ describe('the report after END (photoReport)', () => {
     expect(photoReport({ ...base, photos: 0 }, 'on')).toBe('📦 *Tracking window*: no parcel photo reached Loupe in this window.')
   })
   it('fits one WhatsApp message', () => {
-    expect(photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: its sticker could not be read. Read the number on its photo in Find, then type it on the hand list.`) }, 'on').length).toBeLessThanOrEqual(3901)
+    expect(photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) }, 'on').length).toBeLessThanOrEqual(3901)
   })
 })
