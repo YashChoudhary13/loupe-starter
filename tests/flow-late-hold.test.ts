@@ -188,7 +188,9 @@ describe('D215 seam B (partner review 3, failure 4): a parcel of several boxes i
 describe('D215 seam D (partner review 3, failure 1): a printed rider put on hold is told at once, at any hour', () => {
   const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
   // Round 4, item 5: inside the departure window (DTDC from 15:00) the parcel may have left, so a second line says what then.
-  const told = (at: Date, gone = at.getTime() >= ist(7, '15:00').getTime()): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).', ...(gone ? ['If the parcel has already left, tell the owner.'] : [])], orders: [9801] } })
+  // Ruling 5 (owner, 16 Dec 22:30): no piece is taken out of a clubbed parcel; its newest order decides, so a held newest rider
+  // keeps the whole parcel back. A row whose parcel's orders are not known is told as the newest (never silence).
+  const told = (at: Date, gone = at.getTime() >= ist(7, '15:00').getTime()): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 is on hold and is packed in Qimati9800\'s parcel (X050).', lines: ['Keep the whole parcel back.', ...(gone ? ['If the parcel has already left, tell the owner.'] : [])], orders: [9801] } })
   it('on: at 14:00 with the office open, and at 17:00 in place of R4.8\'s words, one alert; once', () => {
     expect(react(riding, onHold, ist(7, '14:00'), ON_OPEN)).toEqual([told(ist(7, '14:00')), held(ist(7, '14:00'))])
     expect(react(riding, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([told(ist(7, '17:00')), held(ist(7, '17:00'))])
@@ -225,7 +227,8 @@ describe('D215 partner round 5, item e: a printed rider cancelled in Shopify is 
   // His replay: a cancelled rider dropped and settled without a warning. With AUTO_FULFIL on there is no hand-over scan to stop it.
   const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
   const cancelled = order({ cancelledAt: '2026-12-07T11:30:00Z', fulfillmentStatus: 'UNFULFILLED' })
-  const told = (key: string, gone: boolean): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key, headline: 'Qimati9801 was cancelled.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).', ...(gone ? ['If the parcel has already left, tell the owner.'] : [])], orders: [9801] } })
+  // Ruling 5 (c): a cancelled order's pieces must not ship, and no piece is taken out at the stack: the whole parcel is kept back.
+  const told = (key: string, gone: boolean): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key, headline: 'Qimati9801 was cancelled and is packed in Qimati9800\'s parcel (X050).', lines: ['Keep the whole parcel back.', ...(gone ? ['If the parcel has already left, tell the owner.'] : []), 'Ask the owner.'], orders: [9801] } })
   it('on, inside the window (17:00): the pieces alert with the window line, then the drop and the settle as before', () => {
     expect(react(riding, cancelled, ist(7, '17:00'), ON_CLOSED)).toEqual([{ do: 'drop', reason: 'cancelled' }, told('hold_after_cutoff:9801:2026-12-08:cancelled', true), { do: 'settle', at: expect.any(String) }])
   })
@@ -256,5 +259,43 @@ describe('the owner\'s times (16 Dec): Delhivery from 10:45, DTDC from 15:00, ne
   })
   it('the watcher: a hold seen on Sunday at 16:00 on a slip printed that morning cancels at once and tells no late hold', () => {
     expect(react(row(ist(13, '10:00')), onHold, ist(13, '16:00'), ON_OPEN)).toEqual([cancel(), held(ist(13, '16:00'))])
+  })
+})
+
+describe('ruling 5 (owner, 16 Dec 22:30): the newest order of a clubbed parcel decides for the whole parcel', () => {
+  // 9800 carries X050; 9801 and 9802, the same customer, joined it later (riders). Printed at 10:30 IST.
+  const rider = (n: number, members = [9800, 9801, 9802]): WatchRow => ({ ...row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } }), order_id: gid(n), order_name: `Qimati${n}`, order_number: n, parcelOrders: members })
+  const going = order({ id: gid(9802), name: 'Qimati9802' }), heldToo = { ...onHold, id: gid(9802), name: 'Qimati9802' }
+  const carrier = (newest: FlowOrder | null): WatchRow => ({ ...row(PRINTED, { carrier: 'DTDC', tracking: { number: 'X050', addressKey: '' } }), order_id: gid(9800), order_name: 'Qimati9800', order_number: 9800,
+    riders: [{ order_id: gid(9801), order_number: 9801, held_at: null, order: order({ id: gid(9801), name: 'Qimati9801' }) }, { order_id: gid(9802), order_number: 9802, held_at: null, order: newest }] })
+  const club = (n: number, late: boolean): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${n}:2026-12-07:rider`,
+    headline: `Qimati${n} is on hold and is packed in Qimati9800's parcel (X050).`, lines: ['Keep the whole parcel back.', ...(late ? ['If the parcel has already left, tell the owner.'] : [])], orders: [n] } })
+  it('(a) the newest rider held: owner and team are told at once, at any hour, to keep the whole parcel back', () => {
+    expect(react(rider(9802), onHold, ist(7, '11:00'), ON_OPEN)).toEqual([club(9802, false), held(ist(7, '11:00'))])
+    expect(react(rider(9802), onHold, ist(7, '15:30'), ON_OPEN)[0]).toEqual(club(9802, true))
+  })
+  it('(b) an older rider held while a newer one goes: no alert and no hold mark, the parcel goes complete (P3 releases and fulfils)', () => {
+    expect(react(rider(9801), onHold, ist(7, '11:00'), ON_OPEN)).toEqual([])
+    expect(react(rider(9801), onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([]) // nor R4.8's words after the cutoff
+  })
+  it('(b) the carrier held, older than a rider In progress and not held: its number is not cancelled, nothing is told or marked', () => {
+    expect(react(carrier(going), onHold, ist(7, '11:00'), ON_OPEN)).toEqual([])
+    expect(react(carrier(going), onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([])
+  })
+  it('the carrier held while the newest is held too, or cancelled: the number goes as R3.8 says; the newest\'s own row speaks, not the carrier\'s', () => {
+    expect(react(carrier(heldToo), onHold, ist(7, '11:00'), ON_OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
+    expect(react(carrier(order({ id: gid(9802), name: 'Qimati9802', cancelledAt: '2026-12-07T05:30:00Z' })), onHold, ist(7, '11:00'), ON_OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
+  })
+  it('(a) a carrier that is its parcel\'s newest (older held orders packed with it, R3.4): told with the parcel kept back, its number as before', () => {
+    const r34 = row(PRINTED, { carrier: 'DTDC', tracking: { number: 'X100', addressKey: '' }, heldWith: [9799], with: [{ number: 9799, status: 'HOLD' }] })
+    expect(react(r34, onHold, ist(7, '11:00'), ON_OPEN)).toEqual([cancel(), { do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-07:club',
+      headline: 'Qimati9801 is on hold; Qimati9799 is packed in its parcel (X100).', lines: ['Keep the whole parcel back.'], orders: [9801] } }, held(ist(7, '11:00'))])
+    // Inside the window its number waits for the morning: the same alert says so.
+    expect(react(r34, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08:club', headline: 'Qimati9801 is on hold; Qimati9799 is packed in its parcel (X100).',
+      lines: ['Keep the whole parcel back.', 'If the parcel has already left, tell the owner.', 'Its DTDC number X100 is cancelled tomorrow morning if the courier never scans it.'], orders: [9801] } }, held(ist(7, '16:45'))])
+  })
+  it('switch not on: as today', () => {
+    expect(react(carrier(going), onHold, ist(7, '11:00'), OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
+    expect(react(rider(9801), onHold, ist(7, '11:00'), OPEN)).toEqual([held(ist(7, '11:00'))])
   })
 })

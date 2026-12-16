@@ -689,6 +689,7 @@ describe.skipIf(process.env.LOUPE_ENV !== 'twin')('on the twin: the watcher\'s r
     expect(mine(carrying.riders ?? [])).toEqual([99802, 99803])
     expect(carrying.printed_at).toBeTruthy()
     expect(rider.parcelCancelled).toEqual(['X99000'])
+    expect([...rider.parcelOrders!].sort()).toEqual([99801, 99802, 99803]) // ruling 5: its carrier and every rider, settled ones too
     expect(carrying.parcelCancelled).toBeUndefined()
 
     const swept = await deps.sweepRows({ days: [today, '2026-12-06'], printedSince: new Date(Date.now() - 172_800_000).toISOString() })
