@@ -1,51 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
-import { dtdcTrails, type Picked, type Trail } from '@/lib/couriers/proof'
-import { printSlips } from '@/lib/slips/print'
-import { order as slipOrder, printWorld, seedRow, T0 as SEEDED } from './helpers/print-world'
-import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, STATE_KEY, type AutoDeps, type AutoMode, type AutoParcel, type AutoState, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
-import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
+import { dtdcTrails } from '@/lib/couriers/proof'
+import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer } from '@/lib/dispatch/auto'
+import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
-import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
+import { BOOKED, DLV_PICKED, ms, NOW, OWNER, page, PICKED, PRINTED, setup, trail, TYPE_BOX, W, WAITING } from './helpers/auto-world'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 import { JOBS } from '../scripts/lib/cron-jobs'
 import { X, X2 } from './helpers/scan-case'
 
 // D217: fulfilment from the courier's scan. Every fulfilment goes through the real scan engine (scanParcel) over the
 // in-memory Dispatch, slips and Shopify of the scan tests; only the couriers' trails and the job's store are fakes here.
-const NOW = new Date('2026-12-07T12:00:00Z') // 17:30 IST: DTDC is read
-const PRINTED = '2026-12-07T05:00:00Z' // 10:30 IST, the scan world's slips
-const ms = (iso: string) => Date.parse(iso)
-const trail = (...events: [string, string][]): Trail => ({ status: events.at(-1)![0], events: events.map(([type, iso]) => ({ type, at: ms(iso) })) })
-const BOOKED: [string, string][] = [['softdata_upload', '2026-12-07T05:00:00Z'], ['pickup_awaited', '2026-12-07T05:00:01Z'], ['pickup_scheduled', '2026-12-07T05:00:02Z']]
-const PICKED = trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z']) // 17:24 IST
-const WAITING = trail(...BOOKED, ['assigned_to_hub', '2026-12-07T11:00:00Z'], ['pickup_accepted', '2026-12-07T11:00:01Z'], ['pickup_arrival', '2026-12-07T11:30:00Z'])
-const W = '53190000000017'
-const DLV_PICKED: Trail = { status: 'UD', events: [{ type: 'UD:X-UCI', at: ms('2026-12-07T05:00:00Z') }, { type: 'UD:X-PPOM', at: ms('2026-12-07T07:00:00Z') }] }
-const page = (n: number, printed: string, batch: string | null, booked: string | null = null): PageFact => ({ order_id: gid(n), booked_number: booked, batch_id: batch, printed_at: printed })
-
-interface Setup { orders: DispatchOrderDetail[]; slips: SlipPrintRow[]; trails?: Record<string, Trail>; pages?: PageFact[]; mode?: AutoMode; settled?: number[] }
-function setup({ orders, slips, trails = {}, pages, mode = 'on', settled = [] }: Setup) {
-  const w = world(orders, slips)
-  const state = new Map<string, unknown>(), events: { event: string; detail: Record<string, unknown>; by: string }[] = [], raised = new Map<string, AlertInput>(), alertCalls: AlertInput[] = []
-  // By default every slip printed in one batch at PRINTED, and a slip with a number booked it there.
-  const facts = pages ?? slips.map(row => page(row.order_number, PRINTED, 'b1', row.strip.tracking?.number || null))
-  const read = () => vi.fn(async (numbers: readonly string[]) => new Map(numbers.filter(n => trails[n]).map(n => [n, trails[n]])))
-  const rows = (): MorningSlip[] => slips.map(row => ({ order_id: row.order_id, order_number: row.order_number, strip: row.strip, printed_at: row.printed_at, window_day: '2026-12-07', settled_at: settled.includes(row.order_number) ? PRINTED : null }))
-  const deps: AutoDeps = {
-    mode, scan: w.deps, slips: vi.fn(async () => rows()),
-    booked: async numbers => new Map(facts.filter(item => item.booked_number && numbers.includes(item.booked_number)).map(item => [item.booked_number!, item.printed_at])),
-    pages: async ids => facts.filter(item => ids.includes(item.order_id)),
-    trails: { DTDC: read(), Delhivery: read() },
-    state: async key => state.get(key) ?? null, save: async (key, value) => { state.set(key, structuredClone(value)) },
-    alert: async input => { alertCalls.push(input); if (raised.has(input.key)) return 'already'; raised.set(input.key, input); return 'raised' },
-    record: async (event, detail, by) => { events.push({ event, detail, by }) },
-    guard: vi.fn(async () => null), clock: () => 0, sleep: async () => {},
-  }
-  return { w, deps, events, raised, alertCalls, last: () => (state.get(STATE_KEY) as AutoState).numbers, named: (event: string) => events.filter(item => item.event === event) }
-}
-/** D217 review 2: each alert's last line says what works for its reason (the scan's Type box takes X and Delhivery numbers). */
-const TYPE_BOX = 'Fulfil it at the scan in Dispatch (Type box) if it left.', OWNER = 'Ask the owner.'
+// Clubs, boxes and the late-hold guard's marks: dispatch-auto-clubs.test.ts.
 
 describe('a plain parcel the courier proved picked up', () => {
   it('is fulfilled through the scan engine, as "courier scan", and recorded; the next run sends nothing more', async () => {
@@ -157,19 +123,24 @@ describe('no proof, nothing happens', () => {
 
 describe('anything not plainly safe is an alert, never a fulfilment', () => {
   const alerted = (s: ReturnType<typeof setup>) => [...s.raised.values()]
-  it('the carrying order is on hold: the engine\'s stop becomes one alert, kept once across runs', async () => {
+  it('the carrying order is on hold, a hold after its slip printed: one alert asks whether its pieces went, kept once across runs', async () => {
     const s = setup({ orders: [shopOrder(1, 'ON_HOLD')], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, alerts: { raised: 1 } })
-    expect(alerted(s)).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:stop`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`, lines: [expect.stringMatching(/^Why: Qimati1 is on hold \(on hold in Shopify\)\. Do not send this parcel\.$/)] }])
+    expect(alerted(s)).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:held`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`, lines: ['Why: Qimati1 is on hold (on hold in Shopify).', 'Check whether Qimati1\'s pieces went in the parcel. Ask the owner.'] }])
     expect(s.w.fulfil).not.toHaveBeenCalled(); expect(s.w.releaseHolds).not.toHaveBeenCalled(); expect(s.w.events).toEqual([])
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
     expect(s.named('auto.skipped')).toHaveLength(1)
-    expect(s.named('auto.skipped')[0].detail).toMatchObject({ reason: 'stop', number: X, proof: { by: 'pickup_completed' } })
+    expect(s.named('auto.skipped')[0].detail).toMatchObject({ reason: 'held', number: X, proof: { by: 'pickup_completed' } })
   })
   it('shadow: the same decision is recorded, and nobody is alerted', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(1, 'ON_HOLD')], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     await autoFulfil(NOW, s.deps)
-    expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['stop']); expect(s.alertCalls).toEqual([])
+    expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(s.alertCalls).toEqual([])
+  })
+  it('the carrying order is not paid any more: the engine\'s stop, in its own words', async () => {
+    const s = setup({ orders: [shopOrder(1, 'IN_PROGRESS', { financialStatus: 'PARTIALLY_PAID' })], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
+    expect(alerted(s)).toMatchObject([{ key: `left_without_scan:auto:1:${X}:stop`, lines: ['Why: Qimati1 is not paid (partially paid). Do not send this parcel.'] }])
   })
   it('edited after its slip printed, or two slips on the number: the engine stops, an alert says why', async () => {
     const edited = slip(1, { number: X }); edited.strip.edited = true
@@ -213,103 +184,6 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     await autoFulfil(NOW, s.deps)
     expect(alerted(s)[0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:courier_mismatch`, lines: [`Why: Its slip records Delhivery, but ${X} is a DTDC number.`, OWNER] })
     expect(s.deps.trails.DTDC).toHaveBeenCalledWith([X]); expect(s.w.fulfil).not.toHaveBeenCalled()
-  })
-})
-
-describe('launch scope (17 Dec): only a plain single parcel goes; clubs and parcels of boxes are left for the scan at hand-over', () => {
-  // Qimati2 carries X; Qimati1, an older order of the same customer, travels with it (its own row rides on X).
-  const club = (partner: DispatchOrderDetail, status = 'In progress', extra: Partial<Setup> = {}) => setup({ orders: [shopOrder(2), partner], slips: [slip(2, { number: X }, [[1, status]]), rider(1, 2, X)], trails: { [X]: PICKED }, ...extra })
-  const CLUBS = { kind: 'left_without_scan', key: 'left_without_scan:auto:clubs:2026-12-07', orders: [], headline: 'Club and two-box parcels are not fulfilled by the courier scan.' }
-  it('a club of In progress orders is skipped quietly, even where the scan would simply send both; one alert a day, from 16:35, names them', async () => {
-    const s = club(shopOrder(1))
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0, alerts: { raised: 1 } })
-    expect(s.w.fulfil).not.toHaveBeenCalled(); expect(s.w.events).toEqual([])
-    expect([...s.raised.values()]).toEqual([{ ...CLUBS, lines: ['Scan them at hand-over as before: Qimati1, Qimati2.'] }])
-    expect(s.last()[X]).toMatchObject({ decision: 'skipped', reason: 'club' }); expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['club'])
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
-  })
-  it('every kind of partner is a club: held at print, lifted, put on hold since, another address, a late rider, a partner left after its carrier went; no alert of its own, nothing sent or released', async () => {
-    const other = { ...shopOrder(1).shippingAddress!, address1: '9 Johari Bazaar' }
-    const carried = shopOrder(2, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo2', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f2', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
-    for (const s of [
-      setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED } }),
-      setup({ orders: [shopOrder(2), shopOrder(1, 'OPEN')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED } }),
-      club(shopOrder(1, 'ON_HOLD')), club(shopOrder(1, 'IN_PROGRESS', { shippingAddress: other })),
-      setup({ orders: [shopOrder(2), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)], trails: { [X]: PICKED }, pages: [page(2, PRINTED, 'b1', X), page(3, '2026-12-07T11:00:00Z', 'b2')] }),
-      setup({ orders: [carried, shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [2] }),
-    ]) {
-      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-      expect([...s.raised.keys()]).toEqual([CLUBS.key]); expect(s.last()[X]).toMatchObject({ reason: 'club' })
-      expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
-    }
-  })
-  it('a partner the scan engine finds that the booking record did not show: a club, never confirmed', async () => {
-    const s = club(shopOrder(1))
-    const rows = s.deps.slips
-    s.deps.slips = async since => (await rows(since)).filter(row => row.order_number === 2)
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-    expect(s.last()[X]).toMatchObject({ reason: 'club' }); expect(s.w.fulfil).not.toHaveBeenCalled()
-  })
-  it('before 16:35 the club waits quietly; the alert comes from the first such run after 16:35', async () => {
-    const s = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: W, courier: 'Delhivery' }, [[1, 'In progress']], 'Delhivery'), slip(1, null)], trails: { [W]: DLV_PICKED } })
-    expect(await autoFulfil(new Date('2026-12-07T07:00:00Z'), s.deps)).toMatchObject({ skipped: 1, alerts: { raised: 0 } }) // 12:30 IST
-    expect(s.alertCalls).toEqual([])
-    expect(await autoFulfil(new Date('2026-12-07T11:10:00Z'), s.deps)).toMatchObject({ skipped: 1, alerts: { raised: 1 } }) // 16:40 IST
-    expect([...s.raised.values()][0].lines).toEqual(['Scan them at hand-over as before: Qimati1, Qimati2.'])
-  })
-  it('a parcel of two boxes is skipped quietly once one box is proven; neither proven, it waits; it is never fulfilled by the job', async () => {
-    const make = (first: Trail, second: Trail) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: first, [X2]: second } })
-    for (const [first, second] of [[PICKED, WAITING], [WAITING, PICKED], [PICKED, PICKED]]) {
-      const s = make(first, second)
-      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0, alerts: { raised: 1 } })
-      expect(s.last()[X]).toMatchObject({ decision: 'skipped', reason: 'boxes' }); expect([...s.raised.keys()]).toEqual([CLUBS.key])
-      expect([...s.raised.values()][0].lines).toEqual(['Scan them at hand-over as before: Qimati1.']); expect(s.w.fulfil).not.toHaveBeenCalled()
-    }
-    expect(await autoFulfil(NOW, make(WAITING, WAITING).deps)).toMatchObject({ waiting: 1, skipped: 0 })
-  })
-  it('shadow: a club is recorded as skipped, nobody is alerted', async () => {
-    const s = club(shopOrder(1), 'In progress', { mode: 'shadow' })
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1 }); expect(s.alertCalls).toEqual([])
-  })
-})
-
-describe('the late-hold guard\'s marks (D215): never automatic', () => {
-  it('a hold mark still pending (its release page waits) or a number the guard kept: one alert that sends staff to the owner, even with Shopify In progress', async () => {
-    for (const [mark, why] of [['held', /^Why: Qimati1 was put on hold and its release page has not printed yet, though Shopify shows it In progress\.$/], ['kept', /^Why: Its number X1000000001 was kept live after a late hold\.$/]] as const) {
-      const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
-      s.deps.guard = vi.fn(async () => mark)
-      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-      expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:${mark}`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`, lines: [expect.stringMatching(why), OWNER] }])
-      expect(s.deps.guard).toHaveBeenCalledWith({ orderId: gid(1), courier: 'DTDC', number: X }); expect(s.w.fulfil).not.toHaveBeenCalled()
-    }
-  })
-  it('shadow: recorded, nobody alerted; a guard read that fails decides nothing', async () => {
-    const quiet = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
-    quiet.deps.guard = async () => 'held'
-    await autoFulfil(NOW, quiet.deps)
-    expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(quiet.alertCalls).toEqual([])
-    const failing = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
-    failing.deps.guard = async () => { throw new Error('The courier scan job could not read its rows.') }
-    expect(await autoFulfil(NOW, failing.deps)).toMatchObject({ errors: 1, fulfilled: 0 }); expect(failing.last()[X]).toMatchObject({ decision: 'error' })
-  })
-})
-
-describe('P1\'s proven release (D215, the partner\'s "proven release" seam)', () => {
-  it('a release P1 settles quietly, with no paper, is never a late page: the parcel goes', async () => {
-    // P1's own print run: Qimati1 printed with X1000000001 at 10:30 IST, held at 16:50, lifted; at 17:40 its released page
-    // asks the courier, which has the parcel, so it settles quietly: printed, in no batch, nothing for the desk.
-    const pw = printWorld({ open: [slipOrder(1)] })
-    seedRow(pw, slipOrder(1), { carrier: 'DTDC', tracking: { number: X, addressKey: 'k', ref: 'Qimati1' } }, SEEDED.toISOString(), 'PACK', { held_at: '2026-12-07T11:20:00Z' })
-    pw.state.pages.get('seedpageQimati1')!.booked_number = X
-    pw.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
-    pw.state.now = new Date('2026-12-07T12:10:00Z')
-    await pw.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'order-watch' })
-    expect(await printSlips('staff', null, pw.deps)).toMatchObject({ printed: 0, batchId: null })
-    const pages: PageFact[] = pw.pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at! }))
-    expect(pages).toContainEqual({ order_id: gid(1), booked_number: null, batch_id: null, printed_at: '2026-12-07T12:10:00.000Z' })
-    expect(latePage(pages, X, [{ id: gid(1), name: 'Qimati1', printed: SEEDED.toISOString() }], { at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC')).toBeNull()
-    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages })
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1, skipped: 0 })
   })
 })
 
@@ -454,26 +328,52 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait' }) // the second box not read
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', partial: true })
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait' }) // every box proven, or it waits
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait' })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, PICKED]]), booked)).toEqual({ kind: 'scan', at, by: 'pickup_completed' })
     expect(beforeScan(parcel({ mismatch: true, courier: 'Delhivery' }), new Map([[X, PICKED]]), booked)).toMatchObject({ kind: 'alert', reason: 'courier_mismatch', at, by: 'pickup_completed' })
     // No booking page (a slip before the print queue): the slip row's own print stands in.
     expect(beforeScan(parcel({ printed: '2026-12-07T11:55:00Z' }), new Map([[X, PICKED]]), new Map())).toMatchObject({ kind: 'alert', reason: 'early_proof' })
   })
   it('plainOf: only a direct fulfilment or a confirm of In progress partners is plain', () => {
-    const carrying = { id: gid(1), name: 'Qimati1' }
+    const carrying = { id: gid(1), name: 'Qimati1', number: X, courier: 'DTDC' as const }
     const card = (title: string, confirm?: DryAnswer['outcome']['confirm'], lines: DryAnswer['outcome']['lines'] = []): DryAnswer['outcome'] => ({ tone: 'amber', title, say: `${title} said.`, number: X, order: 'Qimati1', lines, fulfilled: 0, ...(confirm ? { confirm } : {}) })
-    const confirmOf = (...kinds: [number, string][]) => ({ outcome: card('Confirm', { number: X, lines: kinds.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, kinds.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` }))), wrote: null })
-    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [carrying] })
+    const confirmOf = (...kinds: [number, string][]): DryAnswer => ({ outcome: card('Confirm', { number: X, lines: kinds.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, kinds.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` }))), wrote: null })
+    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }] })
     expect(plainOf({ outcome: card('Not finished'), wrote: 'update' }, carrying)).toMatchObject({ kind: 'alert', reason: 'resent' })
     expect(plainOf({ outcome: card('Stop'), wrote: 'release' }, carrying)).toMatchObject({ kind: 'alert', reason: 'partner' })
     expect(plainOf(confirmOf([2, 'fulfil'], [1, 'fulfil']), carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2), name: 'Qimati2' }, { id: gid(1), name: 'Qimati1' }], confirm: { number: X } })
     expect(plainOf(confirmOf([2, 'already'], [1, 'fulfil']), carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }] })
-    for (const kind of ['release', 'lifted', 'out', 'skip']) expect(plainOf(confirmOf([2, 'fulfil'], [1, kind]), carrying)).toMatchObject({ kind: 'alert', reason: 'partner' })
-    expect(plainOf(confirmOf([2, 'fulfil'], [1, 'skip']), carrying)).toMatchObject({ say: 'Qimati1: Qimati1 line.' })
+    for (const kind of ['out', 'skip', 'block']) expect(plainOf(confirmOf([2, 'fulfil'], [1, kind]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1: Qimati1 line.' })
+    // R7.8: held at print, released or lifted since, sent only at a person's confirm, with its own words.
+    const travels = 'Qimati1\'s parcel is with DTDC. Qimati2 was on hold and goes with it. Type X1000000001 at the scan in Dispatch (Type box) and confirm.'
+    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'release']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.', next: [travels] })
+    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'lifted']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed; only a person sends it with this parcel.', next: [travels] })
     expect(plainOf(confirmOf([2, 'already'], [1, 'already']), carrying)).toEqual({ kind: 'done' })
     expect(plainOf({ outcome: card('Already fulfilled'), wrote: null }, carrying)).toEqual({ kind: 'done' })
     for (const title of ['Stop', 'Not a Loupe number', 'Send as usual']) expect(plainOf({ outcome: card(title), wrote: null }, carrying)).toEqual({ kind: 'alert', reason: 'stop', say: `${title} said.` })
+  })
+  it('plainOf with the guard\'s marks: one failing order stops the parcel; a hold first, then a kept number, the engine\'s reasons, R7.8', () => {
+    const carrying = { id: gid(1), name: 'Qimati1', number: X, courier: 'DTDC' as const }
+    const confirm = (lines: [number, string][], orders: [number, string][] = []): DryAnswer => ({ wrote: null, orders: new Map(orders.map(([n, status]) => [gid(n), shopOrder(n, status)])),
+      outcome: { tone: 'amber', title: 'Confirm', say: '', number: X, order: 'Qimati1', fulfilled: 0, confirm: { number: X, lines: lines.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, lines: lines.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` })) } })
+    const mark = (held: number[], kept: string[] = []) => ({ held: held.map(gid), kept })
+    const pending = (n: number) => ({ kind: 'alert', reason: 'held', say: `Qimati${n} was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.`, next: [`Check whether Qimati${n}'s pieces went in the parcel. Ask the owner.`] })
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([2]))).toEqual(pending(2)) // the partner's failure 1
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([1]))).toEqual(pending(1))
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'out']], [[2, 'ON_HOLD']]), carrying)).toEqual({ ...pending(2), say: 'Qimati2 is on hold (on hold in Shopify).' }) // a hold after print the watcher has not seen
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'release']], [[2, 'ON_HOLD']]), carrying, mark([2]))).toMatchObject({ reason: 'partner', next: [expect.stringMatching(/^Qimati1's parcel is with DTDC\. Qimati2 was on hold/)] }) // its mark is its print's
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'lifted']]), carrying, mark([2]))).toEqual(pending(2)) // lifted, its release page waits
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'fulfil']]), carrying, mark([], [X]))).toEqual({ kind: 'alert', reason: 'kept', say: `Its number ${X} was kept live after a late hold.` })
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'skip'], [3, 'fulfil']]), carrying, mark([3], [X]))).toMatchObject({ reason: 'held', say: expect.stringMatching(/^Qimati3 /) })
+    expect(plainOf(confirm([[1, 'fulfil'], [2, 'release'], [3, 'skip']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
+    expect(plainOf(confirm([[1, 'already'], [2, 'fulfil']]), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2) }] }) // already sent with this number
+    // No confirm: the carrying order alone.
+    const card = (title: string, wrote: DryAnswer['wrote'], orders: [number, string][] = []): DryAnswer => ({ wrote, orders: new Map(orders.map(([n, status]) => [gid(n), shopOrder(n, status)])), outcome: { tone: 'red', title, say: `${title} said.`, number: X, order: 'Qimati1', lines: [], fulfilled: 0 } })
+    expect(plainOf(card('Busy', 'send'), carrying, mark([1]))).toEqual(pending(1))
+    expect(plainOf(card('Busy', 'send'), carrying, mark([], [X]))).toMatchObject({ reason: 'kept' })
+    expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), carrying, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
+    expect(plainOf(card('Already fulfilled', null), carrying, mark([1]))).toEqual({ kind: 'done' })
   })
   it('latePage: a page in another, later print than the booking, under 2 hours before a pickup scan or 4 hours before a later first scan', () => {
     const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, send = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }]

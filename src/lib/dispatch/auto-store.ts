@@ -54,10 +54,10 @@ export function autoDeps(mode: AutoMode): AutoDeps {
       return first
     },
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
-    guard: async ({ orderId, courier, number }) => {
-      const [row] = await read<{ held_at: string | null }>(supabaseServer().from('slip_prints').select('held_at').eq('shop_domain', domain).eq('order_id', orderId).limit(1))
-      if (row?.held_at) return 'held'
-      return (await isKept(courier, number)) ? 'kept' : null
+    guard: async ({ courier, numbers, orderIds }) => {
+      const held = orderIds.length ? await read<{ order_id: string }>(supabaseServer().from('slip_prints').select('order_id').eq('shop_domain', domain).in('order_id', [...orderIds]).not('held_at', 'is', null)) : []
+      const kept = await Promise.all(numbers.map(async number => ((await isKept(courier, number)) ? [number] : [])))
+      return { held: held.map(row => row.order_id), kept: kept.flat() }
     },
     trails: { ...(apiKey ? { DTDC: dtdcTrails(apiKey) } : {}), ...(delhiveryKey ? { Delhivery: delhiveryTrailsOf(delhiveryKey) } : {}) },
   }
