@@ -201,9 +201,16 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
 export const outOfScope = (p: Pick<AutoParcel, 'boxes' | 'orders'>, partners: boolean, clubs: boolean = CLUBS_BY_JOB): Reason | null =>
   clubs ? null : p.boxes.length ? 'boxes' : p.orders.length > 1 || partners ? 'club' : null
 
+/** When each number was booked: the print of its LATEST booking page (partner round 5: a number booked again today is never
+ * fulfilled on yesterday's proof; a proof older than today's booking is `early_proof`). */
+export function bookedTimes(pages: readonly Pick<PageFact, 'booked_number' | 'printed_at'>[]): Map<string, string> {
+  const times = new Map<string, string>()
+  for (const page of pages) if (page.booked_number && page.printed_at && (!times.has(page.booked_number) || Date.parse(page.printed_at) > Date.parse(times.get(page.booked_number)!))) times.set(page.booked_number, page.printed_at)
+  return times
+}
 /** The late-page rule, pure (partner round 4, failure 2: anchored on when the parcel could leave, not only on the proof). An
- * order of the parcel with a page waiting to print, or whose latest paper page printed in another print than the page that
- * booked the number and later than it: at or after the first moment the parcel could have left (`leftFrom`), or less than 2
+ * order of the parcel with a page waiting to print, or whose latest paper page printed in another print than the latest page
+ * that booked the number and later than it: at or after the first moment the parcel could have left (`leftFrom`), or less than 2
  * hours before the courier's pickup scan (4 hours when the first proof is a later event), or after the proof. Its pieces may
  * be missing from the box: a rider that joined, a hold released into the parcel, items added. A page settled quietly (no
  * batch) put no paper in the office, so it never counts (partner round 3; P1's test, re-check 4 defect 2): a proven release
@@ -211,7 +218,7 @@ export const outOfScope = (p: Pick<AutoParcel, 'boxes' | 'orders'>, partners: bo
  * pages: its own print stands in. `booked`: when the number was booked (default: its booking page's print). */
 export function latePage(pages: readonly PageFact[], number: string, orders: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId, booked?: number): { name: string; say: string } | null {
   const time = (page: PageFact) => Date.parse(page.printed_at ?? ''), paper = pages.filter(page => page.printed_at && page.batch_id !== null)
-  const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
+  const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(b) - time(a))[0] // the latest booking (partner round 5)
   const bookedAt = booking ? time(booking) : -Infinity, start = booked ?? (booking ? bookedAt : undefined)
   const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS, from = start === undefined ? Infinity : leftFrom(courier, start)
   const scan = `${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}`

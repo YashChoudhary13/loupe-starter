@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import type { Trail } from '@/lib/couriers/proof'
-import { STATE_KEY, type AutoDeps, type AutoMode, type AutoState, type PageFact } from '@/lib/dispatch/auto'
+import { bookedTimes, STATE_KEY, type AutoDeps, type AutoMode, type AutoState, type PageFact } from '@/lib/dispatch/auto'
 import type { DispatchOrderDetail } from '@/lib/dispatch/types'
 import type { MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
@@ -32,7 +32,7 @@ export function setup({ orders, slips, trails = {}, pages, mode = 'on', settled 
   const rows = (): MorningSlip[] => slips.map(row => ({ order_id: row.order_id, order_number: row.order_number, strip: row.strip, printed_at: row.printed_at, window_day: '2026-12-07', settled_at: settled.includes(row.order_number) ? PRINTED : null }))
   const deps: AutoDeps = {
     mode, scan: w.deps, slips: vi.fn(async () => rows()),
-    booked: async numbers => new Map(facts.filter(item => item.booked_number && item.printed_at && numbers.includes(item.booked_number)).map(item => [item.booked_number!, item.printed_at!])),
+    booked: async numbers => bookedTimes(facts.filter(item => item.booked_number && numbers.includes(item.booked_number))),
     pages: async ids => facts.filter(item => ids.includes(item.order_id)),
     trails: { DTDC: read(), Delhivery: read() },
     state: async key => state.get(key) ?? null, save: async (key, value) => { state.set(key, structuredClone(value)) },
