@@ -5420,6 +5420,20 @@ packing-list rules' guess before any courier read; the printed slip, the batch a
 of a number it booked moments ago (R3.7, the bag rule) is still judged as if on paper: by day one extra courier read, in the
 window a wait until the morning (rare; `cancelOwn` could pass such a number as not on paper).
 
+Partner round 5 (switch on only): every proof read that decides a parcel asks about the whole order, main and boxes
+(`parcelOf().numbers`; `morningReads`, `frozen`, `rideWaits`): one box proven or not read keeps it shut, only all unproven
+opens it; a rider of a kept parcel never books by its own page (red KEPT, a person decides), its carrier's row read for the
+page when the rider is another customer now. The cancel executor decides per order (`orderCancels`: one proven or kept
+number keeps every box, one alert per order) and obeys the window as a request does (`booked`: inside it nothing is sent and
+no courier read, the row waits until 09:00 with one alert; from 09:00 after an exposure only an unproven read sends it,
+not read waits with the daily "could not be read"). A quiet release saves its kept number before it settles, so a failed
+save leaves the page red (KEEP_FAILED) and the hold mark on. No silent delay: a rider's page waiting with the courier
+unread is told, and a printed rider cancelled before it left is told at once ("Take its pieces out of ...").
+Known limits: a number the executor keeps was already moved off its slip by the request (`flow_request_cancel`), so the slip
+reads it as cancelled and a replacement page may already have booked; moving it back needs a guarded SQL write (a
+migration), so the owner's alert is the answer for now. A cancel that waited overnight has spent its 2-hour refusal budget
+(counted from the request) by 09:00, so one refusal then ends in the "would not cancel" alert.
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".

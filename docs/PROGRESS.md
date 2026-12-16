@@ -71,7 +71,11 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   rider's page riding on a parcel this request booked is never held back). Full suite after: 2797 passed, the same 23 files
   failing; tsc, eslint and next build clean. Re-check 6: a8a7392 (a number this request booked is never kept back), 7d1ef58 (the
   PACK line: "Pack this one separately; do not put it in Qimati<A>'s parcel."). Full suite after: 2798 passed, the same 23 files
-  failing; tsc, eslint and next build clean. Branch frozen.
+  failing; tsc, eslint and next build clean.
+  Partner round 5, after merging auto-main 13626d0: d0f7dff (a: the whole order in every deciding read; a kept parcel's rider
+  never books), 6e245f9 (b: the executor decides per order), 738473a (c: the executor obeys the window), 45296d3 (d: a quiet
+  release saves its kept number before it settles), 7581bc1 (e: no silent delay for riders). Full suite after: 2815 passed,
+  the same 23 files failing; tsc, eslint and next build clean.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
