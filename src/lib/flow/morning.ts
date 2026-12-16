@@ -170,10 +170,10 @@ export function digests(kind: DigestKind, day: string, parcels: readonly Parcel[
     }) }
   })
 }
-/** The orders an alert of this kind already told: every order of a morning message, or the one order staff said had left
- * when Print slips asked (R3.6, key `left_without_scan:<order>`). */
+/** The orders an alert of this kind already told: every order of a morning message or of the courier scan job's alerts
+ * (D217, `<kind>:auto:…`), or the one order staff said had left when Print slips asked (R3.6, key `left_without_scan:<order>`). */
 export const toldOrders = (alerts: readonly { kind: AlertKind; key: string; orders: readonly number[] }[], kind: DigestKind): Set<number> =>
-  new Set(alerts.filter(alert => alert.kind === kind).flatMap(alert => (alert.key.startsWith(`${kind}:morning:`) ? alert.orders : [Number(alert.key.slice(kind.length + 1))])))
+  new Set(alerts.filter(alert => alert.kind === kind).flatMap(alert => (alert.key.startsWith(`${kind}:morning:`) || alert.key.startsWith(`${kind}:auto:`) ? alert.orders : [Number(alert.key.slice(kind.length + 1))])))
 /** R6.6: once per order. The line says the print day, so the age can be read from it on any later day. */
 export const stillAlert = (item: StillHere): AlertInput => ({
   kind: 'still_in_office', key: `still_in_office:${item.order}`, headline: `Qimati${item.order} is booked and still in the office.`, orders: [item.order],

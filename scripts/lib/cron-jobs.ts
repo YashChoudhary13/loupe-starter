@@ -123,9 +123,10 @@ export const JOBS: readonly CronJob[] = [
     timeoutMilliseconds: 295_000,
   },
   {
-    // D217: 09:10 Asia/Kolkata, after the morning check: the pickups scanned overnight.
+    // D217: 08:50 Asia/Kolkata, the pickups scanned overnight, before the 09:00 morning check looks for parcels that left
+    // without the fulfilment scan (a run starts nothing after 270 s, so it is done by 08:55).
     name: 'loupe-auto-fulfil-morning',
-    schedule: '40 3 * * *',
+    schedule: '20 3 * * *',
     path: '/api/cron/auto-fulfil',
     timeoutMilliseconds: 295_000,
   },

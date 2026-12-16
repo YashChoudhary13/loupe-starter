@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Trail } from '@/lib/couriers/proof'
 import { ACTOR, autoFulfil, beforeScan, BOX_GRACE_MS, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, STATE_KEY, type AutoDeps, type AutoMode, type AutoParcel, type AutoState, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
-import type { MorningSlip } from '@/lib/flow/morning'
+import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
@@ -405,5 +405,19 @@ describe('the rules, one by one', () => {
     expect(found.map(p => [p.number, p.read, p.mismatch, p.order, p.orders, p.boxes])).toEqual([
       [X, 'DTDC', false, 2, [1, 2, 5], []], [W, 'Delhivery', false, 6, [6], ['53190000000018']], ['X1000000008', 'DTDC', true, 8, [8], []],
     ])
+  })
+})
+
+describe('the 09:00 morning check and this job (review 6)', () => {
+  it('reads this job\'s alert keys as orders already told, so no order is alerted twice', () => {
+    const told = toldOrders([
+      { kind: 'left_without_scan', key: `left_without_scan:auto:10321:${X}:stop`, orders: [10321, 10322] },
+      { kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07', orders: [] },
+      { kind: 'left_without_scan', key: 'left_without_scan:auto:type:DTDC:manifest_at_hub:2026-12-07', orders: [10400] },
+      { kind: 'left_without_scan', key: 'left_without_scan:morning:2026-12-07:9', orders: [9] },
+      { kind: 'left_without_scan', key: 'left_without_scan:7', orders: [7, 8] },
+    ], 'left_without_scan')
+    expect([...told].sort((a, b) => a - b)).toEqual([7, 9, 10321, 10322, 10400])
+    expect(digests('left_without_scan', '2026-12-08', [{ courier: 'DTDC', number: X, orders: [10321] }, { courier: 'DTDC', number: X2, orders: [10500] }], told).map(alert => alert.orders)).toEqual([[10500]])
   })
 })

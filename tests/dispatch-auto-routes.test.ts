@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACTOR, dayReport, PHOTO_ACTOR, sendDayReport, type AutoDeps, type AutoMode, type AutoState, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto'
+import { JOBS } from '../scripts/lib/cron-jobs'
 
 // D217: the day report (pure text, then its sending once a day) and the two cron routes behind AUTO_FULFIL.
 const SECRET = 'c'.repeat(40)
@@ -93,5 +94,13 @@ describe('the cron routes (D217)', () => {
       expect(await (await call(REPORT, 'day-report')).json()).toMatchObject({ ok: true, mode, day: '2026-12-07', channels: { owner: 'off', team: 'off' } })
     }
     expect(mocks.auto.mock.calls.map(([mode]) => mode)).toEqual(['shadow', 'on'])
+  })
+})
+
+describe('the timed jobs (D217)', () => {
+  it('every 10 minutes 11:30 to 21:00 IST, and at 08:50, before the 09:00 morning check', () => {
+    const schedules = (path: string) => JOBS.filter(job => job.path === path).map(job => job.schedule)
+    expect(schedules('/api/cron/auto-fulfil')).toEqual(['*/10 6-14 * * *', '0-30/10 15 * * *', '20 3 * * *'])
+    expect(schedules('/api/cron/morning-check')).toEqual(['30 3 * * *'])
   })
 })
