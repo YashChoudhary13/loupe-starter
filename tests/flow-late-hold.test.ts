@@ -113,9 +113,9 @@ describe('D215: AUTO_FULFIL=on, Delhivery (from 11:30, its pickup comes from 11:
 })
 
 describe('D215: AUTO_FULFIL=on leaves everything else as it was', () => {
-  it('a parcel with no number of its own (a rider, D tracking) gets R4.8\'s alert as today', () => {
-    const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
-    expect(react(riding, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([
+  it('a parcel with no number of its own and no carrier (D tracking) gets R4.8\'s alert as today', () => {
+    const dSeries = row(PRINTED, { carrier: 'DTDC', dTracking: true })
+    expect(react(dSeries, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([
       { do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after the 4:30 pm cutoff.', lines: ['Courier: DTDC. No number of its own to cancel.', 'Make sure its parcel does not leave.'], orders: [9801] } },
       held(ist(7, '16:45'))])
   })
@@ -181,5 +181,19 @@ describe('D215 seam B (partner review 3, failure 4): a parcel of several boxes i
   it('when the wait ends, one ask names every live number of the order, a box booked later too', () => {
     const boxed = row(PRINTED, { carrier: 'DTDC', tracking: { number: 'X100', addressKey: '', boxes: [{ number: 'X101' }] } }, { booked: { X100: PRINTED.toISOString(), X101: ist(7, '17:00').toISOString() }, held_at: ist(7, '17:10').toISOString() })
     expect(react(boxed, onHold, ist(8, '09:00'), ON_CLOSED)).toEqual([{ do: 'ask', courier: 'DTDC', numbers: ['X100', 'X101'] }])
+  })
+})
+
+describe('D215 seam D (partner review 3, failure 1): a printed rider put on hold is told at once, at any hour', () => {
+  const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
+  const told = (at: Date): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).'], orders: [9801] } })
+  it('on: at 14:00 with the office open, and at 17:00 in place of R4.8\'s words, one alert; once', () => {
+    expect(react(riding, onHold, ist(7, '14:00'), ON_OPEN)).toEqual([told(ist(7, '14:00')), held(ist(7, '14:00'))])
+    expect(react(riding, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([told(ist(7, '17:00')), held(ist(7, '17:00'))])
+    expect(react({ ...riding, held_at: ist(7, '14:00').toISOString() }, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([])
+  })
+  it('off: as today (nothing in office hours; R4.8\'s words after the cutoff)', () => {
+    expect(react(riding, onHold, ist(7, '14:00'), OPEN)).toEqual([held(ist(7, '14:00'))])
+    expect(react(riding, onHold, ist(7, '17:00'), CLOSED).map(a => a.do === 'alert' ? a.alert.headline : a.do)).toEqual(['Qimati9801 was put on hold after the 4:30 pm cutoff.', 'held'])
   })
 })
