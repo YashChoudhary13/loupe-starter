@@ -46,6 +46,11 @@ describe('rule 2: the description and HSN follow the bags in the parcel, on the 
     expect(shipment(parcel({ orders: [holding(1, bag('Cosmetic Pouch'), ring())] }))).toMatchObject({ products_desc: 'Bags and artificial jewellery', hsn_code: '4202' })
     expect(shipment(parcel({ orders: [holding(1, ring()), holding(2, bag('Sling Bag'))] }))).toMatchObject({ products_desc: 'Bags and artificial jewellery (Qimati1, Qimati2)', hsn_code: '4202' })
   })
+  it('a re-send of a fulfilled order (nothing left to send) is described by the order\'s pieces', () => {
+    const sent = (title: string) => line(title, 1, { unfulfilledQuantity: 0 })
+    expect(contents([holding(1, sent('Jaipur Bags 001 (Tote Bag)'))])).toEqual({ desc: 'Bags', hsn: '4202' })
+    expect(contents([holding(1, sent('Jaipur Bags 001 (Tote Bag)'), sent('Rings 221'), line('Gift wrap', 1, { unfulfilledQuantity: 0, requiresShipping: false }))])).toEqual({ desc: 'Bags and artificial jewellery', hsn: '4202' })
+  })
   it('only pieces still to send count, and a jewellery title ending in brackets is no bag', () => {
     expect(contents([holding(1, ring(), line('Jaipur Bags 002 (Tote Bag)', 1, { unfulfilledQuantity: 0 }), line('Jaipur Bags 003 (Sling Bag)', 1, { requiresShipping: false }))])).toEqual({ desc: 'Artificial jewellery', hsn: '7117' })
     expect(contents([holding(1, line('Anklets 087 (Single Piece)'), line('Rings 222 (Adjustable)'))])).toEqual({ desc: 'Artificial jewellery', hsn: '7117' })

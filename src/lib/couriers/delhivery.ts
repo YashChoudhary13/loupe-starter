@@ -53,11 +53,13 @@ const STATE: Readonly<Record<string, string>> = {
 /** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
 const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
-/** D216 (owner, 16 Dec): what a parcel holds, from its pieces still to send, by the bag sub-categories (`isBag`, the bag
- * rule's titles in slips/bags.ts): bags only "Bags", jewellery only "Artificial jewellery", both "Bags and artificial
- * jewellery". Any bag makes it HSN 4202, else 7117. The booking sends these words and the slip's label prints them. */
+/** D216 (owner, 16 Dec): what a parcel holds, from its pieces still to send (a re-send of a fulfilled order: its pieces),
+ * by the bag sub-categories (`isBag`, the bag rule's titles in slips/bags.ts): bags only "Bags", jewellery only "Artificial
+ * jewellery", both "Bags and artificial jewellery". Any bag makes it HSN 4202, else 7117. The booking sends these words and
+ * the slip's label prints them. */
 export function contents(orders: readonly SlipOrder[]): { desc: string; hsn: string } {
-  const pieces = orders.flatMap(order => lines(order)), bags = pieces.filter(isBag).length
+  const left = orders.flatMap(order => lines(order)), pieces = left.length ? left : orders.flatMap(order => order.lines.filter(line => line.requiresShipping))
+  const bags = pieces.filter(isBag).length
   if (!bags) return { desc: 'Artificial jewellery', hsn: '7117' }
   return { desc: bags === pieces.length ? 'Bags' : 'Bags and artificial jewellery', hsn: '4202' }
 }
