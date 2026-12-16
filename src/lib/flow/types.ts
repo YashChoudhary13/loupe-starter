@@ -14,7 +14,10 @@ export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?
   quiet?: true
   /** D215: a released page that printed with `RELEASE_STRIP=on`, without items; written when it settles, so its reprint and the
    * paper date ("more lines on the slip printed ...") follow what printed, whatever the switch says later. */
-  bare?: true }
+  bare?: true
+  /** D215: on a bare page, the order's own number on its last label on paper, cancelled since (by the hold, or by the release
+   * that replaced it): that dead label is on the parcel, so the page says to cover it or take it off. */
+  dead?: string }
 /** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'

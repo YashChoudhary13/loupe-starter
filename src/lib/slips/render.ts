@@ -127,8 +127,9 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
   const printed = roll ? null : printedNumber(row.strip, row.page)
   const head = labelBlock(printed, order) || `<header><div class=shop>QIMATI</div>${trackingBlock(printed)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
 <div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>`
-  // D215: the page carries a number of its own and the order had one cancelled since (the hold's), so the parcel may carry a dead label.
-  const paste = bare && printed?.rides === null && !!row.strip.tracking?.cancelled?.length ? '<div class=paste>Paste this label over the old one.</div>' : ''
+  // D215: the order's last label on paper is dead (`detail.dead`, written when the page settled): a page with a number of its own
+  // covers it, any other (a rider, D tracking, Tirupati, India Post, International, a roll sticker) has it taken off.
+  const paste = bare && row.page?.detail.dead ? `<div class=paste>${printed?.rides === null ? 'Paste this label over the old one.' : 'Take the old label off.'}</div>` : ''
   return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}">${top}${paste}<div class=mark>${strip(row.mark, row.strip, roll)}</div>
 ${head}
 ${bare ? '' : `<table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items(order, row.page)}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}`}

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { slipLines } from '@/lib/flow/numbers'
 import { decideParcel } from '@/lib/slips/club'
-import { firstPrintedOf, printSlips, type PrintOutcome } from '@/lib/slips/print'
+import { firstPrintedOf, paperNumberOf, printSlips, type PrintOutcome } from '@/lib/slips/print'
 import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
@@ -19,6 +19,9 @@ const released = (w: ReturnType<typeof printWorld>, n: number) => w.store.queueP
 const lift = (o: SlipOrder): SlipOrder => ({ ...o, fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: [{ id: `fo${o.name.replace(/\D/g, '')}`, status: 'OPEN', holdReasons: [] }] })
 const TOP = '<div class=topline>Order ID: Qimati1&nbsp;&nbsp;&nbsp;Hold -&gt; In progress</div>'
 const PASTE = '<div class=paste>Paste this label over the old one.</div>'
+const TAKE_OFF = '<div class=paste>Take the old label off.</div>'
+/** The seeded first slip booked `number`: it reached paper, its label is on the parcel. */
+const onPaper = (w: ReturnType<typeof printWorld>, n: number, number: string) => { w.state.pages.get(`seedpageQimati${n}`)!.booked_number = number }
 const ITEMS = '<th colspan=2>Items</th>'
 const eleven = (n: number): SlipOrder => order(n, { lines: Array.from({ length: 11 }, (_, i) => ({ title: `Piece ${i + 1}`, variantTitle: null, sku: `P${i + 1}`, quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null })) })
 
@@ -28,9 +31,11 @@ describe('D215: the released page with RELEASE_STRIP=on', () => {
     const w = printWorld({ open: [order(1, { note: 'Gift wrap please' })] })
     // Printed PACK with X1000000001, put on hold after print: the watcher cancelled the number and set held_at (R4.1).
     seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'], ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: T0.toISOString() })
+    onPaper(w, 1, 'X1000000001')
     await released(w, 1)
     const outcome = await print(w), html = docOf(outcome)
     expect(outcome.booked).toEqual({ Qimati1: 'X9000000001' })
+    expect(w.pagesOf(1).find(p => p.kind === 'released')!.detail).toEqual({ bare: true, dead: 'X1000000001' })
     expect(html).toContain(`<section class="slip PACK" data-order="Qimati1">${TOP}${PASTE}<div class=mark>`)
     expect(html).toContain('<b>X9000000001</b>'); expect(html).toContain('<b>Q01</b>'); expect(html).toContain('Ref. No: Qimati1') // DTDC's label, the order barcode beside it
     expect(html).toContain('<svg class=bar ')
@@ -50,6 +55,14 @@ describe('D215: the released page with RELEASE_STRIP=on', () => {
       expect(html).not.toContain('Order ID:'); expect(html).not.toContain('class=paste')
     }
   })
+  it('review, defect 3: a number booked but never on paper (a stale booking) leaves no label on the parcel: no line', async () => {
+    stripOn()
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, held(1), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000099'] } }, T0.toISOString(), 'HOLD')
+    await released(w, 1)
+    const html = docOf(await print(w))
+    expect(html).toContain(`${TOP}<div class=mark>`); expect(html).toContain('<b>X9000000001</b>'); expect(html).not.toContain('class=paste')
+  })
   it('an order printed HOLD only had no number: no paste line', async () => {
     stripOn()
     const w = printWorld({ open: [order(1)] })
@@ -59,12 +72,13 @@ describe('D215: the released page with RELEASE_STRIP=on', () => {
     expect(html).toContain(`${TOP}<div class=mark>`); expect(html).toContain('<b>X9000000001</b>')
     expect(html).not.toContain('class=paste'); expect(html).not.toContain(ITEMS)
   })
-  it('a courier without a label (India Post, D tracking): the strip names it, the old header gives order barcode, order and Ship to; no items', async () => {
+  it('a courier without a label (India Post, D tracking): the strip names it, the old header gives order barcode, order and Ship to; no items; the dead label comes off', async () => {
     stripOn()
     const w = printWorld({ open: [order(1, { tags: ['india-post'] }), order(2, {}, { zip: '110001', city: 'Delhi', provinceCode: 'DL' })] })
     seedRow(w, held(1, { tags: ['india-post'] }), {}, T0.toISOString(), 'HOLD')
-    // 2 had an X number the hold cancelled and now goes by D tracking: its page has no label, so nothing to paste over.
+    // 2 printed with X1000000002, which the hold cancelled, and now goes by D tracking: no new label, so the old one comes off.
     seedRow(w, order(2, {}, { zip: '110001' }), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000002'] } }, T0.toISOString(), 'PACK', { held_at: T0.toISOString() })
+    onPaper(w, 2, 'X1000000002')
     await released(w, 1); await released(w, 2)
     const outcome = await print(w), html = docOf(outcome)
     expect(outcome.booked).toEqual({})
@@ -73,8 +87,10 @@ describe('D215: the released page with RELEASE_STRIP=on', () => {
       const page = html.slice(html.indexOf(`data-order="Qimati${n}"`), html.indexOf('</section>', html.indexOf(`data-order="Qimati${n}"`)))
       expect(page).toContain(`<div class=topline>Order ID: Qimati${n}&nbsp;&nbsp;&nbsp;Hold -&gt; In progress</div>`)
       expect(page).toContain('<svg class=bar '); expect(page).toContain(`<div>Order Qimati${n}</div>`); expect(page).toContain('<h6>Ship to</h6>')
-      expect(page).not.toContain(ITEMS); expect(page).not.toContain('class=paste')
+      expect(page).not.toContain(ITEMS); expect(page).not.toContain(PASTE)
     }
+    expect(html).toContain(`<div class=topline>Order ID: Qimati2&nbsp;&nbsp;&nbsp;Hold -&gt; In progress</div>${TAKE_OFF}<div class=mark>`)
+    expect(html.match(/class=paste/g)).toHaveLength(1) // 1 was printed HOLD only: no label of its own ever
   })
   it('a rider whose page prints keeps its words and "Travels with"; no items, no paste line', async () => {
     stripOn()
@@ -155,6 +171,12 @@ describe('D215: a later page never names a page without items', () => {
       expect(w.pagesOf(1).find(p => p.kind === 'released')!.detail.bare).toBe(on ? true : undefined)
     }
   })
+  it('paperNumberOf: the number of the latest parcel page on paper; a box, a page not printed or in no batch is not it', () => {
+    const page = (kind: string, booked_number: string | null, printed_at: string | null, batch_id: string | null = 'b') => ({ state: printed_at ? 'printed' : 'red', printed_at, batch_id, kind, booked_number })
+    expect(paperNumberOf([page('slip', 'X1', 't1'), page('box', 'X2', 't2'), page('released', null, 't3'), page('address', 'X4', null), page('club', 'X5', 't5', null)])).toBe('X1')
+    expect(paperNumberOf([page('slip', 'X1', 't1'), page('address', 'X4', 't4')])).toBe('X4')
+    expect(paperNumberOf([page('slip', null, 't1')])).toBeNull()
+  })
   it('firstPrintedOf: only the paper date skips a page that printed without items, whatever the switch says now', () => {
     const page = (printed_at: string, kind: string, printed_mark = 'PACK', detail = {}) => ({ state: 'printed', printed_at, printed_mark, batch_id: 'b', kind, detail })
     const bare = [page('t1', 'slip', 'HOLD'), page('t2', 'released', 'PACK', { bare: true })], full = [page('t1', 'slip', 'HOLD'), page('t2', 'released')]
@@ -175,16 +197,26 @@ describe('D215: the bare page itself', () => {
     const html = doc([row({ carrier: 'DTDC' }, { detail: {} })], [order(1)])
     expect(html).toContain('<div class=topline>Hold -&gt; In progress</div>'); expect(html).toContain(ITEMS); expect(html).not.toContain('Order ID:')
   })
-  it('names the courier for Tirupati and International too, and never pastes without a number on the page', () => {
+  it('names the courier for Tirupati and International too; with a dead label on the parcel and no number on the page, it comes off', () => {
     for (const [carrier, name] of [['Tirupati', 'TIRUPATI'], ['International', 'INTERNATIONAL']] as const) {
-      const html = doc([row({ carrier, tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'] } })], [order(1)])
-      expect(html).toContain(`${TOP}<div class=mark><div class=l><b>PACK</b></div><div class=c>${name}</div>`)
-      expect(html).toContain('<h6>Ship to</h6>'); expect(html).not.toContain(ITEMS); expect(html).not.toContain('class=paste')
+      const html = doc([row({ carrier, tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'] } }, { detail: { bare: true, dead: 'X1000000001' } })], [order(1)])
+      expect(html).toContain(`${TOP}${TAKE_OFF}<div class=mark><div class=l><b>PACK</b></div><div class=c>${name}</div>`)
+      expect(html).toContain('<h6>Ship to</h6>'); expect(html).not.toContain(ITEMS)
     }
+  })
+  it('review, defect 3: the line follows the dead label the page recorded, and which line the page\'s own number (rides === null)', () => {
+    const own = { number: 'X9000000002', addressKey: 'k', cancelled: ['X1000000001'] }, rider = { ridesOn: { order: 7, number: 'X9000000007', courier: 'DTDC' as const } }
+    expect(doc([row({ carrier: 'DTDC', tracking: own }, { detail: { bare: true, dead: 'X1000000001' } })], [order(1)])).toContain(`${TOP}${PASTE}<div class=mark>`)
+    const riding = doc([row({ carrier: 'DTDC', tracking: { number: '', addressKey: 'k', cancelled: ['X1000000001'] }, ...rider }, { detail: { bare: true, dead: 'X1000000001' } })], [order(1)])
+    expect(riding).toContain(`${TOP}${TAKE_OFF}<div class=mark>`); expect(riding).toContain('<small>Travels with</small><b>Qimati7</b>'); expect(riding).not.toContain(PASTE)
+    const roll = doc([row({ carrier: 'DTDC', tracking: own }, { detail: { bare: true, roll: true, dead: 'X1000000001' } })], [order(1)])
+    expect(roll).toContain(`${TOP}${TAKE_OFF}<div class=mark>`) // R2.4: no number printed; the desk sticks one from the roll
+    // A number cancelled on the row that the page did not record as on the parcel (a stale booking): no line at all.
+    expect(doc([row({ carrier: 'DTDC', tracking: own })], [order(1)])).not.toContain('class=paste')
   })
   it('a Delhivery number with its label: the label block and the paste line; an Order edited page keeps its lines', () => {
     const delhivery = { number: '53190000000002', addressKey: 'k', courier: 'Delhivery' as const, label: { courier: 'Delhivery' as const, fields: { sort_code: 'JAI/ABC' } }, cancelled: ['53190000000001'] }
-    const html = doc([row({ carrier: 'Delhivery', tracking: delhivery })], [order(1)])
+    const html = doc([row({ carrier: 'Delhivery', tracking: delhivery }, { detail: { bare: true, dead: '53190000000001' } })], [order(1)])
     expect(html).toContain(`${TOP}${PASTE}<div class=mark>`); expect(html).toContain('<small>SORT</small><b>JAI/ABC</b>'); expect(html).not.toContain(ITEMS)
     const added = doc([row({}, { kind: 'added', detail: { added: [{ title: 'Anklet', sku: 'AK9', quantity: 3 }] } })], [order(1)])
     expect(added).toContain('<div class=topline>Order edited, added items</div>'); expect(added).toContain('<div>Anklet</div><div>AK9</div>')
