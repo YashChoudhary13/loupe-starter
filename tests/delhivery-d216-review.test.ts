@@ -36,6 +36,16 @@ describe('review 1: a club parcel is described by every order whose pieces trave
     expect([spec.orders.map(o => o.name), spec.pieces, spec.packed?.map(o => o.name)]).toEqual([['Qimati1'], 3, ['Qimati1', 'Qimati2']])
     expect(shipment(spec)).toMatchObject({ products_desc: 'Bags and artificial jewellery', hsn_code: '4202', quantity: '3', total_amount: '1000', seller_inv: 'Qimati1' })
   })
+  it('re-check: a courier change books its riders\' pieces as packed too (the owner\'s Change courier page)', async () => {
+    const w = printWorld({ open: [order(7401), sameAs(7401, 7402, { lines: [tote] })], delhivery: {}, decide: decideParcel })
+    await printSlips('staff', null, w.deps) // 7401 books DTDC X, 7402 rides on it
+    expect([w.row(7401).strip.tracking?.number, w.row(7402).strip.ridesOn?.order]).toEqual(['X9000000001', 7401])
+    await w.store.queuePage({ orderId: gid(7401), orderNumber: 7401, kind: 'courier', detail: { courier: 'Delhivery' }, by: 'owner' })
+    await printSlips('owner', null, w.deps)
+    const spec = w.delhivery!.calls.book[0]!
+    expect([spec.orders.map(o => o.name), spec.packed?.map(o => o.name)]).toEqual([['Qimati7401'], ['Qimati7401', 'Qimati7402']])
+    expect(shipment(spec)).toMatchObject({ products_desc: 'Bags and artificial jewellery', hsn_code: '4202', total_amount: '1000' })
+  })
   it('the label keeps the booked words, so the slip and a reprint of it say the same as the booking', async () => {
     const { courier } = delhivery(() => json(SLIP))
     const spec: ParcelSpec = { reference: 'Qimati1-L', orders: [order(1)], pieces: 3, packed: [order(1), sameAs(1, 2, { lines: [tote] })] }
