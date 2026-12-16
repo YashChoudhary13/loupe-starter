@@ -1,5 +1,6 @@
 import { istDay } from '@/lib/flow/day'
 import { ACTOR, PHOTO_ACTOR, STATE_KEY, type AutoMode, type AutoState } from './auto'
+import { DELHIVERY_WAYBILL } from './carrier'
 import { SENDS, type ScanKind } from './scan-plan'
 
 /**
@@ -21,8 +22,10 @@ const listed = (items: readonly string[], most = 8) => `${items.slice(0, most).j
 /** The shadow trial of one day (lead, 16 Dec), by tracking number, order numbers only. `agree`: the job would send it and
  * staff sent the same number (`differ`: with other orders than the job's); `jobOnly`: the job would send it, staff did not;
  * `refused`: staff sent it, the job would not, by reason; `nobody`: the courier has it (a proof) and nobody sent it;
- * `unseen`: staff sent it and the job had no decision on it (no proof read yet, or never looked at). */
+ * `unseen`: staff sent an X or Delhivery number and the job had no decision on it (no proof read yet, or never looked at). */
 export interface Trial { agree: string[]; differ: string[]; jobOnly: string[]; refused: Record<string, string[]>; nobody: string[]; unseen: string[] }
+/** A number the job reads: DTDC's X series and Delhivery's waybills; never the hand list's D, Tirupati or India Post. */
+const covered = (number: string) => /^X[0-9A-Z]+$/.test(number) || DELHIVERY_WAYBILL.test(number)
 const named = (orders: unknown): string[] => (Array.isArray(orders) ? orders : []).map(order => (typeof order === 'number' ? `Qimati${order}` : String(order))).sort()
 /** The trial, pure, from the day's events and the job's state: the job would send a number when it ever decided so today (a
  * `would_fulfil`, or a clean check of a parcel staff had sent first); else its verdict on it, else its last reason. */
@@ -49,7 +52,7 @@ export function trialOf(events: readonly DayEvent[], state: Partial<AutoState> |
     else if (one?.send) out.jobOnly.push(number)
     else if (one?.reason && sent) (out.refused[one.reason] ??= []).push(number)
     if (one?.proven && !sent) out.nobody.push(number)
-    if (sent && !one?.send && !one?.reason) out.unseen.push(number)
+    if (sent && !one?.send && !one?.reason && covered(number)) out.unseen.push(number)
   }
   return out
 }
