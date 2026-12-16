@@ -27,6 +27,8 @@ const state = { at: NOW.toISOString(), mode: 'on', numbers: {
   '53190000000017': entry('Delhivery', 'wait', '2026-12-07T05:00:00Z'), X1000000003: entry('DTDC', 'skipped', '2026-12-07T05:00:00Z'), X1000000004: entry('DTDC', 'fulfilled', '2026-12-07T05:00:00Z'),
   X1000000005: entry('DTDC', 'unread', '2026-12-05T05:00:00Z'), X1000000006: { ...entry('DTDC', 'error', '2026-12-07T05:00:00Z'), errors: 3 },
   X1000000007: { ...entry('DTDC', 'wait', '2026-12-07T05:00:00Z'), proof: { at: '2026-12-07T15:30:00Z', by: 'pickup_completed' } },
+  // Skipped parcels are told by their own alerts, never by a line of their own here (owner, 16 Dec: no scan at hand-over).
+  X1000000008: { ...entry('DTDC', 'skipped', '2026-12-07T05:00:00Z', [20, 21]), reason: 'held' }, X1000000009: { ...entry('DTDC', 'skipped', '2026-12-07T05:00:00Z', [22]), reason: 'boxes' },
 } } as unknown as AutoState
 
 describe('the day report (D217)', () => {

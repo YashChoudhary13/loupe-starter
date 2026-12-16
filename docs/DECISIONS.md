@@ -5388,24 +5388,39 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
 - **The job (`src/lib/dispatch/auto.ts`, `autoFulfil`).** Every live number of a carrying slip that an unsettled slip row
   still waits on (so a partner that failed after its carrying order went is looked at again), booked in the last 8 days,
   newest first, 20 at a time: DTDC two calls at a time with the morning check's passes (`readStates`, now in
-  `couriers/proof.ts`), Delhivery 50 a call. DTDC is read from 16:35 IST and at the 08:50 run only (its pickups came 15:54
-  to 20:45), never while the office books and prints on the same key (until 16:30). A run starts nothing after 270 s; what
-  is left keeps its state for the next run. A number is fulfilled
-  only when (1) every number of the parcel, boxes too, is proven; (2) the engine, run on reads only (every write held back,
-  `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other orders are all In progress (`fulfil`)
-  or already sent; (3) no order about to be sent had a page printed in a later print than the page that booked the number
-  and less than 2 hours before the courier's pickup scan (`pickup_completed`, `UD:X-PPOM`), or 4 hours before any later
-  first proof (a hub inscan came up to 3.44 h after the hand-over): a rider joined, items added, a hold released into the
-  box. Then the engine
-  runs live (the confirm handed back as the desk's tap would), with hold releases and re-send changes refused outright.
+  `couriers/proof.ts`), Delhivery 50 a call, the longest unread first (never asked: the oldest booking first), so no parcel
+  is starved. DTDC is read from 16:35 IST and at the 08:50 run only (its pickups came 15:54 to 20:45), never while the office
+  books and prints on the same key (until 16:30): as the jobs fire, the first evening DTDC read is the 16:40 run, the 16:30
+  run reads none. A run starts nothing after 270 s; what is left keeps its state for the next run.
+- **Clubs and boxes (owner, 16 Dec, through the lead; `CLUBS_BY_JOB = true`).** No scanning at hand-over at all, not even
+  for a club or two boxes ("it would increase the chances of errors, some might get missed"), so the job sends a parcel of
+  several orders or boxes too, but only when every order in it passes every check; one order that fails stops the whole
+  parcel, the carrying order too, with one alert that names the parcel, the order, the reason and what to do. A number is
+  fulfilled only when (1) every number of the parcel, boxes too, is proven (one box proven, it waits); (2) the engine, run
+  on reads only (every write held back, `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other
+  orders are all In progress (`fulfil`) or already sent with this number; (3) no order the engine puts in the parcel (each
+  confirm line, else the carrying order) is on hold now or carries a hold mark (`held_at` read for every order: on hold, or
+  its release page has not printed yet, the partner's failure 1), but an R7.8 partner held at print, and no number of the
+  parcel was kept live by the late-hold guard (a `picked_up` cancel row); (4) no order about to be sent had a page printed
+  in a later print than the page that booked the number and less than 2 hours before the courier's pickup scan
+  (`pickup_completed`, `UD:X-PPOM`), or 4 hours before any later first proof (a hub inscan came up to 3.44 h after the
+  hand-over), or after it: a rider joined, items added, a hold released into the box; a page settled quietly with no paper
+  (no batch: P1's proven release) never counts. Then the engine runs live (the confirm handed back as the desk's tap
+  would), with hold releases and re-send changes refused outright. Named first when several orders fail: a hold (its
+  pieces may be on the shelf: "Check whether QimatiB's pieces went in the parcel. Ask the owner."), then a kept number,
+  the engine's other reasons in its own words, and last an R7.8 partner, released or lifted since, which only a person
+  sends ("QimatiA's parcel is with DTDC. QimatiB was on hold and goes with it. Type <number> at the scan in Dispatch (Type
+  box) and confirm."). `CLUBS_BY_JOB = false` would make every club or parcel of boxes an alert for the Type box.
 - **Never automatic, an alert instead** (kind `left_without_scan`, the owner's bot, key
-  `left_without_scan:auto:<order>:<number>:<reason>`, so one per order, number and reason): any stop of the engine; a
-  partner held, to be released (R7.8), lifted, out or skipped; a cancel or return leg in the trail; a proof older than the
-  booking; boxes not all proven 4 hours after the first; the slip's courier against the number's shape; a late page;
+  `left_without_scan:auto:<order>:<number>:<reason>`, so one per parcel, number and reason): any stop of the engine; an
+  order of the parcel on hold or with a hold mark, or a number kept live; a partner to be released (R7.8), lifted, out or
+  skipped; a cancel or return leg in the trail; a proof older than the booking; the slip's courier against the number's
+  shape; a late page;
   Shopify not confirming; a parcel whose checks failed on 3 runs in a row (its own key, `:errors`). Each alert's last line
-  says what works: a late page, check the pieces are still here and hold the order first; a doubtful trail, the courier,
-  boxes or the three-run errors, ask the owner; a partner or a failed send, the scan's Type box; a stop, the engine's own
-  sentence only. An event Loupe does not know, beside
+  says what works: a late page, check the pieces are still here and hold the order first; a hold, check whether its pieces
+  went and ask the owner; a doubtful trail, the courier, a kept number or the three-run errors, ask the owner; an R7.8
+  partner, type the number in the Type box and confirm; another partner or a failed send, the scan's Type box; a stop,
+  the engine's own sentence only. An event Loupe does not know, beside
   a proof or not: the parcel waits, one alert per type a day. A courier that answers none of 10 or more DTDC numbers in a
   run after 16:35 (3 or more Delhivery after 12:00): one alert a day (`left_without_scan:auto:unread:<courier>:<day>`).
   No new alert kind: the `flow_alerts` kind check would need a migration. The morning check counts the orders of
