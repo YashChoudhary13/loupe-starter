@@ -55,7 +55,11 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   Seams (partner review 3), after merging auto-main 8e12103: 1c42e4d (test: P3's reader wants the number named), bc66705
   (A: a kept-back parcel frozen with its riders), 202a088 (B: boxes decided per order), a4a6d72 (D: a held printed rider told
   at once), 09fc0a4 (C: every automatic cancel held back in the night after its pickup, in `requestCancel`). Full suite after:
-  2725 passed, the same 23 files failing; tsc and eslint clean.
+  2725 passed, the same 23 files failing; tsc and eslint clean. eb86a95: a DTDC answer not naming its number is unknown.
+  Re-check 4, after merging auto-main 9522154: 881aed9 (P3's d9e63a7 confirmed on the next-morning quiet settle), 8d5e263
+  (riders stay on a carrier whose cancel did not go), 540d67e (unread told once a day to the owner and the team), fe33091
+  (the read keeps to the print request's deadline). Full suite after: 2752 passed, the same 23 files failing; tsc and eslint
+  clean. Branch frozen.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,

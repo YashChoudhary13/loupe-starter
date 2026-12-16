@@ -92,13 +92,13 @@ export interface LateProof {
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
 /** Applies one action; true when it changed something (an answer of 'already' changed nothing). 'waits': requestCancel held the
- * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. */
-async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits'> {
+ * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. 'kept': the courier has it. */
+async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits' | 'kept'> {
   const order = { orderId: row.order_id, orderNumber: row.order_number, by: ACTOR }
   switch (action.do) {
     case 'cancel': {
-      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })
-      return answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
+      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason, ...(row.riders?.length ? { riders: row.riders.map(r => r.order_number) } : {}) })
+      return answer === 'kept' ? 'kept' : answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
     }
     case 'ask': {
       const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
@@ -136,7 +136,7 @@ async function ask(row: WatchRow, { courier, numbers }: Extract<Action, { do: 'a
   const unread = picked.find(answer => answer.state === 'unknown'), proven = picked.flatMap(answer => (answer.state === 'proven' ? [answer] : [])), mixed = !unread && proven.length < numbers.length
   const not = numbers.filter((_, at) => picked[at]!.state !== 'proven'), first = proven.sort((a, b) => a.at - b.at)[0], many = numbers.length > 1
   const alert: AlertInput = unread
-    ? { kind: 'cancel_failed', key: `cancel_failed:${courier}:${numbers[0]}:unread:${istDay(now)}`, headline: `${row.order_name}'s ${courier} number${many ? 's' : ''} ${numbers.join(', ')} ${many ? 'are' : 'is'} not cancelled: ${courier} could not be read (${unread.state === 'unknown' ? unread.why : ''}).`, lines: [`It was put on hold after the pickup time. Loupe asks ${courier} again at the next sweep, every 30 minutes.`], orders: [row.order_number] }
+    ? { kind: 'cancel_failed', key: `cancel_failed:${courier}:${numbers[0]}:unread:${istDay(now)}`, headline: `${row.order_name}'s ${courier} number${many ? 's' : ''} ${numbers.join(', ')} ${many ? 'are' : 'is'} not cancelled: ${courier} could not be read (${unread.state === 'unknown' ? unread.why : ''}).`, lines: [`It was put on hold after the pickup time. Loupe asks ${courier} again at the next sweep, every 30 minutes.`], orders: [row.order_number], team: true }
     : mixed ? { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${numbers[0]}:mixed`, headline: `${row.order_name} was put on hold after the pickup time: one box is with the courier, one is not.`, lines: [`${courier} has ${numbers.filter(number => !not.includes(number)).join(', ')}; not ${not.join(', ')}.`, 'Nothing is cancelled. Ask the owner.'], orders: [row.order_number] }
       : { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${numbers[0]}`, headline: `${row.order_name} was put on hold after the pickup time, but ${courier} has the parcel (${first!.by}, ${when(first!.at)}).`, lines: [`Its number${many ? 's' : ''} ${numbers.join(', ')} ${many ? 'are' : 'is'} not cancelled.`, 'Ask the owner.'], orders: [row.order_number] }
   const raised = await deps.raiseAlert(alert)
@@ -184,12 +184,13 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     }
     const run = (rows: readonly WatchRow[]) => each(rows, async (row, order) => {
       const changed: Action[] = []
-      let waits = false
+      let waits = false, stays = false
       try {
         for (const action of react(row, order, now, ctx)) {
           if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
+          if (stays && action.do === 'queue' && action.kind === 'club' && action.order) continue // re-check 4: its riders stay on a number that did not go
           const done = await apply(row, action, deps, now)
-          if (done === 'waits') waits = true
+          if (done === 'waits' || done === 'kept') { waits ||= done === 'waits'; stays = true }
           else if (done) changed.push(action)
         }
       }

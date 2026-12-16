@@ -5378,6 +5378,15 @@ mixed parcel there can lose one box (only the late hold's path decides per order
 tells the owner and the team at once, at any hour: "Qimati<B> was put on hold. Take its pieces out of Qimati<A>'s parcel
 (<number>)."
 
+After re-check 4: a pass whose carrier cancel waited or was kept queues no `club` page for its riders (`run` in watch.ts);
+when the cancel goes later the riders' page follows from the watcher's next pass, or from the waiting address page that
+cancels first at print (`cancelOwn` reads the rows riding on the number: after an address change they are another person's,
+so not in the print's own orders). A kept number's alert names its riders ("Also in that parcel: ..."). `lateChange`'s
+'unread' raises `cancel_failed:<courier>:<number>:unread:<day>` once a day ("...could not be read from <courier>; nothing
+was cancelled." / "Loupe asks again by itself."); an alert may ask for the team too (`team`), as both unread alerts do,
+while R4.3's give-up stays the owner's. Inside a print request the read stops at the request's deadline (`until`). P3's
+d9e63a7 (no-batch pages are never late pages) is confirmed on P1's own next-morning quiet settle.
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".

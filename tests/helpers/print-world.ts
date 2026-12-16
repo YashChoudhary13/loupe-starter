@@ -53,6 +53,8 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     kept: new Set<string>(),
     /** D215 seam C: numbers whose cancel requestCancel holds back ('morning': the night after a pickup; 'unread': the courier not read). */
     late: new Map<string, 'morning' | 'unread'>(),
+    /** Every cancel asked for, as `requestCancel` got it. */
+    asked: [] as CancelInput[],
   }
   let ids = 0
   const next = (prefix: string) => `${prefix}${++ids}`
@@ -155,6 +157,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     },
     requestCancel: async input => {
       await tick()
+      state.asked.push(input)
       if (state.kept.has(input.number)) return 'kept' // cancels.ts: never cancelled, never moved off the slip
       if (state.late.has(input.number)) return state.late.get(input.number)! // cancels.ts (seam C): not cancelled, not moved
       const held = row(input.orderId)?.strip.tracking

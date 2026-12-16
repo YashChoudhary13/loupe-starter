@@ -7,6 +7,7 @@ import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
 import { proofReader } from '@/lib/couriers'
+import { latePage, type PageFact } from '@/lib/dispatch/auto'
 import type { Picked } from '@/lib/couriers/proof'
 import { gid, held, order, printWorld, seedRow, T0 } from './helpers/print-world'
 
@@ -271,10 +272,10 @@ describe('D215 review, defect 1c: a release of a number the late-hold guard kept
 describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hold\'s wait, only a proof is acted on', () => {
   // The courier's own lag: a parcel in the van reads unproven for up to 3.43 h, so "not scanned" means nothing the same evening.
   const HELD = '2026-12-07T11:20:00Z', EVENING = new Date('2026-12-07T12:10:00Z'), MORNING = new Date('2026-12-08T03:35:00Z') // 16:50, 17:40, 09:05 IST
-  const keptLiveAt = async (answer: Picked, at: Date) => {
+  const keptLiveAt = async (answer: Picked, at: Date, paper = true) => {
     const w = printWorld({ open: [order(1)] })
     seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: HELD })
-    onPaper(w, 1, 'X1000000001')
+    if (paper) onPaper(w, 1, 'X1000000001')
     w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, answer]))
     w.state.now = new Date(at) // lifted at 17:30; the button prints at `at`
     await released(w, 1)
@@ -284,6 +285,11 @@ describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hol
     const { w } = await keptLiveAt({ state: 'unproven' }, EVENING)
     expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Waits for the courier\'s morning status (from 9:00 am).' })
     expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
+  })
+  it('round 4: a number with no booking page on paper (a row from before the print queue) is protected the same way', async () => {
+    const { w } = await keptLiveAt({ state: 'unproven' }, EVENING, false)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'PROOF_MORNING' })
+    expect([w.state.cancels, w.dtdc!.calls.book]).toEqual([[], []])
   })
   it('17:40, proven: settled quietly and In progress at once', async () => {
     const { w, outcome } = await keptLiveAt({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, EVENING)
@@ -341,6 +347,11 @@ describe('D215 re-check 3, fix 3: a number proven at release is kept, and no lat
   it('kept as the watcher\'s ask keeps it (a picked_up cancel row), the number still live', async () => {
     const w = await keptWorld()
     expect([[...w.state.kept], w.row(1).strip.tracking?.number]).toEqual([['X1000000001'], 'X1000000001'])
+  })
+  it('re-check 4, defect 2: P3\'s late-page rule (d9e63a7) never counts this quiet settle, the next morning in no batch', async () => {
+    const pages: PageFact[] = (await keptWorld()).pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at! }))
+    expect(pages).toContainEqual(expect.objectContaining({ batch_id: null, printed_at: '2026-12-08T03:35:00.000Z' }))
+    expect(latePage(pages, 'X1000000001', [{ id: gid(1), name: 'Qimati1', printed: T0.toISOString() }], { at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC')).toBeNull()
   })
   it('an address page later: not cancelled at the courier, not moved off the slip, no second number; the page says why', async () => {
     const w = await keptWorld()
@@ -462,5 +473,35 @@ describe('D215 seam C: a page whose cancel requestCancel holds back waits red, w
     expect(outcome).toBeInstanceOf(NewPageQueued)
     expect((outcome as Error).message).toBe('Qimati1: Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).')
     expect(queuePage).not.toHaveBeenCalled()
+  })
+})
+
+describe('D215 re-check 4, defect 1: an address page whose cancel goes at print hands its rider on', () => {
+  const moved = async (on: boolean) => {
+    const w = printWorld({ open: [order(1, {}, { address1: '9 New Road' }), order(2)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK')
+    seedRow(w, order(2), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } }, T0.toISOString(), 'CLUB')
+    onPaper(w, 1, 'X1000000001')
+    if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' }) // the watcher's, at night
+    await print(w).catch(() => null)
+    return w
+  }
+  it('on (09:05, unproven): the old number cancelled with its rider named, and the rider\'s club page queued', async () => {
+    const w = await moved(true)
+    expect([w.state.cancels.map(c => c.number), w.state.asked[0]?.riders]).toEqual([['X1000000001'], [2]])
+    expect(w.pagesOf(2).filter(p => p.kind === 'club').map(p => p.state)).toEqual(['queued'])
+  })
+  it('re-check 4, item 4: the cancel carries the print request\'s deadline, for the courier read it may make', async () => {
+    const w = printWorld({ open: [order(1, {}, { address1: '9 New Road' })] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK')
+    w.deps.workMs = 123_456
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    const until = w.state.asked[0]?.until ?? 0
+    expect(until > Date.now() + 100_000 && until <= Date.now() + 123_456).toBe(true)
+  })
+  it('switch not on: no page from print (the watcher queues it with its own cancel, as main)', async () => {
+    expect((await moved(false)).pagesOf(2).filter(p => p.kind === 'club')).toEqual([])
   })
 })
