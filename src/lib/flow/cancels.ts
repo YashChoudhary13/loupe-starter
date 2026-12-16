@@ -122,8 +122,10 @@ export interface CancelDeps {
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
   newToken(): string
-  /** D215 round 4, item 2 (AUTO_FULFIL on only): P3's strict proof for one number, read before its cancel is sent. */
-  proof?(courier: CourierId, number: string): Promise<Picked>
+  /** D215 round 4, item 2 (AUTO_FULFIL on only): P3's strict proof for these numbers, read before a cancel is sent. */
+  proof?(courier: CourierId, numbers: readonly string[]): Promise<Map<string, Picked>>
+  /** D215 partner round 5, item b (with `proof`): every cancel row of the order, to decide on its parcel as one. */
+  orderCancels?(orderId: string): Promise<{ number: string; state: CancelState; done_at: string | null }[]>
   /** How long one run works (40 s: the cron's call goes through Cloudflare's 100 s). Tests shorten it. */
   budgetMs?: number
 }
@@ -147,13 +149,19 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     // D215 round 4, item 2: the last line before any cancel goes to a courier, automatic, queued before the window, or the owner's
-    // own button: the courier is asked once; proven is never cancelled, unknown or unproven goes on as before.
-    if (!cancel.done_at && deps.proof && (await deps.proof(cancel.courier, cancel.number).catch(() => null))?.state === 'proven') {
-      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
-      run.pickedUp++
-      await deps.record(cancel.id, 'cancel.kept', what)
-      await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${cancel.number}): its cancel was not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
-      return
+    // own button: the courier is asked once; proven is never cancelled, unknown or unproven goes on as before. Round 5, item b:
+    // about the order's whole parcel: every number of it not sent yet, and one already kept keeps the rest (one alert).
+    if (!cancel.done_at && deps.proof) {
+      const rows = deps.orderCancels ? await deps.orderCancels(cancel.order_id).catch(() => []) : []
+      const numbers = [...new Set([cancel.number, ...rows.filter(row => !row.done_at && (row.state === 'due' || row.state === 'working')).map(row => row.number)])]
+      const kept = rows.some(row => row.state === 'picked_up'), answers = kept ? null : await deps.proof(cancel.courier, numbers).catch(() => null)
+      if (kept || numbers.some(n => answers?.get(n)?.state === 'proven')) {
+        if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
+        run.pickedUp++
+        await deps.record(cancel.id, 'cancel.kept', what)
+        await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${numbers.join(', ')}): ${numbers.length > 1 ? 'its cancels were' : 'its cancel was'} not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
+        return
+      }
     }
     let error: string
     try {
@@ -211,7 +219,14 @@ export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert'
   const read = serverEnv.autoFulfil === 'on' ? proofReader(serverEnv, fetch, 8_000) : null
   return {
     couriers, alert, newToken: randomUUID,
-    ...(read ? { proof: async (courier: CourierId, number: string): Promise<Picked> => (await read(courier, [number], new Map(), Date.now() + 10_000)).get(number) ?? { state: 'unknown', why: 'not read' } } : {}),
+    ...(read ? {
+      proof: (courier: CourierId, numbers: readonly string[]): Promise<Map<string, Picked>> => read(courier, numbers, new Map(), Date.now() + 10_000),
+      orderCancels: async (orderId: string) => {
+        const { data, error } = await supabaseServer().from('number_cancels').select('number,state,done_at').eq('shop_domain', shop()).eq('order_id', orderId)
+        if (error) throw new Error('The cancels could not be read.')
+        return (data ?? []) as { number: string; state: CancelState; done_at: string | null }[]
+      },
+    } : {}),
     claim: async (token, limit) => {
       const { data, error } = await supabaseServer().rpc('flow_claim_cancels', { p_shop: shop(), p_token: token, p_lease_seconds: 120, p_limit: limit })
       if (error) throw new Error('The cancels due could not be read.')
