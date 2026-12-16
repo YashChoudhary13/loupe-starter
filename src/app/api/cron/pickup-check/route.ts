@@ -10,10 +10,11 @@ export const maxDuration = 60
 const handlePost = createCronPostHandler({
   expectedSecret: () => serverEnv.cronSecret,
   run: async () => {
-    const { pickupCheck } = await import('@/lib/flow/morning')
-    const { pickupDeps } = await import('@/lib/flow/morning-store')
+    const { ensurePickup, pickupCheck } = await import('@/lib/flow/morning')
+    const store = await import('@/lib/flow/morning-store')
     const courier = serverEnv.delhiveryPickup ? (await import('@/lib/couriers/delhivery')).delhiveryCourier({ apiKey: serverEnv.delhiveryApiKey, one: null }) : undefined
-    return pickupCheck(new Date(), pickupDeps(serverEnv.delhiveryBooking, courier))
+    // Re-check C: the check runs the morning rescue itself first, so the wallet job's rescue in the same minute cannot race it.
+    return pickupCheck(new Date(), { ...store.pickupDeps(serverEnv.delhiveryBooking, courier), ...(courier ? { rescue: (now: Date) => ensurePickup(now, store.pickupRequestDeps(courier)) } : {}) })
   },
 })
 

@@ -258,6 +258,21 @@ describe('rule 4: the 12:00 check, Loupe booking the pickups', () => {
     expect(c.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:2026-12-16', headline: 'No Delhivery pickup is booked for today.',
       lines: ['Delhivery\'s tracking did not answer, so Loupe could not see which parcels wait.', 'If Delhivery parcels wait in the office, book a pickup for today on Delhivery One before 2 pm.'] }])
   })
+  it('review 2 (C): the check runs the rescue first, so a pickup it books in the same minute is not alerted about', async () => {
+    const stored = new Map<string, unknown>(), steps: string[] = []
+    const c = check([earlier(10300, '53190000000009')], {
+      state: async key => { steps.push(`read ${key}`); return stored.get(key) ?? null },
+      rescue: async () => { steps.push('rescue'); stored.set('pickup:delhivery:2026-12-16', { by: 'delhivery-pickup', at: NOON.toISOString(), id: 900000107, count: 1 }) },
+    })
+    expect(await c.run()).toEqual({ day: '2026-12-16', marked: true })
+    expect([steps, c.alerts]).toEqual([['rescue', 'read pickup:delhivery:2026-12-16'], []])
+    const broken = check([earlier(10300, '53190000000009')], { rescue: async () => { throw new Error('The courier check could not read its rows.') } })
+    expect(await broken.run()).toEqual({ day: '2026-12-16', parcels: 1, marked: false, alert: 'raised' }) // a rescue that breaks never stops the check
+    let called = false
+    const sunday = check([earlier(10300, '53190000000009')], { rescue: async () => { called = true } })
+    await sunday.run(ist('2026-12-20', '12:00'))
+    expect(called).toBe(false)
+  })
   it('review 2: on a Sunday Saturday\'s parcels wait for Monday by design, so no alert; on Monday the check runs', async () => {
     const saturday = { order: 10500, number: '53190000000010', day: '2026-12-19' }
     const sunday = check([saturday])

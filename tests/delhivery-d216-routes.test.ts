@@ -14,7 +14,7 @@ vi.mock('@/lib/flow/morning-store', () => ({
     waiting: async () => { if (mocks.broken) throw new Error('The courier check could not read its rows.'); return mocks.parcels }, request: async (day, count) => { mocks.requests.push([day, count]); return { id: 900000101, existed: false, day } },
     state: async () => null, saveOnce: async () => true, alert: async () => 'raised', record: async () => {},
   }),
-  pickupDeps: (booking: boolean, courier?: unknown): PickupDeps => { mocks.pickupDeps(booking, courier); return { booking, booked: async () => [], state: async () => null, alert: async () => 'raised' } },
+  pickupDeps: (booking: boolean, courier?: unknown): PickupDeps => { mocks.pickupDeps(booking, courier); return { booking, booked: async () => [], state: async () => null, alert: async () => 'raised', ...(courier ? { waiting: async () => mocks.parcels } : {}) } },
   pickupToday: mocks.pickupToday,
 }))
 import { POST as WALLET } from '@/app/api/cron/delhivery-wallet/route'
@@ -74,5 +74,12 @@ describe('the 12:00 route hands the check Delhivery\'s track only with DELHIVERY
     expect(mocks.pickupDeps).toHaveBeenLastCalledWith(true, expect.objectContaining({ id: 'Delhivery', track: expect.any(Function) }))
     await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_API_KEY: 'k' })
     expect(mocks.pickupDeps).toHaveBeenLastCalledWith(true, undefined)
+  })
+  it('review 2 (C): at 12:00 with the switch on, the check runs the morning rescue first; off, it never asks Delhivery', async () => {
+    vi.setSystemTime(new Date('2026-12-17T12:00:00+05:30')) // yesterday's parcel waits, no pickup stored for today
+    await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_API_KEY: 'k' })
+    expect(mocks.requests).toEqual([])
+    await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' })
+    expect(mocks.requests).toEqual([['2026-12-17', 1]])
   })
 })

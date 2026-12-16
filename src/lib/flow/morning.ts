@@ -293,6 +293,9 @@ export interface PickupDeps {
    * office (`stillHere`); throws a CourierError TRACK when Delhivery's track could not be read. Absent: the manual button's
    * check of today's bookings. */
   waiting?(from: string, to: string): Promise<BookedOn[]>
+  /** D216 (re-check C), with `waiting`: the morning rescue (`ensurePickup`), run before today's id is read, so a pickup the
+   * rescue books in the same minute is never alerted about. */
+  rescue?(now: Date): Promise<unknown>
   state(key: string): Promise<unknown>
   alert: MorningDeps['alert']
 }
@@ -302,7 +305,7 @@ export async function pickupCheck(now: Date, deps: PickupDeps): Promise<Record<s
   const day = istDay(now)
   if (!deps.booking) return { day, skipped: 'Delhivery booking is off' }
   if (istMinutes(now) < PICKUP_BY - 5) return { day, skipped: 'before 12:00 IST' } // a few minutes' slack: the cron fires once a day
-  if (deps.waiting) return waitingCheck(day, deps.waiting, deps)
+  if (deps.waiting) return waitingCheck(now, day, deps.waiting, deps)
   const booked = await deps.booked(day), parcels = new Set(booked.map(parcel => parcel.number)).size
   if (!parcels) return { day, parcels: 0 }
   if (await deps.state(pickupKey(day))) return { day, parcels, marked: true }
@@ -311,10 +314,11 @@ export async function pickupCheck(now: Date, deps: PickupDeps): Promise<Record<s
   return { day, parcels, marked: false, alert }
 }
 /** D216, DELHIVERY_PICKUP on: on a pickup day (review 2: never a Sunday, Saturday's parcels wait for Monday) with no pickup
- * stored for today, parcels of earlier days still in the office → the alert; today's own parcels go with the next day's
- * pickup. A failed track read alerts too: Loupe cannot tell what waits. */
-async function waitingCheck(day: string, waiting: NonNullable<PickupDeps['waiting']>, deps: PickupDeps): Promise<Record<string, unknown>> {
+ * stored for today (after the rescue has had its turn, re-check C), parcels of earlier days still in the office → the alert;
+ * today's own parcels go with the next day's pickup. A failed track read alerts too: Loupe cannot tell what waits. */
+async function waitingCheck(now: Date, day: string, waiting: NonNullable<PickupDeps['waiting']>, deps: PickupDeps): Promise<Record<string, unknown>> {
   if (!pickupDay(day)) return { day, skipped: 'no Delhivery pickup is due today' }
+  if (deps.rescue) await deps.rescue(now).catch(() => null) // its own failures are its alerts; the check reads on regardless
   if (await deps.state(pickupKey(day))) return { day, marked: true }
   const key = `no_pickup:${day}`, headline = 'No Delhivery pickup is booked for today.'
   let booked: BookedOn[]
