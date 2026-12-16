@@ -24,6 +24,8 @@ const entry = (courier: 'DTDC' | 'Delhivery', decision: string, booked: string, 
 const state = { at: NOW.toISOString(), mode: 'on', numbers: {
   X1000000001: entry('DTDC', 'wait', '2026-12-07T05:00:00Z'), X1000000002: entry('DTDC', 'wait', '2026-12-05T05:00:00Z', [9801]),
   '53190000000017': entry('Delhivery', 'wait', '2026-12-07T05:00:00Z'), X1000000003: entry('DTDC', 'skipped', '2026-12-07T05:00:00Z'), X1000000004: entry('DTDC', 'fulfilled', '2026-12-07T05:00:00Z'),
+  X1000000005: entry('DTDC', 'unread', '2026-12-05T05:00:00Z'), X1000000006: { ...entry('DTDC', 'unread', '2026-12-07T05:00:00Z'), errors: 3 },
+  X1000000007: { ...entry('DTDC', 'wait', '2026-12-07T05:00:00Z'), proof: { at: '2026-12-07T15:30:00Z', by: 'pickup_completed' } },
 } } as unknown as AutoState
 
 describe('the day report (D217)', () => {
@@ -37,6 +39,8 @@ describe('the day report (D217)', () => {
         'By hand: 1.',
         'Waiting for DTDC\'s scan: 2 (X1000000001, X1000000002).',
         'Waiting for Delhivery\'s scan: 1 (53190000000017).',
+        'Picked up, to be fulfilled at the next run: 1 (X1000000007).',
+        'Could not be read from DTDC: 2 (X1000000005, X1000000006).',
         'No courier scan for more than a day: 1 (X1000000002 Qimati9801).',
         'Held: 6.',
         'Alerts from today still open: 2 (Qimati10321, Qimati10330).',

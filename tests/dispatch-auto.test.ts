@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Trail } from '@/lib/couriers/proof'
 import { ACTOR, autoFulfil, beforeScan, BOX_GRACE_MS, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, STATE_KEY, type AutoDeps, type AutoMode, type AutoParcel, type AutoState, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
-import type { DispatchOrderDetail } from '@/lib/dispatch/types'
+import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
 import type { MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -92,10 +92,10 @@ describe('no proof, nothing happens', () => {
     expect(s.w.fulfil).not.toHaveBeenCalled(); expect(s.alertCalls).toEqual([]); expect(s.named('auto.skipped')).toEqual([])
     expect(s.last()).toMatchObject({ [X]: { decision: 'wait' }, [X2]: { decision: 'wait' } })
   })
-  it('a number the courier did not answer for keeps what the last run said', async () => {
+  it('a number the courier did not answer for could not be read: never "waiting for the courier\'s scan"', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: {} })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ read: 0, unread: 1 })
-    expect(s.last()[X]).toMatchObject({ decision: 'wait' })
+    expect(s.last()[X]).toMatchObject({ decision: 'unread' })
   })
   it('DTDC is read from 15:30 IST and at the morning run; Delhivery at every run', async () => {
     const make = () => setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: W, courier: 'Delhivery' }, [], 'Delhivery')], trails: { [X]: PICKED, [W]: DLV_PICKED } })
@@ -261,7 +261,7 @@ describe('the run itself', () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
     s.deps.clock = () => (s.w.fulfil.mock.calls.length ? RUN_MS : 0)
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1, later: 1 })
-    expect(s.last()[X2]).toMatchObject({ decision: 'wait' })
+    expect(s.last()[X2]).toMatchObject({ decision: 'wait', proof: { by: 'pickup_completed' } })
     s.deps.clock = () => 0
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1 })
     expect(s.w.fulfil).toHaveBeenCalledTimes(2)
@@ -280,6 +280,42 @@ describe('the run itself', () => {
     s.w.deps.readOrder = async id => { if (id === gid(1)) throw new Error('Shopify is down'); return real(id) }
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, fulfilled: 1 })
     expect(s.w.calls).toEqual(['fulfil fo2']); expect(s.alertCalls).toEqual([])
+    expect(s.last()[X]).toMatchObject({ decision: 'unread', errors: 1 })
+  })
+  it('a parcel that errors on 3 runs in a row: one failed alert, and it stays "could not be read"', async () => {
+    // Review probe P3: Shopify no longer returns a partner order.
+    const s = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
+    const real = s.w.deps.readOrder
+    s.w.deps.readOrder = async id => { if (id === gid(1)) throw new OrderUnavailableError(); return real(id) }
+    for (const errors of [1, 2]) {
+      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, alerts: { raised: 0 } })
+      expect(s.last()[X]).toMatchObject({ decision: 'unread', errors })
+    }
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ errors: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:2:${X}:failed`, orders: [1, 2], headline: `DTDC has parcel ${X}; Qimati2 was not fulfilled.`, lines: [expect.stringMatching(/^Why: Loupe could not check it on 3 runs in a row: This order is unavailable/), TYPE_BOX] }])
+    expect(s.last()[X]).toMatchObject({ decision: 'unread', errors: 3 })
+    await autoFulfil(NOW, s.deps)
+    expect(s.raised.size).toBe(1); expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['failed'])
+    expect(s.w.fulfil).not.toHaveBeenCalled()
+  })
+  it('a courier that answers nothing: one alert a day, DTDC after 16:35 with 10 or more numbers, Delhivery after 12:00 with 3 or more', async () => {
+    const dtdc = (count: number) => setup({ orders: Array.from({ length: count }, (_, i) => shopOrder(i + 1)), slips: Array.from({ length: count }, (_, i) => slip(i + 1, { number: `X${1_000_000_100 + i}` })), trails: {} })
+    const ten = dtdc(10)
+    expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), ten.deps)).toMatchObject({ unread: 10, alerts: { raised: 1 } }) // 17:00 IST
+    expect([...ten.raised.values()]).toEqual([{ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07', orders: [],
+      headline: 'DTDC\'s tracking could not be read: 0 of 10 numbers answered.', lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Fulfil the parcels that left at the scan in Dispatch (Type box).'] }])
+    expect(await autoFulfil(new Date('2026-12-07T12:00:00Z'), ten.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
+    const nine = dtdc(9)
+    expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), nine.deps)).toMatchObject({ alerts: { raised: 0 } })
+    const waybills = (count: number) => setup({ orders: Array.from({ length: count }, (_, i) => shopOrder(i + 1)), slips: Array.from({ length: count }, (_, i) => slip(i + 1, { number: String(53_190_000_000_100 + i), courier: 'Delhivery' }, [], 'Delhivery')), trails: {} })
+    const three = waybills(3)
+    expect(await autoFulfil(new Date('2026-12-07T06:15:00Z'), three.deps)).toMatchObject({ alerts: { raised: 0 } }) // 11:45 IST
+    expect(await autoFulfil(new Date('2026-12-07T07:00:00Z'), three.deps)).toMatchObject({ alerts: { raised: 1 } }) // 12:30 IST
+    expect([...three.raised.keys()]).toEqual(['left_without_scan:auto:unread:Delhivery:2026-12-07'])
+    expect(await autoFulfil(new Date('2026-12-07T07:00:00Z'), waybills(2).deps)).toMatchObject({ alerts: { raised: 0 } })
+    // Shadow alerts nothing.
+    const quiet = dtdc(10); quiet.deps.mode = 'shadow'
+    expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), quiet.deps)).toMatchObject({ alerts: { raised: 0 } }); expect(quiet.alertCalls).toEqual([])
   })
   it('the live engine handed to a fulfilment can never lift a hold or change a re-send', async () => {
     const w = world([shopOrder(1)], [slip(1, { number: X })])

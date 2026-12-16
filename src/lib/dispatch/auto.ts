@@ -40,6 +40,11 @@ const DAYS = 8
  * booking key is not asked all afternoon while the office prints. Delhivery (pickups 11:55 to 13:57) at every run. */
 export const DTDC_FROM = 15 * 60 + 30
 const MORNING_UNTIL = 11 * 60
+/** A courier that answers none of this many numbers in a run from this IST minute on is down for the job (review 3): one
+ * alert a day. DTDC's evening reads, Delhivery's after its pickups. */
+const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { DTDC: { from: 16 * 60 + 35, least: 10 }, Delhivery: { from: 12 * 60, least: 3 } }
+/** A parcel whose checks fail this many runs in a row is told (review 3). */
+const ERRORS_TOLD = 3
 
 /** A number Loupe booked whose parcel the courier may have: the live number of its carrying slip, read from the courier
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print. */
@@ -162,8 +167,9 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
   releaseHolds: async () => { throw new Error('Loupe never lifts a hold from the courier\'s scan.') },
   updateTracking: async () => { throw new Error('Loupe never changes a re-send from the courier\'s scan.') } })
 
-export type Decision = 'wait' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string } }
+/** `unread`: the courier did not answer for it, or its checks failed (`errors`, runs in a row); never "waiting". */
+export type Decision = 'wait' | 'unread' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -218,12 +224,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const parcels = found.filter(p => bookedAt(p) >= Date.parse(since)).sort((a, b) => bookedAt(b) - bookedAt(a))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
   /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
+  const asked = new Set<string>(), answered: Record<CourierId, { asked: number; answered: number }> = { DTDC: { asked: 0, answered: 0 }, Delhivery: { asked: 0, answered: 0 } }
   const readTrails = async (batch: readonly AutoParcel[]): Promise<Map<string, Trail>> => {
     const trails = new Map<string, Trail>()
     if (clock() >= start + RUN_MS) return trails
     await Promise.all((['DTDC', 'Delhivery'] as const).map(async id => {
       const read = deps.trails[id], numbers = batch.filter(p => p.read === id && (id !== 'DTDC' || dtdcOpen)).flatMap(p => [p.number, ...p.boxes])
-      if (read && numbers.length) for (const [number, trail] of await readStates({ id, track: read }, numbers, start + RUN_MS, { clock, sleep })) trails.set(number, trail)
+      if (!read || !numbers.length) return
+      for (const number of numbers) asked.add(number)
+      answered[id].asked += numbers.length
+      for (const [number, trail] of await readStates({ id, track: read }, numbers, start + RUN_MS, { clock, sleep })) { trails.set(number, trail); answered[id].answered++ }
     }))
     return trails
   }
@@ -238,13 +248,13 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not decided this run (DTDC before 15:30, the run's time used up, a refused call, a read that failed): it keeps what the
     // last run said, and the next run decides.
-    const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'wait' } }
+    const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'unread' } }
     const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], late?: string) => {
       set('skipped', { reason, ...(proof ? { proof } : {}) }); n.skipped++
       if (was?.decision !== 'skipped' || was.reason !== reason) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason, say, proof: proof ?? null }, ACTOR)
       if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, reason, say, late))]++
     }
-    if (!trails.has(p.number)) { keep(); n.unread++; continue }
+    if (!trails.has(p.number)) { if (asked.has(p.number)) set('unread'); else keep(); n.unread++; continue }
     n.read++
     const pre = beforeScan(p, trails, booked, now.getTime())
     if (pre.kind === 'wait') {
@@ -254,8 +264,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     }
     if (pre.kind === 'alert') { await skip(pre.reason, pre.say, pre.at !== undefined && pre.by ? { at: new Date(pre.at).toISOString(), by: pre.by } : undefined); continue }
     n.proven++
-    if (clock() >= start + RUN_MS) { keep(); n.later++; continue }
     const proof = { at: new Date(pre.at).toISOString(), by: pre.by }
+    // Proven, but the run's time is used up: picked up, decided at the next run.
+    if (clock() >= start + RUN_MS) { set('wait', { proof }); n.later++; continue }
     try {
       const plain = plainOf(await dryScan(p.number, deps.scan), { id: p.orderId, name: `Qimati${p.order}` })
       if (plain.kind === 'done') { set('done', { proof }); n.done++; continue }
@@ -275,10 +286,23 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (live.title === 'Not finished') await skip('failed', [live.say, ...live.lines.filter(line => line.tone === 'red').map(line => `${line.orderName}: ${line.say}`)].join(' '), proof)
       else if (!live.fulfilled) set(live.title === 'Already fulfilled' ? 'done' : 'wait', { proof }) // changed or busy since the read: decided again next run
     } catch (cause) {
-      // A read failed before anything was sent (the engine throws only then): nothing is decided for this parcel now.
-      console.error('auto-fulfil: parcel not decided', p.number, cause instanceof Error ? cause.message : String(cause))
-      keep(); n.errors++
+      // A read failed before anything was sent (the engine throws only then): nothing is decided for this parcel now; told
+      // once it has failed on 3 runs in a row.
+      const why = cause instanceof Error ? cause.message : String(cause), errors = (was?.decision === 'unread' ? was.errors ?? 0 : 0) + 1
+      console.error('auto-fulfil: parcel not decided', p.number, why)
+      set('unread', { errors, proof }); n.errors++
+      if (errors >= ERRORS_TOLD) {
+        const say = `Loupe could not check it on ${errors} runs in a row: ${why}`
+        if (errors === ERRORS_TOLD) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason: 'failed', say, proof }, ACTOR)
+        if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'failed', say))]++
+      }
     }
+  }
+  // A courier that answered nothing: once a day, so a silent evening is never mistaken for parcels still in the office.
+  if (deps.mode === 'on') for (const id of ['DTDC', 'Delhivery'] as const) {
+    const { asked: count, answered: got } = answered[id], silent = SILENT[id]
+    if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:${id}:${day}`, orders: [],
+      headline: `${id}'s tracking could not be read: 0 of ${count} numbers answered.`, lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Fulfil the parcels that left at the scan in Dispatch (Type box).'] })]++
   }
   // A courier event Loupe does not know, on a parcel with no proof yet: once a day per type, so a person classifies it.
   if (deps.mode === 'on') for (const { courier, type, number, order } of unknownTypes.values()) {
@@ -327,10 +351,17 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
     const parts = one ? (['courier', 'photo', 'hand', 'would'] as const).filter(source => one[source].size).map(source => (source === 'would' ? `${WORDS.would} ${one.would.size}` : carrier === 'By hand' ? `${one[source].size}` : `${one[source].size} ${WORDS[source]}`)) : []
     if (parts.length) lines.push(`${name}: ${parts.join(', ')}.`)
   }
-  const waiting = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait')
+  // A number decided `wait` with a proof is picked up and goes at the next run (the run's time ran out, or it changed).
+  const waiting = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && !entry.proof)
   for (const courier of ['DTDC', 'Delhivery'] as const) {
     const mine = waiting.filter(([, entry]) => entry.courier === courier).map(([number]) => number)
     if (mine.length) lines.push(`Waiting for ${courier}'s scan: ${mine.length} (${listed(mine)}).`)
+  }
+  const pending = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && entry.proof).map(([number]) => number)
+  if (pending.length) lines.push(`Picked up, to be fulfilled at the next run: ${pending.length} (${listed(pending)}).`)
+  for (const courier of ['DTDC', 'Delhivery'] as const) {
+    const unread = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'unread' && entry.courier === courier).map(([number]) => number)
+    if (unread.length) lines.push(`Could not be read from ${courier}: ${unread.length} (${listed(unread)}).`)
   }
   const old = waiting.filter(([, entry]) => f.now.getTime() - Date.parse(entry.booked) > DAY_MS).map(([number, entry]) => `${number} Qimati${entry.orders[0]}`)
   if (old.length) lines.push(`No courier scan for more than a day: ${old.length} (${listed(old, 5)}).`)
