@@ -208,12 +208,15 @@ async function numberUse(typed: TypedDeps, number: string): Promise<PairFacts['u
 }
 
 const REPORT_MAX = 3900 // one WhatsApp text holds 4,096 characters
+const WOULD_SHOWN = 30
 
 /** The one message after END: counts first, then only what needs a person, each saying what to do. */
 export function photoReport(result: PhotoResult, mode: 'shadow' | 'on'): string {
   if (!result.photos) return '📦 *Tracking window*: no parcel photo reached Loupe in this window.'
   const lines = [`📦 *Tracking window*${mode === 'shadow' ? ' (trial: nothing was sent to Shopify)' : ''}: ${count(result.photos, 'photo')}.`]
-  lines.push(mode === 'on' ? `✅ Fulfilled from the photos: ${count(result.fulfilled, 'order')}` : `🧪 Would fulfil from the photos: ${result.would.length}${result.would.length ? ` (${result.would.join(', ')})` : ''}`)
+  // The list is capped so the lines for a person always fit; every decision is also a `parcel.photo` event.
+  const shown = result.would.slice(0, WOULD_SHOWN).join(', ') + (result.would.length > WOULD_SHOWN ? ` and ${result.would.length - WOULD_SHOWN} more` : '')
+  lines.push(mode === 'on' ? `✅ Fulfilled from the photos: ${count(result.fulfilled, 'order')}` : `🧪 Would fulfil from the photos: ${result.would.length}${result.would.length ? ` (${shown})` : ''}`)
   lines.push(`☑️ X and Delhivery parcels: ${result.booked} (their scan fulfils them)`)
   if (result.already) lines.push(`✔️ Already fulfilled: ${count(result.already, 'order')}`)
   lines.push(result.person.length ? `👀 *For a person* (${result.person.length}):` : 'Nothing needs a person.')

@@ -280,6 +280,14 @@ describe('the report after END (photoReport)', () => {
     expect(photoReport({ ...base, already: 0, person: [] }, 'on')).not.toContain('Already fulfilled')
     expect(photoReport({ ...base, photos: 0 }, 'on')).toBe('📦 *Tracking window*: no parcel photo reached Loupe in this window.')
   })
+  it('shows at most 30 of the parcels it would fulfil, so the lines for a person still fit', () => {
+    const would = Array.from({ length: 45 }, (_, n) => `Qimati${10000 + n} D10296${String(n).padStart(5, '0')}`)
+    const text = photoReport({ ...base, would }, 'shadow')
+    expect(text).toContain('🧪 Would fulfil from the photos: 45 (Qimati10000 D1029600000, ')
+    expect(text).toContain('Qimati10029 D1029600029 and 15 more)')
+    expect(text).not.toContain('Qimati10030 ')
+    expect(text).toContain('• Qimati10200 left on V1005407418')
+  })
   it('fits one WhatsApp message', () => {
     expect(photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) }, 'on').length).toBeLessThanOrEqual(3901)
   })

@@ -48,7 +48,7 @@ sender gets one report listing only what needs a person; behind `PHOTO_FULFIL`, 
   pairs (6 D, 3 Tirupati, 1 V), about 0.65 s a photograph; the 22nd is an older slip printed without an order barcode.
   The installed @zxing/library read 10 of 22.
 - `npx vitest run`: 208 files pass; the 23 that fail are the database and Shopify-secret tests that refuse on this Mac
-  (no .env, the server-3 marker), the same 23 files on f2cdd69. New: `find-decode` (12), `find-photos` (24),
+  (no .env, the server-3 marker), the same 23 files on f2cdd69. New: `find-decode` (12), `find-photos` (25),
   `find-window-photos` (12), all on drawn barcodes and stand-ins, never a real photograph or a live system.
 - `npx tsc --noEmit` clean; `npx eslint src/lib/find tests/find-*.test.ts` clean; `npx next build` passes.
 
