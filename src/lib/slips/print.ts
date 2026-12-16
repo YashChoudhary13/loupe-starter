@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ProofRead } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
@@ -31,8 +32,9 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * printed_at unless it printed HOLD. */
 /** `firstPaper` (D202): the same, on paper only (a quiet release is in no batch): the date a later page's "more lines on the
  * slip printed ..." names; null prints the full list. */
-/** `paperNumber` (D215): the order's own number on its last label that reached paper (`paperNumberOf`). */
-export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null }
+/** `paperNumber` (D215): the order's own number on its last label that reached paper (`paperNumberOf`). `booked` (D215): when the
+ * page that booked each of its numbers printed (`bookedOf`). */
+export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null; booked?: Record<string, string> }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
  * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
  * items too (`detail.bare`), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
@@ -44,6 +46,12 @@ export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | 
 /** D215, one definition for the store and its fake: the number the order's latest parcel page on paper booked (a box or a
  * re-send has its own label); null when none did, as for an order printed HOLD only, or a number that never reached paper. */
 const PARCEL_PAGES: ReadonlySet<string> = new Set(['slip', 'released', 'address', 'courier', 'club'])
+/** D215, one definition for the store and its fake: when the page that booked each number printed (the earliest, if two did). */
+export const bookedOf = (pages: readonly { printed_at: string | null; booked_number?: string | null }[]): Record<string, string> => {
+  const out: Record<string, string> = {}
+  for (const page of pages) if (page.booked_number && page.printed_at && !(out[page.booked_number] && Date.parse(out[page.booked_number]!) <= Date.parse(page.printed_at))) out[page.booked_number] = page.printed_at
+  return out
+}
 export const paperNumberOf = (pages: readonly { state: string; printed_at: string | null; batch_id?: string | null; kind?: string; booked_number?: string | null }[]): string | null =>
   pages.filter(page => page.state === 'printed' && page.printed_at && page.batch_id && page.booked_number && PARCEL_PAGES.has(page.kind ?? '')).sort((a, b) => a.printed_at!.localeCompare(b.printed_at!)).at(-1)?.booked_number ?? null
 /** Hard rule 6 (`flow_book`): a booking recorded only while the page's claim is this request's, with the page's number and
@@ -137,6 +145,9 @@ export interface PrintDeps {
   /** D212: the paper watch is on: a page that goes on paper marks its order In progress once the printer confirms it
    * (`paper-watch.ts`), never in this request. */
   paperWatch?: boolean
+  /** D215 (review, defect 1c): P3's strict proof, given only with AUTO_FULFIL on: a release of a number the late-hold guard kept live
+   * asks the courier first (`book.ts`). */
+  pickedUp?: ProofRead
 }
 /** `needAddress` (R1.4): orders whose slip printed without an address and still have none. `pairs` (R0, point 27): the
  * same customer by the packing-list rules at different addresses, which Loupe never clubs; the owner sees them. */
@@ -279,7 +290,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const printed: Ready[] = [], quiet: Ready[] = []
   for (const done of ready) {
     if (done.quiet) {
-      const on = done.strip.ridesOn, reason = `released: rides on Qimati${on?.order} (${on?.number}), no new page`
+      const on = done.strip.ridesOn, reason = on ? `released: rides on Qimati${on.order} (${on.number}), no new page` : `released: the courier has its parcel (${done.booked}), no new page`
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
       if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
     } else {

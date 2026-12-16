@@ -6,6 +6,7 @@ import { firstPrintedOf, paperNumberOf, printSlips, type PrintOutcome } from '@/
 import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
+import type { Picked } from '@/lib/couriers/proof'
 import { gid, held, order, printWorld, seedRow, T0 } from './helpers/print-world'
 
 /** D215 (R4.5 as the owner changed it on 16 Dec 2026): with RELEASE_STRIP=on a released page is "Order ID: Qimati<n>   Hold ->
@@ -223,5 +224,44 @@ describe('D215: the bare page itself', () => {
   })
   it('an order Shopify could not return still says which order and Hold -> In progress', () => {
     expect(doc([row({})], [])).toContain(`<section class="slip PACK">${TOP}<div class=mark>`)
+  })
+})
+
+describe('D215 review, defect 1c: a release of a number the late-hold guard kept live asks the courier first', () => {
+  const LATE = '2026-12-07T11:15:00Z' // the hold first seen at 16:45 IST; the slip, with X1000000001, printed at 10:30 IST (T0)
+  /** Printed PACK with X1000000001 by its first page; held late, so the number stayed live; lifted, its released page queued. */
+  const keptLive = async (answer: Picked | null, heldAt = LATE) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: heldAt })
+    onPaper(w, 1, 'X1000000001')
+    const asked: string[][] = []
+    if (answer) w.deps.pickedUp = async (courier, numbers) => { asked.push([courier, ...numbers]); return new Map(numbers.map(n => [n, answer])) }
+    w.advance(24 * 3_600_000) // printed the next morning
+    await released(w, 1)
+    return { w, asked, outcome: await print(w).catch((error: Error) => error) }
+  }
+  it('proven: no cancel, no new booking, no page; the order goes In progress on its live number, for P3 to fulfil', async () => {
+    const { w, asked, outcome } = await keptLive({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' })
+    expect(asked).toEqual([['DTDC', 'X1000000001']])
+    expect(outcome).toMatchObject({ printed: 0, batchId: null, dropped: [{ name: 'Qimati1', reason: 'released: the courier has its parcel (X1000000001), no new page' }] })
+    expect([w.state.cancels, w.dtdc!.calls.book]).toEqual([[], []])
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'printed', batch_id: null, detail: { quiet: true } })
+    expect([w.row(1).strip.tracking?.number, w.row(1).held_at, w.state.reported]).toEqual(['X1000000001', null, ['fo1']])
+  })
+  it('unknown: nothing cancelled or booked; the page waits red and is asked again at the next print', async () => {
+    const { w } = await keptLive({ state: 'unknown', why: 'not read' })
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'wait', red_code: 'PROOF_UNREAD', next_try_at: new Date(w.state.now.getTime() + 5 * 60_000).toISOString() })
+    expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
+  })
+  it('unproven: as before: the old number cancelled for the hold, a new one booked, the page printed', async () => {
+    const { w, outcome } = await keptLive({ state: 'unproven' })
+    expect(outcome).toMatchObject({ printed: 1, booked: { Qimati1: 'X9000000001' } })
+    expect(w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000000001', reason: 'hold' })])
+  })
+  it('only a number the guard kept: a hold seen before the pickup time, or the switch off (no reader), is never asked', async () => {
+    const early = await keptLive({ state: 'proven', at: 0, by: 'pickup_completed' }, '2026-12-07T08:30:00Z') // 14:00 IST: its cancel had not gone through
+    expect([early.asked, early.w.dtdc!.calls.book.length]).toEqual([[], 1])
+    const off = await keptLive(null)
+    expect([off.w.state.cancels.map(c => c.number), off.w.dtdc!.calls.book.length]).toEqual([['X1000000001'], 1])
   })
 })

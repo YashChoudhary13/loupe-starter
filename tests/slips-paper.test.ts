@@ -21,7 +21,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: str
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({ email: 'op@example.test', role: 'operator' }), actorFor: (operator: { email: string }) => operator.email, NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: { delhiveryPhones: '', delhiveryApiKey: '' } }))
-vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC' }))
+vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC', proofReader: () => 'the courier proof reader' }))
 vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))
 vi.mock('@/lib/slips/print', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/print')>()), printSlips: mocks.printSlips }))
 vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/store')>()), loadBatch: mocks.loadBatch, rowsOf: mocks.rowsOf, record: mocks.record }))
@@ -165,6 +165,23 @@ describe('a print request\'s answer (points 36 and 37)', () => {
     mocks.printSlips.mockResolvedValueOnce({ ...outcome, printed: 1, left: 1, batchId: BATCH, rows: [{ ...stored(1), page: { kind: 'slip', detail: {}, firstPrinted: null, number: 'X9000000001' } }], orders: [order(1)] })
     const some = await post()
     expect(some.status).toBe(200); expect(some.headers.get('x-loupe-left')).toBe('1'); expect(some.headers.get('x-loupe-batch')).toBe(BATCH)
+  })
+})
+
+describe('D215 review, defect 1c and d: the print queue gets the courier proof reader only with AUTO_FULFIL on', () => {
+  const post = () => printRoute(new Request('https://ship.qimati-eng.site/api/slips', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'content-type': 'application/x-www-form-urlencoded' }, body: 'from=' }))
+  const empty = { printed: 0, baseline: 0, marks: {}, booked: {}, red: [], questions: [], dropped: [], failed: [], left: 0, leftOut: [], printedAt: '2026-12-07T05:00:00Z', rows: [], orders: [], batchId: null }
+  it('on: given; off, shadow or unset: absent, so no courier is read', async () => {
+    const { serverEnv } = await import('@/lib/env') as unknown as { serverEnv: Record<string, unknown> }
+    const given: unknown[] = []
+    for (const mode of ['on', 'shadow', 'off', undefined]) {
+      serverEnv.autoFulfil = mode
+      mocks.printSlips.mockResolvedValueOnce(empty)
+      await post()
+      given.push((mocks.printSlips.mock.calls.at(-1)![2] as { pickedUp?: unknown }).pickedUp)
+    }
+    delete serverEnv.autoFulfil
+    expect(given).toEqual(['the courier proof reader', undefined, undefined, undefined])
   })
 })
 

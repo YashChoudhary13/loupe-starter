@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { delhiveryTrailsOf, dtdcTrails, pickedUp, type Picked, type TrailRead } from '@/lib/couriers/proof'
+import { proofReader } from '@/lib/couriers'
+import type { Picked } from '@/lib/couriers/proof'
 import type { CourierId } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
 import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
@@ -346,14 +347,11 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
   }
 }
 
-/** D215 (review, defect 1): P3's proof with the couriers' keys (a courier with no key is never read: its answer is unknown), and
- * the `picked_up` cancel that keeps a number live. */
+/** D215 (review, defect 1): P3's proof with the couriers' keys (`proofReader`), and the `picked_up` cancel that keeps a number live. */
 function liveProof(shop: string): LateProof {
-  const { apiKey } = serverEnv.dtdc, delhiveryKey = serverEnv.delhiveryApiKey
-  const trails: Partial<Record<CourierId, TrailRead>> = { ...(apiKey ? { DTDC: dtdcTrails(apiKey) } : {}), ...(delhiveryKey ? { Delhivery: delhiveryTrailsOf(delhiveryKey) } : {}) }
   const cancels = () => supabaseServer().from('number_cancels')
   return {
-    read: async (courier, numbers, booked) => { const trail = trails[courier]; return trail ? pickedUp(courier, numbers, trail, { booked }) : new Map(numbers.map((n): [string, Picked] => [n, { state: 'unknown', why: `${courier} is not set up in Loupe` }])) },
+    read: proofReader(serverEnv),
     kept: async (courier, number) => {
       const { data, error } = await cancels().select('id').eq('shop_domain', shop).eq('courier', courier).eq('number', number).eq('state', 'picked_up').limit(1)
       if (error) throw new Error(READ_FAILED)

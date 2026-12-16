@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { CourierError, type Courier, type CourierId, type CourierLabel } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
+import { lateHold } from '@/lib/flow/react'
 import { boxReference, lineChanges, liveNumbers, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { RedKind, SlipPage } from '@/lib/flow/pages'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
@@ -81,6 +82,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
@@ -171,6 +173,21 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const decided = await decide(ctx, page, order, courier.id)
   if (decided.kind === 'settled') return decided.ready
   return book(ctx, page, order, courier, 'parcel', decided.pieces, decided.travellers, again)
+}
+
+/** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
+ * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven: no cancel, no booking,
+ * no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it. Not known: the page
+ * waits red for the next print. Unproven, or no such number (undefined): the release goes on as before. */
+async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredRow): Promise<Ready | null | undefined> {
+  const strip = ctx.strips.get(order.id) ?? row.strip
+  const kept = liveNumbers(strip).filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, new Date(row.held_at!)))
+  if (!kept.length) return undefined
+  const answers = await ctx.deps.pickedUp!(kept[0]!.courier, kept.map(held => held.number), new Map(kept.map(held => [held.number, Date.parse(row.booked![held.number]!)])))
+  const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown')
+  if (states.includes('unknown')) return red(ctx, page, 'wait', `${kept[0]!.courier} could not say whether it has ${kept.map(held => held.number).join(', ')}, kept live after a late hold; Loupe asks again before it cancels or books anything.`, 'PROOF_UNREAD')
+  if (!states.includes('proven')) return undefined
+  return { page, order, mark: ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: kept[0]!.number, quiet: true }
 }
 
 /** C's `decideParcel`, carried out (design 2.4): ask, wait, ride (no booking; the cancelled numbers go to the cancel queue

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
-import { canBook, couriers } from '@/lib/couriers'
+import { canBook, couriers, proofReader } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
 import { raiseAlert } from '@/lib/flow/alerts'
@@ -68,6 +68,7 @@ export async function POST(request: Request) {
       alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
       now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
       paperWatch: paperWatchOn(), // D212: In progress once the printer confirms the paper
+      ...(serverEnv.autoFulfil === 'on' ? { pickedUp: proofReader(serverEnv) } : {}), // D215, defect 1c: never read with the switch off
     }, onlyNumber)
     if (!outcome.printed) return text(nothingPrinted(outcome), 409, outcome.left)
     const html = renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: `Qimati packing slips ${outcome.printedAt.slice(0, 10)}`, printedBy: by, printedAt: outcome.printedAt, backHref: '/dispatch/print' })

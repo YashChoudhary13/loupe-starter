@@ -5,7 +5,7 @@ import type { QueuePageInput, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput } from '@/lib/flow/types'
 import type { CarrierCheck } from '@/lib/slips/carrier'
 import type { DecideParcel } from '@/lib/slips/club'
-import { firstPrintedOf, HEALTHY, paperNumberOf, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
+import { bookedOf, firstPrintedOf, HEALTHY, paperNumberOf, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
 import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
 
 /**
@@ -103,7 +103,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       await tick()
       return ids.flatMap(id => {
         const r = row(id); if (!r) return []
-        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
+        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)), booked: bookedOf([...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
       })
     },
     rowsByNumbers: async numbers => { await tick(); return [...state.rows.values()].filter(r => numbers.includes(r.order_number)).map(r => ({ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === r.order_id)) }) as StoredRow) },

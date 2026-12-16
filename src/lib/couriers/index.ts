@@ -1,6 +1,7 @@
 import { dtdcConfigured, type DtdcConfig } from '@/lib/slips/dtdc'
 import { delhiveryCourier, type DelhiveryOneConfig } from './delhivery'
 import { dtdcCourier } from './dtdc'
+import { delhiveryTrailsOf, dtdcTrails, pickedUp, type Picked, type TrailRead } from './proof'
 import type { CourierId, Couriers } from './types'
 
 /** The couriers Loupe books at print (R1.5), from the server's env (D192). A courier whose settings are missing is
@@ -18,3 +19,13 @@ export function couriers(env: CourierEnv, send: typeof fetch = fetch): Couriers 
  * `DELHIVERY_BOOKING` is exactly `on` (`serverEnv.delhiveryBooking`). The print pipeline asks this before every booking;
  * a parcel it says no to prints naming the courier with no number, as before D194. */
 export const canBook = (courier: CourierId, env: { delhiveryBooking: boolean }): boolean => courier === 'DTDC' || env.delhiveryBooking
+/** D215 (review, defect 1): P3's strict proof (`pickedUp`) of these numbers, read with the couriers' keys; a courier without its
+ * key is never read and answers unknown. Given to the order watcher and the print queue only with AUTO_FULFIL on. */
+export type ProofRead = (courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>) => Promise<Map<string, Picked>>
+export function proofReader(env: { dtdc: { apiKey: string }; delhiveryApiKey: string }, send: typeof fetch = fetch): ProofRead {
+  const trails: Partial<Record<CourierId, TrailRead>> = { ...(env.dtdc.apiKey ? { DTDC: dtdcTrails(env.dtdc.apiKey, send) } : {}), ...(env.delhiveryApiKey ? { Delhivery: delhiveryTrailsOf(env.delhiveryApiKey, send) } : {}) }
+  return async (courier, numbers, booked) => {
+    const read = trails[courier]
+    return read ? pickedUp(courier, numbers, read, { booked }) : new Map(numbers.map((number): [string, Picked] => [number, { state: 'unknown', why: `${courier} is not set up in Loupe` }]))
+  }
+}
