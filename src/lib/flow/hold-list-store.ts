@@ -4,7 +4,8 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { serverEnv } from '@/lib/env'
 import { holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
-import { gapOf, holdListCheck, loadCheck } from './last-check-store'
+import { gapOf } from './last-check'
+import { holdListCheck, loadCheck } from './last-check-store'
 
 /** `hold_lists` and the slip rows the hold list reads (D197). One list per shop and day. */
 const FIELDS = 'id,day,rows,printed_at,printed_by,auto_printed_at,checked_at,checked_by'

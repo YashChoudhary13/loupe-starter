@@ -55,6 +55,8 @@ export const PAPER_LATE = 'Not confirmed by the printer after 10 minutes; nothin
 /** D212 (review 3): every print this page starts has its own Windows job name, so a job under the page's own tab title can
  * only be a print whose name did not take. A batch's is `Qimati slips <id>` (the watch reads it); these name no batch. */
 export const HOLD_LIST_JOB = 'Qimati hold list'
+/** D215: a courier's last check before its pickup, from the same hook as the hold list. */
+export const CHECK_PATH = '/api/slips/last-check', CHECK_JOB = 'Qimati check before the pickup'
 export const reprintJob = (order: string) => `Qimati reprint ${order}`
 /** Shown for a batch printed on this page whose acknowledgement failed. */
 export const PRINTED_NOT_RECORDED = 'Printed here, not recorded. Press Print now only if the paper did not come out.'

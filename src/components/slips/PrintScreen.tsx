@@ -8,7 +8,7 @@ import { TOP_LINE, type PageKind } from '@/lib/flow/types'
 import { AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import { AT_PRINTER, type Mark } from '@/lib/slips/types'
-import { autoWork, HOLD_LIST_JOB, PRINTED_NOT_RECORDED, printer, reprintJob, type Stage } from './printer'
+import { autoWork, CHECK_JOB, CHECK_PATH, HOLD_LIST_JOB, PRINTED_NOT_RECORDED, printer, reprintJob, type Stage } from './printer'
 
 export interface PreviewRow { id: string; number: number; name: string; mark: Mark; detail: string; flags: string[]; how: string[]; customer: string; phone: string; city: string; units: number; status: string }
 /** `paper` (D212, paper watch on only): on paper, only sent to the printer, or closed; `atPrinter`: a job of it may still be
@@ -29,6 +29,8 @@ export interface PrintScreenProps {
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
   /** The office PC's copy of the day's hold list is due on this read (D197): `useHoldListPrint` prints it once. */
   holdDue?: boolean
+  /** D215, AUTO_FULFIL on: a courier's last check before its pickup is due on this read (a line on it, its PC copy not out). */
+  checkDue?: boolean
   /** D212: batches not on paper beyond the ones listed (the list shows the 10 oldest). */
   unackedMore?: number
 }
@@ -99,7 +101,7 @@ export async function paperCameOut(batchId: string): Promise<{ ok: boolean; mess
 const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
 const RED_WORD: Record<NonNullable<WaitingPage['red']>, string> = { account: 'Courier not booking', check: 'No courier yet', answer_lost: 'Answer lost', wait: 'Waits for its parcel' }
 
-export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false, unackedMore = 0 }: PrintScreenProps) {
+export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false, checkDue = false, unackedMore = 0 }: PrintScreenProps) {
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
@@ -119,7 +121,8 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   const office = !!auto // D212: only the office PC's own page is in front of the watched printer
   const run = useMemo(() => printer({ fetch: (path, init) => fetch(path, init), printDocument, stage: setStage, note: setNote, left: setLeft, unrecorded: setUnrecorded, refresh: () => router.refresh(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), office }), [router, office])
   const printFrom = run.printFrom, printBatch = run.printBatch
-  useHoldListPrint(holdDue, auto?.readAt, stage !== 'idle', (path, init) => printFrom(path, init, HOLD_LIST_JOB))
+  // The hold list after 4:30 pm, a courier's check before it (never both on one read): one hook, the paper named by its route.
+  useHoldListPrint(holdDue || checkDue, auto?.readAt, stage !== 'idle', (path, init) => printFrom(path, init, path === CHECK_PATH ? CHECK_JOB : HOLD_LIST_JOB), holdDue ? undefined : CHECK_PATH)
   const printAll = () => run.printAll(from)
   const print = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); return printAll() }
   /** One button on a waiting page: the server action, its answer shown on the row, the list read again. */

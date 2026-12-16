@@ -1,5 +1,6 @@
 import { currentOperator, requireOperatorWith } from '@/lib/auth/authorize'
 import { holdListDueToday } from '@/lib/flow/hold-list-store'
+import { courierCheckDueNow } from '@/lib/flow/last-check-store'
 import { pickupToday } from '@/lib/flow/morning-store'
 import { serverEnv } from '@/lib/env'
 import { PickupMark } from './PickupMark'
@@ -40,6 +41,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   const admin = (await currentOperator())?.role === 'admin'
   // The office PC's page prints the day's hold list by itself after 4:30 pm (D197, R4.6): the server says when its copy is due.
   const holdDue = auto ? await holdListDueToday() : false
+  // D215, AUTO_FULFIL on: a courier's last check before its pickup, printed by the same page when it has a line.
+  const checkDue = auto && !holdDue ? await courierCheckDueNow() : false
   // R6.8 (D200): a failed read only hides the button. D216: with DELHIVERY_PICKUP on Loupe books the pickup, so no button.
   const pickup = auto || serverEnv.delhiveryPickup ? null : await pickupToday(serverEnv.delhiveryBooking).catch(() => null)
   if (picked.status === 'fulfilled') {
@@ -67,7 +70,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
     ...(watched ? { auto: mayReprint(batch, alive), paper: batch.handed_count || batch.paper ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
     unackedMore = Math.max(0, (notOnPaper.value.total ?? 0) - unacked.length)
   } else problems.push('The batches not yet on paper could not be read.')
-  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} />
+  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} checkDue={checkDue} />
   // D199: the owner's parcel actions, owner only, never on the office PC's auto page; pinned under the screen, which scrolls itself.
   const mark = pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} /> // D200
   return admin && !auto ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>

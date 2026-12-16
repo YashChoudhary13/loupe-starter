@@ -28,6 +28,12 @@ describe('the Print slips page names the prints it starts itself', async () => {
     await seen.holdPrint!('/api/slips/hold-list', init)
     expect(seen.printFrom).toHaveBeenCalledWith('/api/slips/hold-list', init, 'Qimati hold list')
   })
+  it('D215: a courier\'s check before its pickup prints as "Qimati check before the pickup"', async () => {
+    seen.printFrom.mockClear()
+    const init = { method: 'POST', body: new URLSearchParams({ auto: '1' }) }
+    await seen.holdPrint!('/api/slips/last-check', init)
+    expect(seen.printFrom).toHaveBeenCalledWith('/api/slips/last-check', init, 'Qimati check before the pickup')
+  })
   it('a one-order reprint from Printed batches prints as "Qimati reprint <order>"', () => {
     seen.printFrom.mockClear()
     const reprint = seen.forms.find(form => typeof form.onSubmit === 'function' && form.action === undefined)!

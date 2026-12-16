@@ -4,9 +4,10 @@ import type { ScanDeps } from '@/lib/dispatch/scan'
 import { sameNumber } from '@/lib/dispatch/scan-plan'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
 import { addressKey } from '@/lib/slips/dtdc'
+import { istMinutes } from '@/lib/slips/auto'
 import { holdReason, num, PAID } from '@/lib/slips/plan'
 import { istDay } from './day'
-import type { CheckSection, HoldRow } from './hold-list'
+import { HoldListRefused, listDue, type CheckGap, type CheckSection, type HoldList, type HoldRow } from './hold-list'
 import type { MorningSlip } from './morning'
 import { cancelledOrRefunded, numberCancelled, openOrder } from './summary'
 import { TOP_LINE, type AlertInput, type PageKind } from './types'
@@ -163,4 +164,65 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
   await Promise.all(Array.from({ length: Math.max(1, deps.scanAtOnce ?? 4) }, work))
   if (missed.length) await told(`${plural(missed.length, 'parcel')} not checked.`, [...new Set(missed)].sort((a, b) => a - b))
   return { at, scope, rows: tidy(lines), parcels: parcels.length + gone.length, unchecked: missed.length }
+}
+
+// --- each courier's check before its pickup (lead, ruling 2) ----------------------------------------------------------
+
+/** When each courier's check runs, IST minutes: a named constant each, to move with the courier's van (pickup scans of 8 to
+ * 15 Dec: DTDC's earliest 15:54, Delhivery's 11:49). The owner's timed jobs call the route at these minutes. */
+export const DTDC_CHECK_AT = 15 * 60 + 40
+export const DELHIVERY_CHECK_AT = 11 * 60 + 15
+export const CHECK_AT: Readonly<Record<CourierId, number>> = { DTDC: DTDC_CHECK_AT, Delhivery: DELHIVERY_CHECK_AT }
+/** A check missed at its minute (the server down) still runs within the hour; after that its van has come. */
+const RUNS_FOR = 60
+/** Its time inside the route's 300 s (its timed job waits 295 s). */
+export const COURIER_CHECK_MS = 240_000
+const COURIERS: readonly CourierId[] = ['Delhivery', 'DTDC']
+export const courierChecksDue = (now: Date): CourierId[] => COURIERS.filter(courier => istMinutes(now) >= CHECK_AT[courier] && istMinutes(now) < CHECK_AT[courier] + RUNS_FOR)
+export interface CourierCheckDeps {
+  /** A check of this courier was made this IST day (its facts are kept). */
+  ran(courier: CourierId, day: string): Promise<boolean>
+  /** The check, run and kept (`runCheck`). */
+  run(courier: CourierId, day: string): Promise<LastCheck>
+}
+/** The timed job: each courier whose check is due and not made today, checked once. An empty check is kept and prints
+ * nothing; one that could not be completed has told the owner and the team. */
+export async function runCourierChecks(now: Date, deps: CourierCheckDeps): Promise<Record<string, unknown>> {
+  const day = istDay(now), due = courierChecksDue(now), out: Record<string, unknown> = { day }
+  if (!due.length) return { ...out, skipped: 'no courier\'s check is due now' }
+  for (const courier of due) {
+    if (await deps.ran(courier, day)) { out[courier] = 'already made today'; continue }
+    const check = await deps.run(courier, day)
+    out[courier] = { parcels: check.parcels, lines: check.rows.length, unchecked: check.unchecked, ...(check.unread ? { unread: true } : {}) }
+  }
+  return out
+}
+
+/** What the office PC needs to know of today's checks. */
+export interface CourierPaper { courier: CourierId; check: LastCheck | null; printed: boolean }
+/** Between the first check's minute and the 4:30 pm list (which carries every courier's lines from then on). */
+export const checksPrintable = (now: Date): boolean => istMinutes(now) >= Math.min(...Object.values(CHECK_AT)) && !listDue(now)
+const hasPaper = (check: LastCheck | null): check is LastCheck => !!check && (check.rows.length > 0 || check.unchecked > 0 || !!check.unread)
+/** What a check could not do, for its paper's one line; null when it was completed. */
+export const gapOf = (check: Pick<LastCheck, 'unchecked' | 'unread'> | null): CheckGap | null => (check && (check.unchecked > 0 || check.unread) ? { unchecked: check.unchecked, ...(check.unread ? { unread: true as const } : {}) } : null)
+/** The courier whose check the office PC prints now: made today, with a line or a gap (an empty check prints nothing,
+ * lead), its one copy not out yet. */
+export const courierCheckToPrint = (now: Date, papers: readonly CourierPaper[]): CourierId | null =>
+  (checksPrintable(now) ? papers.find(paper => !paper.printed && hasPaper(paper.check))?.courier ?? null : null)
+export interface PrintCheckDeps {
+  papers(day: string): Promise<CourierPaper[]>
+  /** The office PC's one copy of that courier's check today: true for the request that claims it. */
+  claim(courier: CourierId, day: string, by: string): Promise<boolean>
+  record(event: string, detail: Record<string, unknown>, by: string): Promise<void>
+}
+/** A courier's check as a paper: `auto` (the office PC) the one due now, claimed once; else `courier`'s check of today, again. */
+export async function printCourierCheck(now: Date, by: string, deps: PrintCheckDeps, { auto = false, courier }: { auto?: boolean; courier?: CourierId } = {}): Promise<{ courier: CourierId; list: HoldList }> {
+  const day = istDay(now), papers = await deps.papers(day)
+  const which = auto ? courierCheckToPrint(now, papers) : courier
+  const check = papers.find(paper => paper.courier === which)?.check ?? null
+  if (!which || !hasPaper(check)) throw new HoldListRefused('No check before the pickup to print now.')
+  if (auto && !(await deps.claim(which, day, by))) throw new HoldListRefused('The office PC already printed this check.')
+  await deps.record(auto ? 'last_check.printed' : 'last_check.reprinted', { courier: which, day, lines: check.rows.length, unchecked: check.unchecked }, by)
+  const gap = gapOf(check)
+  return { courier: which, list: { id: `last_check:${which}:${day}`, day, rows: check.rows, printedAt: now.toISOString(), printedBy: by, autoPrintedAt: null, checkedAt: null, checkedBy: null, ...(gap ? { check: gap } : {}) } }
 }

@@ -5,8 +5,9 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { readDispatchOrder, readDispatchOrders } from '@/lib/shopify/dispatch-orders'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
-import type { CheckGap } from './hold-list'
-import { gapAlert, lastCheck, UNREAD, type CheckDeps, type CheckScope, type CheckSlip, type LastCheck } from './last-check'
+import { serverEnv } from '@/lib/env'
+import { istDay } from './day'
+import { checksPrintable, COURIER_CHECK_MS, courierCheckToPrint, gapAlert, lastCheck, UNREAD, type CheckDeps, type CheckScope, type CheckSlip, type CourierCheckDeps, type CourierPaper, type LastCheck, type PrintCheckDeps } from './last-check'
 import { pickupMarkDeps, supabaseMorningDeps } from './morning-store'
 import { WAITING_STATES } from './summary'
 import type { PageKind } from './types'
@@ -79,7 +80,6 @@ const save = (key: string, value: unknown) => supabaseMorningDeps(new ShopifyCli
 /** A check's facts, kept so the paper printed from it says what it could not check. */
 export async function saveCheck(day: string, check: LastCheck): Promise<void> { await save(checkKey(check.scope, day), check) }
 export const loadCheck = async (scope: CheckScope, day: string): Promise<LastCheck | null> => ((await state(checkKey(scope, day))) as LastCheck | null) ?? null
-export const gapOf = (check: Pick<LastCheck, 'unchecked' | 'unread'> | null): CheckGap | null => (check && (check.unchecked > 0 || check.unread) ? { unchecked: check.unchecked, ...(check.unread ? { unread: true as const } : {}) } : null)
 /** The office PC's one copy of a courier's check: true for the request that claims it. */
 export const claimPrint = (scope: CheckScope, day: string, by: string): Promise<boolean> => pickupMarkDeps.saveOnce(`${checkKey(scope, day)}:printed`, { at: new Date().toISOString(), by })
 export const printedOf = async (scope: CheckScope, day: string): Promise<boolean> => !!(await state(`${checkKey(scope, day)}:printed`))
@@ -98,4 +98,15 @@ export async function runCheck(scope: CheckScope, day: string, budget: number, n
   }
   await saveCheck(day, check).catch(cause => console.error('last check: facts not saved', text(cause)))
   return check
+}
+
+/** The timed job at each courier's minute (lead, ruling 2). */
+export const courierCheckDeps: CourierCheckDeps = { ran: async (courier, day) => !!(await loadCheck(courier, day)), run: (courier, day) => runCheck(courier, day, COURIER_CHECK_MS) }
+const papers = (day: string): Promise<CourierPaper[]> => Promise.all((['Delhivery', 'DTDC'] as const).map(async courier => ({ courier, check: await loadCheck(courier, day), printed: await printedOf(courier, day) })))
+export const printCheckDeps: PrintCheckDeps = { papers, claim: claimPrint, record: (event, detail, by) => supabaseMorningDeps(new ShopifyClient(), {}).record(event, detail, by) }
+/** The office PC's page asks this on every read: a courier's check to print now. Never throws; reads nothing with the
+ * switch not on, nor before the first check's minute or after 4:30 pm. */
+export async function courierCheckDueNow(now = new Date()): Promise<boolean> {
+  if (serverEnv.autoFulfil !== 'on' || !checksPrintable(now)) return false
+  try { return !!courierCheckToPrint(now, await papers(istDay(now))) } catch (cause) { console.error('last check: due not read', text(cause)); return false }
 }

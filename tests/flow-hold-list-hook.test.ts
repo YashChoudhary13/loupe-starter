@@ -40,4 +40,10 @@ describe('useHoldListPrint (D197)', () => {
     vi.advanceTimersByTime(SETTLE_MS)
     expect(print).toHaveBeenCalledTimes(1)
   })
+  it('D215: a courier\'s last check before its pickup prints through the same hook, to its own route, once per read', () => {
+    const print = vi.fn(async () => {})
+    useHoldListPrint(true, '03:41 pm', false, print, '/api/slips/last-check')
+    vi.advanceTimersByTime(SETTLE_MS)
+    expect(print.mock.calls).toEqual([['/api/slips/last-check', { method: 'POST', body: new URLSearchParams({ auto: '1' }) }]])
+  })
 })
