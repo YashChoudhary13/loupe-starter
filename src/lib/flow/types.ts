@@ -11,7 +11,13 @@ export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?
    * order's slip again with its parcel's new paper (the lead, 8 Dec: every slip of the parcel prints again). */
   follows?: number
   /** A release that rode on a booked number and printed no paper (R4.5, owner 8 Dec). */
-  quiet?: true }
+  quiet?: true
+  /** D215: a released page that printed with `RELEASE_STRIP=on`, without items; written when it settles, so its reprint and the
+   * paper date ("more lines on the slip printed ...") follow what printed, whatever the switch says later. */
+  bare?: true
+  /** D215: on a bare page, the order's own number on its last label on paper, cancelled since (by the hold, or by the release
+   * that replaced it): that dead label is on the parcel, so the page says to cover it or take it off. */
+  dead?: string }
 /** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
 export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
@@ -21,7 +27,10 @@ export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picke
 export type AlertChannel = 'owner' | 'team' | 'wallet'
 export const ALERT_CHANNELS: Readonly<Record<AlertKind, readonly AlertChannel[]>> = {
   courier_down: ['owner'], wallet_low: ['owner', 'wallet'], cancel_failed: ['owner'], picked_up_while_cancelling: ['owner'],
-  hold_after_cutoff: ['owner'], hold_list_none: ['owner'], hold_list_unchecked: ['owner'], still_in_office: ['owner'],
+  /** D215: with `AUTO_FULFIL=on` (package P3's switch, read here until the two are joined) the team is told too: a late hold's
+   * parcel may still be in the office, and only they can take it out. */
+  get hold_after_cutoff(): readonly AlertChannel[] { return process.env.AUTO_FULFIL === 'on' ? ['owner', 'team'] : ['owner'] },
+  hold_list_none: ['owner'], hold_list_unchecked: ['owner'], still_in_office: ['owner'],
   mismatch: ['team'], left_without_scan: ['owner'], fulfilled_still_here: ['owner'], no_pickup: ['owner'], not_on_paper: ['owner'] }
 /** One alert per key, ever: `mismatch:<fulfilment id>`, `courier_down:DTDC:NO_SERIES_AVAILABLE:2026-12-07`. Build keys from ids and
  * tracking numbers, never a bare 10-digit number from 6 to 9: the key is cleaned like the text, so it would read as a phone. */

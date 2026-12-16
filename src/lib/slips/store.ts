@@ -3,10 +3,11 @@ import type { LinedSlipRow } from '@/lib/dispatch/scan-plan'
 import { ridersOf } from '@/lib/dispatch/scan-slips'
 import { requestCancel } from '@/lib/flow/cancels'
 import { followPage, queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
+import type { PageDetail } from '@/lib/flow/types'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
-import { firstPrintedOf, HEALTHY, type CourierHealth, type PrintStore, type StoredRow } from './print'
+import { firstPrintedOf, HEALTHY, paperNumberOf, type CourierHealth, type PrintStore, type StoredRow } from './print'
 import type { Hand, Paper, Progress, SlipBatchRow, SlipPrintRow, SlipStrip } from './types'
 
 const ROW_FIELDS = 'id,batch_id,order_id,order_name,order_number,mark,strip,progress,progress_error,printed_at'
@@ -194,11 +195,11 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
   for (const part of chunks([...new Set(orderIds)])) {
     const [rows, pages] = await Promise.all([
       db().from('slip_prints').select(`${ROW_FIELDS},held_at,lines`).eq('shop_domain', shop()).in('order_id', part),
-      db().from('slip_pages').select('order_id,state,printed_at,printed_mark,batch_id').eq('shop_domain', shop()).in('order_id', part),
+      db().from('slip_pages').select('order_id,state,printed_at,printed_mark,batch_id,detail,kind,booked_number').eq('shop_domain', shop()).in('order_id', part),
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
-    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null; batch_id: string | null }[]
-    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)), firstPaper: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id), true) })
+    const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null; batch_id: string | null; detail: PageDetail | null; kind: string; booked_number: string | null }[]
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)), firstPaper: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id), true), paperNumber: paperNumberOf(all.filter(page => page.order_id === row.order_id)) })
   }
   return out
 }

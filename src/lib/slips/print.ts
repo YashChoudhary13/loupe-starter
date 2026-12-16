@@ -31,14 +31,21 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * printed_at unless it printed HOLD. */
 /** `firstPaper` (D202): the same, on paper only (a quiet release is in no batch): the date a later page's "more lines on the
  * slip printed ..." names; null prints the full list. */
-export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null }
+/** `paperNumber` (D215): the order's own number on its last label that reached paper (`paperNumberOf`). */
+export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
- * before D192 (no pages at all) its own printed_at, unless it printed HOLD. */
-export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null }[], paper = false): string | null {
-  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && page.batch_id === null)).map(page => page.printed_at!).sort()
+ * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
+ * items too (`detail.bare`), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
+export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null; detail?: PageDetail | null }[], paper = false): string | null {
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && (page.batch_id === null || page.detail?.bare))).map(page => page.printed_at!).sort()
   return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
 }
 export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | undefined): string | null => (row?.firstPaper !== undefined ? row.firstPaper : row?.firstPrinted) ?? null
+/** D215, one definition for the store and its fake: the number the order's latest parcel page on paper booked (a box or a
+ * re-send has its own label); null when none did, as for an order printed HOLD only, or a number that never reached paper. */
+const PARCEL_PAGES: ReadonlySet<string> = new Set(['slip', 'released', 'address', 'courier', 'club'])
+export const paperNumberOf = (pages: readonly { state: string; printed_at: string | null; batch_id?: string | null; kind?: string; booked_number?: string | null }[]): string | null =>
+  pages.filter(page => page.state === 'printed' && page.printed_at && page.batch_id && page.booked_number && PARCEL_PAGES.has(page.kind ?? '')).sort((a, b) => a.printed_at!.localeCompare(b.printed_at!)).at(-1)?.booked_number ?? null
 /** Hard rule 6 (`flow_book`): a booking recorded only while the page's claim is this request's, with the page's number and
  * the travellers pointed at the parcel in the same statement; null when the claim was gone (the number then waits in the
  * row's cancelled list with its cancel queued, so it never stays live). */
@@ -275,7 +282,16 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       const on = done.strip.ridesOn, reason = `released: rides on Qimati${on?.order} (${on?.number}), no new page`
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
       if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
-    } else if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' ? { detail: done.page.detail } : {}) })) printed.push(done)
+    } else {
+      // D215 (R4.5 as the owner changed it on 16 Dec): with RELEASE_STRIP=on a released page prints only the order, the strip and
+      // the label, no items; the page says so when it settles, and its reprint and the paper date follow that. It also names the
+      // dead label on the parcel: the number of the order's last label on paper, when that number is cancelled now.
+      if (done.page.kind === 'released' && process.env.RELEASE_STRIP === 'on') {
+        const dead = ctx.rows.get(done.order.id)?.paperNumber, cancelled = (ctx.strips.get(done.order.id) ?? done.strip).tracking?.cancelled ?? []
+        done.page.detail = { ...done.page.detail, bare: true, ...(dead && cancelled.includes(dead) ? { dead } : {}) }
+      }
+      if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' || done.page.detail.bare ? { detail: done.page.detail } : {}) })) printed.push(done)
+    }
   }
   const written = ready.filter(done => printed.includes(done) || quiet.includes(done)) // in the order they were worked
   const printedAt = deps.now().toISOString(), note = `Packing slip printed from Loupe by ${by}`

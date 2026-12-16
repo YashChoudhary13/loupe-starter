@@ -29,6 +29,13 @@ describe('the Day tab (D196, R8, R6.6, R6.7)', () => {
     expect(past).toMatch(/Picked up<\/span><span[^>]*>—</)
     expect(past).toMatch(/Pickup<\/span><span[^>]*>not booked</)
   })
+  it('D215 review, defect 5: a late hold is titled right for DTDC\'s 4:30 pm and Delhivery\'s 11:30 am; its own words give the time', () => {
+    const late = (n: number, reason: string): RedRow => ({ kind: 'hold_after_cutoff', orderName: `Qimati${n}`, since: '2026-12-08T06:15:00Z', reason, alertId: `00000000-0000-4000-8000-00000000000${n}`, actions: ['resolve'] })
+    const html = render([late(1, 'Qimati1 was put on hold after 11:30 am.'), late(2, 'Qimati2 was put on hold after the 4:30 pm cutoff.')])
+    expect(html).not.toContain('Hold after 4:30 pm')
+    expect(html.match(/>Late hold </g)).toHaveLength(2)
+    expect(html).toContain('Qimati1 was put on hold after 11:30 am.'); expect(html).toContain('Qimati2 was put on hold after the 4:30 pm cutoff.')
+  })
   it('says a stopped watcher and a short count in red words, never silently', () => {
     expect(render([], summary({ watchAt: null }))).toContain('The order watcher has not run since it was set up.')
     expect(render([], summary({ complete: false }))).toContain('these counts are short')

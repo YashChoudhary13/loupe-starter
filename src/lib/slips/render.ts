@@ -114,19 +114,25 @@ function items(order: SlipOrder, page: DocumentPage | undefined): string {
   const more = all.length - PAGE_LINES
   return all.slice(0, PAGE_LINES).map(itemRow).join('') + `<tr><td></td><td colspan=2 class=more>${more} more line${more === 1 ? '' : 's'} on the slip printed ${esc(fmtDate(page.firstPrinted))}</td></tr>`
 }
+/** D215 (R4.5 as the owner changed it on 16 Dec 2026): a released page that settled bare (`RELEASE_STRIP=on` when it printed,
+ * `print.ts`) is the order and "Hold -> In progress" on top, the strip and the label (the old header for a courier without
+ * one), no items: the desk takes the parcel from the hold section and labels it, and never packs it again. */
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
-  const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll
+  const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll, bare = kind === 'released' && !!row.page?.detail.bare
   // Design 2.4 point 11: an edit that only took pieces out says so on top.
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length
-  const top = kind === 'slip' ? '' : `<div class=topline>${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`
+  const top = kind === 'slip' ? '' : `<div class=topline>${bare ? `Order ID: ${esc(row.order_name)}&nbsp;&nbsp;&nbsp;` : ''}${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`
   if (!order) return `<section class="slip PACK">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
   const note = (order.note ?? '').split(/\s+/).filter(Boolean).join(' ')
   const printed = roll ? null : printedNumber(row.strip, row.page)
   const head = labelBlock(printed, order) || `<header><div class=shop>QIMATI</div>${trackingBlock(printed)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
 <div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>`
-  return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div>
+  // D215: the order's last label on paper is dead (`detail.dead`, written when the page settled): a page with a number of its own
+  // covers it, any other (a rider, D tracking, Tirupati, India Post, International, a roll sticker) has it taken off.
+  const paste = bare && row.page?.detail.dead ? `<div class=paste>${printed?.rides === null ? 'Paste this label over the old one.' : 'Take the old label off.'}</div>` : ''
+  return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}">${top}${paste}<div class=mark>${strip(row.mark, row.strip, roll)}</div>
 ${head}
-<table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items(order, row.page)}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}
+${bare ? '' : `<table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items(order, row.page)}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}`}
 </section>`
 }
 
@@ -155,6 +161,7 @@ body{font:10px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#000;margi
 .toolbar{font-size:14px;line-height:1.5;padding:16px 20px;max-width:760px;margin:auto}.toolbar h1{font-size:18px;margin:0 0 6px}.toolbar button{background:#111;color:#fff;border:0;border-radius:999px;padding:10px 22px;cursor:pointer;font:inherit}.toolbar a{color:#111;margin-left:14px}.warn{color:#a8302a;font-weight:600}
 .slip{break-after:page}.slip:last-child{break-after:auto}
 .topline{border:2px solid #000;background:#000;color:#fff;font-size:15px;font-weight:700;letter-spacing:.04em;text-align:center;padding:5px 10px;margin-bottom:3mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.paste{border:2px solid #000;font-size:13px;font-weight:700;text-align:center;padding:4px 10px;margin-bottom:3mm}
 td.more{font-size:10px;font-style:italic;padding-top:8px}tr.gone td{text-decoration:line-through}tr.gone b{display:block;text-decoration:none;font-size:11px}
 .mark{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:4px 10px;border:2px solid #000;border-radius:3px;background:#fff;color:#000;margin-bottom:9mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .l{display:flex;align-items:center;gap:14px}.l>b{font-size:13px;letter-spacing:.05em;white-space:nowrap}.mark i{font-style:normal;font-size:14px}

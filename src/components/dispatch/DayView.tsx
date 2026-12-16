@@ -15,7 +15,7 @@ export interface DayData { owner: boolean; summary: DaySummary; red: RedRow[] | 
 const TITLE: Readonly<Record<RedRowKind, string>> = {
   booking: 'Booking failed', check: 'Check the slip', answer_lost: 'Answer lost', question: 'Question before printing', mark: 'In progress mark failed', cancel: 'Cancel not done',
   address: 'Address changed', different_address: 'Different address in one parcel', courier_down: 'Courier not booking', wallet_low: 'Courier wallet low', cancel_failed: 'Cancel failed',
-  picked_up_while_cancelling: 'Picked up while cancelling', hold_after_cutoff: 'Hold after 4:30 pm', hold_list_none: 'Hold list: none today', hold_list_unchecked: 'Hold list not checked',
+  picked_up_while_cancelling: 'Picked up while cancelling', hold_after_cutoff: 'Late hold', hold_list_none: 'Hold list: none today', hold_list_unchecked: 'Hold list not checked',
   still_in_office: 'Booked, still in the office', mismatch: 'Number does not match', left_without_scan: 'Left without the scan', fulfilled_still_here: 'Fulfilled, still here', no_pickup: 'No pickup',
   not_on_paper: 'Slips not confirmed on paper',
 }

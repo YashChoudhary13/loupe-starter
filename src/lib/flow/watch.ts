@@ -6,8 +6,9 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
 import { requestCancel, type CancelInput } from './cancels'
 import { windowDay } from './day'
+import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
-import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
+import { autoFulfil, heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
 import { handCourier, WAITING_STATES } from './summary'
 import type { AlertInput } from './types'
 
@@ -226,8 +227,15 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     for (const level of [0, 1]) for (const part of chunks(unique(numbers(level ? [...named.values()] : rows.filter(hand)).filter(n => !named.has(n)))))
       for (const other of await read<Traveller>(prints('order_id,order_number,held_at,mark,strip').in('order_number', part))) named.set(other.order_number, other)
     const travellers = (row: WatchRow) => unique([...numbers([row]), ...numbers([row].flatMap(one => numbers([one]).flatMap(n => named.get(n) ?? [])))]).flatMap(n => (n !== row.order_number && named.get(n)) || [])
+    // D215: with AUTO_FULFIL on, when the page that booked each live number printed (the earliest, if two did): `react` judges a
+    // late hold by that number's own slip, never by the row's first print.
+    const booked = new Map<string, string>()
+    if (autoFulfil()) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
+      for (const page of await read<{ booked_number: string; printed_at: string }>(db().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop).in('booked_number', part).not('printed_at', 'is', null)))
+        if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
+    const bookedOf = (row: WatchRow) => Object.fromEntries(liveNumbers(row.strip).flatMap(held => (booked.has(held.number) ? [[held.number, booked.get(held.number)!]] : [])))
     return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
-      ...(hand(row) ? { travellers: travellers(row) } : {}) }))
+      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(autoFulfil() ? { booked: bookedOf(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {

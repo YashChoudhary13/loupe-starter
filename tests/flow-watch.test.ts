@@ -389,6 +389,52 @@ describe('watch: the loop around react', () => {
   })
 })
 
+describe('D215: the late-hold guard in the loop', () => {
+  // The slip printed at 11:30 IST, its page booking X9801 (`booked`, as the watcher reads it with AUTO_FULFIL on); t(195) is
+  // 16:45 IST, t(1169) 08:59 IST and t(1200) 09:30 IST the next day.
+  const booked = { booked: { X9801: t(-120).toISOString() } }
+  const run = async (autoFulfil: string) => {
+    vi.stubEnv('AUTO_FULFIL', autoFulfil)
+    try {
+      const w = world([order(9801)], [row(9801, 'X9801', booked)])
+      await watch(t(0), w.deps)
+      w.change(9801, t(190), hold)
+      const seen = [...(await watch(t(195), w.deps)).failed, ...w.cancels]
+      await watch(t(1169), w.deps)
+      const night = [...w.cancels]
+      await watch(t(1200), w.deps)
+      return { w, seen, night }
+    } finally { vi.unstubAllEnvs() }
+  }
+  it('AUTO_FULFIL=on: a hold seen at 16:45 keeps its number overnight; the sweep cancels it from 09:00 the next morning', async () => {
+    const { w, seen, night } = await run('on')
+    expect([seen, night]).toEqual([[], []])
+    expect([...w.alerts.values()].map(alert => alert.headline)).toEqual(['Qimati9801 was put on hold after 4:30 pm.'])
+    expect(w.slips.get(gid(9801))!.held_at).toBe(t(195).toISOString())
+    expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
+  })
+  it('off: the same hold cancels at once, as today', async () => {
+    const { w, seen } = await run('')
+    expect(seen).toEqual([{ number: 'X9801', reason: 'hold' }])
+    expect(w.cancels).toHaveLength(1)
+  })
+  it('review, defect 2: held again after a release printed at 17:00 with a new number: that number is cancelled at once, and told', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try {
+      const w = world([order(9801)], [row(9801, 'X9801', booked)])
+      w.print.at = null // the office is closed for the evening
+      await watch(t(0), w.deps)
+      w.change(9801, t(186), hold); await watch(t(189), w.deps) // 16:39: late, X9801 waits
+      w.change(9801, t(192), release); await watch(t(195), w.deps) // 16:45: lifted, the released page is queued
+      // 17:00: the button prints the released page: X9801 cancelled at print, X9810 booked by that page, held_at cleared.
+      w.printPage(9801, 'released', { strip: { ...row(9801).strip, tracking: { number: 'X9810', addressKey: '', cancelled: ['X9801'] } }, booked: { X9810: t(210).toISOString() } }, t(210))
+      w.change(9801, t(219), hold); await watch(t(222), w.deps) // 17:12: held again
+      expect(w.cancels).toEqual([{ number: 'X9810', reason: 'hold' }])
+      expect([...w.alerts.keys()]).toEqual(['hold_after_cutoff:9801:2026-12-08:X9801', 'hold_after_cutoff:9801:2026-12-08'])
+    } finally { vi.unstubAllEnvs() }
+  })
+})
+
 describe('the watcher\'s Shopify reads', () => {
   const raw = (n: number, changes: Record<string, unknown> = {}) => ({
     id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', cancelledAt: null, closed: false, note: null, tags: [], email: null, phone: null,
