@@ -64,7 +64,7 @@ describe('no proof, nothing happens', () => {
   it('a number the courier did not answer for could not be read: never "waiting for the courier\'s scan"', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: {} })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ read: 0, unread: 1 })
-    expect(s.last()[X]).toMatchObject({ decision: 'unread' })
+    expect(s.last()[X]).toMatchObject({ decision: 'unread' }); expect(s.last()[X].askedAt).toBeUndefined() // asked, never answered: still read first
   })
   it('a DTDC answer that does not name its number could not be read; nothing of an answer but its status and event types and times reaches the state, an event or an alert', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })] })
@@ -260,6 +260,38 @@ describe('the run itself', () => {
     expect(asked[2]).toEqual([...ns.slice(40), ...ns.slice(0, 15)].map(number)) // the last five, then the longest unread
     expect(new Set(asked.flat()).size).toBe(45)
   })
+  it('a slow courier: only a number it answered counts as read, so the run that stops part way never misses the same numbers for ever (partner round 4, failure 7)', async () => {
+    // 20 parcels in one batch; each DTDC call takes a run's time over 18, so a run reads 18 and stops. Four runs.
+    const ns = Array.from({ length: 20 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_300 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: Object.fromEntries(ns.map(n => [number(n), WAITING])), pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    let t = 0
+    const read = s.deps.trails.DTDC!, answered: string[][] = []
+    s.deps.clock = () => t
+    s.deps.trails.DTDC = async numbers => { t += RUN_MS / 18; return read(numbers) }
+    for (const run of [0, 1, 2, 3]) {
+      const at = new Date(NOW.getTime() + run * 600_000)
+      await autoFulfil(at, s.deps)
+      answered.push(ns.map(number).filter(n => s.last()[n].askedAt === at.toISOString()))
+    }
+    expect(answered.map(run => run.length)).toEqual([18, 18, 18, 18])
+    const missed = answered.map(run => ns.map(number).filter(n => !run.includes(n)))
+    expect(missed[0]).toEqual([number(19), number(20)])
+    for (let run = 1; run < 4; run++) expect(missed[run].some(n => missed[run - 1].includes(n))).toBe(false) // never the same twice running
+    expect(s.last()[number(19)]).toMatchObject({ decision: 'wait' }) // read at the second run
+  })
+  it('a parcel waiting on a box (one proven, one not): a line at 21:05, one alert at the 08:50 run if it still waits; never in shadow', async () => {
+    const make = (mode: AutoMode = 'on') => setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED, [X2]: WAITING } })
+    const s = make()
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, fulfilled: 0, alerts: { raised: 0 } }) // 17:30: it waits quietly
+    expect(s.last()[X]).toMatchObject({ decision: 'wait', boxes: [X2] })
+    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 1 } }) // 08:50 the next day
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`,
+      lines: [`Why: ${X2} has no scan from DTDC yet, though the parcel's other box has; it waits.`, OWNER] }])
+    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
+    const quiet = make('shadow')
+    await autoFulfil(new Date('2026-12-08T03:20:00Z'), quiet.deps)
+    expect(quiet.alertCalls).toEqual([])
+  })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
     const real = s.w.deps.readOrder
@@ -339,8 +371,8 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait' }) // the second box not read
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait' }) // every box proven, or it waits
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait' })
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', boxes: [X2] }) // every box proven, or it waits
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, PICKED]]), booked)).toEqual({ kind: 'scan', at, by: 'pickup_completed' })
     expect(beforeScan(parcel({ mismatch: true, courier: 'Delhivery' }), new Map([[X, PICKED]]), booked)).toMatchObject({ kind: 'alert', reason: 'courier_mismatch', at, by: 'pickup_completed' })
     // No booking page (a slip before the print queue): the slip row's own print stands in.

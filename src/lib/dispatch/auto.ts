@@ -72,8 +72,9 @@ export interface AutoParcel { number: string; courier: CourierId; read: CourierI
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string | null; state: string }
 /** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). `held`: an order of
  * the parcel is on hold or carries a hold mark; `kept`: a number of it was kept live (D215). `changed`: the parcel the engine
- * would send is not the one the job checked. `club`, `boxes`: CLUBS_BY_JOB off. */
-export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors' | 'changed'
+ * would send is not the one the job checked. `box_waits`: a box still without a scan at the morning run. `club`, `boxes`:
+ * CLUBS_BY_JOB off. */
+export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors' | 'changed' | 'box_waits'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null)
 
@@ -97,7 +98,8 @@ export function parcelsOf(rows: readonly MorningSlip[]): AutoParcel[] {
   return [...out.values()]
 }
 
-export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; unknown?: string[] } | { kind: 'alert'; reason: Reason; say: string; at?: number; by?: string }
+/** `boxes`: some boxes are proven and these are not yet (the parcel waits for them). */
+export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; unknown?: string[]; boxes?: string[] } | { kind: 'alert'; reason: Reason; say: string; at?: number; by?: string }
 /** The courier's side, pure: every number of the parcel (its boxes too) read and proven, or why not. `booked`: when each
  * number's booking page printed (epoch ms); the slip row's print stands in for a number booked before the print queue. */
 export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, booked: ReadonlyMap<string, number>): Before {
@@ -120,7 +122,7 @@ export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, bo
   const wait: Before = { kind: 'wait', ...(unknown.length ? { unknown } : {}) }
   if (!proven.length) return wait
   const first = proven[0]
-  if (proven.length < found.length) return wait // every box proven, or the parcel waits
+  if (proven.length < found.length) return { ...wait, boxes: found.filter(({ proof }) => !proof.proven).map(({ number }) => number) } // every box proven, or it waits
   if (p.mismatch) return alert('courier_mismatch', `Its slip records ${p.courier}, but ${p.number} is a ${p.read} number.`, first)
   return { kind: 'scan', at: first.at, by: first.by }
 }
@@ -251,8 +253,9 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
 
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
-/** `askedAt`: the last run that asked its courier, for the order of the reads. */
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string }
+/** `askedAt`: the last run its courier answered for it, for the order of the reads; `boxes`: its boxes still without a scan
+ * beside a proven one. */
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; boxes?: string[] }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -321,9 +324,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     await Promise.all((['DTDC', 'Delhivery'] as const).map(async id => {
       const read = deps.trails[id], numbers = batch.filter(p => p.read === id && (id !== 'DTDC' || dtdcOpen)).flatMap(p => [p.number, ...p.boxes])
       if (!read || !numbers.length) return
-      for (const number of numbers) asked.add(number)
-      answered[id].asked += numbers.length
-      for (const [number, trail] of await readStates({ id, track: read }, numbers, start + RUN_MS, { clock, sleep })) { trails.set(number, trail); answered[id].answered++ }
+      // Only a number the courier was really sent counts as asked: a slow run stops part way (partner round 4, failure 7).
+      const track = (part: readonly string[]) => { for (const number of part) if (!asked.has(number)) { asked.add(number); answered[id].asked++ } return read(part) }
+      for (const [number, trail] of await readStates({ id, track }, numbers, start + RUN_MS, { clock, sleep })) { trails.set(number, trail); answered[id].answered++ }
     }))
     return trails
   }
@@ -334,7 +337,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   let trails = new Map<string, Trail>()
   for (const [i, p] of parcels.entries()) {
     if (i % BATCH === 0) trails = await readTrails(parcels.slice(i, i + BATCH))
-    const was = before[p.number], lastAsked = asked.has(p.number) ? now.toISOString() : was?.askedAt
+    // `askedAt` moves only when the courier answered for it, so a number a slow run never reached is read first next time.
+    const was = before[p.number], lastAsked = trails.has(p.number) ? now.toISOString() : was?.askedAt
     const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}) }
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
@@ -349,7 +353,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     n.read++
     const pre = beforeScan(p, trails, booked)
     if (pre.kind === 'wait') {
-      set('wait'); n.waiting++
+      set('wait', pre.boxes ? { boxes: pre.boxes } : {}); n.waiting++
+      // A box still without a scan beside a proven one: told once at the morning run (partner round 4, failure 7).
+      if (pre.boxes && minutes < MORNING_UNTIL && deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'box_waits', `${pre.boxes.join(', ')} ${pre.boxes.length === 1 ? 'has' : 'have'} no scan from ${p.read} yet, though the parcel's other box has; it waits.`))]++
       for (const type of pre.unknown ?? []) if (!unknownTypes.has(`${p.read}:${type}`)) unknownTypes.set(`${p.read}:${type}`, { courier: p.read, type, number: p.number, order: p.order })
       continue
     }

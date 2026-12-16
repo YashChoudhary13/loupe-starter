@@ -43,11 +43,14 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
     if (parts.length) lines.push(`${name}: ${parts.join(', ')}.`)
   }
   // A number decided `wait` with a proof is picked up and goes at the next run (the run's time ran out, or it changed).
-  const waiting = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && !entry.proof)
+  const waiting = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && !entry.proof && !entry.boxes?.length)
   for (const courier of ['DTDC', 'Delhivery'] as const) {
     const mine = waiting.filter(([, entry]) => entry.courier === courier).map(([number]) => number)
     if (mine.length) lines.push(`Waiting for ${courier}'s scan: ${mine.length} (${listed(mine)}).`)
   }
+  // A parcel of boxes with a scan on some and not all (partner round 4, failure 7).
+  const boxes = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && entry.boxes?.length).map(([number, entry]) => `${number} (${entry.boxes!.join(', ')} not scanned)`)
+  if (boxes.length) lines.push(`Waiting for a box's scan: ${boxes.length} (${listed(boxes, 5)}).`)
   const pending = Object.entries(f.state?.numbers ?? {}).filter(([, entry]) => entry.decision === 'wait' && entry.proof).map(([number]) => number)
   if (pending.length) lines.push(`Picked up, to be fulfilled at the next run: ${pending.length} (${listed(pending)}).`)
   for (const courier of ['DTDC', 'Delhivery'] as const) {

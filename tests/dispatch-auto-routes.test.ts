@@ -30,6 +30,7 @@ const state = { at: NOW.toISOString(), mode: 'on', numbers: {
   X1000000007: { ...entry('DTDC', 'wait', '2026-12-07T05:00:00Z'), proof: { at: '2026-12-07T15:30:00Z', by: 'pickup_completed' } },
   // Skipped parcels are told by their own alerts, never by a line of their own here (owner, 16 Dec: no scan at hand-over).
   X1000000008: { ...entry('DTDC', 'skipped', '2026-12-07T05:00:00Z', [20, 21]), reason: 'held' }, X1000000009: { ...entry('DTDC', 'skipped', '2026-12-07T05:00:00Z', [22]), reason: 'boxes' },
+  X1000000010: { ...entry('DTDC', 'wait', '2026-12-07T05:00:00Z', [23]), boxes: ['X1000000011'] },
 } } as unknown as AutoState
 
 describe('the day report (D217)', () => {
@@ -43,6 +44,7 @@ describe('the day report (D217)', () => {
         'By hand: 1.',
         'Waiting for DTDC\'s scan: 2 (X1000000001, X1000000002).',
         'Waiting for Delhivery\'s scan: 1 (53190000000017).',
+        'Waiting for a box\'s scan: 1 (X1000000010 (X1000000011 not scanned)).',
         'Picked up, to be fulfilled at the next run: 1 (X1000000007).',
         'Could not be read from DTDC: 1 (X1000000005).',
         'Could not be fulfilled (error): 1 (X1000000006).',
