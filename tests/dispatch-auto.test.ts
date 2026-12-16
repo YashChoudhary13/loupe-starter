@@ -342,6 +342,20 @@ describe('the run itself', () => {
     expect(reads.calls[20]).toEqual([[number(21)]])
     expect(Math.min(...s.w.fulfil.mock.invocationCallOrder)).toBeLessThan(reads.invocationCallOrder[20])
   })
+  it('reads the longest unread first (never read: oldest booking first): with more parcels than one run can read, none is starved', async () => {
+    // 45 parcels, a run that has time for 20 reads; Qimati1 booked first, Qimati45 last.
+    const ns = Array.from({ length: 45 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_200 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: Object.fromEntries(ns.map(n => [number(n), WAITING])), pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    const read = s.deps.trails.DTDC!, asked: string[][] = []
+    s.deps.trails.DTDC = async numbers => { asked.at(-1)!.push(...numbers); return read(numbers) }
+    s.deps.clock = () => (asked.at(-1)!.length >= 20 ? RUN_MS : 0)
+    for (const minutes of [0, 10, 20]) { asked.push([]); await autoFulfil(new Date(NOW.getTime() + minutes * 60_000), s.deps) }
+    expect(asked.map(run => run.length)).toEqual([20, 20, 20])
+    expect(asked[0]).toEqual(ns.slice(0, 20).map(number)) // never read: the oldest bookings first
+    expect(asked[1]).toEqual(ns.slice(20, 40).map(number)) // then the ones not read yet, before any read again
+    expect(asked[2]).toEqual([...ns.slice(40), ...ns.slice(0, 15)].map(number)) // the last five, then the longest unread
+    expect(new Set(asked.flat()).size).toBe(45)
+  })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
     const real = s.w.deps.readOrder

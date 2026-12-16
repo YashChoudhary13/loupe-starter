@@ -23,7 +23,7 @@ export const ACTOR = 'courier scan'
 export const PHOTO_ACTOR = 'partner photo'
 export type AutoMode = 'off' | 'shadow' | 'on'
 export const STATE_KEY = 'auto:last'
-/** One run reads and decides 20 parcels at a time (DTDC two calls at a time, Delhivery one call), newest booking first, and
+/** One run reads and decides 20 parcels at a time (DTDC two calls at a time, Delhivery one call), the longest unread first, and
  * starts nothing after RUN_MS; the cron allows 295 s and the next run is 10 minutes later, so two runs never meet. What is
  * left keeps its state and is read and decided at the next run. */
 const BATCH = 20
@@ -176,7 +176,8 @@ export const courierScan = (live: ScanDeps): ScanDeps => ({ ...live,
 
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number }
+/** `askedAt`: the last run that asked its courier, for the order of the reads. */
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
 export interface AutoDeps {
@@ -231,7 +232,10 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const found = parcelsOf(rows)
   const booked = new Map([...await deps.booked(found.flatMap(p => [p.number, ...p.boxes]))].map(([number, time]) => [number, Date.parse(time)]))
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
-  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since)).sort((a, b) => bookedAt(b) - bookedAt(a))
+  // The longest unread first, and among numbers never asked the oldest booking first, so no parcel is starved when one run
+  // cannot read them all (partner round 3, "shared key").
+  const askedAt = (p: AutoParcel) => Date.parse(before[p.number]?.askedAt ?? '') || 0
+  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since)).sort((a, b) => askedAt(a) - askedAt(b) || bookedAt(a) - bookedAt(b))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
   /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
   const asked = new Set<string>(), answered: Record<CourierId, { asked: number; answered: number }> = { DTDC: { asked: 0, answered: 0 }, Delhivery: { asked: 0, answered: 0 } }
@@ -254,7 +258,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   let trails = new Map<string, Trail>()
   for (const [i, p] of parcels.entries()) {
     if (i % BATCH === 0) trails = await readTrails(parcels.slice(i, i + BATCH))
-    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString() }, was = before[p.number]
+    const was = before[p.number], lastAsked = asked.has(p.number) ? now.toISOString() : was?.askedAt
+    const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString(), ...(lastAsked ? { askedAt: lastAsked } : {}) }
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
     // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
