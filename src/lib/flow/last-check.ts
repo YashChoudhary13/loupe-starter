@@ -48,6 +48,14 @@ const pageWord = (kind: PageKind) => (kind === 'slip' ? 'Packing slip' : TOP_LIN
 const PRIORITY: readonly CheckSection[] = ['keep', 'out', 'first', 'pages']
 const RANK = ['DTDC', 'DELHIVERY']
 const text = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+/** A read that does not answer before the check's time is up (`ms` left, taken before the read starts) is a read that
+ * failed: the check never outlives its route. */
+function within<T>(ms: number, start: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The check ran out of time.')), Math.max(0, ms))
+    start().then(value => { clearTimeout(timer); resolve(value) }, cause => { clearTimeout(timer); reject(cause) })
+  })
+}
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 export const scopeWords = (scope: CheckScope) => (scope === 'all' ? 'on today\'s hold list' : `before the ${scope} pickup`)
 export const UNREAD = 'Loupe could not read the parcels.'
@@ -107,10 +115,11 @@ export function parcelLines(p: AutoParcel, dry: DryAnswer, facts: Facts): HoldRo
 async function goneLine(row: CheckSlip, scan: ScanDeps, facts: Facts): Promise<HoldRow | null> {
   let order: DispatchOrderDetail
   try { order = await scan.readOrder(row.order_id) } catch (cause) { if (cause instanceof OrderUnavailableError) return null; throw cause }
-  if (!openOrder(order) || cancelledOrRefunded(order) || !order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) return null
+  if (!openOrder(order) || !order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')) return null
   const kinds = facts.waiting.get(row.order_id), courier = WORD[row.strip.tracking?.courier ?? 'DTDC']
   if (kinds?.length) return { orderName: order.name, courier, reason: pageWord(kinds[0]), section: 'pages' }
-  return { orderName: order.name, courier, reason: holdReason(order) ? WHY.hold : !PAID.has(order.financialStatus) ? WHY.unpaid : WHY.number, section: 'keep' }
+  const reason = cancelledOrRefunded(order) ? WHY.cancelled : holdReason(order) ? WHY.hold : !PAID.has(order.financialStatus) ? WHY.unpaid : WHY.number
+  return { orderName: order.name, courier, reason, section: 'keep' }
 }
 
 /** One line per order, the first section that holds it (Keep back first), sorted by section, courier, order number. */
@@ -130,15 +139,16 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
   let facts: Facts
   const parcels: AutoParcel[] = [], gone: CheckSlip[] = []
   try {
-    const rows = await deps.slips()
+    const rows = await within(end - clock(), () => deps.slips())
     parcels.push(...parcelsOf(rows).filter(p => mine(p.read)).sort((a, b) => a.order - b.order))
     gone.push(...rows.filter(row => numberCancelled(row.strip) && mine(row.strip.tracking?.courier ?? 'DTDC')))
     const idOf = new Map(rows.map(row => [row.order_number, row.order_id]))
     const ids = [...new Set([...parcels.flatMap(p => p.orders.flatMap(n => idOf.get(n) ?? [])), ...gone.map(row => row.order_id)])]
     const waiting = new Map<string, PageKind[]>()
-    for (const page of ids.length ? await deps.waiting(ids) : []) waiting.set(page.order_id, [...(waiting.get(page.order_id) ?? []), page.kind])
+    for (const page of ids.length ? await within(end - clock(), () => deps.waiting(ids)) : []) waiting.set(page.order_id, [...(waiting.get(page.order_id) ?? []), page.kind])
     facts = { slipOf: new Map(rows.map(row => [row.order_id, row])), waiting }
-    await deps.prefetch(ids)
+    // Read ahead while time allows; what it did not read is read one by one below, inside the same time.
+    await within(end - clock(), () => deps.prefetch(ids)).catch(cause => console.error('last check: orders not read ahead', text(cause)))
   } catch (cause) {
     console.error('last check: not read', text(cause))
     await told(UNREAD, [])
@@ -147,14 +157,14 @@ export async function lastCheck(now: Date, scope: CheckScope, deps: CheckDeps, b
   const lines: HoldRow[] = [], missed: number[] = []
   for (const row of gone) {
     if (clock() >= end) { missed.push(row.order_number); continue }
-    try { const got = await goneLine(row, deps.scan, facts); if (got) lines.push(got) } catch (cause) { console.error('last check: order not read', row.order_number, text(cause)); missed.push(row.order_number) }
+    try { const got = await within(end - clock(), () => goneLine(row, deps.scan, facts)); if (got) lines.push(got) } catch (cause) { console.error('last check: order not read', row.order_number, text(cause)); missed.push(row.order_number) }
   }
   let next = 0
   const work = async () => {
     while (next < parcels.length) {
       const p = parcels[next++]
       if (clock() >= end) { missed.push(p.order); continue }
-      try { lines.push(...parcelLines(p, await dryScan(p.number, deps.scan), facts)) } catch (cause) {
+      try { lines.push(...parcelLines(p, await within(end - clock(), () => dryScan(p.number, deps.scan)), facts)) } catch (cause) {
         // The scan at the table stops on it too (an order of the parcel Shopify does not return): a person looks.
         if (cause instanceof OrderUnavailableError) { lines.push({ orderName: `Qimati${p.order}`, courier: WORD[p.read], reason: WHY.owner, section: 'first' }); continue }
         console.error('last check: parcel not checked', p.number, text(cause)); missed.push(p.order)

@@ -111,6 +111,9 @@ describe('the scan\'s own stop for a cancelled number (lead, item 4: Qimati10200
       expect((await setup({ orders: [order], slips: [gone] }).run()).rows).toEqual([])
     }
   })
+  it('refunded but still In progress (R5.2: a refund is read as a cancel): kept back as cancelled', async () => {
+    expect(lines((await setup({ orders: [shopOrder(10200, 'IN_PROGRESS', { financialStatus: 'REFUNDED' })], slips: [gone] }).run()).rows)).toEqual([['keep', 'Qimati10200', 'DTDC', 'cancelled']])
+  })
   it('Shopify no longer returns the order: it cannot still be in the office, and nothing is counted as not checked', async () => {
     const s = setup({ orders: [], slips: [gone] })
     expect(await s.run()).toMatchObject({ rows: [], unchecked: 0 })
@@ -133,6 +136,12 @@ describe('never a silent short list (lead, item 3)', () => {
     expect(s.alerts).toEqual([{ kind: 'hold_list_unchecked', key: 'hold_list_unchecked:check:DTDC:2026-12-16', team: true, orders: [3],
       headline: 'The check before the DTDC pickup could not be completed: 1 parcel not checked.',
       lines: ['Its paper lists what was checked. Check the other parcels at the table before they go.'] }])
+  })
+  it('a read that never answers is a parcel not checked once the time is up: the check never outlives its route', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], clock: Date.now })
+    s.deps.scan = { ...s.deps.scan, liveSlips: () => new Promise(() => {}) }
+    const check = await lastCheck(NOW, 'all', s.deps, 50)
+    expect(check).toMatchObject({ rows: [], unchecked: 1 }); expect(s.alerts.map(alert => alert.orders)).toEqual([[1]])
   })
   it('a parcel whose reads fail is counted as not checked, never left out quietly', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2, 'ON_HOLD')], slips: [slip(1, { number: X }), slip(2, { number: X2 })] })
