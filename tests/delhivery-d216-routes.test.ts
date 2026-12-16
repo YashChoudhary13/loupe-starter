@@ -62,9 +62,19 @@ describe('the wallet cron books the next working day\'s pickup beside the wallet
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const body = await (await call(WALLET, 'delhivery-wallet', { DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' })).json()
     expect(body).toMatchObject({ ok: true, pickup: { error: 'The Delhivery pickup could not be checked; it is tried again at the next run.', alert: 'raised' } })
-    expect(mocks.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:ERROR', headline: 'The Delhivery pickup could not be checked.',
+    expect(mocks.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:2026-12-17:ERROR', headline: 'The Delhivery pickup could not be checked.',
       lines: ['Loupe tries again at its next run (every 30 minutes, 08:30 to 17:00). If this repeats, check the pickups on Delhivery One.'] }])
     expect(mocks.requests).toEqual([])
+  })
+  it('final look 2: the ERROR key carries the day asked for, so a morning failure does not silence the evening one', async () => {
+    mocks.broken = true
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const env = { DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' }
+    vi.setSystemTime(new Date('2026-12-16T09:00:00+05:30')) // the rescue asks for today
+    await call(WALLET, 'delhivery-wallet', env)
+    vi.setSystemTime(new Date('2026-12-16T16:30:00+05:30')) // the evening asks for tomorrow
+    await call(WALLET, 'delhivery-wallet', env)
+    expect(mocks.alerts.map(alert => (alert as { key: string }).key)).toEqual(['no_pickup:request:2026-12-16:2026-12-16:ERROR', 'no_pickup:request:2026-12-16:2026-12-17:ERROR'])
   })
 })
 

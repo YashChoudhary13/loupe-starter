@@ -5337,8 +5337,8 @@ migration.
     Delhivery's answer names the asked day (a new pickup's `pickup_date`, pr_exist's "for DD Mon"); another day alerts
     MOVED. Never asked again for a day that has an id.
   - failures: kind `no_pickup`, key `no_pickup:request:<today>:<asked day>:<reason>` (WALLET, HTTP_<n>, NO_ANSWER, REFUSED,
-    MOVED, TRACK), so once a day per asked day and reason; the route's own `no_pickup:request:<today>:ERROR` when the step
-    itself breaks. Asked again at the next run.
+    MOVED, TRACK), so once a day per asked day and reason; the route's own `no_pickup:request:<today>:<asked day>:ERROR` when
+    the step itself breaks. Asked again at the next run.
     Each alert says what comes next (5 pm and tomorrow's rescue, or every 30 minutes until 1 pm, then Delhivery One).
 - **12:00 check, switch on:** never on a Sunday (Saturday's parcels wait for Monday); it runs the morning rescue itself
   first (so a pickup booked in the same minute is never alerted about); nothing when today then has a pickup id;

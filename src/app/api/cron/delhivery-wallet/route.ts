@@ -25,12 +25,15 @@ const handlePost = createCronPostHandler({
 /** Never throws: its own failures are alerts inside; anything else that broke (a database read) is one alert a day under
  * reason ERROR (review 6) and is tried again at the next run. */
 async function ensure(courier: DelhiveryCourier, alert: (input: AlertInput) => Promise<unknown>): Promise<Record<string, unknown>> {
+  const now = new Date(), today = istDay(now)
+  let asked: string | null = null // final look 2: the ERROR key names the day asked for, as ensurePickup's own keys do
   try {
-    const [{ ensurePickup }, { pickupRequestDeps }] = await Promise.all([import('@/lib/flow/morning'), import('@/lib/flow/morning-store')])
-    return await ensurePickup(new Date(), pickupRequestDeps(courier))
+    const [{ ensurePickup, pickupAskedFor }, { pickupRequestDeps }] = await Promise.all([import('@/lib/flow/morning'), import('@/lib/flow/morning-store')])
+    asked = pickupAskedFor(now)
+    return await ensurePickup(now, pickupRequestDeps(courier))
   } catch (cause) {
     console.error('delhivery pickup not checked:', cause instanceof Error ? cause.message : String(cause))
-    const raised = await alert({ kind: 'no_pickup', key: `no_pickup:request:${istDay(new Date())}:ERROR`, headline: 'The Delhivery pickup could not be checked.',
+    const raised = await alert({ kind: 'no_pickup', key: `no_pickup:request:${today}:${asked ?? today}:ERROR`, headline: 'The Delhivery pickup could not be checked.',
       lines: ['Loupe tries again at its next run (every 30 minutes, 08:30 to 17:00). If this repeats, check the pickups on Delhivery One.'] }).catch(() => 'failed')
     return { error: 'The Delhivery pickup could not be checked; it is tried again at the next run.', alert: raised }
   }
