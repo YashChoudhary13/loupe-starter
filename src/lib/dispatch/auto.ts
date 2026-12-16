@@ -36,13 +36,14 @@ export const LATE_HUB_MS = 4 * 3_600_000
 export const BOX_GRACE_MS = 4 * 3_600_000
 const DAY_MS = 86_400_000
 const DAYS = 8
-/** DTDC's pickup scans of 8 to 15 Dec came 15:54 to 20:45 IST: DTDC is read from 15:30, and at the morning run, so the
- * booking key is not asked all afternoon while the office prints. Delhivery (pickups 11:55 to 13:57) at every run. */
-export const DTDC_FROM = 15 * 60 + 30
+/** DTDC is read from 16:35 IST, after the office's last print (16:30) on the same API key: a refused booking counts as an
+ * account failure (review 5). Its pickup scans of 8 to 15 Dec came 15:54 to 20:45, so a 15:54 batch waits at most 41
+ * minutes. Also at the morning run. Delhivery (pickups 11:55 to 13:57) at every run. */
+export const DTDC_FROM = 16 * 60 + 35
 const MORNING_UNTIL = 11 * 60
 /** A courier that answers none of this many numbers in a run from this IST minute on is down for the job (review 3): one
  * alert a day. DTDC's evening reads, Delhivery's after its pickups. */
-const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { DTDC: { from: 16 * 60 + 35, least: 10 }, Delhivery: { from: 12 * 60, least: 3 } }
+const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { DTDC: { from: DTDC_FROM, least: 10 }, Delhivery: { from: 12 * 60, least: 3 } }
 /** A parcel whose checks fail this many runs in a row is told (review 3). */
 const ERRORS_TOLD = 3
 

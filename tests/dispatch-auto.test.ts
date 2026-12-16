@@ -97,14 +97,18 @@ describe('no proof, nothing happens', () => {
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ read: 0, unread: 1 })
     expect(s.last()[X]).toMatchObject({ decision: 'unread' })
   })
-  it('DTDC is read from 15:30 IST and at the morning run; Delhivery at every run', async () => {
+  it('DTDC is read from 16:35 IST (the office books and prints on the same key until 16:30) and at the morning run; Delhivery at every run', async () => {
     const make = () => setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: W, courier: 'Delhivery' }, [], 'Delhivery')], trails: { [X]: PICKED, [W]: DLV_PICKED } })
-    const afternoon = make()
-    expect(await autoFulfil(new Date('2026-12-07T08:30:00Z'), afternoon.deps)).toMatchObject({ unread: 1, fulfilled: 1 }) // 14:00 IST
-    expect(afternoon.deps.trails.DTDC).not.toHaveBeenCalled(); expect(afternoon.w.fulfil.mock.calls.map(([input]) => input.company)).toEqual(['Delhivery'])
-    const morning = make()
-    await autoFulfil(new Date('2026-12-07T03:40:00Z'), morning.deps) // 09:10 IST
-    expect(morning.deps.trails.DTDC).toHaveBeenCalled()
+    for (const iso of ['2026-12-07T08:30:00Z', '2026-12-07T10:00:00Z', '2026-12-07T11:04:59Z']) { // 14:00, 15:30, 16:34:59 IST
+      const s = make()
+      expect(await autoFulfil(new Date(iso), s.deps)).toMatchObject({ unread: 1, fulfilled: 1 })
+      expect(s.deps.trails.DTDC).not.toHaveBeenCalled(); expect(s.w.fulfil.mock.calls.map(([input]) => input.company)).toEqual(['Delhivery'])
+    }
+    for (const iso of ['2026-12-07T11:05:00Z', '2026-12-07T03:20:00Z']) { // 16:35 and the 08:50 morning run
+      const s = make()
+      expect(await autoFulfil(new Date(iso), s.deps)).toMatchObject({ fulfilled: 2 })
+      expect(s.deps.trails.DTDC).toHaveBeenCalledWith([X])
+    }
   })
   it('a D-series number on a slip is the hand list\'s: not read, not touched', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: 'D1017550054' })], trails: { D1017550054: PICKED } })
