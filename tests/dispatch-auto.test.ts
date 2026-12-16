@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Trail } from '@/lib/couriers/proof'
+import { dtdcTrails, type Trail } from '@/lib/couriers/proof'
 import { ACTOR, autoFulfil, beforeScan, BOX_GRACE_MS, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, STATE_KEY, type AutoDeps, type AutoMode, type AutoParcel, type AutoState, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
@@ -96,6 +96,18 @@ describe('no proof, nothing happens', () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: {} })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ read: 0, unread: 1 })
     expect(s.last()[X]).toMatchObject({ decision: 'unread' })
+  })
+  it('a DTDC answer that does not name its number could not be read; nothing of an answer but its status and event types and times reaches the state, an event or an alert', async () => {
+    const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })] })
+    const event = (type: string, iso: string) => ({ type, event_time: ms(iso), hub_name: 'HUBNAME-MARKER', customer_update: 'UPDATE-MARKER', notes: 'NOTE-MARKER', failure_reason: 'FAILURE-MARKER' })
+    const answer = (named: string | null) => ({ ...(named === null ? {} : { reference_number: named }), customer_reference_number: 'REF-MARKER-77', receiver_name: 'Zed Receiver', receiver_relation: 'Cousin', hub_code: 'HUBCODE-MARKER',
+      status: 'pickup_completed', events: [event('softdata_upload', '2026-12-07T05:00:00Z'), event('pickup_completed', '2026-12-07T11:54:00Z'), event('brand_new_type', '2026-12-07T11:58:00Z')] })
+    s.deps.trails = { DTDC: dtdcTrails('key', (async (url: string) => { const number = new URL(url).searchParams.get('reference_number')!; return new Response(JSON.stringify(answer(number === X ? null : number))) }) as unknown as typeof fetch) }
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ unread: 1, waiting: 1, fulfilled: 0, alerts: { raised: 1 } })
+    expect(s.last()).toMatchObject({ [X]: { decision: 'unread' }, [X2]: { decision: 'wait' } })
+    expect([...s.raised.values()][0].headline).toBe('DTDC sent an event Loupe does not know: brand_new_type.') // an event's type may be told
+    expect(JSON.stringify({ events: s.events, alerts: [...s.raised.values()], state: s.last() })).not.toMatch(/MARKER|Zed Receiver|Cousin/)
+    expect(s.w.fulfil).not.toHaveBeenCalled()
   })
   it('DTDC is read from 16:35 IST (the office books and prints on the same key until 16:30) and at the morning run; Delhivery at every run', async () => {
     const make = () => setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: W, courier: 'Delhivery' }, [], 'Delhivery')], trails: { [X]: PICKED, [W]: DLV_PICKED } })

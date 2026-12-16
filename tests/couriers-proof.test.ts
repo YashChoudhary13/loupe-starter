@@ -219,6 +219,16 @@ describe('pickedUp: the strict proof for the order watcher (P1: before a deferre
     const found = await pickedUp('Delhivery', ['1', '2', '3'], async numbers => new Map(numbers.map(n => [n, trails[n]])), quick)
     expect(Object.fromEntries(found)).toEqual({ 1: { state: 'proven', at: T0 + 300 * 60_000, by: 'UD:X-PPOM' }, 2: { state: 'unknown', why: 'a return or cancel after a pickup scan (RT)' }, 3: { state: 'unproven' } })
   })
+  it('a DTDC answer without reference_number, or naming another number, is not read: unknown, never unproven; only status and event types and times are kept', async () => {
+    // The live shape (16 Dec): the answer also names the receiver; none of it may be kept, logged or told.
+    const answer = (named: string | null) => ({ ...(named === null ? {} : { reference_number: named }), customer_reference_number: 'REF-MARKER-77', receiver_name: 'Zed Receiver', receiver_relation: 'Cousin', hub_code: 'HUBCODE-MARKER', status: 'pickup_awaited',
+      events: [{ type: 'pickup_awaited', event_time: 5, hub_name: 'HUBNAME-MARKER', customer_update: 'UPDATE-MARKER', notes: 'NOTE-MARKER', failure_reason: null }] })
+    const send = (async (url: string) => { const number = new URL(url).searchParams.get('reference_number')!; return new Response(JSON.stringify(answer(number === 'X1' ? null : number === 'X2' ? 'X9' : number))) }) as unknown as typeof fetch
+    expect(Object.fromEntries(await pickedUp('DTDC', ['X1', 'X2', 'X3'], dtdcTrails('key', send), quick))).toEqual({ X1: { state: 'unknown', why: 'not read' }, X2: { state: 'unknown', why: 'not read' }, X3: { state: 'unproven' } })
+    const kept = await dtdcTrails('key', send)(['X3'])
+    expect(kept.get('X3')).toEqual({ status: 'pickup_awaited', events: [{ type: 'pickup_awaited', at: 5 }] })
+    expect(JSON.stringify([...kept])).not.toMatch(/MARKER|Zed Receiver|Cousin/)
+  })
   it('reads DTDC two calls at a time, one number a call, and Delhivery 50 a call', async () => {
     let now = 0, most = 0
     const dtdc = vi.fn(async (numbers: readonly string[]) => { now++; most = Math.max(most, now); await new Promise(resolve => setTimeout(resolve, 2)); now--; return new Map(numbers.map(n => [n, { status: 'softdata_upload', events: [] }])) })
