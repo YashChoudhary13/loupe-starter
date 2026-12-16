@@ -94,7 +94,8 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
       vi.stubEnv('PHOTO_FULFIL', mode)
       await store(['Qimati10306', 'D1029635237'])
       const [update] = updated()
-      expect(update.value).toMatchObject({ status: 'matched', order_numbers: [10306, 10307, 10301], sticker: 'D1029635237', problem: null, confirmed_by: 'barcode' })
+      // Filed under the orders its strip sends with it, never under one that stays out of the parcel (HOLD).
+      expect(update.value).toMatchObject({ status: 'matched', order_numbers: [10306, 10307], sticker: 'D1029635237', problem: null, confirmed_by: 'barcode' })
       // Only a photograph still waiting for Claude: a reading Claude already filed is never overwritten.
       expect(update.ops.filter(op => op.op === 'eq').map(op => op.args)).toEqual([['id', inserted('parcel_photos')[0].id], ['status', 'review'], ['problem', WAITING_FOR_CLAUDE]])
       expect(inserted('events')).toEqual([expect.objectContaining({ entity_type: 'parcel_photo', entity_id: inserted('parcel_photos')[0].id, event: 'parcel.decoded', actor: 'agent:barcode', detail: { codes: ['Qimati10306', 'D1029635237'], pair: true } })])

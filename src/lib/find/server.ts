@@ -306,11 +306,12 @@ function decodeLater(id: string, storageKey: string): void {
   }).catch(cause => console.error('find: a window photo was not decoded:', cause instanceof Error ? cause.message : String(cause)))
 }
 
-/** The other orders the slip's strip names after CLUB, as Claude reads them off the photograph. None when unreadable. */
+/** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph: never one it lists as
+ * staying out (HOLD), which Find would then show in a parcel it was never in. None when the slip is unreadable. */
 async function stripOrders(order: number): Promise<number[]> {
   try {
     const [slip] = (await loadRowsByNumbers([order])).sort((a, b) => b.printed_at.localeCompare(a.printed_at))
-    return [...new Set((slip?.strip.with ?? []).map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
+    return [...new Set((slip?.strip.with ?? []).filter(item => item.status !== 'HOLD').map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
   } catch { return [] }
 }
 
