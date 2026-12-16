@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ACTOR, dayReport, PHOTO_ACTOR, sendDayReport, type AutoDeps, type AutoMode, type AutoState, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto'
+import { ACTOR, PHOTO_ACTOR, type AutoDeps, type AutoMode, type AutoState } from '@/lib/dispatch/auto'
+import { dayReport, sendDayReport, type DayEvent, type ReportDeps } from '@/lib/dispatch/auto-report'
 import { JOBS } from '../scripts/lib/cron-jobs'
 
 // D217: the day report (pure text, then its sending once a day) and the two cron routes behind AUTO_FULFIL.

@@ -11,7 +11,7 @@ const handlePost = createCronPostHandler({
   run: async () => {
     const mode = serverEnv.autoFulfil
     if (mode === 'off') return { mode, skipped: 'AUTO_FULFIL is off' }
-    const { sendDayReport } = await import('@/lib/dispatch/auto')
+    const { sendDayReport } = await import('@/lib/dispatch/auto-report')
     const { reportDeps } = await import('@/lib/dispatch/auto-store')
     return sendDayReport(new Date(), reportDeps(mode))
   },
