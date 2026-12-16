@@ -5485,12 +5485,12 @@ order number among its carrier and riders) decides for the whole parcel. The wat
 `parcelOrders`): the newest held, rider or carrier, tells the owner and the team at once, at any hour, "Qimati<B> is on hold and
 is packed in Qimati<A>'s parcel (<number>). Keep the whole parcel back." (a carrier: "Qimati<A> is on hold; Qimati<…> are packed
 in its parcel (<number>)."), inside the window with "If the parcel has already left, tell the owner.", a carrier's number going
-as before and its wait said in the same alert; an older order held (or not fully paid, R1.3) while the newest is In progress and
-not held is cancelled, told and marked in nothing (until now an older carrier's number was cancelled, R3.8, and the whole parcel
+as before and its wait said in the same alert; an older order held (a hold, never one merely not fully paid: R1.3, it does not
+ship and keeps the rules from before, lead 16 Dec) while the newest is In progress and not held is cancelled, told and marked in nothing (until now an older carrier's number was cancelled, R3.8, and the whole parcel
 waited), so the parcel goes complete and P3's job releases the hold; an older order whose newest does not go says nothing, the
 newest's own row speaks. A printed rider cancelled: "Qimati<B> was cancelled and is packed in Qimati<A>'s parcel (<number>).
-Keep the whole parcel back. Ask the owner." The last check names a parcel for its newest held, or for any order cancelled, never
-for an older one held while the newest goes. Unchanged: the scan's own partner lines, By hand, QC and Find still say "take its
+Keep the whole parcel back. Ask the owner." The last check names a parcel for its newest held, for any order cancelled or not fully
+paid, never for an older one held while the newest goes. Unchanged: the scan's own partner lines, By hand, QC and Find still say "take its
 items out" (not this package's words); today's hold list may still list an older held order that now leaves complete.
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)

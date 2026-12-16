@@ -193,8 +193,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     // Ruling 5 (owner, 16 Dec 22:30), AUTO_FULFIL on: no piece is taken out of a clubbed parcel; its newest order (the highest order
     // number among its carrier and riders) decides for it all. An older order held while the newest goes is cancelled, told and
     // marked in nothing: the parcel goes complete, P3's job releasing that hold. A rider's parcel unknown: it is told as the newest.
-    const on = row.strip.ridesOn, rider = !!on && !live.length
-    const clubbed = !!ctx.autoFulfil && (rider || (live.length > 0 && (riders.length > 0 || row.strip.with.length > 0)))
+    // Holds only (lead, 16 Dec): an order not fully paid does not ship (R1.3) and keeps the rules from before, the alerts too.
+    const on = row.strip.ridesOn, rider = !!on && !live.length, hold = !!holdReason(fresh) && PAID.has(fresh.financialStatus)
+    const clubbed = !!ctx.autoFulfil && hold && (rider || (live.length > 0 && (riders.length > 0 || row.strip.with.length > 0)))
     const top = Math.max(...(rider ? row.parcelOrders ?? [row.order_number] : [row.order_number, ...riders.map(r => r.order_number)]))
     if (clubbed && top > row.order_number) {
       const newest = riders.find(r => r.order_number === top)?.order
@@ -231,7 +232,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     }
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
-    if (ctx.officeClosed && (going.length || !live.length)) {
+    // D215 seam D, a printed rider not fully paid (the holds are ruling 5's, above): told at once, at any hour, as before.
+    if (ctx.autoFulfil && rider) out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:rider`, headline: `${row.order_name} was put on hold.`, lines: [`Take its pieces out of Qimati${on!.order}'s parcel (${on!.number}).`, ...(lateHold(on!.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } })
+    else if (ctx.officeClosed && (going.length || !live.length)) {
       const lines = [going.length ? `Its ${numbers(going)} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })
     }

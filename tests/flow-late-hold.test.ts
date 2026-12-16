@@ -294,6 +294,13 @@ describe('ruling 5 (owner, 16 Dec 22:30): the newest order of a clubbed parcel d
     expect(react(r34, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08:club', headline: 'Qimati9801 is on hold; Qimati9799 is packed in its parcel (X100).',
       lines: ['Keep the whole parcel back.', 'If the parcel has already left, tell the owner.', 'Its DTDC number X100 is cancelled tomorrow morning if the courier never scans it.'], orders: [9801] } }, held(ist(7, '16:45'))])
   })
+  it('(b) is for holds only (lead, 16 Dec): an older order not fully paid does not ship, its parcel handled exactly as before', () => {
+    const unpaid = order({ financialStatus: 'PENDING' }), heldUnpaid = { ...onHold, financialStatus: 'PENDING' }
+    expect(react(carrier(going), unpaid, ist(7, '11:00'), ON_OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
+    expect(react(carrier(going), heldUnpaid, ist(7, '11:00'), ON_OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
+    expect(react(carrier(going), unpaid, ist(7, '16:45'), ON_CLOSED).map(a => (a.do === 'alert' ? a.alert.headline : a.do))).toEqual(['Qimati9800 was put on hold after 3:00 pm.', 'held'])
+    expect(react(rider(9801), unpaid, ist(7, '11:00'), ON_OPEN)).toEqual([{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-07:rider', headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).'], orders: [9801] } }, held(ist(7, '11:00'))])
+  })
   it('switch not on: as today', () => {
     expect(react(carrier(going), onHold, ist(7, '11:00'), OPEN)).toEqual([cancel('X050'), held(ist(7, '11:00'))])
     expect(react(rider(9801), onHold, ist(7, '11:00'), OPEN)).toEqual([held(ist(7, '11:00'))])

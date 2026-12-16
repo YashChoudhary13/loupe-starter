@@ -108,6 +108,10 @@ describe('ruling 5 (owner, 16 Dec 22:30): the newest order of a clubbed parcel d
     expect((await setup({ orders: [shopOrder(2, 'ON_HOLD'), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows).toEqual([])
     expect((await setup({ orders: [shopOrder(2), shopOrder(3, 'ON_HOLD'), shopOrder(4)], slips: [slip(2, { number: X }), rider(3, 2, X), rider(4, 2, X)] }).run()).rows).toEqual([])
   })
+  it('holds only (lead, 16 Dec): an older order not fully paid still puts the parcel on the paper (R1.3: it does not ship)', async () => {
+    expect(lines((await setup({ orders: [shopOrder(2, 'IN_PROGRESS', { financialStatus: 'PENDING' }), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, 'unpaid']])
+    expect(lines((await setup({ orders: [shopOrder(2, 'ON_HOLD', { financialStatus: 'PENDING' }), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, 'on hold']])
+  })
   it('the newest held: the whole parcel comes out, by its carrier and number', async () => {
     expect(lines((await setup({ orders: [shopOrder(2), shopOrder(3, 'ON_HOLD')], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '3 on hold']])
   })

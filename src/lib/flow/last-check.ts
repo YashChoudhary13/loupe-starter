@@ -93,11 +93,13 @@ export function parcelLine(p: AutoParcel, dry: DryAnswer, facts: Facts): HoldRow
   const line = (section: CheckSection, reasons: readonly string[]): HoldRow => ({ orderName: order(p.orderId)?.name ?? `Qimati${p.order}`, courier: WORD[p.read], reason: reasons.join(', '), section, number: p.number })
   const members = [p.orderId, ...(dry.members ?? []).filter(id => id !== p.orderId)]
   // Ruling 5 (owner, 16 Dec 22:30): the newest order of the parcel (its carrier and riders) decides for it all; an older one held
-  // (or not fully paid, R1.3) while the newest goes leaves with it, complete: no reason to pull the parcel out.
+  // while the newest goes leaves with it, complete: no reason to pull the parcel out. Holds only (lead): one not fully paid does
+  // not ship (R1.3) and still puts the parcel on the paper.
   const numberOf = (id: string) => slip(id)?.order_number ?? num(order(id)?.name ?? '')
   const newest = [p.orderId, ...members.filter(id => slip(id)?.strip.ridesOn?.order === p.order)].reduce((a, b) => (numberOf(b) > numberOf(a) ? b : a))
   const top = order(newest), leaves = !!top && !cancelledOrRefunded(top) && !holdReason(top) && PAID.has(top.financialStatus) && top.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
-  const reason = (id: string) => { const why = stopsIt(order(id), slip(id), id === p.orderId); return why && !(leaves && id !== newest && (why === WHY.hold || why === WHY.unpaid)) ? why : null }
+  const goesAlong = (id: string) => { const o = order(id); return leaves && id !== newest && !!o && !!holdReason(o) && PAID.has(o.financialStatus) && !cancelledOrRefunded(o) }
+  const reason = (id: string) => { const why = stopsIt(order(id), slip(id), id === p.orderId); return why && !(why === WHY.hold && goesAlong(id)) ? why : null }
   if (!dry.wrote && o.title === 'Stop') {
     const id = members.find(m => reason(m))
     if (id) return line('keep', [named(id, reason(id)!)])
