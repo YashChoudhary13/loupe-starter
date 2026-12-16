@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Picked } from '@/lib/couriers/proof'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
@@ -8,7 +9,7 @@ import type { CancelReason, PageKind } from '@/lib/flow/types'
 import { gujarat, indiaPostTag, international, ownDataProblem, pinOf, type CarrierCheck } from './carrier'
 import { personKey, travellers } from './club'
 import { addressKey, dParcel } from './dtdc'
-import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, passClub, riderPaper, stopRiding, taken } from './paper'
+import { afterPage, carrierPaper, courierRefused, clubMember, customerParcel, forget, frozen, goesIn, handTravellers, parcelOf, passClub, riderPaper, stopRiding, taken } from './paper'
 import { contactPhones, heldNow, holdReason, isHeld, notePhones, num, paid, units } from './plan'
 import type { PageOutcome, PrintDeps, StoredRow } from './print'
 import { NEED_ADDRESS, type Mark, type SlipCarrier, type SlipOrder, type SlipRow, type SlipStrip } from './types'
@@ -55,6 +56,8 @@ export interface Ctx {
   rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>; gone: Map<string, SlipOrder>; deciding: Set<string>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
   answers: Map<string, Readonly<Record<number, 'here' | 'left'>>>
+  /** D215 re-check 5: this request's courier reads, by number (`morningReads`, `rideWaits`): each number is read once. */
+  proofs: Map<string, Picked['state']>
   /** R2.3: a courier down at the start is asked by one page, the probe; the others wait for its answer. */
   health: Map<CourierId, CourierHealth>; changed: Set<CourierId>; probe: Map<CourierId, Promise<boolean>>; alerted: Set<string>
   pins: Map<string, Promise<CarrierCheck>>; choices: Map<string, Promise<Choice>>
@@ -87,6 +90,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
   const waits = await rideWaits(ctx, page, order); if (waits !== undefined) return waits // D215 round 4, 4(c)
+  if (FIRST.includes(page.kind) || page.kind === 'courier') await morningReads(ctx, order) // D215 re-check 5, before any club rule
   if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
@@ -196,10 +200,27 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
     return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
   }
   if (!late) return undefined
-  const state = (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
+  const state = ctx.proofs.get(on.number) ?? (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
+  ctx.proofs.set(on.number, state)
   if (state === 'unproven') return undefined
   return state === 'proven' ? red(ctx, page, 'check', `Qimati${on.order}'s parcel is already with ${on.courier} (${on.number}), with ${order.name}'s pieces in it. Loupe changed nothing. Ask the owner.`, 'KEPT', false)
     : red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
+}
+/** D215 re-check 5: a parcel this order's person may join that was exposed to last night's window (`lateCancel` 'ask') stays
+ * frozen until a morning read says unproven. The read is this request's own, at its deadline like the release's, once per number;
+ * until it answers (not read, or proven) the parcel stays closed, so a new order books its own number, as inside the window. */
+async function morningReads(ctx: Ctx, order: SlipOrder): Promise<void> {
+  if (!ctx.deps.pickedUp) return
+  const key = personKey(order), due = new Map<string, { courier: CourierId; booked?: string }>()
+  for (const o of ctx.open.values()) {
+    const p = o.id !== order.id && personKey(o) === key ? parcelOf(ctx, o) : null, booked = p?.row?.booked?.[p.number]
+    if (p && !ctx.proofs.has(p.number) && !Object.values(ctx.out.booked).includes(p.number) && lateCancel(p.courier, booked, ctx.now) === 'ask') due.set(p.number, { courier: p.courier, booked })
+  }
+  for (const courier of new Set([...due.values()].map(d => d.courier))) {
+    const numbers = [...due.keys()].filter(n => due.get(n)!.courier === courier)
+    const answers = await ctx.deps.pickedUp(courier, numbers, new Map(numbers.flatMap(n => { const at = due.get(n)!.booked; return at ? [[n, Date.parse(at)] as [string, number]] : [] })), ctx.deadline)
+    for (const n of numbers) ctx.proofs.set(n, answers.get(n)?.state ?? 'unknown')
+  }
 }
 /** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
  * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,

@@ -258,7 +258,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, deadline: started + (deps.workMs ?? WORK_MS), open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), deciding: new Set(), answers: new Map(),
+    deps, by, token, now, deadline: started + (deps.workMs ?? WORK_MS), proofs: new Map(), open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), deciding: new Set(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }

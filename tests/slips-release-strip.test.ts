@@ -588,3 +588,37 @@ describe('D215 round 4, item 4 (c): a frozen rider\'s own pages (address, releas
     expect((await rider('address', { on: false })).w.row(7315).strip.tracking?.number).toBe('X9000000001')
   })
 })
+
+describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen until a morning read says unproven', () => {
+  // A (7314) printed PACK at 10:30 IST on 7 Dec with X1000007314: not kept, not fulfilled. C (7316) and D (7318), the same
+  // customer, print their first slips at 09:30 on 8 Dec.
+  const MORNING = '2026-12-08T04:00:00Z', PROVEN: Picked = { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }
+  const morning = async (answer: Picked | 'none', options: { on?: boolean; printed?: string } = {}) => {
+    const w = printWorld({ open: [as(7314), as(7316), as(7318)], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, options.printed ?? T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    const asked: { numbers: string[]; until: number | undefined }[] = []
+    if (options.on !== false) w.deps.pickedUp = async (_courier, numbers, _booked, until) => { asked.push({ numbers: [...numbers], until }); return new Map(answer === 'none' ? [] : numbers.map(n => [n, answer])) }
+    w.state.now = new Date(MORNING)
+    await print(w).catch(() => null)
+    return { w, asked }
+  }
+  const ride = { order: 7314, number: 'X1000007314', courier: 'DTDC' }
+  it('unproven (it missed the van): C and D ride on it as R3.3; the request\'s own read answers, at its deadline, once for both', async () => {
+    const { w, asked } = await morning({ state: 'unproven' })
+    expect([w.row(7316).strip.ridesOn, w.row(7318).strip.ridesOn]).toEqual([ride, ride])
+    expect(asked).toEqual([{ numbers: ['X1000007314'], until: expect.any(Number) }])
+  })
+  it('proven (the job or a person fulfils it), or not read: frozen; the new orders book their own number, as inside the window', async () => {
+    for (const answer of [PROVEN, { state: 'unknown', why: 'not read' } as Picked, 'none' as const]) {
+      const { w } = await morning(answer)
+      expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number]).toEqual([undefined, 'X9000000001'])
+    }
+  })
+  it('a parcel printed this morning, after 09:00, saw no window: no read, they ride; the switch not on: no read, main\'s rules', async () => {
+    const fresh = await morning(PROVEN, { printed: '2026-12-08T03:40:00Z' }) // 09:10 IST
+    expect([fresh.w.row(7316).strip.ridesOn, fresh.asked]).toEqual([{ ...ride }, []])
+    const off = await morning(PROVEN, { on: false })
+    expect([off.w.row(7316).strip.ridesOn, off.asked]).toEqual([ride, []])
+  })
+})
