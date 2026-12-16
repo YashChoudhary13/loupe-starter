@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { codesOf } from '@/lib/find/decode'
-import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, type PairFacts, type PhotoDeps, type PhotoResult, type Shot } from '@/lib/find/photos'
+import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, splitReport, type PairFacts, type PhotoDeps, type PhotoResult, type Shot } from '@/lib/find/photos'
 import type { OrderLive } from '@/lib/find/query'
 import { pushParcel, type PushResult } from '@/lib/dispatch/push'
 import type { TypedDeps } from '@/lib/dispatch/typed'
@@ -230,6 +230,7 @@ describe('a window of photographs (judgePhotos)', () => {
     const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL)
     expect(result.fulfilled).toBe(0)
     expect(result.person).toEqual(['Qimati10306, D1029635237: Qimati10306 is on hold (Other). Do not send it. If its parcel has already left, tell the owner.'])
+    expect(result.toCheck).toEqual([['a', 'Qimati10306, D1029635237: Qimati10306 is on hold (Other). Do not send it. If its parcel has already left, tell the owner.']])
     expect(w.parcels).toHaveLength(0) // the engine took its staged number back
   })
   it('starts no fulfilment past the time budget, counted from when the window\'s finish began', async () => {
@@ -455,6 +456,11 @@ describe('photos with no barcode read keep today\'s Shopify check (review 2 item
 describe('a report too long for one message (review 2 item 1)', () => {
   const many = (n: number) => Array.from({ length: n }, (_, at) => `Qimati${10000 + at}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   const result = (person: string[]): PhotoResult => ({ photos: 90, filed: 80, fulfilled: 12, would: [], waiting: [10201], already: 3, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [10400], unknown: [], twice: [10600], person, check: { photos: 2, problems: [['Claude could not read this photo.', 2]] }, toCheck: [] })
+  it('fills a message up to exactly 3,900 characters, and no further', () => {
+    expect(splitReport(['a'.repeat(1950), 'b'.repeat(1949)])).toHaveLength(1) // 3,900 with the line break
+    expect(splitReport(['a'.repeat(1950), 'b'.repeat(1950)])).toHaveLength(2) // 3,901
+    expect(splitReport(['c'.repeat(3900)])).toEqual(['c'.repeat(3900)])
+  })
   it('is several messages, split between lines: counts first, then the lines for a person, then the rest', () => {
     const parts = photoReport(result(many(60)), 'on', URL)
     expect(parts.length).toBeGreaterThan(1)

@@ -286,6 +286,27 @@ describe('the end of the window (finishWindow)', () => {
     expect(await claimWindow('canada-1')).toEqual({ id: KEY.window, photos: [{ id: rows[1].id, filename: 'wa-1.jpg', url: 'https://storage.example/x' }] })
     expect(db.writes.filter(write => write.table === 'parcel_windows').map(write => write.value)).toEqual([expect.objectContaining({ claims: 2, runner: 'canada-1' })])
   })
+  it('keeps sending in order after one message fails, and records the report as not sent', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    const texts: string[] = []
+    const posts = vi.fn(async (_url: string, init: RequestInit) => {
+      const text = JSON.parse(String(init.body)).text as string
+      if (!texts.includes(text)) texts.push(text)
+      return new Response(null, { status: texts.indexOf(text) === 1 ? 500 : 200 }) // the second message never lands
+    })
+    vi.stubGlobal('fetch', posts)
+    db.rows = rows
+    const person = Array.from({ length: 120 }, (_, at) => `Qimati${10000 + at}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+    mocks.judge.mockResolvedValue({ ...result, person })
+    const { report, sent } = await finishWindow(KEY.window)
+    expect(texts.length).toBeGreaterThanOrEqual(3)
+    expect(texts.join('\n\n')).toBe(report) // every message tried, in order, the third after the failed second
+    expect(sent).toBe(false)
+    expect(db.writes.some(write => write.table === 'parcel_windows' && (write.value as { report_sent?: boolean }).report_sent === true)).toBe(false)
+    vi.unstubAllGlobals()
+  })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
     db.rows = [rows[1]]
