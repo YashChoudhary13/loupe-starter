@@ -27,6 +27,34 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D215: released page as order + label; late-hold guard (package P1, dormant)
+
+**Goal this session:** package P1 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: the released page without items
+behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that keeps its number until 09:00 behind
+`AUTO_FULFIL=on`. Branch `claude/auto-strip` from main f2cdd69, local only.
+
+**Built:** (rules in D215)
+- `src/lib/slips/render.ts` → `releaseStrip()`; the bare released page in `slip()` and its `.paste` line.
+- `src/lib/slips/print.ts` → `firstPrintedOf(…, paper)` skips a released page with the switch on; `store.ts` `rowsOf`
+  reads the page `kind` for it.
+- `src/lib/flow/react.ts` → `lateHold()` and the guard in the held branch; `AUTO_FULFIL` read by a local helper until P3's
+  env switch is joined. `src/lib/flow/types.ts` → `hold_after_cutoff` also to the team with `AUTO_FULFIL=on`.
+- `.env.local.example` → `RELEASE_STRIP`.
+- Tests: `slips-release-strip` (13), `flow-late-hold` (12), and cases in `slips-paper-reads`, `flow-watch`, `flow-alerts`.
+- Commits: 8060929 (the page), e30e655 (the guard), 89f24d8 (print.ts reads the switch itself), and the commit that brings this entry.
+
+**Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
+69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
+the webhook HMAC test without its secret). Each new rule was checked to fail with its line removed.
+
+**Not finished / known broken:**
+- The 09:00 cancel does not read P3's proof (react has no courier read); see D215.
+- Not printed on the office printer yet: the bare page was checked in a browser on screen (invented orders) and by its HTML.
+
+**Surprises:** alert kinds are fixed by a database check, so the late-hold alert reuses `hold_after_cutoff`.
+
+**Next session should start with:** the lead's merge with P3 (`AUTO_FULFIL` in env.ts), then `RELEASE_STRIP=on` on the server.
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
