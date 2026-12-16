@@ -8,7 +8,7 @@ import { lastCheck, type CheckDeps, type CheckSlip } from '@/lib/flow/last-check
 import type { AlertInput, PageKind } from '@/lib/flow/types'
 import type { SlipOrder, SlipPrintRow } from '@/lib/slips/types'
 import { X, X2 } from './helpers/scan-case'
-import { gid, shopOrder, slip, world } from './helpers/scan-world'
+import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 
 // D215, the last check on paper (lead's rulings, 16 Dec): the parcels Loupe booked, checked before the pickup through the scan
 // engine on reads only (P3's dryScan), and the orders In progress whose only numbers are cancelled. Every parcel goes through
@@ -55,9 +55,13 @@ describe('the last check: one parcel at a time, through the scan engine on reads
       expect(s.w.fulfil).not.toHaveBeenCalled()
     }
   })
-  it('a partner cancelled or put on hold after the slip printed: the whole parcel comes out of the stack, one line naming each', async () => {
+  it('a partner cancelled after the slip printed: the whole parcel comes out of the stack; an older partner held goes with it (ruling 5)', async () => {
     const s = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD'), shopOrder(3, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' })], slips: [slip(2, { number: X }, [[1, 'In progress'], [3, 'In progress']]), slip(1, null), slip(3, null)] })
-    expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '1 on hold, 3 cancelled']])
+    expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '3 cancelled']])
+    // The newest (3) cancelled does not go, so nothing leaves with it: every reason is named. A newer one that goes (4) carries 1 along.
+    const riders = (extra: DispatchOrderDetail[], also: SlipPrintRow[]) => setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD'), shopOrder(3, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' }), ...extra], slips: [slip(2, { number: X }), rider(1, 2, X), rider(3, 2, X), ...also] })
+    expect(lines((await riders([], []).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '1 on hold, 3 cancelled']])
+    expect(lines((await riders([shopOrder(4)], [rider(4, 2, X)]).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '3 cancelled']])
   })
   it('no "Check first" (owner, 16 Dec): a parcel that may go is never on the paper, an R7.8 partner or one the scan leaves out included', async () => {
     const r78 = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)] })
@@ -95,6 +99,21 @@ describe('the last check: one parcel at a time, through the scan engine on reads
     const s = setup({ orders: [shopOrder(2), shopOrder(1), shopOrder(7)], slips: [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null), slip(7, { number: X2 })] })
     await s.run()
     expect(s.asked.map(ids => [...ids].sort())).toEqual([[gid(1), gid(2), gid(7)].sort()])
+  })
+})
+
+describe('ruling 5 (owner, 16 Dec 22:30): the newest order of a clubbed parcel decides for it all', () => {
+  // 2 carries X; 3 and 4, the same customer, joined it later (riders, R3.3).
+  it('an older order held while the newest goes: not on the paper, the parcel goes complete', async () => {
+    expect((await setup({ orders: [shopOrder(2, 'ON_HOLD'), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows).toEqual([])
+    expect((await setup({ orders: [shopOrder(2), shopOrder(3, 'ON_HOLD'), shopOrder(4)], slips: [slip(2, { number: X }), rider(3, 2, X), rider(4, 2, X)] }).run()).rows).toEqual([])
+  })
+  it('the newest held: the whole parcel comes out, by its carrier and number', async () => {
+    expect(lines((await setup({ orders: [shopOrder(2), shopOrder(3, 'ON_HOLD')], slips: [slip(2, { number: X }), rider(3, 2, X)] }).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '3 on hold']])
+  })
+  it('a cancelled rider\'s pieces must not ship, whichever is the newest', async () => {
+    const cancelled = shopOrder(3, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' })
+    expect(lines((await setup({ orders: [shopOrder(2), cancelled, shopOrder(4)], slips: [slip(2, { number: X }), rider(3, 2, X), rider(4, 2, X)] }).run()).rows)).toEqual([['keep', 'Qimati2', 'DTDC', X, '3 cancelled']])
   })
 })
 

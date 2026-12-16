@@ -92,11 +92,18 @@ export function parcelLine(p: AutoParcel, dry: DryAnswer, facts: Facts): HoldRow
   const named = (id: string, reason: string) => (id === p.orderId ? reason : `${num(order(id)?.name ?? `${slip(id)?.order_number ?? ''}`)} ${reason}`.trim())
   const line = (section: CheckSection, reasons: readonly string[]): HoldRow => ({ orderName: order(p.orderId)?.name ?? `Qimati${p.order}`, courier: WORD[p.read], reason: reasons.join(', '), section, number: p.number })
   const members = [p.orderId, ...(dry.members ?? []).filter(id => id !== p.orderId)]
+  // Ruling 5 (owner, 16 Dec 22:30): the newest order of the parcel (its carrier and riders) decides for it all; an older one held
+  // (or not fully paid, R1.3) while the newest goes leaves with it, complete: no reason to pull the parcel out.
+  const numberOf = (id: string) => slip(id)?.order_number ?? num(order(id)?.name ?? '')
+  const newest = [p.orderId, ...members.filter(id => slip(id)?.strip.ridesOn?.order === p.order)].reduce((a, b) => (numberOf(b) > numberOf(a) ? b : a))
+  const top = order(newest), leaves = !!top && !cancelledOrRefunded(top) && !holdReason(top) && PAID.has(top.financialStatus) && top.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
+  const reason = (id: string) => { const why = stopsIt(order(id), slip(id), id === p.orderId); return why && !(leaves && id !== newest && (why === WHY.hold || why === WHY.unpaid)) ? why : null }
   if (!dry.wrote && o.title === 'Stop') {
-    const id = members.find(m => stopsIt(order(m), slip(m), m === p.orderId)) ?? p.orderId
-    return line('keep', [named(id, stopsIt(order(id), slip(id), id === p.orderId) ?? WHY.owner)])
+    const id = members.find(m => reason(m))
+    if (id) return line('keep', [named(id, reason(id)!)])
+    if (!members.some(m => stopsIt(order(m), slip(m), m === p.orderId))) return line('keep', [WHY.owner])
   }
-  const out = !dry.wrote && o.confirm ? o.confirm.lines.filter(item => item.kind === 'out').map(item => named(item.orderId, stopsIt(order(item.orderId), slip(item.orderId), false) ?? WHY.out)) : []
+  const out = !dry.wrote && o.confirm ? o.confirm.lines.filter(item => item.kind === 'out' && (reason(item.orderId) || !stopsIt(order(item.orderId), slip(item.orderId), false))).map(item => named(item.orderId, reason(item.orderId) ?? WHY.out)) : []
   if (out.length) return line('keep', out)
   const pages = members.flatMap(id => (facts.waiting.get(id) ?? []).filter(kind => IN_STACK.has(kind)).slice(0, 1).map(kind => named(id, pageWord(kind))))
   return pages.length ? line('pages', pages) : null
