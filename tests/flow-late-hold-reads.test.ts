@@ -69,7 +69,7 @@ describe('D215 review, defect 1b: the watcher\'s proof, given only with AUTO_FUL
   it('on: P3\'s strict proof read with the DTDC key (a pretend DTDC here), and the number kept as a picked_up cancel, once', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on'); vi.stubEnv('DTDC_API_KEY', 'test-key')
     const asked: string[] = []
-    vi.stubGlobal('fetch', async (url: string) => { asked.push(String(url)); return new Response(JSON.stringify({ status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.parse('2026-12-07T11:40:00Z') }] }), { status: 200 }) })
+    vi.stubGlobal('fetch', async (url: string) => { asked.push(String(url)); return new Response(JSON.stringify({ reference_number: 'X200', status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.parse('2026-12-07T11:40:00Z') }] }), { status: 200 }) })
     const proof = deps().proof!
     expect((await proof.read('DTDC', ['X200'], new Map([['X200', Date.parse('2026-12-07T05:00:00Z')]]))).get('X200')).toEqual({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' })
     expect(asked).toHaveLength(1); expect(asked[0]).toContain('reference_number=X200')
