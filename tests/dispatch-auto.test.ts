@@ -253,6 +253,14 @@ describe('the run itself', () => {
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1 })
     expect(s.w.fulfil).toHaveBeenCalledTimes(2)
   })
+  it('reads and decides 20 parcels at a time: the first proven parcels go before the 21st trail is read', async () => {
+    const ns = Array.from({ length: 21 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_000 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: Object.fromEntries(ns.map(n => [number(n), PICKED])) })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 21 })
+    const reads = vi.mocked(s.deps.trails.DTDC!).mock
+    expect(reads.calls[20]).toEqual([[number(21)]])
+    expect(Math.min(...s.w.fulfil.mock.invocationCallOrder)).toBeLessThan(reads.invocationCallOrder[20])
+  })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
     const real = s.w.deps.readOrder

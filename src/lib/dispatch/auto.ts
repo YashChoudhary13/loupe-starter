@@ -22,9 +22,10 @@ export const ACTOR = 'courier scan'
 export const PHOTO_ACTOR = 'partner photo'
 export type AutoMode = 'off' | 'shadow' | 'on'
 export const STATE_KEY = 'auto:last'
-/** One run reads the couriers this long, and stops starting parcels at RUN_MS; the cron allows 295 s, the next run is 10
- * minutes later, so two runs never meet. What is left is read and decided at the next run. */
-export const READ_MS = 120_000
+/** One run reads and decides 20 parcels at a time (DTDC two calls at a time, Delhivery one call), newest booking first, and
+ * starts nothing after RUN_MS; the cron allows 295 s and the next run is 10 minutes later, so two runs never meet. What is
+ * left keeps its state and is read and decided at the next run. */
+const BATCH = 20
 export const RUN_MS = 270_000
 /** Brief: an order whose page printed less than 90 minutes before the proof may have joined the parcel after it left. */
 export const LATE_MS = 90 * 60_000
@@ -205,16 +206,23 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
   const parcels = found.filter(p => bookedAt(p) >= Date.parse(since)).sort((a, b) => bookedAt(b) - bookedAt(a))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
-  const trails = new Map<string, Trail>()
-  await Promise.all((['DTDC', 'Delhivery'] as const).map(async id => {
-    const read = deps.trails[id], numbers = parcels.filter(p => p.read === id && (id !== 'DTDC' || dtdcOpen)).flatMap(p => [p.number, ...p.boxes])
-    if (read && numbers.length) for (const [number, trail] of await readStates({ id, track: read }, numbers, start + READ_MS, { clock, sleep })) trails.set(number, trail)
-  }))
+  /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
+  const readTrails = async (batch: readonly AutoParcel[]): Promise<Map<string, Trail>> => {
+    const trails = new Map<string, Trail>()
+    if (clock() >= start + RUN_MS) return trails
+    await Promise.all((['DTDC', 'Delhivery'] as const).map(async id => {
+      const read = deps.trails[id], numbers = batch.filter(p => p.read === id && (id !== 'DTDC' || dtdcOpen)).flatMap(p => [p.number, ...p.boxes])
+      if (read && numbers.length) for (const [number, trail] of await readStates({ id, track: read }, numbers, start + RUN_MS, { clock, sleep })) trails.set(number, trail)
+    }))
+    return trails
+  }
 
   const printed = new Map(rows.map(row => [row.order_id, row.printed_at]))
   const entries: Record<string, AutoEntry> = {}, unknownTypes = new Map<string, { courier: CourierId; type: string; number: string; order: number }>()
   const n = { read: 0, unread: 0, later: 0, waiting: 0, proven: 0, fulfilled: 0, wouldFulfil: 0, skipped: 0, done: 0, errors: 0 }, alerts = { raised: 0, already: 0, failed: 0 }
-  for (const p of parcels) {
+  let trails = new Map<string, Trail>()
+  for (const [i, p] of parcels.entries()) {
+    if (i % BATCH === 0) trails = await readTrails(parcels.slice(i, i + BATCH))
     const base = { courier: p.read, orders: p.orders, booked: new Date(bookedAt(p)).toISOString() }, was = before[p.number]
     const set = (decision: Decision, extra: Partial<AutoEntry> = {}) => { entries[p.number] = { ...base, decision, ...extra } }
     // Not decided this run (DTDC before 15:30, the run's time used up, a refused call, a read that failed): it keeps what the
