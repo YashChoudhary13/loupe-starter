@@ -10,8 +10,8 @@ import type { Carrier, DispatchOrderDetail, PushPlan } from './types'
 /**
  * Scan to fulfil (D191): what each order of a scanned parcel is, decided from a fresh Shopify read and the owner's rules
  * (order-flow RULES.md section 7, 7 Dec 2026). Pure: no I/O, no clock. The carrying order is the one whose slip carries
- * the scanned number; partners are the orders that slip recorded. The one hold Loupe lifts is an older partner's that was
- * recorded as held when the slip printed: it goes out with its customer's new parcel (R7.8, R4.4, owner 7 Dec evening).
+ * the scanned number; partners are the orders that slip recorded or that ride on it. Staff lift only an older partner's
+ * hold recorded at print (R7.8). The courier job can also send an older member held since print (D217).
  *
  * fulfil · release (an older partner held at print and still held: its hold is released at the tap and it is fulfilled
  * although not In progress, R7.8) · lifted (the same partner whose hold staff already lifted, or a scan released before) ·
@@ -78,6 +78,10 @@ export const canStillLeave = (order: DispatchOrderDetail): boolean => !order.can
 const pretty = (status: string) => status.replace(/_/g, ' ').toLowerCase() || 'unknown'
 /** Held, by the packing list's own rule (Shopify hold, a hold word in the note, a hold tag, scheduled): one definition. */
 const held = (order: DispatchOrderDetail) => holdReason(order)
+/** D217 only. A note or tag on an In progress order needs no Shopify release. A scheduled order or a
+ * display status alone is not a fulfilment hold we can release. */
+const goesAlong = (order: DispatchOrderDetail) => order.fulfillmentStatus !== 'SCHEDULED' &&
+  (order.fulfillmentOrders.some(fo => fo.status === 'ON_HOLD') || (order.fulfillmentStatus !== 'ON_HOLD' && hasOpen(order, packedStatuses(order))))
 
 /** The plan for one order at the moment of sending: an order that already carries this number is done, never sent again. */
 export function sendPlan(order: DispatchOrderDetail, carrier: Carrier, number: string, statuses: readonly string[]): PushPlan {
@@ -86,7 +90,7 @@ export function sendPlan(order: DispatchOrderDetail, carrier: Carrier, number: s
 }
 
 /** `bookedFor` is the address key stored when the number was booked (D184). */
-export function carryingLine(order: DispatchOrderDetail, number: string, carrier: Carrier, bookedFor: string): ScanLine {
+export function carryingLine(order: DispatchOrderDetail, number: string, carrier: Carrier, bookedFor: string, older = false, edited = false): ScanLine {
   const n = order.name, line = (kind: ScanKind, say: string): ScanLine => ({ orderId: order.id, orderName: n, carrying: true, kind, say })
   const stop = (say: string) => line('stop', say)
   if (order.cancelledAt) return stop(`${n} is cancelled. Do not send this parcel.`)
@@ -94,11 +98,18 @@ export function carryingLine(order: DispatchOrderDetail, number: string, carrier
   if (sameNumber(order, number)) return line('already', `${n} is already fulfilled with this number.`)
   if (order.closed) return stop(`${n} is archived in Shopify. Do not send this parcel; ask the owner.`)
   const hold = held(order)
-  if (hold) return stop(`${n} is on hold (${hold}). Do not send this parcel.`)
+  if (hold && !(older && goesAlong(order))) return stop(`${n} is on hold (${hold}). Do not send this parcel.`)
   if (!PAID.has(order.financialStatus)) return stop(`${n} is not paid (${pretty(order.financialStatus)}). Do not send this parcel.`)
   const other = otherNumber(order, number)
   if (other) return stop(`${n} is already fulfilled with ${other}. Do not send this parcel with this slip.`)
   if (bookedFor !== addressKey(order)) return stop(`${n}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`)
+  if (hold) {
+    if (edited) return stop(editedSay(n))
+    const reasons = unreleasable(order)
+    if (reasons) return stop(`${n} is on hold in Shopify for ${reasons}. Ask the owner.`)
+    const plan = planPush(released(order), carrier, number, LIFTED)
+    return plan.kind === 'refuse' ? stop(plan.reason) : line('release', GOES_WITH)
+  }
   const statuses = packedStatuses(order)
   if (!hasOpen(order, statuses)) return stop(`${n} is not In progress in Shopify, so Loupe will not fulfil it. Ask the owner.`)
   const plan = planPush(order, carrier, number, statuses)
@@ -112,6 +123,8 @@ export interface PartnerFacts {
   heldAtPrint: boolean
   /** Its order number is below the carrying order's. */
   older: boolean
+  /** Courier job only: older than the newest member, including riders (D217). */
+  olderInParcel?: boolean
   /** The carrying order's address key, read fresh. Same person = same name, address, pincode and phone. */
   parcelAddress: string
   /** A live number on the partner's own slip, other than the scanned one. */
@@ -141,11 +154,11 @@ export function partnerLine(order: DispatchOrderDetail, number: string, carrier:
 }
 /** The verdict, then the two rules that only ever stop a line that would send: the take-out mark (B3), and a courier of its
  * own (a wrong tracking number is the worst outcome there is). Neither weakens another verdict. The courier rule never
- * stops `release` (lead, 8 Dec): while an order is still held no page of its own has printed since its HOLD slip (R1.1), so
+ * stops a held-at-print `release` (lead, 8 Dec): no page of its own has printed since its HOLD slip (R1.1), so
  * that slip's courier is older than the carrier's decision and says nothing; once lifted, its released page prints where
  * it goes, and a courier on that page is what the rule is for. */
 function stopSending(line: ScanLine, order: DispatchOrderDetail, facts: PartnerFacts): ScanLine {
-  if (facts.ownCourier && SENDS.includes(line.kind) && line.kind !== 'release') return { ...line, kind: 'skip', say: `${order.name} has its own courier (${facts.ownCourier}) on its slip. ${LEFT}.` }
+  if (facts.ownCourier && SENDS.includes(line.kind) && !(line.kind === 'release' && facts.heldAtPrint)) return { ...line, kind: 'skip', say: `${order.name} has its own courier (${facts.ownCourier}) on its slip. ${LEFT}.` }
   return line
 }
 function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Carrier, facts: PartnerFacts): ScanLine {
@@ -159,7 +172,7 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
   if (facts.heldAtPrint && !facts.older) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
   // A partner the slip recorded as not held was put on hold after it printed. A rider's hold may be older than this slip
   // (it rode on a number since cancelled, or on a carrier that now rides itself), and its pieces may not be in the box.
-  if (hold && !facts.heldAtPrint) return line('out', facts.rider
+  if (hold && !facts.heldAtPrint && !(facts.olderInParcel && goesAlong(order))) return line('out', facts.rider
     ? `${n} does not go with this parcel: ${hold}. If its pieces are in the box, take them out.`
     : `${n} was put on hold after the slip printed (${hold}). Take its items out of the parcel.`)
   const reasons = hold ? unreleasable(order) : ''
@@ -173,9 +186,8 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
   if (hold && facts.edited) return line('out', `${n} was edited while on hold. Loupe leaves it; take its items out of this parcel. It goes when staff lift its hold.`)
   if (addressKey(order) !== facts.parcelAddress) return skip(`${n}'s address differs from the parcel. ${LEFT}; ask the owner.`)
   if (facts.ownNumber) return skip(`${n} still has its own number ${facts.ownNumber} on its slip. ${LEFT}; ask the owner which parcel it is in.`)
-  // Held at print, older, paid, same address: it leaves with this parcel (R7.8). Still held: its Shopify hold is released at
-  // the tap (a hold that is only a note word or a tag needs none); planned as released, so a refusal shows before the tap.
-  if (facts.heldAtPrint && hold) {
+  // Older, paid, same address and held at print (R7.8) or since (D217 only). Plan as released before the confirm.
+  if (hold) {
     const free = released(order)
     if (!hasOpen(free, LIFTED)) return skip(`Shopify does not offer to fulfil ${n} yet. ${LEFT}; ask the owner.`)
     const plan = planPush(free, carrier, number, LIFTED)

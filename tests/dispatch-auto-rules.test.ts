@@ -65,15 +65,15 @@ describe('the rules, one by one', () => {
     expect(plainOf(confirm([[2, 'fulfil'], [3, 'fulfil']]), carrying, mark([3]))).toEqual(back(3)) // the partner's failure 1: the whole parcel waits
     expect(plainOf(confirm([[2, 'fulfil'], [1, 'lifted']]), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', release: [] }) // lifted, its release page waits
     expect(plainOf(confirm([[2, 'fulfil'], [3, 'out']], [[3, 'ON_HOLD']]), carrying)).toEqual(back(3)) // a hold after print the watcher has not seen
-    // An older order on hold that the engine leaves: it releases only a hold the slip recorded at print.
-    expect(plainOf(confirm([[2, 'fulfil'], [1, 'out']], [[1, 'ON_HOLD']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1 is on hold (on hold in Shopify), and the courier\'s scan cannot release this hold.' })
+    // A partner held after print goes through the same release line, even with a mark.
+    expect(plainOf(confirm([[2, 'fulfil'], [1, 'release']], [[1, 'ON_HOLD']]), carrying, mark([1]))).toMatchObject({ kind: 'fulfil', release: [{ id: gid(1) }] })
     expect(plainOf(confirm([[2, 'fulfil'], [3, 'fulfil']]), carrying, mark([], [X]))).toEqual({ kind: 'alert', reason: 'kept', say: `Its number ${X} was kept live after a late hold.` })
     expect(plainOf(confirm([[2, 'fulfil'], [1, 'skip'], [3, 'fulfil']]), carrying, mark([3], [X]))).toMatchObject({ reason: 'held', say: expect.stringMatching(/^Qimati3 /) })
     expect(plainOf(confirm([[2, 'fulfil'], [1, 'release'], [3, 'skip']]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
     expect(plainOf(confirm([[2, 'already'], [3, 'fulfil']]), carrying, mark([2]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(3) }] }) // already sent with this number
-    // The newest already left with this number: a mark on it stops nothing (it went), the older order follows it.
+    // Even if the newest already left, its mark stops the outstanding order.
     const left = shopOrder(3, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f3', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
-    expect(plainOf({ ...confirm([[2, 'fulfil'], [3, 'already']]), orders: new Map([[gid(3), left]]) }, carrying, mark([3]))).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2) }] })
+    expect(plainOf({ ...confirm([[2, 'fulfil'], [3, 'already']]), orders: new Map([[gid(3), left]]) }, carrying, mark([3]))).toEqual(back(3))
     // A newer order the slip recorded as held at print, not riding on it, keeps its own slip: never the newest.
     expect(plainOf(confirm([[2, 'fulfil'], [3, 'skip']], [[3, 'ON_HOLD']]), { ...carrying, outside: [3] })).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati3: Qimati3 line.' })
     // No confirm: the carrying order alone, or a stop with the orders the engine read.
@@ -82,7 +82,7 @@ describe('the rules, one by one', () => {
     expect(plainOf(card('Busy', 'send'), single, mark([1]))).toEqual(pending(1))
     expect(plainOf(card('Busy', 'send'), single, mark([], [X]))).toMatchObject({ reason: 'kept' })
     expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), single, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
-    expect(plainOf(card('Stop', null, [[1, 'ON_HOLD'], [2, 'IN_PROGRESS']], [1, 2]), single)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1 is on hold (on hold in Shopify), and the courier\'s scan cannot release this hold.' })
+    expect(plainOf(confirm([[1, 'release'], [2, 'fulfil']], [[1, 'ON_HOLD'], [2, 'IN_PROGRESS']]), single)).toMatchObject({ kind: 'fulfil', release: [{ id: gid(1) }] })
     expect(plainOf(card('Stop', null, [[1, 'IN_PROGRESS'], [2, 'ON_HOLD']], [1, 2]), single)).toEqual({ ...back(2), say: `Qimati2 is on hold and is packed in Qimati1's parcel (${X}).` })
     expect(plainOf(card('Stop', null, [[1, 'IN_PROGRESS'], [2, 'ON_HOLD'], [3, 'IN_PROGRESS']], [2, 1, 3]), { ...carrying, id: gid(3), name: 'Qimati3' }, mark([3]))).toEqual({ ...back(3), say: `Qimati3 is on hold, and Qimati2 and Qimati1 are packed in its parcel (${X}).` })
     expect(plainOf(card('Already fulfilled', null), single, mark([1]))).toEqual({ kind: 'done' })

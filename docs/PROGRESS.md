@@ -238,6 +238,7 @@ fc0f521 told only by the run whose alert was raised; 3c7c516 the unreadable-noti
 order decides (owner, 16 Dec 22:30): 0c081ea an older order's hold goes with the parcel (R7.8 released by the engine at the
 send, older marks and notices stop nothing); adaf7ed plainOf moves to auto-plain.ts; 1c09bd8 a held newest order keeps the
 whole clubbed parcel back, owner and team told.
+**D217, 16 Dec:** An older order held after print goes too, even the carrying order. The job uses the engine's R7.8 release with the newest free. Staff scans stay as before.
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
