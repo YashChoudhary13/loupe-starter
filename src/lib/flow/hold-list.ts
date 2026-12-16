@@ -11,7 +11,9 @@ import type { AlertInput } from './types'
  * aside and press "Hold list checked" in Dispatch. It exists because D-series DTDC, Tirupati and India Post parcels have
  * no number Loupe could cancel. The list is pure; the flow functions below take every read and write as `deps`. */
 
-export type HoldSection = 'brought' | 'window' | 'older' | 'unpaid'
+/** D215, the last check on paper (AUTO_FULFIL on only, `last-check.ts`): its sections go on top of the list. */
+export type CheckSection = 'keep' | 'out' | 'first' | 'pages'
+export type HoldSection = CheckSection | 'brought' | 'window' | 'older' | 'unpaid'
 /** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. */
 export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number }
@@ -26,8 +28,19 @@ const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery
 /** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
 const COURIER_ORDER = ['D tracking - DTDC', 'TIRUPATI', 'INDIA POST', 'INTERNATIONAL', 'Roll sticker', 'DTDC', 'DELHIVERY']
 const NO_NUMBER = new Set(COURIER_ORDER.slice(0, 5))
-/** The held orders packed into a parcel no scan stops come first: the sheet is their only check. */
-export const SECTION_ORDER: readonly HoldSection[] = ['brought', 'window', 'older', 'unpaid']
+export const CHECK_SECTIONS: readonly CheckSection[] = ['keep', 'out', 'first', 'pages']
+/** The last check's sections on top (D215), then the held orders packed into a parcel no scan stops: the sheet is their only check. */
+export const SECTION_ORDER: readonly HoldSection[] = [...CHECK_SECTIONS, 'brought', 'window', 'older', 'unpaid']
+export const isCheck = (section: HoldSection): section is CheckSection => (CHECK_SECTIONS as readonly HoldSection[]).includes(section)
+/** D215: the last check's section titles, on paper and on the screen alike. */
+export const CHECK_TITLES: Readonly<Record<CheckSection, string>> = { keep: 'Keep back', out: 'Take out', first: 'Check first', pages: 'Pages not printed yet' }
+/** A check line's small words: its fixed reason and the parcel it is in. `order` writes an order number (bare on paper,
+ * with Qimati on the screen). */
+export function checkNote(row: HoldRow, order: (n: number) => string = String): string {
+  const parcel = row.parcel ? order(row.parcel) : null
+  if (row.section === 'out') return `Take out ${order(num(row.orderName))}'s pieces${parcel ? ` from ${parcel}'s parcel` : ''}: ${row.reason}`
+  return parcel ? `${row.reason} · in ${parcel}'s parcel` : row.reason
+}
 
 /** The courier as the slip names it. Never "CHECK COURIER" on paper (R1.9). */
 export function courierWord(slip: HoldSlip | undefined): string {
@@ -144,7 +157,8 @@ export interface HoldListDeps extends HoldListStore {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-const count = (rows: readonly HoldRow[]) => Object.fromEntries(SECTION_ORDER.map(section => [section, rows.filter(row => row.section === section).length]))
+/** Today's four sections always, the last check's only when it has lines, so the switch off records what it always did. */
+const count = (rows: readonly HoldRow[]) => Object.fromEntries(SECTION_ORDER.filter(section => !isCheck(section) || rows.some(row => row.section === section)).map(section => [section, rows.filter(row => row.section === section).length]))
 
 /** The day's list: the stored one, or made now from fresh reads and stored. Made once; every later call reads it back. */
 export async function ensureHoldList(day: string, by: string, deps: HoldListDeps): Promise<HoldList> {

@@ -1,0 +1,175 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import type { CourierId } from '@/lib/couriers/types'
+import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
+import type { HoldList } from '@/lib/flow/hold-list'
+import { renderHoldList } from '@/lib/flow/hold-list-render'
+import { lastCheck, type CheckDeps, type CheckSlip } from '@/lib/flow/last-check'
+import type { AlertInput, PageKind } from '@/lib/flow/types'
+import type { SlipPrintRow } from '@/lib/slips/types'
+import { X, X2 } from './helpers/scan-case'
+import { gid, shopOrder, slip, world } from './helpers/scan-world'
+
+// D215, the last check on paper (lead's rulings, 16 Dec): the parcels Loupe booked, checked before the pickup through the scan
+// engine on reads only (P3's dryScan), and the orders In progress whose only numbers are cancelled. Every parcel goes through
+// the real engine over the in-memory Dispatch, slips and Shopify of the scan tests. Invented orders and numbers only.
+
+const NOW = new Date('2026-12-16T10:10:00Z') // 15:40 IST
+const W = '53190000000017'
+const X3 = 'X1000000003'
+type Page = { order_id: string; kind: PageKind; state: string }
+const rowOf = (s: SlipPrintRow, extra: Partial<CheckSlip> = {}): CheckSlip => ({ order_id: s.order_id, order_number: s.order_number, strip: s.strip, printed_at: s.printed_at, window_day: '2026-12-16', settled_at: null, held_at: null, ...extra })
+interface Setup { orders: DispatchOrderDetail[]; slips: SlipPrintRow[]; waiting?: Page[]; marks?: Record<number, Partial<CheckSlip>>; clock?: () => number }
+function setup({ orders, slips, waiting = [], marks = {}, clock = () => 0 }: Setup) {
+  const w = world(orders, slips)
+  const alerts: AlertInput[] = [], asked: string[][] = []
+  const deps: CheckDeps = {
+    slips: async () => slips.map(s => rowOf(s, marks[s.order_number])),
+    waiting: async ids => waiting.filter(page => ids.includes(page.order_id)),
+    prefetch: async ids => { asked.push([...ids]) },
+    scan: w.deps, alert: async input => { alerts.push(input) }, clock,
+  }
+  return { w, deps, alerts, asked, run: (scope: CourierId | 'all' = 'all', budget = 60_000) => lastCheck(NOW, scope, deps, budget) }
+}
+const lines = (rows: { orderName: string; courier: string; reason: string; section: string; parcel?: number }[]) => rows.map(row => [row.section, row.orderName, row.courier, row.reason, ...(row.parcel ? [row.parcel] : [])])
+
+describe('the last check: one parcel at a time, through the scan engine on reads only', () => {
+  it('a plain parcel is not on the paper, and nothing is written anywhere', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })] })
+    expect(await s.run()).toMatchObject({ rows: [], unchecked: 0, parcels: 1 })
+    expect([s.w.fulfil.mock.calls, s.w.parcels, s.w.rows, s.w.events, s.alerts]).toEqual([[], [], [], [], []])
+  })
+  it('Keep back: the carrying order cancelled, on hold, unpaid, its address changed or edited (the fixed words, no name or address)', async () => {
+    const cases: [DispatchOrderDetail, Partial<NonNullable<SlipPrintRow['strip']['tracking']>>, Partial<SlipPrintRow['strip']>, string][] = [
+      [shopOrder(1, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' }), {}, {}, 'cancelled'],
+      [shopOrder(1, 'ON_HOLD'), {}, {}, 'on hold'],
+      [shopOrder(1, 'IN_PROGRESS', { financialStatus: 'PENDING' }), {}, {}, 'unpaid'],
+      [shopOrder(1), { addressKey: 'someone|else' }, {}, 'address changed'],
+      [shopOrder(1), {}, { edited: true }, 'edited'],
+    ]
+    for (const [order, tracking, strip, reason] of cases) {
+      const row = slip(1, { number: X, ...tracking })
+      const s = setup({ orders: [order], slips: [{ ...row, strip: { ...row.strip, ...strip } }] })
+      expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati1', 'DTDC', reason]])
+      expect(s.w.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('Take out: a partner cancelled or put on hold after the slip printed leaves the parcel; the line names the parcel it is in', async () => {
+    const s = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD'), shopOrder(3, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' })], slips: [slip(2, { number: X }, [[1, 'In progress'], [3, 'In progress']]), slip(1, null), slip(3, null)] })
+    expect(lines((await s.run()).rows)).toEqual([['out', 'Qimati1', 'DTDC', 'on hold', 2], ['out', 'Qimati3', 'DTDC', 'cancelled', 2]])
+  })
+  it('Check first: an older order held at print that travels in the parcel (R7.8), and a partner the engine leaves out', async () => {
+    const r78 = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)] })
+    expect(lines((await r78.run()).rows)).toEqual([['first', 'Qimati1', 'DTDC', 'held at print, goes with it', 2]])
+    const elsewhere = setup({ orders: [shopOrder(2), shopOrder(1, 'IN_PROGRESS', { shippingAddress: { name: 'Another', phone: null, address1: '1 Lane', address2: null, city: 'Agra', provinceCode: 'UP', zip: '282001', country: 'India' } })], slips: [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)] })
+    expect(lines((await elsewhere.run()).rows)).toEqual([['first', 'Qimati1', 'DTDC', 'ask the owner', 2]])
+  })
+  it('Keep back names the partner that stops the whole parcel (edited after its slip printed), and the parcel it is in', async () => {
+    const partner = slip(1, null)
+    const s = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), { ...partner, strip: { ...partner.strip, edited: true } }] })
+    expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati1', 'DTDC', 'edited', 2]])
+  })
+  it('a parcel the engine would send at once is plain, but for a partner already sent with another number (Check first)', async () => {
+    const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X2 }] }] })
+    const s = setup({ orders: [shopOrder(2), sent], slips: [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)] })
+    expect(lines((await s.run()).rows)).toEqual([['first', 'Qimati1', 'DTDC', 'sent with another number', 2]])
+  })
+  it('Pages not printed yet: an order of the parcel with a page still to print, by its top line; a kept-back order is listed once', async () => {
+    const s = setup({ orders: [shopOrder(1), shopOrder(2), shopOrder(4, 'ON_HOLD')], slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(4, { number: X3 })],
+      waiting: [{ order_id: gid(1), kind: 'released', state: 'queued' }, { order_id: gid(2), kind: 'slip', state: 'red' }, { order_id: gid(4), kind: 'address', state: 'queued' }] })
+    expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati4', 'DTDC', 'on hold'], ['pages', 'Qimati1', 'DTDC', 'Hold -> In progress'], ['pages', 'Qimati2', 'DTDC', 'Packing slip']])
+  })
+  it('a release page still to come (held_at kept, Shopify shows no hold) is a page not printed yet, as the courier-scan job reads it', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], marks: { 1: { held_at: '2026-12-16T09:00:00Z' } } })
+    expect(lines((await s.run()).rows)).toEqual([['pages', 'Qimati1', 'DTDC', 'Hold -> In progress']])
+  })
+  it('sorted by section, then courier (DTDC before Delhivery), then order number; each courier\'s check holds only its own parcels', async () => {
+    const orders = [shopOrder(5, 'ON_HOLD'), shopOrder(3, 'ON_HOLD'), shopOrder(4, 'ON_HOLD')]
+    const slips = [slip(5, { number: X }), slip(3, { number: W, courier: 'Delhivery' }, [], 'Delhivery'), slip(4, { number: X2 })]
+    expect(lines((await setup({ orders, slips }).run()).rows)).toEqual([['keep', 'Qimati4', 'DTDC', 'on hold'], ['keep', 'Qimati5', 'DTDC', 'on hold'], ['keep', 'Qimati3', 'DELHIVERY', 'on hold']])
+    expect(lines((await setup({ orders, slips }).run('DTDC')).rows).map(line => line[1])).toEqual(['Qimati4', 'Qimati5'])
+    expect(lines((await setup({ orders, slips }).run('Delhivery')).rows).map(line => line[1])).toEqual(['Qimati3'])
+  })
+  it('reads the parcels\' orders ahead in one go (25 a call in the store) before the engine asks for them', async () => {
+    const s = setup({ orders: [shopOrder(2), shopOrder(1), shopOrder(7)], slips: [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null), slip(7, { number: X2 })] })
+    await s.run()
+    expect(s.asked.map(ids => [...ids].sort())).toEqual([[gid(1), gid(2), gid(7)].sort()])
+  })
+})
+
+describe('the scan\'s own stop for a cancelled number (lead, item 4: Qimati10200, scanned twice on 15 Dec)', () => {
+  // In progress, printed, its only number cancelled at the courier, no new slip: no live number, so no parcel to scan.
+  const gone = slip(10200, { number: '', cancelled: [X] })
+  it('is kept back as "cancelled number" on every check until it is resolved, the next day too', async () => {
+    const s = setup({ orders: [shopOrder(10200)], slips: [gone] })
+    expect(lines((await s.run()).rows)).toEqual([['keep', 'Qimati10200', 'DTDC', 'cancelled number']])
+    expect(lines((await lastCheck(new Date('2026-12-17T05:45:00Z'), 'DTDC', s.deps, 60_000)).rows)).toEqual([['keep', 'Qimati10200', 'DTDC', 'cancelled number']])
+  })
+  it('with its new page still to print it is a page not printed yet; fulfilled, cancelled or held it is not on this check', async () => {
+    expect(lines((await setup({ orders: [shopOrder(10200)], slips: [gone], waiting: [{ order_id: gid(10200), kind: 'address', state: 'queued' }] }).run()).rows)).toEqual([['pages', 'Qimati10200', 'DTDC', 'Address changed, new slip']])
+    for (const order of [shopOrder(10200, 'CLOSED', { fulfillmentStatus: 'FULFILLED' }), shopOrder(10200, 'IN_PROGRESS', { cancelledAt: '2026-12-16T09:00:00Z' }), shopOrder(10200, 'ON_HOLD')]) {
+      expect((await setup({ orders: [order], slips: [gone] }).run()).rows).toEqual([])
+    }
+  })
+  it('Shopify no longer returns the order: it cannot still be in the office, and nothing is counted as not checked', async () => {
+    const s = setup({ orders: [], slips: [gone] })
+    expect(await s.run()).toMatchObject({ rows: [], unchecked: 0 })
+  })
+  it('a parcel numbered by hand (D tracking, a roll sticker) has no Loupe number to begin with and is never listed', async () => {
+    const d = slip(10201, { number: '', cancelled: [X] }), roll = slip(10202, { number: '', cancelled: [X2] })
+    const s = setup({ orders: [shopOrder(10201), shopOrder(10202)], slips: [{ ...d, strip: { ...d.strip, dTracking: true } }, { ...roll, strip: { ...roll.strip, roll: true } }] })
+    expect((await s.run()).rows).toEqual([])
+  })
+})
+
+describe('never a silent short list (lead, item 3)', () => {
+  it('out of time: what was checked is listed, the rest is counted, and one alert goes to the owner and the team', async () => {
+    let t = 0
+    const s = setup({ orders: [shopOrder(1, 'ON_HOLD'), shopOrder(2), shopOrder(3)], slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: X3 })], clock: () => t })
+    const scan = s.deps.scan.liveSlips
+    s.deps.scan = { ...s.deps.scan, liveSlips: async number => { t += 40_000; return scan(number) } }
+    const check = await lastCheck(NOW, 'DTDC', { ...s.deps, scanAtOnce: 1 }, 60_000)
+    expect(check).toMatchObject({ unchecked: 1 }); expect(lines(check.rows)).toEqual([['keep', 'Qimati1', 'DTDC', 'on hold']])
+    expect(s.alerts).toEqual([{ kind: 'hold_list_unchecked', key: 'hold_list_unchecked:check:DTDC:2026-12-16', team: true, orders: [3],
+      headline: 'The check before the DTDC pickup could not be completed: 1 parcel not checked.',
+      lines: ['Its paper lists what was checked. Check the other parcels at the table before they go.'] }])
+  })
+  it('a parcel whose reads fail is counted as not checked, never left out quietly', async () => {
+    const s = setup({ orders: [shopOrder(1), shopOrder(2, 'ON_HOLD')], slips: [slip(1, { number: X }), slip(2, { number: X2 })] })
+    const read = s.deps.scan.readOrder
+    s.deps.scan = { ...s.deps.scan, readOrder: async id => { if (id === gid(1)) throw new Error('Shopify did not answer.'); return read(id) } }
+    const check = await s.run()
+    expect(check).toMatchObject({ unchecked: 1 }); expect(lines(check.rows)).toEqual([['keep', 'Qimati2', 'DTDC', 'on hold']])
+    expect(s.alerts.map(alert => [alert.key, alert.headline, alert.orders])).toEqual([['hold_list_unchecked:check:all:2026-12-16', 'The check on today\'s hold list could not be completed: 1 parcel not checked.', [1]]])
+  })
+  it('the slip rows cannot be read: nothing is listed, the paper says so, and one alert goes', async () => {
+    const s = setup({ orders: [], slips: [] })
+    s.deps.slips = async () => { throw new Error('The courier check could not read its rows.') }
+    const check = await s.run('Delhivery')
+    expect(check).toMatchObject({ rows: [], unchecked: 0, unread: true })
+    expect(s.alerts.map(alert => alert.headline)).toEqual(['The check before the Delhivery pickup could not be completed: Loupe could not read the parcels.'])
+  })
+  it('an order of the parcel Shopify does not return stops the scan at the table too: a parcel for a person, never a failed read', async () => {
+    const s = setup({ orders: [shopOrder(2)], slips: [slip(2, { number: X }, [[1, 'In progress']]), slip(1, null)] })
+    const read = s.deps.scan.readOrder
+    s.deps.scan = { ...s.deps.scan, readOrder: async id => { if (id === gid(1)) throw new OrderUnavailableError(); return read(id) } }
+    const check = await s.run()
+    expect(check).toMatchObject({ unchecked: 0 }); expect(lines(check.rows)).toEqual([['first', 'Qimati2', 'DTDC', 'ask the owner']])
+    expect(s.alerts).toEqual([])
+  })
+})
+
+describe('with the switch not on, the hold list paper is byte for byte today\'s', () => {
+  const list: HoldList = { id: 'l1', day: '2026-12-16', printedAt: '2026-12-16T11:01:00Z', printedBy: 'pc@example.test', autoPrintedAt: null, checkedAt: null, checkedBy: null, rows: [
+    { orderName: 'Qimati10300', courier: 'D tracking - DTDC', reason: 'on hold in Shopify', section: 'brought', parcel: 10302 },
+    { orderName: 'Qimati10310', courier: 'DTDC', reason: 'on hold in Shopify', section: 'window' },
+    { orderName: 'Qimati10311', courier: 'DELHIVERY', reason: 'hold tag', section: 'window', parcel: 10315 },
+    { orderName: 'Qimati10250', courier: 'TIRUPATI', reason: 'hold word in note', section: 'older' },
+    { orderName: 'Qimati10320', courier: 'DTDC', reason: 'pending', section: 'unpaid' },
+  ] }
+  const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
+  it('as printed late by the office PC, and as opened plainly from Dispatch', () => {
+    expect(renderHoldList(list, true)).toBe(fixture('hold-list-paper-late.html'))
+    expect(renderHoldList({ ...list, printedAt: null, printedBy: null, rows: list.rows.slice(1, 3) }, false, '/dispatch?tab=hold')).toBe(fixture('hold-list-paper-plain.html'))
+  })
+})
