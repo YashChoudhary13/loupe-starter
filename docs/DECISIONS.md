@@ -5545,10 +5545,17 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     engine reads it (`heldTo`), else `changed` and nothing sent; two R7.8 partners are both named. A number is booked when
     its latest booking page printed (`bookedTimes`, the store and the late-page rule), so a proof older than a new booking of
     a reused number is `early_proof`.
-  - *Not covered here:* a hold placed and lifted between two watcher reads leaves no mark and no page. Shopify keeps no hold
-    history on the fulfilment order (`fulfillmentHolds` lists current holds, without times); its `updatedAt` moves with any
-    change, and the `fulfillment_holds/added` (or `fulfillment_orders/placed_on_hold`) webhook reports every hold as it is
-    placed. Not built (lead, round 5): the answer and its cost are in the round-5 report.
+  - *Hold notices (partner item 2, lead's ruling after re-check 5).* A hold placed and lifted between two watcher reads
+    leaves no mark and no page, so Shopify's hold webhooks (`fulfillment_holds/added`, one per hold, and
+    `fulfillment_orders/placed_on_hold`) are received by the existing webhook route after its HMAC check and kept in `events`
+    (entity `shopify_hold`, no migration): the fulfilment order, the order when named, the hold's id and reason, Shopify's
+    trigger time; never the notes. A notice not recorded answers 500 so Shopify delivers it again. The job reads them once a
+    run and again before each send; an order of the parcel with a hold after its last slip printed stops the parcel (`held`,
+    "Check whether QimatiB's pieces went in the parcel. Ask the owner."); in shadow a parcel staff sent with one is `held`.
+    The watcher's mark stays the backup. Registering the topic is the owner's step (add `FULFILLMENT_HOLDS_ADDED` to
+    `TOPICS` in `shopify/webhooks.ts`; the 03:00 reconcile or Full reconciliation creates it; the app's
+    `read_merchant_managed_fulfillment_orders` covers it). Residual: a notice that arrives after the parcel was sent, or
+    never, cannot be seen. The "could not be read" alert names each stuck number, once a day per number.
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),
