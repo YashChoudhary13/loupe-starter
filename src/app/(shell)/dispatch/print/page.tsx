@@ -9,7 +9,7 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { city, name, num, showPhone, units } from '@/lib/slips/plan'
 import { select } from '@/lib/slips/print'
-import { autoDue, istClock, istMinutes } from '@/lib/slips/auto'
+import { autoDue, firstSlips, istClock, istMinutes } from '@/lib/slips/auto'
 import { listBatches, printedOrderIds, unackedBatches } from '@/lib/slips/store'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
@@ -23,7 +23,8 @@ const numbersOf = (batch: SlipBatchRow) => batch.pages?.length ? batch.pages.map
 export const dynamic = 'force-dynamic'
 
 export default async function PrintSlipsPage({ searchParams }: { searchParams: Promise<{ auto?: string | string[] }> }) {
-  const auto = (await searchParams).auto !== undefined ? { due: autoDue(istMinutes()), readAt: istClock() } : null // ?auto: print new orders as they come, the server's clock decides (lib/slips/auto.ts)
+  const now = new Date(), minutes = serverEnv.printBufferMin
+  const auto = (await searchParams).auto !== undefined ? { due: autoDue(istMinutes(now)), readAt: istClock(now) } : null // ?auto: print new orders as they come, the server's clock decides (lib/slips/auto.ts)
   const problems: string[] = []
   let rows: PreviewRow[] = [], leftOut: string[] = [], unprinted = 0, truncated = false, oldest: number | null = null, batches: PrintBatch[] = [], waiting: WaitingPage[] = [], due = 0
   let needAddress: string[] = [], pairs: string[][] = [], unacked: UnackedBatch[] = [], unackedMore = 0
@@ -70,7 +71,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
     ...(watched ? { auto: mayReprint(batch, alive), paper: batch.handed_count || batch.paper ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
     unackedMore = Math.max(0, (notOnPaper.value.total ?? 0) - unacked.length)
   } else problems.push('The batches not yet on paper could not be read.')
-  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} checkDue={checkDue} />
+  const numbers = picked.status === 'fulfilled' ? firstSlips(picked.value.rows, minutes, now).waiting : []
+  const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} checkDue={checkDue} {...(numbers.length ? { buffer: { minutes, numbers } } : {})} />
   // D199: the owner's parcel actions, owner only, never on the office PC's auto page; pinned under the screen, which scrolls itself.
   const mark = pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} /> // D200
   return admin && !auto ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>

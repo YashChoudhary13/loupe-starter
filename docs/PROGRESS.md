@@ -85,6 +85,7 @@ courier, P3's dry scan as the engine, never a silent short list, and the Qimati1
 **Surprises:** a direct send held back by `dryScan` answers as a Stop with `wrote: 'send'` (P3 reads `wrote` first; so does the check).
 
 **Next session should start with:** one read-only call of `readDispatchOrders` with 25 real order ids on the server, to see the cost.
+## 2026-12-16 — D219 — Auto print waits for new orders together (`PRINT_BUFFER_MIN=10`, off by default), lists them on Print slips and clears the delay at 16:20 IST. Verified 843 tests in 53 files, tsc and ESLint.
 
 ## 2026-12-16 — D215: released page as order + label; late-hold guard (package P1, dormant)
 

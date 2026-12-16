@@ -25,6 +25,7 @@ export interface WaitingPage { id: string; name: string; kind: PageKind; state: 
  * whether the office PC's page may print it again by itself. */
 export interface UnackedBatch { id: string; count: number; printedAt: string; first: number | null; last: number | null; paper?: { state: string; note: string } | null; auto?: boolean }
 export interface PrintScreenProps {
+  buffer?: { minutes: number; numbers: number[] }
   rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
   waiting?: WaitingPage[]; due?: number; needAddress?: string[]; pairs?: string[][]; admin?: boolean; unacked?: UnackedBatch[]
   /** The office PC's copy of the day's hold list is due on this read (D197): `useHoldListPrint` prints it once. */
@@ -101,7 +102,7 @@ export async function paperCameOut(batchId: string): Promise<{ ok: boolean; mess
 const KIND_NAME = (kind: PageKind) => (kind === 'slip' ? 'First slip' : TOP_LINE[kind])
 const RED_WORD: Record<NonNullable<WaitingPage['red']>, string> = { account: 'Courier not booking', check: 'No courier yet', answer_lost: 'Answer lost', wait: 'Waits for its parcel' }
 
-export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false, checkDue = false, unackedMore = 0 }: PrintScreenProps) {
+export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batches, error, auto = null, buffer, waiting = [], due = 0, needAddress = [], pairs = [], admin = false, unacked = [], holdDue = false, checkDue = false, unackedMore = 0 }: PrintScreenProps) {
   const router = useRouter()
   const [from, setFrom] = useState('')
   const [one, setOne] = useState('')
@@ -143,7 +144,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   useEffect(() => {
     // A batch never acknowledged prints again first, at any hour (point 37); then, before the cutoff, new orders or pages
     // due (a released hold, a changed address, a red page whose next try has come).
-    void run.read(autoWork({ auto, error, truncated, rows: rows.length, due, unacked }), from)
+    void run.read(autoWork({ auto, error, truncated, rows: rows.length - (buffer?.numbers.length ?? 0), due, unacked }), from)
   }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps -- once per server read, see above
   const retry = (batchId: string) => {
     setBusy(batchId)
@@ -157,6 +158,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
     <h1 className="text-[26px] font-medium tracking-[-0.025em]">Print slips</h1>
     <p className="mt-2 max-w-2xl text-[13px] text-ink-soft">Every open paid order without a slip yet, marked PACK, HOLD, CLUB or CLUB + HOLD by the packing-list rules. Print opens the browser&apos;s print dialog here with one slip per order, records them, and marks the PACK and CLUB orders In progress in Shopify. Click again later and only new orders print.</p>
     {auto && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">Auto print on: this page re-reads the orders every {AUTO_EVERY_MS / 60_000} minutes and prints new slips here until 4:30 PM IST. Last read {auto.readAt} IST{auto.due ? '' : ', paused until tomorrow morning'}.</p>}
+    {buffer && <p role="status" className="mt-2 text-[13px]">{plural(buffer.numbers.length, 'order')} {buffer.numbers.length === 1 ? 'is' : 'are'} waiting for auto print ({buffer.minutes}-minute delay) — {buffer.numbers.join(', ')}.</p>}
     {note && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{note}</p>}
     {left > 0 && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{plural(left, 'page')} left; printing them now.</p>}
     {unacked.length > 0 && <section aria-labelledby="unacked-title" className="mt-4 rounded-panel bg-white p-4 text-[13px] text-amber">

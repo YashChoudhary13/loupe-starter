@@ -195,10 +195,10 @@ export function printer(io: PrinterIO) {
     try { await work() } finally { running = false }
   }
   /** Point 36: the page posts again while pages are left, each answer printed as it comes. Answers whether anything printed. */
-  const postAll = async (from: string): Promise<boolean> => {
+  const postAll = async (from: string, auto = false): Promise<boolean> => {
     let printed = false
     for (let round = 0; round < ROUNDS; round++) {
-      const answer = await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ from }) })
+      const answer = await once('/api/slips', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...(auto ? { 'x-loupe-auto': '1' } : {}) }, body: new URLSearchParams({ from }) })
       printed ||= answer.printed
       io.left(answer.left)
       if (!answer.left) break
@@ -230,7 +230,7 @@ export function printer(io: PrinterIO) {
       // read's list, which may be minutes old after the waits before it (finding 2); a refusal is "nothing printed".
       changed = (await once(`/api/slips/${id}`, { headers: { 'x-loupe-auto': '1' } })).printed || changed
     }
-    if (work.fresh) changed = (await postAll(from)) || changed
+    if (work.fresh) changed = (await postAll(from, true)) || changed
     if (changed) { ownRead = true; io.refresh() }
   }
   /** Every read of the office PC's page comes here, once per read, with its work (or none). One read works at a time
