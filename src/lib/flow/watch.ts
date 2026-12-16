@@ -1,14 +1,18 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { proofReader } from '@/lib/couriers'
+import type { Picked } from '@/lib/couriers/proof'
+import type { CourierId } from '@/lib/couriers/types'
+import { serverEnv } from '@/lib/env'
 import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
-import { requestCancel, type CancelInput } from './cancels'
-import { windowDay } from './day'
+import { isKept, keepPicked, requestCancel, type CancelInput } from './cancels'
+import { istDay, windowDay } from './day'
 import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
-import { autoFulfil, heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
+import { heldReason, officeClosed, react, type Action, type FlowOrder, type Rider, type Traveller, type WatchContext, type WatchRow } from './react'
 import { handCourier, WAITING_STATES } from './summary'
 import type { AlertInput } from './types'
 
@@ -69,19 +73,33 @@ export interface WatchDeps {
   dropPages(orderId: string, reason: string, by: string): Promise<number>
   /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. 'unknown': the row no
    * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown'>
+  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
   /** H (D198): stores the alert, then sends it; never throws. 'already' = this key was raised before (no change);
    * 'failed' = it could not be stored, so the tick stops this order and raises it again next time. */
   raiseAlert(input: AlertInput): Promise<'raised' | 'already' | 'failed'>
+  /** D215 (review, defect 1): P3's strict proof, given only with AUTO_FULFIL on, for a late hold whose wait has ended. */
+  proof?: LateProof
+}
+/** `read`: whether the courier has these parcels (`pickedUp`; `booked`: when Loupe booked each, epoch ms). `kept`: the number was
+ * found with the courier before, a `picked_up` cancel (R4.3's state) that never cancelled it. `keep`: record it so; the number stays
+ * live on the slip, so P3 fulfils it once the hold is lifted. */
+export interface LateProof {
+  read(courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>): Promise<Map<string, Picked>>
+  kept(courier: CourierId, number: string): Promise<boolean>
+  keep(input: CancelInput): Promise<void>
 }
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
 /** Applies one action; true when it changed something (an answer of 'already' changed nothing). */
-async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<boolean> {
+async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean> {
   const order = { orderId: row.order_id, orderNumber: row.order_number, by: ACTOR }
   switch (action.do) {
     case 'cancel': return (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })) === 'requested'
+    case 'ask': {
+      const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
+      return asked === 'unproven' ? (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: 'hold' })) === 'requested' : asked
+    }
     case 'drop': return (await deps.dropPages(row.order_id, action.reason, ACTOR)) > 0
     case 'queue': {
       const page = action.order ? { ...order, orderId: action.order.id, orderNumber: action.order.number } : order
@@ -98,6 +116,24 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps): Promise<bo
   }
 }
 
+/** D215 (review, defect 1): a late hold's wait has ended, so the courier is asked before its number is cancelled. Proven: it is
+ * not cancelled, it is kept as picked up, and the owner and the team are told once. Not known (not read, an unknown event): nothing
+ * is cancelled, the next sweep asks again, and the owner hears "could not be read" once a day. 'unproven': cancelled as R4.1. */
+async function ask(row: WatchRow, { courier, number }: Extract<Action, { do: 'ask' }>, proof: LateProof, deps: WatchDeps, now: Date): Promise<boolean | 'unproven'> {
+  if (await proof.kept(courier, number)) return false // found with the courier before: the owner decides
+  const booked = row.booked?.[number]
+  const answer = (await proof.read(courier, [number], new Map(booked ? [[number, Date.parse(booked)]] : []))).get(number) ?? { state: 'unknown', why: 'not read' }
+  if (answer.state === 'unproven') return 'unproven'
+  const when = (at: number) => `${new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} on ${new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}`
+  const alert: AlertInput = answer.state === 'proven'
+    ? { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${number}`, headline: `${row.order_name} was put on hold after the pickup time, but ${courier} has the parcel (${answer.by}, ${when(answer.at)}).`, lines: [`Its number ${number} is not cancelled.`, 'Ask the owner.'], orders: [row.order_number] }
+    : { kind: 'cancel_failed', key: `cancel_failed:${courier}:${number}:unread:${istDay(now)}`, headline: `${row.order_name}'s ${courier} number ${number} is not cancelled: ${courier} could not be read (${answer.why}).`, lines: [`It was put on hold after the pickup time. Loupe asks ${courier} again at the next sweep, every 30 minutes.`], orders: [row.order_number] }
+  const raised = await deps.raiseAlert(alert)
+  if (raised === 'failed') throw new Error(`The alert ${alert.key} could not be stored.`)
+  if (answer.state === 'proven') await proof.keep({ orderId: row.order_id, orderNumber: row.order_number, courier, number, reason: 'hold', by: ACTOR }) // after its alert, so a failed keep asks again
+  return answer.state === 'proven' || raised === 'raised'
+}
+
 /** `clock` is wall time, for the lease only; `now` is the tick's time for every rule. */
 export async function watch(now: Date, deps: WatchDeps, options: { token?: string; clock?: () => number } = {}): Promise<WatchOutcome> {
   const { token = randomUUID(), clock = Date.now } = options, started = clock()
@@ -111,7 +147,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     // ED (lead): read once, so every pass of the tick knows which orders an `added` page still waits for; unread, no flag is
     // removed this tick (a flag kept too long is a stop the next tick lifts).
     const added = await deps.addedPages(cursor ?? at).catch(cause => { outcome.failed.push({ order: 'edited orders', error: cause instanceof Error ? cause.message : String(cause) }); return undefined })
-    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting) }
+    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting), ...(serverEnv.autoFulfil === 'on' ? { autoFulfil: true } : {}) }
     const done = new Set<string>()
     const fail = (row: WatchRow, cause: unknown) => outcome.failed.push({ order: row.order_name, error: cause instanceof Error ? cause.message : String(cause) })
     /** Reads a batch fresh (rows and their riders) and hands each row with its order to `act`. */
@@ -137,7 +173,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     }
     const run = (rows: readonly WatchRow[]) => each(rows, async (row, order) => {
       const changed: Action[] = []
-      try { for (const action of react(row, order, now, ctx)) if (await apply(row, action, deps)) changed.push(action) }
+      try { for (const action of react(row, order, now, ctx)) if (await apply(row, action, deps, now)) changed.push(action) }
       catch (cause) { fail(row, cause) }
       if (!changed.length) return
       outcome.changed += changed.length
@@ -230,12 +266,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     // D215: with AUTO_FULFIL on, when the page that booked each live number printed (the earliest, if two did): `react` judges a
     // late hold by that number's own slip, never by the row's first print.
     const booked = new Map<string, string>()
-    if (autoFulfil()) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
+    const on = serverEnv.autoFulfil === 'on'
+    if (on) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
       for (const page of await read<{ booked_number: string; printed_at: string }>(db().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop).in('booked_number', part).not('printed_at', 'is', null)))
         if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
     const bookedOf = (row: WatchRow) => Object.fromEntries(liveNumbers(row.strip).flatMap(held => (booked.has(held.number) ? [[held.number, booked.get(held.number)!]] : [])))
     return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [] } : {}),
-      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(autoFulfil() ? { booked: bookedOf(row) } : {}) }))
+      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(on ? { booked: bookedOf(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {
@@ -306,7 +343,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       if (error) throw new Error('The watcher state could not be saved.')
     },
     queuePage, dropPages, requestCancel, raiseAlert,
+    ...(serverEnv.autoFulfil === 'on' ? { proof: liveProof() } : {}),
   }
+}
+
+/** D215 (review, defect 1): P3's proof with the couriers' keys (`proofReader`), and the `picked_up` cancel that keeps a number live (`cancels.ts`). */
+function liveProof(): LateProof {
+  return { read: proofReader(serverEnv), kept: isKept, keep: keepPicked }
 }
 
 /** The cron route's tick. Alerts go through package H's `raiseAlert` (D198): stored first, then sent, awaited inside the tick. */

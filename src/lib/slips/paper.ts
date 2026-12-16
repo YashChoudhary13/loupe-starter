@@ -374,12 +374,16 @@ export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): 
  * that are not held. A held one stays out, so it counts only where it would go all the same (R3.4, R7.8): in the booked
  * parcel it travels in, read as this request found it so every page of the person weighs alike, and, when `order` is held
  * itself, beside the other held orders a new booking would take with it. Never one the desk said has left (R3.6). */
-export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'marks' | 'answers'>, order: SlipOrder): SlipOrder[] {
+export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'marks' | 'answers' | 'deps'>, order: SlipOrder): SlipOrder[] {
   const key = personKey(order), mine = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key), rides = (o: SlipOrder) => ctx.rows.get(o.id)?.strip.ridesOn?.order
   const left = (n: number | undefined) => n !== undefined && ctx.answers.get(key)?.[n] === 'left'
   const goes = (o: SlipOrder) => { const k = [order, ...mine].find(c => num(c.name) === rides(o)); return heldNow(order) ? mayTravel(o) : !!k && goesIn(ctx, o, k) }
-  return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && (!heldNow(o) || goes(o)))]
+  return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && !keptBack(ctx, o) && (!heldNow(o) || goes(o)))]
 }
+/** D215 (re-check 3, item 5): with AUTO_FULFIL on (the print route then gives the proof reader), an order whose row still has
+ * `held_at` and a live number is a parcel the late-hold guard keeps, its release not settled (only the guard leaves both): for
+ * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel. */
+export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips'>, o: SlipOrder): boolean => !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!(ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
 /** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
  * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its
  * paper. It stops riding itself, unless its carrier is here with its number cancelled: that order's own page boxes it. */
@@ -395,7 +399,7 @@ export function stopRiding(ctx: Read, kind: string, order: SlipOrder, strip: Sli
 export function clubMember(ctx: Ctx, order: SlipOrder): ClubMember {
   const strip = ctx.strips.get(order.id), number = strip?.tracking?.number
   return {
-    number: num(order.name), person: personKey(order), held: heldNow(order), printedAt: ctx.rows.get(order.id)?.firstPrinted ?? null,
+    number: num(order.name), person: personKey(order), held: heldNow(order) || keptBack(ctx, order), printedAt: ctx.rows.get(order.id)?.firstPrinted ?? null,
     printingNow: ctx.printing.has(order.id), live: number ? { courier: strip?.tracking?.courier ?? 'DTDC', number } : null, ridesOn: strip?.ridesOn?.order ?? null, roll: !!strip?.roll,
   }
 }

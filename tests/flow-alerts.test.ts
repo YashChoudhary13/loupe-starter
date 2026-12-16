@@ -503,12 +503,19 @@ describe('review round 1 addendum', () => {
 describe('D215: the late-hold alert reaches the team with AUTO_FULFIL=on', () => {
   const lateHold = { kind: 'hold_after_cutoff' as const, key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after 4:30 pm.', lines: ['If the parcel is still in the office, take it out.', 'Its DTDC number X1011849386 is cancelled tomorrow morning if the courier never scans it.'], orders: [9801] }
   it('on: the owner on Telegram and the team list at the door; off: the owner only, as before', async () => {
-    vi.stubEnv('AUTO_FULFIL', 'on')
+    vi.stubEnv('AUTO_FULFIL', ' on ') // read as P3's serverEnv.autoFulfil reads it: trimmed
     try { await raise(lateHold, deps()) } finally { vi.unstubAllEnvs() }
     expect(store.rows[0]!.channels).toEqual(['owner', 'team'])
     expect([telegramPosts().length, doorPosts().map(body)]).toEqual([1, [{ list: 'team', text: `${lateHold.headline}; ${lateHold.lines.join('; ')}`, key: `hold_after_cutoff:${lateHold.key}` }]])
     await raise({ ...lateHold, key: 'hold_after_cutoff:9802:2026-12-08' }, deps())
     expect(store.rows[1]!.channels).toEqual(['owner'])
     expect(doorPosts()).toHaveLength(1)
+  })
+  it('review, defect 1b: a late hold\'s parcel found with the courier is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
+    const found = { kind: 'picked_up_while_cancelling' as const, key: 'picked_up_while_cancelling:DTDC:X1011849386', headline: 'Qimati9801 was put on hold after the pickup time, but DTDC has the parcel (pickup_completed, 5:10 pm on 7 Dec).', lines: ['Its number X1011849386 is not cancelled.', 'Ask the owner.'], orders: [9801] }
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try { await raise(found, deps()) } finally { vi.unstubAllEnvs() }
+    await raise({ ...found, key: 'picked_up_while_cancelling:DTDC:X1011849387' }, deps())
+    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner']])
   })
 })

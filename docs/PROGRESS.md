@@ -47,14 +47,18 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   100a77d (`detail.dead`: paste over or take off the dead label, never for a stale booking), 8c0ec87 (Day tab: "Late hold").
   Tests: `flow-late-hold` (15), `flow-late-hold-reads` (2, a PostgREST stand-in), `slips-release-strip` (20), cases in
   `flow-watch`, `slips-paper-reads`, `dispatch-day-tab-render`. Full suite after: 2455 passed, the same 23 files failing.
-  Defect 1 (the 09:00 cancel and the released page must read P3's proof) waits for the merged tree, as the lead said.
+  Defect 1, on the tree merged with P3 (85c2b22): c34bc56 (one switch read, serverEnv), 91d92e7 (the courier asked when a
+  late hold's wait ends), 4d714a6 (and before a release of a kept number cancels and books), 65633cb (switch off: nothing
+  asked). Full suite after: 2545 passed, the same 23 files failing; tsc and eslint clean.
+  Re-check 3: d7be5a7 (unproven waits until 09:00), 138c121, cd6ce4e, f882e6f, dcfec56 (fixes 1 to 4), and item 5 (a kept parcel
+  is held for the club rules). Full suite after: 2563 passed, the same 23 files failing; tsc and eslint clean. Branch frozen.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
 the webhook HMAC test without its secret). Each new rule was checked to fail with its line removed.
 
 **Not finished / known broken:**
-- The 09:00 cancel and the released page do not read P3's proof yet (review defect 1, after the merge); see D215.
+- The courier reads (P3's `pickedUp`) are proven against a pretend DTDC only; no live read was made.
 - Not printed on the office printer yet: the bare page was checked in a browser on screen (invented orders) and by its HTML.
 
 **Surprises:** alert kinds are fixed by a database check, so the late-hold alert reuses `hold_after_cutoff`.

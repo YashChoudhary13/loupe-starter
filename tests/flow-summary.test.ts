@@ -294,6 +294,12 @@ describe('the red lists', () => {
       ['mark', 'Qimati730', []], ['mismatch', 'Qimati720', ['resolve']], ['left_without_scan', 'Qimati721, Qimati722', ['resolve']],
     ])
   })
+  it('D215 re-check 3, fix 1: a release waiting for the courier\'s status says so, never that a booking failed', () => {
+    const waits = redRows({ pages: [redPage(708, { kind: 'released', red_kind: 'check', red_code: 'PROOF_UNREAD', red_reason: 'Waits for the courier\'s status. Loupe asks again by itself.' }),
+      redPage(709, { kind: 'released', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Waits for the courier\'s morning status (from 9:00 am).' })], cancels: [], alerts: [], open: [], slips: [] })
+    expect(waits.map(row => [row.kind, row.reason])).toEqual([['check', 'Hold -> In progress: Waits for the courier\'s status. Loupe asks again by itself.'], ['check', 'Hold -> In progress: Waits for the courier\'s morning status (from 9:00 am).']])
+    expect(JSON.stringify(waits)).not.toMatch(/booking/i)
+  })
   it('says why, in words staff act on', () => {
     const by = (name: string) => rows.find(row => row.orderName === name)!
     expect(by('Qimati700').reason).toBe('DTDC has no X numbers left.')

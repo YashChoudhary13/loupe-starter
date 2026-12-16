@@ -105,7 +105,7 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
     const cancelled: string[] = []
     try {
       for (const live of liveNumbers(f.row.strip)) {
-        await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by })
+        if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
         cancelled.push(live.number)
       }
       const queued = await page(f, 'courier', by, { courier })

@@ -5,7 +5,7 @@ import type { QueuePageInput, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput } from '@/lib/flow/types'
 import type { CarrierCheck } from '@/lib/slips/carrier'
 import type { DecideParcel } from '@/lib/slips/club'
-import { firstPrintedOf, HEALTHY, paperNumberOf, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
+import { bookedOf, firstPrintedOf, HEALTHY, paperNumberOf, type CourierHealth, type NewPrintRow, type PageOutcome, type PrintDeps, type PrintStore, type StoredRow } from '@/lib/slips/print'
 import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
 
 /**
@@ -49,6 +49,8 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     cancels: [] as (CancelInput & { id: string })[], health: new Map<CourierId, CourierHealth>(), events: [] as { batchId: string | null; event: string; detail: Record<string, unknown> }[],
     alerts: [] as AlertInput[], slept: [] as number[], reported: [] as string[], refuseProgress: new Set<string>(), pins: [] as string[], crashOnPrint: false,
     locks: new Map<string, string>(), lockSeen: [] as string[], notOnPaper: new Set<string>(),
+    /** D215 (re-check 3, fix 3): numbers kept as with the courier (a `picked_up` cancel row). */
+    kept: new Set<string>(),
   }
   let ids = 0
   const next = (prefix: string) => `${prefix}${++ids}`
@@ -103,12 +105,13 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
       await tick()
       return ids.flatMap(id => {
         const r = row(id); if (!r) return []
-        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
+        return [{ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id)), firstPaper: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === id), true), paperNumber: paperNumberOf([...state.pages.values()].filter(p => p.order_id === id)), booked: bookedOf([...state.pages.values()].filter(p => p.order_id === id)) } as StoredRow]
       })
     },
     rowsByNumbers: async numbers => { await tick(); return [...state.rows.values()].filter(r => numbers.includes(r.order_number)).map(r => ({ ...structuredClone(r), firstPrinted: firstPrintedOf(r, [...state.pages.values()].filter(p => p.order_id === r.order_id)) }) as StoredRow) },
     ridersOf: async (number, order) => [...state.rows.values()].filter(r => r.strip.ridesOn?.number === number || r.strip.ridesOn?.order === order).map(r => structuredClone(r)),
     dropFirstPages: async (orderId, keptId, reason) => { for (const p of state.pages.values()) if (p.order_id === orderId && p.id !== keptId && ['slip', 'released', 'address', 'club'].includes(p.kind) && ['queued', 'red', 'question'].includes(p.state)) Object.assign(p, { state: 'dropped', dropped_reason: reason, next_try_at: null }) },
+    keep: async input => { state.kept.add(input.number) },
     setHeld: async (orderId, at) => { const r = row(orderId); if (r && !r.held_at) r.held_at = at },
     markPage: async (id, token, fields) => { await tick(); const p = state.pages.get(id); if (!p || p.claim_token !== token) return false; Object.assign(p, fields); return true },
     setTracking: async (orderId, tracking, patch = {}) => {
@@ -150,6 +153,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
     },
     requestCancel: async input => {
       await tick()
+      if (state.kept.has(input.number)) return 'kept' // cancels.ts: never cancelled, never moved off the slip
       const held = row(input.orderId)?.strip.tracking
       if (!held || !(held.number === input.number || held.boxes?.some(b => b.number === input.number) || held.resent?.some(s => s.number === input.number) || held.cancelled?.includes(input.number))) return 'unknown'
       const known = state.cancels.some(c => c.courier === input.courier && c.number === input.number)

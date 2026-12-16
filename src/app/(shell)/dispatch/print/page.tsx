@@ -58,7 +58,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
     })
   } else problems.push(printed.reason instanceof Error ? printed.reason.message : 'Printed batches could not be loaded.')
   if (open.status === 'fulfilled') {
-    waiting = open.value.map(page => ({ id: page.id, name: `Qimati${page.order_number}`, kind: page.kind, state: page.state as WaitingPage['state'], red: page.red_kind, reason: page.state === 'working' ? 'The print stopped while this page was being made.' : page.red_reason ?? '', since: page.red_since ?? page.claimed_at, older: page.detail.older ?? null, stopped: givenUp(page) }))
+    waiting = open.value.map(page => ({ id: page.id, name: `Qimati${page.order_number}`, kind: page.kind, state: page.state as WaitingPage['state'], red: page.red_kind, code: page.red_code, reason: page.state === 'working' ? 'The print stopped while this page was being made.' : page.red_reason ?? '', since: page.red_since ?? page.claimed_at, older: page.detail.older ?? null, stopped: givenUp(page) }))
   } else problems.push(open.reason instanceof Error ? open.reason.message : 'The waiting pages could not be loaded.')
   if (dueCount.status === 'fulfilled') due = dueCount.value
   if (notOnPaper.status === 'fulfilled') {

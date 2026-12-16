@@ -41,6 +41,11 @@ describe('Print slips screen', () => {
     expect(staff).not.toContain('Print with roll sticker'); expect(staff).toContain('>Retry</button>')
     expect(render(props({ waiting, due: 1 }))).not.toMatch(/CHECK COURIER/i)
   })
+  it('D215 re-check 3, fix 1: a release waiting for the courier\'s status is named so, with its Retry', () => {
+    const waiting: NonNullable<PrintScreenProps['waiting']> = [{ id: 'p4', name: 'Qimati10', kind: 'released', state: 'red', red: 'check', code: 'PROOF_MORNING', reason: 'Waits for the courier\'s morning status (from 9:00 am).', since: '2026-12-07T12:10:00Z', older: null, stopped: false }]
+    const html = render(props({ waiting }))
+    expect(html).toContain('Waits for the courier</span>'); expect(html).not.toContain('No courier yet'); expect(html).toContain('Waits for the courier&#x27;s morning status (from 9:00 am).'); expect(html).toContain('>Retry</button>')
+  })
   it('shows a batch not on paper with one button, and nothing of the kind when every batch was handed to the print (point 37)', () => {
     const html = render(props({ unacked: [{ id: 'b2', count: 3, printedAt: '2026-12-07T05:00:00Z', first: 6201, last: 6203 }] }))
     expect(html).toContain('Not on paper'); expect(html).toContain('3 slips · Qimati6201 to Qimati6203 · made'); expect(html).toContain('never handed to the printer')

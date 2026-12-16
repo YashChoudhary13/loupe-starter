@@ -1,4 +1,5 @@
 import 'server-only'
+import { serverEnv } from '@/lib/env'
 import { shopifyConfig } from '@/lib/shopify/config'
 import { supabaseServer } from '@/lib/supabase/server'
 import { sendTelegram, telegramHtml, type ChannelOutcome, type Post } from './telegram'
@@ -76,6 +77,11 @@ export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): strin
  * list with the same key are two messages. At most 200 characters, the door's limit. */
 const doorKey = (alert: Pick<AlertRow, 'kind' | 'key'>): string => `${alert.kind}:${alert.key}`
 
+/** D215: with AUTO_FULFIL on, a late hold's parcel may still be in the office and only the team can take it out: these kinds go
+ * to the team as well as to their own channels. */
+const WITH_TEAM: ReadonlySet<AlertKind> = new Set<AlertKind>(['hold_after_cutoff', 'picked_up_while_cancelling'])
+const channelsOf = (kind: AlertKind): AlertChannel[] => [...new Set([...ALERT_CHANNELS[kind], ...(WITH_TEAM.has(kind) && serverEnv.autoFulfil === 'on' ? ['team' as const] : [])])]
+
 function newAlert(input: AlertInput, now: Date): NewAlert | null {
   if (!Object.hasOwn(ALERT_CHANNELS, input.kind)) return null
   // Cleaned like the text, so no phone or email reaches the row, the events or a log through the key either.
@@ -84,7 +90,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
   // The door gets kind:key, so one too long is refused, never cut; a headline must say something visible.
   if (!key || doorKey({ kind: input.kind, key }).length > 200 || !/[\p{L}\p{N}]/u.test(headline)) return null
   return {
-    kind: input.kind, key, headline, channels: [...ALERT_CHANNELS[input.kind]], tries: 1,
+    kind: input.kind, key, headline, channels: channelsOf(input.kind), tries: 1,
     lines: (Array.isArray(input.lines) ? input.lines : []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
     orders: [...new Set((Array.isArray(input.orders) ? input.orders : []).filter(order => Number.isSafeInteger(order) && order > 0 && order < 2 ** 31))].slice(0, 50),
     // The first attempt's lease, and its resend time if it does not go.

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
+import { lateHold } from '@/lib/flow/react'
 import { boxReference, lineChanges, liveNumbers, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { RedKind, SlipPage } from '@/lib/flow/pages'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
@@ -48,7 +49,8 @@ const bookable = (choice: Choice): choice is { carrier: CourierId; dTracking: fa
 const PLAIN_RIDE = /^Goes in \d+'s parcel, under \d+'s number\.( Also in it: [\d, ]+\.)?$/
 export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: SlipStrip; booked: string | null; quiet?: true }
 export interface Ctx {
-  deps: PrintDeps; by: string; token: string; now: Date
+  /** `deadline` (D215, re-check 3): the request's own work time (wall clock, `WORK_MS`), which a courier read must not pass. */
+  deps: PrintDeps; by: string; token: string; now: Date; deadline: number
   open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
   rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>; gone: Map<string, SlipOrder>; deciding: Set<string>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
@@ -84,6 +86,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
@@ -174,6 +177,27 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const decided = await decide(ctx, page, order, courier.id)
   if (decided.kind === 'settled') return decided.ready
   return book(ctx, page, order, courier, 'parcel', decided.pieces, decided.travellers, again, decided.packed)
+}
+
+/** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
+ * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,
+ * no booking, no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it (every
+ * box proven). Not known, or only some boxes proven: the page waits red for the next print. Unproven is trusted only from the 09:00 that ends the hold's wait (re-check 3: a
+ * parcel in the van reads unproven for up to 3.43 h), so before it the page waits too. Then, or with no such number (undefined),
+ * the release goes on as before. */
+async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredRow): Promise<Ready | null | undefined> {
+  const strip = ctx.strips.get(order.id) ?? row.strip, seen = new Date(row.held_at!), live = liveNumbers(strip)
+  const kept = live.filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, seen))
+  if (!kept.length) return undefined
+  // Every box of the parcel is asked about (re-check 3, fix 4): it is quiet only when the courier has them all.
+  const answers = await ctx.deps.pickedUp!(kept[0]!.courier, live.map(held => held.number), new Map(live.flatMap(held => (row.booked?.[held.number] ? [[held.number, Date.parse(row.booked[held.number]!)] as [string, number]] : []))), ctx.deadline)
+  const states = live.map(held => answers.get(held.number)?.state ?? 'unknown'), { courier } = kept[0]!
+  if (states.every(state => state === 'proven')) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: kept[0]!.number, quiet: true }
+  // Red kind `check` (re-check 3, fix 1): the Day tab and Print slips show these words and a Retry; `wait` reads as a booking
+  // that failed. Not known, or only some boxes proven, waits; so does no scan before the 09:00 that ends the hold's wait.
+  if (states.some(state => state !== 'unproven')) return red(ctx, page, 'check', 'Waits for the courier\'s status. Loupe asks again by itself.', 'PROOF_UNREAD')
+  if (ctx.now < lateHold(courier, row.booked![kept[0]!.number]!, seen)!) return red(ctx, page, 'check', 'Waits for the courier\'s morning status (from 9:00 am).', 'PROOF_MORNING')
+  return undefined
 }
 
 /** C's `decideParcel`, carried out (design 2.4): ask, wait, ride (no booking; the cancelled numbers go to the cancel queue
@@ -496,7 +520,7 @@ async function ask(ctx: Ctx, page: SlipPage, older: number, answers: Readonly<Re
 async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Promise<void> {
   const strip = ctx.strips.get(order.id)
   for (const { courier, number } of strip ? liveNumbers(strip) : []) { // its further boxes too (R5.5)
-    await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by })
+    if (await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by }) === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
     const was = ctx.strips.get(order.id)!, t = was.tracking!
     ctx.strips.set(order.id, { ...was, tracking: { ...t, number: t.number === number ? '' : t.number, ...(t.boxes ? { boxes: t.boxes.filter(box => box.number !== number) } : {}), cancelled: [...new Set([...(t.cancelled ?? []), number])] } })
     ctx.out.pages.push({ order: order.name, cancelled: number, courier, reason })
