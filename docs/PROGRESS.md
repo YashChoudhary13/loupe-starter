@@ -27,6 +27,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D215: the owner's answers (22:10) in the last check and the window (package P1, dormant)
+
+**Goal this session:** apply the owner's answers on how the floor works: pickup times and Sundays, a paper of only the parcels
+to pull out of the packed stack, and clubbing inside the window before 4:30 pm by one courier read.
+
+**Built:**
+- `flow/react.ts` → `DELHIVERY_WINDOW_FROM` 10:45; `pickupDay` (no window on Sunday); `lateCancel` asks about a parcel exposed to
+  the last window that opened (Saturday's, over a Sunday).
+- `flow/last-check.ts` → checks at 10:30 (Delhivery) and 15:15 (DTDC), none on Sunday; only Keep back and Pages not printed
+  yet, each line the order number, the label's tracking number, the reason and "Take it out of the packed stack. Put it with the
+  hold parcels."; Check first gone; a partner the scan takes out puts its whole parcel on the list.
+- `slips/paper.ts`, `slips/book.ts` → `readsAtPrint`: inside the window before 4:30 pm the print's own courier read decides
+  whether a new order may ride (every number unproven); from 4:30 pm frozen as built.
+
+**Verified:** whole suite 2882 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as main; tsc and eslint clean.
+
+**Not finished / known broken:**
+- The two timed jobs move: Delhivery `0 5 * * *`, DTDC `45 9 * * *` (UTC), both `/api/cron/last-check`, 295 s (not installed).
+- Address change as a strip: design only (report). Ruling 5 (holds in a club) awaits the owner.
+
+**Surprises:** none.
+
+**Next session should start with:** the lead's ruling 5 on the seam-D alert wording ("Take its pieces out of ...").
+
 ## 2026-12-16 — D215: the last check on paper (package P1, dormant until AUTO_FULFIL on)
 
 **Goal this session:** build the lead's decision on the last check before the pickup: one list, an early check per
