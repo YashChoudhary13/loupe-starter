@@ -5407,7 +5407,11 @@ not fulfilled) stays frozen until a morning courier read says unproven; proven s
 The read is the print request's own (`morningReads`, before any club rule): one call per courier at the request's deadline,
 as the release's read, once per number per request (`Ctx.proofs`, shared with `rideWaits`); while it is not known, the new
 order books its own number, as inside the window. The kept alert is keyed per order, and a mixed answer is told under it, so
-one parcel makes one alert.
+one parcel makes one alert. The lead's ruling: an order booked alone only because the customer's other parcel on its courier is
+frozen is its own parcel, so it prints PACK (never a CLUB mark with no partner) and, in the strip's existing `words` slot when
+free, "Same customer as Qimati<A>: that parcel may have left. Pack this one separately." (`alone` in book.ts). The print's mark
+counts and P3 (one order in its parcel) count it as PACK; the Day tab counts no marks. The print screen's preview, the
+packing-list rules before any courier read, and QC's club pill (by customer, D168) still group it with A.
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
