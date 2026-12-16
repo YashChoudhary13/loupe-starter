@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { delhiveryCourier, shipment } from '@/lib/couriers/delhivery'
 import type { ParcelSpec } from '@/lib/couriers/types'
 import { decideParcel } from '@/lib/slips/club'
@@ -73,5 +73,17 @@ describe('review 3: the booking answer\'s sort code backs the label up', () => {
     expect([w.state.slept, w.state.alerts]).toEqual([[], []])
     expect(w.row(10321).strip.tracking?.label).toEqual({ courier: 'Delhivery', fields: { sort_code: 'AAA/BBB', desc: 'Artificial jewellery' } })
     expect(renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: 't', printedBy: 'staff', printedAt: outcome.printedAt, backHref: '/' })).toContain('<small>SORT</small><b>AAA/BBB</b>')
+  })
+})
+
+describe('review 8: one label read waits at most 10 s', () => {
+  it('the packing slip is asked with a 10 s timeout; the booking keeps its 20 s', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      const { courier } = delhivery(() => json(SLIP))
+      await courier.book({ reference: 'Qimati1-L', orders: [order(1)], pieces: 2 })
+      await courier.label(WAYBILL)
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([20_000, 10_000])
+    } finally { timeout.mockRestore() }
   })
 })
