@@ -49,7 +49,12 @@ to pull out of the packed stack, and clubbing inside the window before 4:30 pm b
 
 **Surprises:** none.
 
-**Next session should start with:** the lead's ruling 5 on the seam-D alert wording ("Take its pieces out of ...").
+**Ruling 5 (16 Dec 22:30), built after:** the newest order of a clubbed parcel decides for it all (`react.ts`, `watch.ts` reads a
+rider's `parcelOrders`, `last-check.ts`): the newest held is told at once ("Keep the whole parcel back."), an older one held while
+the newest goes is neither cancelled, told nor marked, a cancelled rider keeps the parcel back. Suite 2891 passed, 2 failed (the
+HMAC pair), the same 23 failing files as main.
+
+**Next session should start with:** the lead's word on R3.8, R4.1, R4.4 and R7.7 (ruling 5 departs from them) and on today's hold list.
 
 ## 2026-12-16 — D215: the last check on paper (package P1, dormant until AUTO_FULFIL on)
 
