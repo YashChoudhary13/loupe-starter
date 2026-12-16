@@ -58,6 +58,8 @@ const DAYS = 8
  * minutes. Also at the morning run. Delhivery (pickups 11:55 to 13:57) at every run. */
 export const DTDC_FROM = 16 * 60 + 35
 const MORNING_UNTIL = 11 * 60
+/** One box with the courier and another not, this long after the first box's scan: told (re-check 3, defect 2). */
+const BOX_WAIT_MS = 4 * 3_600_000
 /** A courier that answers none of this many numbers in a run from this IST minute on is down for the job (review 3): one
  * alert a day. DTDC's evening reads, Delhivery's after its pickups. */
 const SILENT: Readonly<Record<CourierId, { from: number; least: number }>> = { DTDC: { from: DTDC_FROM, least: 10 }, Delhivery: { from: 12 * 60, least: 3 } }
@@ -72,7 +74,7 @@ export interface AutoParcel { number: string; courier: CourierId; read: CourierI
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string | null; state?: string }
 /** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). `held`: an order of
  * the parcel is on hold or carries a hold mark; `kept`: a number of it was kept live (D215). `changed`: the parcel the engine
- * would send is not the one the job checked. `box_waits`: a box still without a scan at the morning run. `club`, `boxes`:
+ * would send is not the one the job checked. `box_waits`: a box still without a scan 4 hours after another's. `club`, `boxes`:
  * CLUBS_BY_JOB off. */
 export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors' | 'changed' | 'box_waits'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -100,8 +102,8 @@ export function parcelsOf(rows: readonly MorningSlip[], settledSince?: string): 
   return [...out.values()]
 }
 
-/** `boxes`: some boxes are proven and these are not yet (the parcel waits for them). */
-export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; unknown?: string[]; boxes?: string[] } | { kind: 'alert'; reason: Reason; say: string; at?: number; by?: string }
+/** `boxes`: some boxes are proven and these are not yet (the parcel waits for them); `first`: the first box's scan then. */
+export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; unknown?: string[]; boxes?: string[]; first?: number } | { kind: 'alert'; reason: Reason; say: string; at?: number; by?: string }
 /** The courier's side, pure: every number of the parcel (its boxes too) read and proven, or why not. `booked`: when each
  * number's booking page printed (epoch ms); the slip row's print stands in for a number booked before the print queue. */
 export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, booked: ReadonlyMap<string, number>): Before {
@@ -124,7 +126,7 @@ export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, bo
   const wait: Before = { kind: 'wait', ...(unknown.length ? { unknown } : {}) }
   if (!proven.length) return wait
   const first = proven[0]
-  if (proven.length < found.length) return { ...wait, boxes: found.filter(({ proof }) => !proof.proven).map(({ number }) => number) } // every box proven, or it waits
+  if (proven.length < found.length) return { ...wait, boxes: found.filter(({ proof }) => !proof.proven).map(({ number }) => number), first: first.at } // every box proven, or it waits
   if (p.mismatch) return alert('courier_mismatch', `Its slip records ${p.courier}, but ${p.number} is a ${p.read} number.`, first)
   return { kind: 'scan', at: first.at, by: first.by }
 }
@@ -280,6 +282,8 @@ export interface AutoDeps {
   state(key: string): Promise<unknown>
   save(key: string, value: unknown): Promise<void>
   alert(input: AlertInput): Promise<'raised' | 'already' | 'failed'>
+  /** The team's WhatsApp door, for an alert the team acts on too (a box missing); deduped by the door on its key. */
+  team?(input: AlertInput): Promise<unknown>
   record(event: string, detail: Record<string, unknown>, by: string): Promise<void>
   clock?(): number
   sleep?(ms: number): Promise<unknown>
@@ -303,6 +307,14 @@ const alertOf = (p: AutoParcel, reason: Reason, say: string, next = nextOf(reaso
   headline: TRAIL_REASONS.includes(reason) ? `${p.read}'s tracking of ${p.number} needs a look; Qimati${p.order} was not fulfilled.` : `${p.read} has parcel ${p.number}; Qimati${p.order} was not fulfilled.`,
   lines: [`Why: ${say}`, ...next],
 })
+
+/** A parcel some of whose boxes the courier has and some not (the lead's words, re-check 3). */
+const boxesAlert = (p: AutoParcel, waiting: readonly string[], first: number): AlertInput => {
+  const scanned = [p.number, ...p.boxes].filter(number => !waiting.includes(number))
+  return { kind: 'left_without_scan', key: `left_without_scan:auto:${p.order}:${p.number}:box_waits`, orders: p.orders,
+    headline: `${scanned.length === 1 ? 'One box' : `${scanned.length} boxes`} of Qimati${p.order} ${scanned.length === 1 ? 'is' : 'are'} with ${p.read}, ${waiting.length === 1 ? 'the other is' : `${waiting.length} others are`} not.`,
+    lines: [`${waiting.join(', ')}: no scan; ${scanned.join(', ')}: scanned at ${at(first)}.`, 'Nothing is fulfilled.', 'Ask the owner.'] }
+}
 
 /** One run (every 10 minutes 11:30 to 21:00 IST, and 08:50). Safe twice at once: the engine sends one fulfilment per order
  * per number (R7.11), alerts are keyed, events are written when a number's decision changes. */
@@ -362,8 +374,13 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     const pre = beforeScan(p, trails, booked)
     if (pre.kind === 'wait') {
       set('wait', pre.boxes ? { boxes: pre.boxes } : {}); n.waiting++
-      // A box still without a scan beside a proven one: told once at the morning run (partner round 4, failure 7).
-      if (pre.boxes && minutes < MORNING_UNTIL && deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'box_waits', `${pre.boxes.join(', ')} ${pre.boxes.length === 1 ? 'has' : 'have'} no scan from ${p.read} yet, though the parcel's other box has; it waits.`))]++
+      // One box with the courier and another not, 4 hours after the first box's scan: one alert, to the owner and the team
+      // (partner round 4, failure 7; re-check 3, defect 2). The parcel keeps waiting; the 21:05 report lists it.
+      if (pre.boxes && pre.first !== undefined && now.getTime() - pre.first >= BOX_WAIT_MS && deps.mode === 'on') {
+        const input = boxesAlert(p, pre.boxes, pre.first), outcome = await deps.alert(input)
+        alerts[outcome]++
+        if (outcome === 'raised') await deps.team?.(input).catch(cause => console.error('auto-fulfil: the team was not told', p.number, cause instanceof Error ? cause.message : String(cause)))
+      }
       for (const type of pre.unknown ?? []) if (!unknownTypes.has(`${p.read}:${type}`)) unknownTypes.set(`${p.read}:${type}`, { courier: p.read, type, number: p.number, order: p.order })
       continue
     }

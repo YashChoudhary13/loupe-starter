@@ -49,6 +49,7 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   const { apiKey } = serverEnv.dtdc, delhiveryKey = serverEnv.delhiveryApiKey
   return {
     mode, slips: morning.slips, state: morning.state, save: morning.save, record: morning.record, alert: raiseAlert, scan: courierScanDeps(),
+    team: input => sendDoor('team', whatsappText({ headline: input.headline, lines: [...(input.lines ?? [])] }), `${input.kind}:${input.key}`, process.env, fetch),
     booked: async numbers => {
       const first = new Map<string, string>()
       for (const page of await printedPages(domain, 'booked_number', numbers)) {
