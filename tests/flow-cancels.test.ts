@@ -137,7 +137,14 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     expect([w.courier.calls.cancel, w.numbers]).toEqual([[], ['X1']])
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'picked_up', done_at: NOW.toISOString(), last_error: 'the courier has the parcel: not cancelled' } }])
     expect([w.events, w.alerts]).toEqual([[{ id: 'c-X1', event: 'cancel.kept' }], [{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:not_sent' }]])
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC (X1): its cancel was not sent.', lines: ['Why it was to be cancelled: courier.', 'Ask the owner.'] }])
+    // Re-check 7, item 2: the request already took X1 off its slip, so Loupe's hand list refuses it: the owner is told what to do.
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1.'] }])
+  })
+  it('re-check 7, item 2: the slip now carries another live number (its replacement page booked it): the alert names it to cancel', async () => {
+    const w = asked(PROVEN)
+    w.d.liveOf = async () => ['X9']
+    await runDueCancels(NOW, w.d)
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1, and cancel the unused booking X9.'] }])
   })
   it('unproven, not read, or the read failing: sent as today', async () => {
     for (const answer of [{ state: 'unproven' }, { state: 'unknown', why: 'not read' }] as Picked[]) {
@@ -160,6 +167,7 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     vi.stubEnv('AUTO_FULFIL', 'on'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
     expect(supabaseCancelDeps({}, async () => undefined).orderCancels).toBeTypeOf('function') // round 5, item b
     expect(supabaseCancelDeps({}, async () => undefined).booked).toBeTypeOf('function') // round 5, item c
+    expect(supabaseCancelDeps({}, async () => undefined).liveOf).toBeTypeOf('function') // re-check 7, item 2
     vi.unstubAllEnvs()
   })
 })

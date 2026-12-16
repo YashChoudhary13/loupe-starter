@@ -128,6 +128,8 @@ export interface CancelDeps {
   orderCancels?(orderId: string): Promise<{ number: string; state: CancelState; done_at: string | null }[]>
   /** D215 partner round 5, item c (with `proof`): when the page that booked each number printed (none known is protected). */
   booked?(numbers: readonly string[]): Promise<Map<string, string>>
+  /** D215 re-check 7, item 2 (with `proof`): the order's live numbers on its slip now (a replacement page may have booked one). */
+  liveOf?(orderId: string): Promise<string[]>
   /** How long one run works (40 s: the cron's call goes through Cloudflare's 100 s). Tests shorten it. */
   budgetMs?: number
 }
@@ -179,7 +181,12 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
         if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
         run.pickedUp++
         await deps.record(cancel.id, 'cancel.kept', what)
-        await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${numbers.join(', ')}): ${numbers.length > 1 ? 'its cancels were' : 'its cancel was'} not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
+        // Re-check 7, item 2: the request took these numbers off the slip, so Loupe's hand list refuses them; until a guarded write
+        // can put them back (a migration), the owner is told exactly what to do, naming a booking a replacement page made.
+        const left = [...new Set([...rows.filter(row => row.state === 'picked_up').map(row => row.number), ...numbers])], many = left.length > 1
+        const unused = (deps.liveOf ? await deps.liveOf(cancel.order_id).catch(() => []) : []).filter(n => !left.includes(n))
+        await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} on ${left.join(', ')} (${many ? 'the labels that left' : 'the label that left'}).`,
+          lines: [`${many ? 'Their cancels were' : 'Its cancel was'} not sent.`, `Fulfil Qimati${cancel.order_number} in Shopify with ${left.join(', ')}${unused.length ? `, and cancel the unused booking${unused.length > 1 ? 's' : ''} ${unused.join(', ')}` : ''}.`], orders: [cancel.order_number] })
         return
       }
     }
@@ -247,6 +254,12 @@ export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert'
         const { data, error } = await supabaseServer().from('number_cancels').select('number,state,done_at').eq('shop_domain', shop()).eq('order_id', orderId)
         if (error) throw new Error('The cancels could not be read.')
         return (data ?? []) as { number: string; state: CancelState; done_at: string | null }[]
+      },
+      liveOf: async (orderId: string) => {
+        const { data, error } = await supabaseServer().from('slip_prints').select('strip').eq('shop_domain', shop()).eq('order_id', orderId).limit(1)
+        if (error) throw new Error('The slip row could not be read.')
+        const strip = ((data ?? [])[0] as { strip?: SlipStrip } | undefined)?.strip
+        return strip ? liveNumbers(strip).map(n => n.number) : []
       },
       booked: async (numbers: readonly string[]) => {
         const { data, error } = await supabaseServer().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop()).in('booked_number', [...numbers]).not('printed_at', 'is', null)
