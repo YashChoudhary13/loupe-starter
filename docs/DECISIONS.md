@@ -5351,7 +5351,13 @@ day. Unproven: cancelled as R4.1. A release of a number the guard kept (`book.ts
 courier too, through `PrintDeps.pickedUp`, given by the print route only with the switch on: proven, no cancel, no booking
 and no page, the page settled as a quiet release (D202's way) so the order goes In progress and P3 fulfils it; unknown, the
 page waits red (`PROOF_UNREAD`) for the next print; unproven, as before, but only from the 09:00 that ends the hold's wait
-(re-check 3: a parcel in the van reads unproven for up to 3.43 h), so before it the page waits red too (`PROOF_MORNING`). Rejected: a new alert kind (needs a migration);
+(re-check 3: a parcel in the van reads unproven for up to 3.43 h), so before it the page waits red too (`PROOF_MORNING`).
+After re-check 3: these pages are red kind `check` with plain words ("Waits for the courier's status. Loupe asks again by
+itself." / "Waits for the courier's morning status (from 9:00 am)."; Print slips: "Waits for the courier"); the read passes
+the print request's deadline and a 4 s limit per courier call; a release asks about every box and is quiet only when all are
+proven; a number proven at release is kept like the watcher's, and with the switch on `requestCancel` answers `kept` for a
+kept number (nothing cancelled or moved, one alert "<order>'s parcel is already with <courier> (<number>). Loupe changed
+nothing. Ask the owner."), so a page that wanted it gone stops red rather than books a second number. Rejected: a new alert kind (needs a migration);
 deferring without an end (loses R4.1's net); checking proof in the cancel queue (by then the number is off the slip, and a
 hold's cancel there cannot be told from a late hold's).
 

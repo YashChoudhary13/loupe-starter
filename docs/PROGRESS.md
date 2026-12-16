@@ -50,6 +50,8 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   Defect 1, on the tree merged with P3 (85c2b22): c34bc56 (one switch read, serverEnv), 91d92e7 (the courier asked when a
   late hold's wait ends), 4d714a6 (and before a release of a kept number cancels and books), 65633cb (switch off: nothing
   asked). Full suite after: 2545 passed, the same 23 files failing; tsc and eslint clean.
+  Re-check 3: d7be5a7 (unproven waits until 09:00), 138c121, cd6ce4e, f882e6f, dcfec56 (fixes 1 to 4). Full suite after: 2559
+  passed, the same 23 files failing; tsc and eslint clean. Branch frozen after this entry.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
