@@ -262,6 +262,8 @@ export function photoReport(result: PhotoResult, mode: 'shadow' | 'on', parcelsU
   // The list is capped so the lines for a person always fit; every decision is also a `parcel.photo` event.
   const shown = result.would.slice(0, WOULD_SHOWN).join(', ') + (result.would.length > WOULD_SHOWN ? ` and ${result.would.length - WOULD_SHOWN} more` : '')
   lines.push(mode === 'on' ? `✅ Fulfilled from the photos: ${count(result.fulfilled, 'order')}` : `🧪 Would fulfil from the photos: ${result.would.length}${result.would.length ? ` (${shown})` : ''}`)
+  // What shadow cannot know: the engine's own checks on fresh reads (hold, payment, edits, the same customer's parcels).
+  if (mode === 'shadow' && result.would.length) lines.push('Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.')
   const flag = (title: string, orders: readonly number[]) => { if (orders.length) lines.push(`${title} (${orders.length}): ${names(orders)}`) }
   flag("⏳ Waiting for the courier's scan", result.waiting)
   if (result.already) lines.push(`✔️ Already fulfilled: ${count(result.already, 'order')}`)

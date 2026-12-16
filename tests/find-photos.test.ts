@@ -3,12 +3,12 @@ vi.mock('server-only', () => ({}))
 import { codesOf } from '@/lib/find/decode'
 import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, type PairFacts, type PhotoDeps, type PhotoResult, type Shot } from '@/lib/find/photos'
 import type { OrderLive } from '@/lib/find/query'
-import type { PushResult } from '@/lib/dispatch/push'
+import { pushParcel, type PushResult } from '@/lib/dispatch/push'
 import type { TypedDeps } from '@/lib/dispatch/typed'
 import type { ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
 import type { HandCourier, HandRow } from '@/lib/flow/summary'
 import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
-import { gid, slip } from './helpers/scan-world'
+import { gid, shopOrder, slip, world } from './helpers/scan-world'
 
 /** D218 (P5): exact pairs of decoded barcodes fulfil D and Tirupati parcels through the hand list's engine; everything
  * else is a line for a person. Invented order and sticker numbers only. */
@@ -298,11 +298,70 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(result).toMatchObject({ fulfilled: 2, person: [] })
     expect(w.records.find(r => r.ids.includes('c'))?.detail).toMatchObject({ mode: 'on', order: 10292, number: 'D1029635239', outcome: 'carried' })
   })
+  it('decides the same in shadow as on for the same window, and the trial report says what only a real send checks', async () => {
+    const on = window(slips, rows), shadow = window(slips, rows)
+    const sent = await judgePhotos(shots, 'on', on.deps, URL), trial = await judgePhotos(shots, 'shadow', shadow.deps, URL)
+    // The same parcels, on the same numbers, with the same orders; the same lines for a person.
+    expect(trial.would.map(item => item.split(' ').at(-1)).sort()).toEqual(on.push.mock.calls.map(([, , expected]) => expected.tracking).sort())
+    expect(trial.would.flatMap(item => item.split(' ').filter(word => word.startsWith('Qimati'))).sort()).toEqual(on.push.mock.calls.flatMap(([, , expected]) => expected.orderIds.map(id => `Qimati${id.split('/').at(-1)}`)).sort())
+    expect(trial.person).toEqual(sent.person)
+    expect(trial.waiting).toEqual(sent.waiting)
+    expect(photoReport(trial, 'shadow', URL)).toContain("Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.")
+    expect(photoReport(sent, 'on', URL)).not.toContain('Not checked in a trial')
+  })
   it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
     const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })
     const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237']), shot('b', ['Qimati10291'])], 'on', w.deps, URL)
     expect(w.push).not.toHaveBeenCalled()
     expect(result).toMatchObject({ already: 2, person: [] })
+  })
+})
+
+/** The real engine under the window: `fulfilTyped`, then `pushParcel` with `handPlan`, on the scan tests' in-memory
+ * Dispatch and Shopify. Only staging is written here, as `stageTracking`, `groupOrder` and `discardParcel` would. */
+function realEngine(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]): { w: ReturnType<typeof world>; typed: TypedDeps } {
+  const w = world(orders, slips)
+  const openRow = (orderId: string) => w.rows.find(r => r.order_id === orderId && r.status !== 'fulfilled')
+  const typed: TypedDeps = {
+    slipsOf: async ids => slips.filter(s => ids.includes(s.order_id)),
+    slipsByNumbers: async ns => slips.filter(s => ns.includes(s.order_number)),
+    liveSlips: w.deps.liveSlips, cancelledSlips: w.deps.cancelledSlips,
+    ordersWith: async number => w.rows.filter(r => w.parcels.find(p => p.id === r.parcel_id)?.tracking_number === number).map(r => ({ order_id: r.order_id, order_name: r.order_name })),
+    samePerson: async () => [],
+    parcelRowsOf: w.deps.parcelRowsOf,
+    loadParcel: w.deps.store.loadParcel,
+    stage: async input => {
+      const open = openRow(input.orderId)
+      if (open) { Object.assign(w.parcels.find(p => p.id === open.parcel_id)!, { tracking_number: input.tracking, carrier: input.carrier }); return }
+      const parcel = { id: `staged${w.parcels.length + 1}`, tracking_number: input.tracking, carrier: input.carrier as ParcelRow['carrier'], carrier_source: 'manual' as const, staged_by: input.by, staged_at: 'now', pushed_by: null, pushed_at: null }
+      w.parcels.push(parcel)
+      w.insertRow(parcel.id, { id: input.orderId, name: input.orderName })
+    },
+    group: async input => { w.insertRow(openRow(input.primaryOrderId)!.parcel_id, { id: input.orderId, name: input.orderName }) },
+    discard: async ({ parcelId }) => {
+      w.parcels.splice(w.parcels.findIndex(p => p.id === parcelId), 1)
+      for (let at = w.rows.length - 1; at >= 0; at--) if (w.rows[at].parcel_id === parcelId) w.rows.splice(at, 1)
+    },
+    push: (parcelId, by, expected) => pushParcel(parcelId, by, { store: w.deps.store, readOrder: w.deps.readOrder, fulfil: w.deps.fulfil, now: w.deps.now, newId: w.deps.newId, marksOf: async () => new Map() }, expected),
+  }
+  return { w, typed }
+}
+
+describe('through the real engine (fulfilTyped, pushParcel, handPlan) on an in-memory Shopify', () => {
+  const slips = [dSlip(10306, [[10307, 'PACK']]), dSlip(10307)]
+  const deps = (typed: TypedDeps, rows: HandRow[]): PhotoDeps => ({ typed, slips: async ns => slips.filter(s => ns.includes(s.order_number)), handList: async () => rows, live: async n => live(n), record: async () => undefined, now: () => 0 })
+  it('fulfils the parcel and its traveller in Shopify with DTDC and the photographed number', async () => {
+    const { w, typed } = realEngine([shopOrder(10306), shopOrder(10307)], slips)
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', deps(typed, [row(10306, 'D tracking', { travelsWith: ['Qimati10307'] })]), URL)
+    expect(result).toMatchObject({ fulfilled: 2, person: [] })
+    for (const n of [10306, 10307]) expect(w.shop.get(gid(n))!.fulfillments).toEqual([expect.objectContaining({ status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'D1029635237' }] })])
+  })
+  it('refuses, in the engine\'s own words, an order Shopify put on hold after the hand list was read', async () => {
+    const { w, typed } = realEngine([shopOrder(10306, 'ON_HOLD')], [dSlip(10306)])
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', deps(typed, [row(10306, 'D tracking')]), URL)
+    expect(result).toMatchObject({ fulfilled: 0, person: ['Qimati10306, D1029635237: Qimati10306 is on hold in Shopify.'] })
+    expect(w.fulfil).not.toHaveBeenCalled()
+    expect(w.parcels).toEqual([]) // the number it staged was taken back
   })
 })
 
