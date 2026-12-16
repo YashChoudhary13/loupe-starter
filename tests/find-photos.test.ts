@@ -309,6 +309,23 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(photoReport(trial, 'shadow', URL)).toContain("Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.")
     expect(photoReport(sent, 'on', URL)).not.toContain('Not checked in a trial')
   })
+  it('gives a line for a second photo of an X order that shows another number too, never waiting in silence (review 2 item 2)', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos([shot('a', ['Qimati10200', 'X1011864850']), shot('b', ['Qimati10200', 'X1011864850', 'V1005407418'])], 'on', w.deps, URL)
+    expect(result.waiting).toEqual([])
+    expect(result.person).toEqual([
+      "The photos of Qimati10200's parcel show X1011864850 and V1005407418. Ask the owner which one it left on.",
+      "Qimati10200's photo shows two numbers, X1011864850 and V1005407418. Ask the owner which one it left on.",
+    ])
+    // The second photo reading only the V number is a pair of its own: its line, and the booked one's.
+    const v = await judgePhotos([shot('a', ['Qimati10200', 'X1011864850']), shot('b', ['Qimati10200', 'V1005407418'])], 'on', window(slips, rows).deps, URL)
+    expect(v.person).toContain('Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.')
+    expect(v.waiting).toEqual([])
+    // A second box of the same order on its own booked number is the same parcel.
+    const boxes = [slip(10210, { number: 'X1011864880', boxes: [{ number: 'X1011864881' }] })]
+    const both = await judgePhotos([shot('a', ['Qimati10210', 'X1011864880']), shot('b', ['Qimati10210', 'X1011864881'])], 'on', window(boxes, []).deps, URL)
+    expect(both).toMatchObject({ waiting: [10210], person: [] })
+  })
   it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
     const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })
     const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237']), shot('b', ['Qimati10291'])], 'on', w.deps, URL)

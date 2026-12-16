@@ -34,6 +34,8 @@ export interface PairFacts {
   row: HandRow | null; inRow: HandRow | null
   /** Order names that already hold the number: Dispatch parcels, live slips, slips it was cancelled on. */
   use: { orders: string[]; slips: string[]; cancelled: string[] }
+  /** Other photographed orders whose slips travel on this number (an X carrier's riders). */
+  sharing?: readonly string[]
 }
 /** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. */
 export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
@@ -56,22 +58,27 @@ const NO_USE: PairFacts['use'] = { orders: [], slips: [], cancelled: [] }
  * barcode counts when it shows the number, or when Claude filed it under an order of the parcel (another box of it, or a
  * traveller that left on its own sticker): Claude's reading may stop a fulfilment, never make one.
  */
-export function stray(n: string, number: string, box: readonly string[], shots: readonly Shot[]): string | null {
+export function stray(n: string, number: string, box: readonly string[], shots: readonly Shot[], how: { allowed?: ReadonlySet<string>; strict?: boolean } = {}): string | null {
+  // `allowed`: the numbers this parcel may show (an X parcel's boxes and re-sends too). Not `strict` (an X or Delhivery
+  // number, which nothing here fulfils): only another number, or the number on another parcel, is a line.
+  const allowed = how.allowed ?? new Set([number]), strict = how.strict ?? true
   const inBox = (order: number) => box.includes(name(order)), numbers = (codes: Codes) => codes.stickers.map(item => item.number)
+  const ours = (codes: Codes) => numbers(codes).some(other => allowed.has(other))
   for (const { codes, status, orders } of shots) {
     if (!codes?.orders.length) {
+      if (!strict) continue
       if (codes && numbers(codes).includes(number)) return `${number} is also on a photo without an order barcode. Check it, then type ${number} for ${n} on the hand list.`
       const guessed = status === 'matched' ? orders.filter(inBox).map(name) : []
       if (guessed.length) return `A photo without an order barcode looks like ${list(guessed)} (Claude's guess). Check it, then type ${number} for ${n} on the hand list.`
       continue
     }
-    if (!codes.orders.some(inBox) && !numbers(codes).includes(number)) continue
+    if (!codes.orders.some(inBox) && !ours(codes)) continue
     const strangers = codes.orders.filter(order => !inBox(order)).map(name)
-    if (strangers.length && numbers(codes).includes(number)) return `${number} is on the photos of ${n} and ${list(strangers)}. Check them, then type the number on the hand list.`
-    if (strangers.length) return `One photo shows ${list(codes.orders.map(name))} together. Check it, then type ${number} for ${n} on the hand list.`
-    const others = numbers(codes).filter(other => other !== number)
-    if (others.length) return `The photos of ${n}'s parcel show ${list([number, ...others])}. Check them, then type the right number on the hand list.`
-    if (!codes.stickers.length) return `A photo of ${list(codes.orders.map(name))} shows no courier barcode, so it may be another parcel. Check it, then type ${number} for ${n} on the hand list.`
+    if (strangers.length && ours(codes)) return `${number} is on the photos of ${n} and ${list(strangers)}. ${strict ? 'Check them, then type the number on the hand list.' : 'Ask the owner.'}`
+    if (strangers.length) { if (strict) return `One photo shows ${list(codes.orders.map(name))} together. Check it, then type ${number} for ${n} on the hand list.`; continue }
+    const others = numbers(codes).filter(other => !allowed.has(other))
+    if (others.length) return `The photos of ${n}'s parcel show ${list([number, ...others])}. ${strict ? 'Check them, then type the right number on the hand list.' : 'Ask the owner which one it left on.'}`
+    if (!codes.stickers.length && strict) return `A photo of ${list(codes.orders.map(name))} shows no courier barcode, so it may be another parcel. Check it, then type ${number} for ${n} on the hand list.`
   }
   return null
 }
@@ -103,7 +110,11 @@ export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan
   }
   if (!f.slip) return person(`${n} has no slip from Loupe, but its parcel was photographed with ${number}. Ask the owner.`)
   const strip = f.slip.strip
-  if ((pair.kind === 'X' || pair.kind === 'Delhivery') && bookedOn(strip).has(number)) return { act: 'booked' }
+  if ((pair.kind === 'X' || pair.kind === 'Delhivery') && bookedOn(strip).has(number)) {
+    // Nothing is sent for it, but another photograph of the parcel showing another number is a line (a V sticker on it).
+    const odd = stray(n, number, [n, ...(f.sharing ?? [])], shots, { allowed: bookedOn(strip), strict: false })
+    return odd ? person(odd) : { act: 'booked' }
+  }
   const want = pair.kind === 'D' ? 'D tracking' : pair.kind === 'Tirupati' ? 'Tirupati' : null
   // A slip printed with its own number (a D booking before 3 Dec) travels on that number only.
   if (!want || handCourier(strip) !== want || (assignedNumber(strip) && assignedNumber(strip)?.number !== number)) return person(mismatch(n, number, strip, f.row))
@@ -176,7 +187,8 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
       if (hand(pair) && !rows) plan = { act: 'person', say: `Loupe could not read the hand list, so ${n} was not fulfilled. Type ${number} for it on the hand list.` }
       else {
         const use = hand(pair) ? await numberUse(deps.typed, number) : NO_USE
-        plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use }, shots)
+        const sharing = numbers.filter(other => other !== pair.order && !!slipOf.get(other) && bookedOn(slipOf.get(other)!.strip).has(number)).map(name)
+        plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use, sharing }, shots)
       }
       if (plan.act === 'fulfil' && deps.now() - started > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
       // A held order of the parcel stays behind, as the hand list says; the report names it.
@@ -223,9 +235,10 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     if (!codes?.orders.length) { if (shot.status === 'matched' && shot.orders.length) guesses.push(`${name(shot.orders[0])}${codes?.stickers.length ? ` with ${list(codes.stickers.map(item => item.number))}` : ''}`); continue }
     if (codes.orders.length > 1) { person.add(`One photo shows ${list(codes.orders.map(name))}${codes.stickers.length ? ` with ${list(codes.stickers.map(item => item.number))}` : ''}. Check it at ${parcelsUrl}.`); continue }
     const order = codes.orders[0], n = name(order), live = liveOf.get(order), slip = slipOf.get(order)
+    // Two numbers on one photograph are a line even when another photograph of the order made a pair.
+    if (codes.stickers.length > 1) { if (!live?.cancelled) person.add(`${n}'s photo shows two numbers, ${list(codes.stickers.map(item => item.number))}. Ask the owner which one it left on.`); continue }
     if (decided.has(order) || done.has(n) || live?.cancelled) continue
     if (live?.shippedAt) already.add(order)
-    else if (codes.stickers.length > 1) person.add(`${n}'s photo shows two numbers, ${list(codes.stickers.map(item => item.number))}. Ask the owner which one it left on.`)
     else if (slip && scannable(slip.strip)) waiting.add(order)
     else person.add(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   }
