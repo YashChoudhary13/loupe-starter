@@ -5300,3 +5300,42 @@ its read of the account service's `GET /loupe/wants`, its sidebar entry and its 
 "Want this?" button and the Out of stock rows on the bags page go the same day, so nothing new is asked for. The account
 service keeps its table and its two addresses; `ACCOUNT_WANTS_URL` and `ACCOUNT_WANTS_SECRET` in the server's env file are
 no longer read and may stay.
+
+### D216 — Delhivery at print: fixed size, bag contents, a label read three times, the next working day's pickup (2026-12-16)
+
+Package P2 of the fulfil-auto design (owner, 16 Dec 2026). With `DELHIVERY_PICKUP=on` it replaces R1.10 and the manual
+"Delhivery pickup booked today" button. No migration.
+
+- **Size.** Every Delhivery booking is 500 g in a 24x17x6 cm box (`PARCEL`), whatever the pieces; DTDC keeps
+  `parcelGuess`. On 16 Dec the guessed 30x22x12 box was billed as 1.584 kg, Rs 402 instead of Rs 109.
+- **Contents.** From the pieces still to send of the orders in `ParcelSpec.orders`, by `isBag` (the bag rule's six
+  sub-categories from the title's ending; a coin pouch weighs 0 points there but is still a bag): none "Artificial
+  jewellery" 7117, all "Bags" 4202, both "Bags and artificial jewellery" 4202. The Delhivery label prints the same words.
+  Limit: `bookAt` passes only the carrying order in `ParcelSpec.orders` (the declared value is its total), so a
+  traveller's bag is not seen; passing the travellers would also raise the declared value, a booking change left to the lead.
+- **Label.** Delhivery only: up to three reads in all, 2 s apart, each at most 10 s (before: one read of up to 30 s). Still
+  unreadable, the number is kept, the slip prints its plain header (number barcode, Ship to) and one alert goes per number:
+  kind `courier_down` (owner), key `label:<waybill>`, "Delhivery label for <n> could not be read. Use Reprint one order."
+  (a second box or a re-send: without the reprint sentence, which only reprints the parcel's own number).
+  `flow_alerts.kind` is a checked list; a new kind needs a migration, which P2 may not make, so the nearest kind carries it.
+- **Reprint one order** reads the label again for a Delhivery slip stored without one and prints with it when read. It is
+  not saved on the row: a re-booking at the same moment could change the number between the read and the write.
+- **Pickup** (`ensurePickup`, run by the wallet cron beside the wallet read, which never stops it):
+  - parcels: Delhivery numbers booked by pages printed in the last 7 days that their slips still carry (the booking
+    record, `bookedFrom`), minus those Delhivery's track shows picked up, delivered, returned or cancelled (`stillHere`).
+    No answer or a failed read keeps a parcel waiting: an extra pickup costs a visit, a missing one strands parcels. Not
+    Shopify's fulfilment: staff fulfil Delhivery in batches, up to 38 h from the pickup (pickup-data report, 8 to 15 Dec).
+    The real trails show only "Manifested" before the pickup scan, which `trackedState` reads as booked.
+  - day: tomorrow, Sunday to Monday; nothing when `pickup:delhivery:<day>` holds any value.
+  - beyond the brief (the builder's choice, for the lead to confirm): a parcel of an earlier day counts only once today's
+    14:00 slot has opened (it was missed) or when today has no stored pickup; today's own parcels always count. Otherwise
+    each morning after a booking day would ask for an empty visit for parcels that today's pickup takes at noon.
+  - request at 14:00:00, location Qimati, `expected_package_count` = the distinct numbers. Stored `{ by:
+    'delhivery-pickup', at, id, count }` insert-once, and only when Delhivery's answer names the asked day (a new pickup's
+    `pickup_date`; pr_exist's "for DD Mon"). The saved answers show Delhivery moving a day itself (a late request, a
+    Sunday): another day stores nothing and alerts `MOVED`.
+  - failure: kind `no_pickup`, key `no_pickup:request:<today>:<code>` (WALLET, HTTP_<n>, NO_ANSWER, REFUSED, MOVED): once a
+    day per reason, asked again each run until 17:00.
+- **12:00 check, switch on:** parcels of the 7 days before today still in the office and no pickup stored for today →
+  `no_pickup:<day>`, "No Delhivery pickup is booked for today. ... Book a pickup for today on Delhivery One before 2 pm."
+  Today's own parcels go with tomorrow's pickup. Print slips shows no manual button. Switch off: all as before.
