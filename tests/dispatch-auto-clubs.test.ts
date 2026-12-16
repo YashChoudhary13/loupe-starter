@@ -228,6 +228,15 @@ describe('Shopify\'s hold notices (partner item 2): a hold placed and lifted bet
       lines: ['Why: Qimati7402 was put on hold at 7 Dec, 04:31 pm, after its slip printed; Shopify shows no hold now.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'] }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
   })
+  it('the partner\'s round 6, item 1: run starts 17:30; B held 17:31:15 and lifted before the watcher; A picked up 17:31:35; the job reaches them at 17:33:20: nothing sent, one alert', async () => {
+    const { pw, number } = await riding('11:00'), s = job(pw, { [number]: trail(...BOOKED, ['pickup_completed', '2026-12-07T12:01:35Z']) })
+    let reads = 0
+    // Recorded at 17:31:15, after the run's first read at 17:30: the read just before the send has it.
+    s.deps.holds = vi.fn(async () => (++reads > 1 ? [{ fulfillmentOrder: 'fo7402', at: '2026-12-07T12:01:15Z' }] : []))
+    expect(await autoFulfil(ist('17:30'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati7402 was put on hold at 7 Dec, 05:31 pm, after its slip printed; Shopify shows no hold now.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'])
+    expect([s.w.fulfil.mock.calls, s.w.parcels]).toEqual([[], []])
+  })
   it('a notice that lands between the check and the send: nothing sent, the same alert', async () => {
     const { pw, number } = await riding('11:00'), s = job(pw, { [number]: PICKED })
     let reads = 0

@@ -394,7 +394,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       }
       const noticedIn = (list: readonly { fulfillmentOrder: string; at: string }[]) => members.flatMap(id => {
         const mine = new Set((dry.orders?.get(id)?.fulfillmentOrders ?? []).map(fo => idTail(fo.id))), after = lastSlip(id)
-        const times = list.filter(one => mine.has(idTail(one.fulfillmentOrder))).map(one => Date.parse(one.at)).filter(time => time > after && time <= now.getTime() + 60_000).sort((a, b) => a - b)
+        const times = list.filter(one => mine.has(idTail(one.fulfillmentOrder))).map(one => Date.parse(one.at)).filter(time => time > after).sort((a, b) => a - b) // up to the moment of the read (partner round 6: no cut-off from the run's start)
         return times.length ? [{ id, at: times[0] }] : []
       })
       const marks: Marks = { ...guarded, noticed: noticedIn(notices) }
@@ -421,15 +421,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }
       const scope = outOfScope(p, members.length > 1)
       if (scope) { await skip(scope, scope === 'boxes' ? `It has ${1 + p.boxes.length} boxes; the courier's scan does not fulfil a parcel of several boxes.` : 'It travels with other orders; the courier\'s scan does not fulfil a club.', proof); continue }
+      // A hold Shopify reported since this run's read, on an order of the parcel, read again just before the send (or, in
+      // shadow, before "would fulfil"): the parcel stops before anything is written (partner round 6, item 1).
+      const lately = deps.holds ? noticedIn(await deps.holds(readAt))[0] : undefined
+      if (lately) { const name = named().find(order => order.id === lately.id)!.name; await skip('held', noticedSay(name, lately.at), proof, holdNext(name)); continue }
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), proof }, ACTOR)
         continue
       }
       // The parcel as checked: the engine sends nothing if it finds other orders or kinds (`Changed`), or other boxes.
-      // A hold Shopify reported since this run's read, on an order of the parcel: the send stops before anything is written.
-      const lately = deps.holds ? noticedIn(await deps.holds(readAt))[0] : undefined
-      if (lately) { const name = named().find(order => order.id === lately.id)!.name; await skip('held', noticedSay(name, lately.at), proof, holdNext(name)); continue }
       const already = plain.confirm.lines.filter(line => line.kind === 'already' && line.orderId !== p.orderId).map(line => line.orderId)
       const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan), p.number, p.boxes, already), plain.confirm)
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
