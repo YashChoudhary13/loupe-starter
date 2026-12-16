@@ -5317,9 +5317,10 @@ rows (`parcel.decoded`, `parcel.photo`, `parcel.to_check`). Amended the same day
   (`WINDOW_WAITS`); a photograph still queued, or whose read or decode failed, is named "not read in time" and goes to
   To check; nothing is fulfilled from it. One after its window was read is not decoded.
 - **Exact pair:** exactly one distinct order barcode `Qimati<n>` and exactly one distinct sticker (D, X, V: a letter and
-  10 digits; Tirupati: 12 digits; Delhivery: 14 digits). Filed under its order and the orders its strip sends (never one
-  it keeps out, HOLD), `confirmed_by` `barcode`, not given to Claude unless Claude read it first. Nothing a model read makes
-  a pair; Claude's filing may stop a fulfilment, never make one.
+  10 digits; Tirupati: 12 digits; Delhivery: 14 digits). Filed under its order and the orders its strip sends: a HOLD entry
+  is left out on a slip numbered by hand (it stays out) and kept on a booked slip (an older order brought from hold, R3.4),
+  `confirmed_by` `barcode`, not given to Claude unless Claude read it first. Nothing a model read makes a pair; Claude's
+  filing may stop a fulfilment, never make one.
 - **D or Tirupati sticker** (`planPair`): sent to `fulfilTyped` with actor `partner photo` and the hand list row's
   travellers only when Shopify does not show the order cancelled or fulfilled; its slip says exactly D tracking or
   Tirupati (a slip printed with its own number travels on that number only); every photograph of the window that shows an
@@ -5339,7 +5340,8 @@ rows (`parcel.decoded`, `parcel.photo`, `parcel.to_check`). Amended the same day
   fulfilled from photos."
 - **Report:** up to five WhatsApp messages, split only between lines: counts first, then the lines for a person (each
   saying what to do), then the rest of today's checks (no tracking number, cancelled but packed, Shopify did not answer,
-  photographed twice, to check by hand); the last ends "… and N more lines: open Find → To check." when lines remain.
+  photographed twice, to check by hand), sent 2 s apart; the last ends "… and N more lines: open Find → To check." when
+  lines remain.
   Every photograph a line for a person is about, unless it was a fulfilled pair, goes back to Find's To check with that
   line. A trial report says Loupe checks each order again on Shopify only when it sends: shadow makes the same choice of
   parcels as on, but cannot run the engine's own fresh checks.
