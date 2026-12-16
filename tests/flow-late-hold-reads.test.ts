@@ -123,7 +123,7 @@ describe('D215 re-check 3, fix 3: requestCancel never cancels or moves a number 
     db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' })
     expect(await requestCancel(cancel)).toBe('kept')
     expect(db.reads.filter(read => read.startsWith('rpc:'))).toEqual([])
-    expect(alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X200:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X200).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] }])
+    expect(alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X200).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] }])
   })
   it('re-check 4, defect 1: the kept-number alert names the orders riding in that parcel', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
@@ -190,7 +190,7 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
     expect(alerts).toEqual([
       // re-check 4, defect 3: not read, told once a day to the owner and the team
       { kind: 'cancel_failed', key: 'cancel_failed:DTDC:X100:unread:2026-12-08', headline: 'Qimati9801\'s DTDC number X100 could not be read from DTDC; nothing was cancelled.', lines: ['It was to be cancelled: its address changed.', 'Loupe asks again by itself.'], orders: [9801], team: true },
-      { kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X100:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X100).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] },
+      { kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X100).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] },
     ])
   })
 })
@@ -212,9 +212,12 @@ describe('D215 round 4, item 3: requestCancel decides on all of the order\'s liv
     for (const [first, second] of [[PICKED, WAITING], [WAITING, PICKED]]) {
       carries('X100', ['X101']); db.tables.number_cancels = []; db.reads.length = 0; alerts.length = 0
       courier({ X100: first!, X101: second! })
-      expect([await ask('X100'), await ask('X101')]).toEqual(['kept', 'kept'])
+      expect([await ask('X100'), alerts.length]).toEqual(['kept', 1]) // the mixed answer raises its one alert, not a kept one beside it
+      expect(await ask('X101')).toBe('kept')
       expect([rpcs(), db.tables.number_cancels.map(row => row.number).sort()]).toEqual([[], ['X100', 'X101']])
-      expect(alerts.filter(alert => alert.key === 'picked_up_while_cancelling:DTDC:X100:mixed')).toHaveLength(1)
+      // re-check 5: ONE alert for the parcel, the "mixed" one, under the order's kept key; the second box's kept answer is the same key
+      expect([...new Set(alerts.map(alert => alert.key))]).toEqual(['picked_up_while_cancelling:DTDC:9801:kept'])
+      expect(alerts[0]).toMatchObject({ headline: 'Qimati9801 changed after the pickup time (its address changed): one box is with the courier, one is not.' })
     }
   })
   it('both unproven: both cancelled from the first ask, and the second asks the courier nothing', async () => {

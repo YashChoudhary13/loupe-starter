@@ -64,8 +64,9 @@ export async function keepPicked(input: CancelInput): Promise<void> {
 export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
   const late = serverEnv.autoFulfil !== 'on' ? null : (await isKept(input.courier, input.number)) ? 'kept' : input.deliberate ? null : await lateChange(input)
   const riding = input.riders?.length ? [`Also in that parcel: ${input.riders.map(n => `Qimati${n}`).join(', ')}.`] : []
-  if (late === 'kept') void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', ...riding, 'Ask the owner.'], orders: [input.orderNumber, ...(input.riders ?? [])] })
-  return late ?? queue(input)
+  // Re-check 5: one key per order, so the boxes of one parcel (and a "mixed" answer, which is told under it) make one alert.
+  if (late === 'kept') void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.orderNumber}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', ...riding, 'Ask the owner.'], orders: [input.orderNumber, ...(input.riders ?? [])] })
+  return late === 'mixed' ? 'kept' : late ?? queue(input)
 }
 async function queue(input: CancelInput): Promise<'requested' | 'already' | 'unknown'> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
@@ -78,7 +79,7 @@ async function queue(input: CancelInput): Promise<'requested' | 'already' | 'unk
  * courier change, a club rule, an order cancelled in Shopify; the late hold's own wait is the watcher's). A number whose page printed
  * before a pickup it could have gone with is not cancelled in the night after it ('morning'; the owner and the team are told once,
  * with the reason); by day the courier is asked first: proven keeps it ('kept'), not read waits ('unread'), unproven goes on (null). */
-async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unread' | null> {
+async function lateChange(input: CancelInput): Promise<'kept' | 'mixed' | 'morning' | 'unread' | null> {
   // Round 4, item 3: the parcel is decided whole, every live number of the order's slip together (rule B); a number already off
   // its slip has nothing left to protect, and an order with no slip row read is that number alone.
   const { data: rows, error: rowError } = await supabaseServer().from('slip_prints').select('strip').eq('shop_domain', shop()).eq('order_id', input.orderId).limit(1)
@@ -108,8 +109,8 @@ async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unr
   }
   for (const number of numbers) await keepPicked({ ...input, number })
   const not = numbers.filter((_, at) => picked[at]!.state !== 'proven')
-  if (not.length) void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${numbers[0]}:mixed`, headline: `Qimati${input.orderNumber} changed after the pickup time (${WHY[input.reason]}): one box is with the courier, one is not.`, lines: [`${input.courier} has ${numbers.filter(n => !not.includes(n)).join(', ')}; not ${not.join(', ')}.`, 'Nothing is cancelled. Ask the owner.'], orders: [input.orderNumber] })
-  return 'kept'
+  if (not.length) void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.orderNumber}:kept`, headline: `Qimati${input.orderNumber} changed after the pickup time (${WHY[input.reason]}): one box is with the courier, one is not.`, lines: [`${input.courier} has ${numbers.filter(n => !not.includes(n)).join(', ')}; not ${not.join(', ')}.`, 'Nothing is cancelled. Ask the owner.'], orders: [input.orderNumber] })
+  return not.length ? 'mixed' : 'kept'
 }
 
 export interface CancelDeps {
