@@ -185,16 +185,17 @@ export const stillAlert = (item: StillHere): AlertInput => ({
 
 interface Clock { clock(): number; sleep(ms: number): Promise<unknown> }
 /** The couriers' answers for these numbers, inside the morning's time (`until`). Nothing here throws: a number that was
- * refused, timed out or not reached has no answer, or `unknown`. */
-export async function readStates(courier: Courier, numbers: readonly string[], until: number, { clock, sleep }: Clock): Promise<Map<string, Tracked>> {
-  const answers = new Map<string, Tracked>(), { size, atOnce } = CALLS[courier.id]
-  const known = (number: string) => (answers.get(number)?.state ?? 'unknown') !== 'unknown'
+ * refused, timed out or not reached has no answer, or `unknown`. Also reads the full trails of D217 (`track` there answers
+ * a trail, which has no `state`: an answer is a read). */
+export async function readStates<T extends object = Tracked>(courier: Pick<Courier, 'id'> & { track(numbers: readonly string[]): Promise<Map<string, T>> }, numbers: readonly string[], until: number, { clock, sleep }: Clock): Promise<Map<string, T>> {
+  const answers = new Map<string, T>(), { size, atOnce } = CALLS[courier.id]
+  const known = (number: string) => answers.has(number) && (answers.get(number) as { state?: unknown }).state !== 'unknown'
   for (let pass = 0; pass < PASSES; pass++) {
     if (pass && !numbers.some(known)) break // the courier is down, not busy
     for (const calls of chunks(chunks(numbers.filter(number => !known(number)), size), pass ? 1 : atOnce)) {
       if (pass) await sleep(PAUSE_MS)
       if (clock() >= until) return answers
-      for (const answer of await Promise.all(calls.map(part => courier.track(part).catch(() => new Map<string, Tracked>())))) for (const [number, tracked] of answer) answers.set(number, tracked)
+      for (const answer of await Promise.all(calls.map(part => courier.track(part).catch(() => new Map<string, T>())))) for (const [number, tracked] of answer) answers.set(number, tracked)
     }
   }
   return answers
