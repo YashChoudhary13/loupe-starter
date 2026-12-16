@@ -174,7 +174,10 @@ b6be87c late-page alerts name every late order, never the Type box; 0925ea7 unre
 extra boxes counted and told by number, a proven box beside an unread main warns. The read-only scan-stops query for the
 lead is in the scratchpad (not in the repo). Re-check 6: ba794b2 the alert words move to auto-words.ts; 6079eb3 one "could
 not be read" alert a run, each number once a day. Re-check 7: 9742ac1 numbers past the 10th named by the next run's alert;
-fc0f521 told only by the run whose alert was raised; 3c7c516 the unreadable-notice alert only with AUTO_FULFIL on.
+fc0f521 told only by the run whose alert was raised; 3c7c516 the unreadable-notice alert only with AUTO_FULFIL on. The newest
+order decides (owner, 16 Dec 22:30): 0c081ea an older order's hold goes with the parcel (R7.8 released by the engine at the
+send, older marks and notices stop nothing); adaf7ed plainOf moves to auto-plain.ts; 1c09bd8 a held newest order keeps the
+whole clubbed parcel back, owner and team told.
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
