@@ -52,6 +52,10 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   asked). Full suite after: 2545 passed, the same 23 files failing; tsc and eslint clean.
   Re-check 3: d7be5a7 (unproven waits until 09:00), 138c121, cd6ce4e, f882e6f, dcfec56 (fixes 1 to 4), and item 5 (a kept parcel
   is held for the club rules). Full suite after: 2563 passed, the same 23 files failing; tsc and eslint clean. Branch frozen.
+  Seams (partner review 3), after merging auto-main 8e12103: 1c42e4d (test: P3's reader wants the number named), bc66705
+  (A: a kept-back parcel frozen with its riders), 202a088 (B: boxes decided per order), a4a6d72 (D: a held printed rider told
+  at once), 09fc0a4 (C: every automatic cancel held back in the night after its pickup, in `requestCancel`). Full suite after:
+  2725 passed, the same 23 files failing; tsc and eslint clean.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
