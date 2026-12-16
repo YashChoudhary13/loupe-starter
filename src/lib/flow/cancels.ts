@@ -21,7 +21,9 @@ import type { AlertInput, CancelReason } from './types'
  */
 export interface CancelInput { orderId: string; orderNumber: number; courier: CourierId; number: string; reason: CancelReason; by: string
   /** D215 seam C: the owner's own button (Change courier, Send again): never held back by `lateChange`. */
-  deliberate?: true }
+  deliberate?: true
+  /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
+  riders?: readonly number[] }
 /** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
 export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread'
 const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced' }
@@ -56,7 +58,8 @@ export async function keepPicked(input: CancelInput): Promise<void> {
  * moved, and the owner and the team are told once; a page that wanted it gone stops rather than books a second number. */
 export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
   const late = serverEnv.autoFulfil !== 'on' ? null : (await isKept(input.courier, input.number)) ? 'kept' : input.deliberate ? null : await lateChange(input)
-  if (late === 'kept') void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [input.orderNumber] })
+  const riding = input.riders?.length ? [`Also in that parcel: ${input.riders.map(n => `Qimati${n}`).join(', ')}.`] : []
+  if (late === 'kept') void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', ...riding, 'Ask the owner.'], orders: [input.orderNumber, ...(input.riders ?? [])] })
   if (late) return late
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
   if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)

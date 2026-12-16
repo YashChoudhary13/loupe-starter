@@ -107,6 +107,12 @@ describe('D215 re-check 3, fix 3: requestCancel never cancels or moves a number 
     expect(db.reads.filter(read => read.startsWith('rpc:'))).toEqual([])
     expect(alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X200:kept', headline: 'Qimati9801\'s parcel is already with DTDC (X200).', lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [9801] }])
   })
+  it('re-check 4, defect 1: the kept-number alert names the orders riding in that parcel', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' })
+    expect(await requestCancel({ ...cancel, riders: [9802, 9803] })).toBe('kept')
+    expect(alerts).toEqual([expect.objectContaining({ lines: ['Loupe changed nothing.', 'Also in that parcel: Qimati9802, Qimati9803.', 'Ask the owner.'], orders: [9801, 9802, 9803] })])
+  })
   it('not kept, or the switch not on: the database moves and queues it as before', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-07T06:30:00Z')) // 12:00 IST, before X200 printed (seam C)

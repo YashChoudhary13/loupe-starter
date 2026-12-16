@@ -92,13 +92,13 @@ export interface LateProof {
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
 /** Applies one action; true when it changed something (an answer of 'already' changed nothing). 'waits': requestCancel held the
- * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. */
-async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits'> {
+ * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. 'kept': the courier has it. */
+async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits' | 'kept'> {
   const order = { orderId: row.order_id, orderNumber: row.order_number, by: ACTOR }
   switch (action.do) {
     case 'cancel': {
-      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })
-      return answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
+      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason, ...(row.riders?.length ? { riders: row.riders.map(r => r.order_number) } : {}) })
+      return answer === 'kept' ? 'kept' : answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
     }
     case 'ask': {
       const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
@@ -184,12 +184,13 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     }
     const run = (rows: readonly WatchRow[]) => each(rows, async (row, order) => {
       const changed: Action[] = []
-      let waits = false
+      let waits = false, stays = false
       try {
         for (const action of react(row, order, now, ctx)) {
           if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
+          if (stays && action.do === 'queue' && action.kind === 'club' && action.order) continue // re-check 4: its riders stay on a number that did not go
           const done = await apply(row, action, deps, now)
-          if (done === 'waits') waits = true
+          if (done === 'waits' || done === 'kept') { waits ||= done === 'waits'; stays = true }
           else if (done) changed.push(action)
         }
       }

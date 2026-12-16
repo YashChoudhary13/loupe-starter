@@ -470,3 +470,24 @@ describe('D215 seam C: a page whose cancel requestCancel holds back waits red, w
     expect(queuePage).not.toHaveBeenCalled()
   })
 })
+
+describe('D215 re-check 4, defect 1: an address page whose cancel goes at print hands its rider on', () => {
+  const moved = async (on: boolean) => {
+    const w = printWorld({ open: [order(1, {}, { address1: '9 New Road' }), order(2)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK')
+    seedRow(w, order(2), { carrier: 'DTDC', ridesOn: { order: 1, number: 'X1000000001', courier: 'DTDC' } }, T0.toISOString(), 'CLUB')
+    onPaper(w, 1, 'X1000000001')
+    if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' }) // the watcher's, at night
+    await print(w).catch(() => null)
+    return w
+  }
+  it('on (09:05, unproven): the old number cancelled with its rider named, and the rider\'s club page queued', async () => {
+    const w = await moved(true)
+    expect([w.state.cancels.map(c => c.number), w.state.asked[0]?.riders]).toEqual([['X1000000001'], [2]])
+    expect(w.pagesOf(2).filter(p => p.kind === 'club').map(p => p.state)).toEqual(['queued'])
+  })
+  it('switch not on: no page from print (the watcher queues it with its own cancel, as main)', async () => {
+    expect((await moved(false)).pagesOf(2).filter(p => p.kind === 'club')).toEqual([])
+  })
+})
