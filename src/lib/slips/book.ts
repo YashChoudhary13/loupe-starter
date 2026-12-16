@@ -191,7 +191,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
  * only while the number it rides on is still live here. */
 async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
   const on = (ctx.strips.get(order.id) ?? ctx.rows.get(order.id)?.strip)?.ridesOn, strips = [...ctx.strips.values()]
-  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind)) return undefined
+  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind) || Object.values(ctx.out.booked).includes(on.number)) return undefined // a parcel this request booked is not on paper yet
   if (page.kind === 'club' ? !strips.some(s => s.tracking?.number === on.number) : strips.some(s => s.tracking?.cancelled?.includes(on.number))) return undefined
   const booked = [...ctx.rows.values()].find(r => r.order_number === on.order)?.booked?.[on.number], late = lateCancel(on.courier, booked, ctx.now)
   if (late instanceof Date) { // every change alerts and waits (round 4): once a night per page kind, never awaited in a print request

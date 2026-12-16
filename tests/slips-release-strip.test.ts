@@ -583,6 +583,17 @@ describe('D215 round 4, item 4 (c): a frozen rider\'s own pages (address, releas
     const morning = await rider('released', { at: MORNING })
     expect([morning.page.state, morning.w.row(7315).held_at, morning.w.row(7315).strip.ridesOn?.number]).toEqual(['printed', null, 'X1000007314'])
   })
+  it('a parcel this request booked is not on paper yet: a rider\'s page riding on it is never held back, also in the window', async () => {
+    // 7316 printed at 10:30, held at 14:00 (its number cancelled then) and lifted; at 17:40 its release prints with 7318's first
+    // slip: 7318 is booked and 7316 travels in that brand-new parcel.
+    const w = printWorld({ open: [as(7316), as(7318)], decide: decideParcel })
+    seedRow(w, as(7316), { carrier: 'DTDC', tracking: { number: '', addressKey: 'k', ref: 'Qimati7316', cancelled: ['X1000007316'] } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T08:30:00Z' })
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date(EVENING)
+    await w.store.queuePage({ orderId: gid(7316), orderNumber: 7316, kind: 'released', by: 'order-watch' })
+    await print(w).catch(() => null)
+    expect([w.row(7318).strip.tracking?.number, w.row(7316).strip.ridesOn?.number, w.row(7316).held_at, w.pagesOf(7316).find(p => p.kind === 'released')?.state]).toEqual(['X9000000001', 'X9000000001', null, 'printed'])
+  })
   it('a club page whose number is dead here goes on (it follows a cancel that went); the switch not on: as main', async () => {
     expect((await rider('club', { dead: true })).page.state).not.toBe('red')
     expect((await rider('address', { on: false })).w.row(7315).strip.tracking?.number).toBe('X9000000001')
