@@ -8,7 +8,8 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
 }) }))
 import { fakeCourier } from '@/lib/couriers/fake'
 import { CourierError } from '@/lib/couriers/types'
-import { GIVE_UP_MS, RETRY_MS, requestCancel, runDueCancels, type CancelDeps, type NumberCancel } from '@/lib/flow/cancels'
+import type { Picked } from '@/lib/couriers/proof'
+import { GIVE_UP_MS, RETRY_MS, requestCancel, runDueCancels, supabaseCancelDeps, type CancelDeps, type NumberCancel } from '@/lib/flow/cancels'
 
 const NOW = new Date('2026-12-07T09:00:00Z')
 const cancel = (number: string, changes: Partial<NumberCancel> = {}): NumberCancel => ({ id: `c-${number}`, order_id: 'gid://shopify/Order/1', order_number: 1, courier: 'DTDC', number, reason: 'hold', state: 'working', tries: 1, track_tries: 0, next_try_at: NOW.toISOString(), last_error: null, lease_token: 't1', created_at: new Date(NOW.getTime() - 10 * 60_000).toISOString(), done_at: null, ...changes })
@@ -118,5 +119,44 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
   it('a row whose lease another run took is left to that run: nothing counted, no alert', async () => {
     const w = deps([cancel('X1', { created_at: new Date(NOW.getTime() - GIVE_UP_MS).toISOString() })], fakeCourier('DTDC', { cancel: [new CourierError('order', 'no', 'REFUSED')] }), true)
     expect(await runDueCancels(NOW, w.d)).toEqual({ due: 1, done: 0, retried: 0, pickedUp: 0, gaveUp: 0 }); expect(w.alerts).toEqual([]); expect(w.events).toEqual([])
+  })
+})
+
+describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once before any cancel is sent to it', () => {
+  const PROVEN: Picked = { state: 'proven', at: Date.parse('2026-12-07T10:40:00Z'), by: 'pickup_completed' }
+  const asked = (answer: Picked, row = cancel('X1', { reason: 'courier', order_number: 9801 })) => {
+    const w = deps([row]), numbers: string[] = [], told: { headline: string; lines?: readonly string[] }[] = []
+    w.d.proof = async (_courier, number) => { numbers.push(number); return answer }
+    const raise = w.d.alert; w.d.alert = async input => { told.push({ headline: input.headline, lines: input.lines }); return raise(input) }
+    return { ...w, numbers, told }
+  }
+  it('proven: never cancelled, the row kept as picked up; the owner and the team told, also for the owner\'s own button', async () => {
+    const w = asked(PROVEN)
+    expect(await runDueCancels(NOW, w.d)).toEqual({ due: 1, done: 0, retried: 0, pickedUp: 1, gaveUp: 0 })
+    expect([w.courier.calls.cancel, w.numbers]).toEqual([[], ['X1']])
+    expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'picked_up', done_at: NOW.toISOString(), last_error: 'the courier has the parcel: not cancelled' } }])
+    expect([w.events, w.alerts]).toEqual([[{ id: 'c-X1', event: 'cancel.kept' }], [{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X1:not_sent' }]])
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC (X1): its cancel was not sent.', lines: ['Why it was to be cancelled: courier.', 'Ask the owner.'] }])
+  })
+  it('unproven, not read, or the read failing: sent as today', async () => {
+    for (const answer of [{ state: 'unproven' }, { state: 'unknown', why: 'not read' }] as Picked[]) {
+      const w = asked(answer)
+      await runDueCancels(NOW, w.d)
+      expect(w.courier.calls.cancel).toEqual(['X1'])
+    }
+    const broken = asked(PROVEN); broken.d.proof = async () => { throw new Error('DTDC did not answer.') }
+    await runDueCancels(NOW, broken.d)
+    expect(broken.courier.calls.cancel).toEqual(['X1'])
+  })
+  it('a cancel already sent (its tracking read still owed) is not asked again', async () => {
+    const w = asked(PROVEN, cancel('X1', { done_at: NOW.toISOString() }))
+    await runDueCancels(NOW, w.d)
+    expect(w.numbers).toEqual([])
+  })
+  it('the cron\'s deps carry the courier read only when AUTO_FULFIL is exactly on', () => {
+    expect(supabaseCancelDeps({}, async () => undefined).proof).toBeUndefined()
+    vi.stubEnv('AUTO_FULFIL', 'shadow'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeUndefined()
+    vi.stubEnv('AUTO_FULFIL', 'on'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
+    vi.unstubAllEnvs()
   })
 })

@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { proofReader } from '@/lib/couriers'
+import type { Picked } from '@/lib/couriers/proof'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -101,6 +102,8 @@ export interface CancelDeps {
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
   newToken(): string
+  /** D215 round 4, item 2 (AUTO_FULFIL on only): P3's strict proof for one number, read before its cancel is sent. */
+  proof?(courier: CourierId, number: string): Promise<Picked>
   /** How long one run works (40 s: the cron's call goes through Cloudflare's 100 s). Tests shorten it. */
   budgetMs?: number
 }
@@ -123,6 +126,15 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
   async function one(cancel: NumberCancel): Promise<void> {
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
+    // D215 round 4, item 2: the last line before any cancel goes to a courier, automatic, queued before the window, or the owner's
+    // own button: the courier is asked once; proven is never cancelled, unknown or unproven goes on as before.
+    if (!cancel.done_at && deps.proof && (await deps.proof(cancel.courier, cancel.number).catch(() => null))?.state === 'proven') {
+      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
+      run.pickedUp++
+      await deps.record(cancel.id, 'cancel.kept', what)
+      await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} (${cancel.number}): its cancel was not sent.`, lines: [`Why it was to be cancelled: ${cancel.reason}.`, 'Ask the owner.'], orders: [cancel.order_number] })
+      return
+    }
     let error: string
     try {
       if (!courier) throw new Error(`${cancel.courier} is not set up in Loupe, so the number cannot be cancelled from here.`)
@@ -176,8 +188,10 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
 
 /** The cancel queue in Supabase, for the cron route. */
 export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert']): CancelDeps {
+  const read = serverEnv.autoFulfil === 'on' ? proofReader(serverEnv, fetch, 8_000) : null
   return {
     couriers, alert, newToken: randomUUID,
+    ...(read ? { proof: async (courier: CourierId, number: string): Promise<Picked> => (await read(courier, [number], new Map(), Date.now() + 10_000)).get(number) ?? { state: 'unknown', why: 'not read' } } : {}),
     claim: async (token, limit) => {
       const { data, error } = await supabaseServer().rpc('flow_claim_cancels', { p_shop: shop(), p_token: token, p_lease_seconds: 120, p_limit: limit })
       if (error) throw new Error('The cancels due could not be read.')
