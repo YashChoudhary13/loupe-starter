@@ -220,3 +220,17 @@ describe('D215 seam C (partner review 3, failure 3): when an automatic cancel of
     expect([cancelWhen('Delhivery', printed, ist(7, '11:00')), cancelWhen('Delhivery', printed, ist(7, '12:00')), cancelWhen('Delhivery', printed, ist(8, '10:00'))]).toEqual([null, ist(8, '09:00'), 'ask'])
   })
 })
+
+describe('D215 partner round 5, item e: a printed rider cancelled in Shopify is told at once, not dropped in silence', () => {
+  // His replay: a cancelled rider dropped and settled without a warning. With AUTO_FULFIL on there is no hand-over scan to stop it.
+  const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
+  const cancelled = order({ cancelledAt: '2026-12-07T11:30:00Z', fulfillmentStatus: 'UNFULFILLED' })
+  const told = (key: string, gone: boolean): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key, headline: 'Qimati9801 was cancelled.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).', ...(gone ? ['If the parcel has already left, tell the owner.'] : [])], orders: [9801] } })
+  it('on, inside the window (17:00): the pieces alert with the window line, then the drop and the settle as before', () => {
+    expect(react(riding, cancelled, ist(7, '17:00'), ON_CLOSED)).toEqual([{ do: 'drop', reason: 'cancelled' }, told('hold_after_cutoff:9801:2026-12-08:cancelled', true), { do: 'settle', at: expect.any(String) }])
+  })
+  it('on, before the window (11:00): the same alert in one line; not on: as today, a silent drop and settle', () => {
+    expect(react(riding, cancelled, ist(7, '11:00'), ON_OPEN)[1]).toEqual(told('hold_after_cutoff:9801:2026-12-07:cancelled', false))
+    expect(react(riding, cancelled, ist(7, '17:00'), CLOSED).map(a => a.do)).toEqual(['drop', 'settle'])
+  })
+})

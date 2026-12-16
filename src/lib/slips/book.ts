@@ -197,12 +197,12 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
   const row = [...ctx.rows.values()].find(r => r.order_number === on.order) ?? (await ctx.deps.store.rowsByNumbers([on.order]))[0]
   const strip = row ? ctx.strips.get(row.order_id) ?? row.strip : undefined, live = strip ? liveNumbers(strip).map(n => n.number) : []
   if (page.kind === 'club' ? !live.includes(on.number) : strip?.tracking?.cancelled?.includes(on.number)) return undefined
-  const numbers = live.includes(on.number) ? live : [on.number], parcel = numbers.join(', ')
+  const numbers = live.includes(on.number) ? live : [on.number], parcel = numbers.join(', '), what = page.kind === 'address' ? 'its address changed' : page.kind === 'released' ? 'its hold was lifted' : 'its parcel changed'
   const keptWords = `Qimati${on.order}'s parcel is already with ${on.courier} (${parcel}), with ${order.name}'s pieces in it. Loupe changed nothing. Ask the owner.`
   if (numbers.some(n => row?.kept?.includes(n))) return red(ctx, page, 'check', keptWords, 'KEPT', false) // a kept parcel: never booked out of by a rider
   const lates = numbers.map(n => lateCancel(on.courier, row?.booked?.[n], ctx.now)), late = lates.find((l): l is Date => l instanceof Date) ?? (lates.includes('ask') ? 'ask' : null)
   if (late instanceof Date) { // every change alerts and waits (round 4): once a night per page kind, never awaited in a print request
-    void ctx.deps.alert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${num(order.name)}:${istDay(late)}:${page.kind}`, headline: `${order.name} changed after the pickup time: ${page.kind === 'address' ? 'its address changed' : page.kind === 'released' ? 'its hold was lifted' : 'its parcel changed'}.`, lines: [`It rides in Qimati${on.order}'s parcel (${on.number}), which may have left.`, 'Its new page waits for the courier\'s morning status (from 9:00 am).'], orders: [num(order.name), on.order] })
+    void ctx.deps.alert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${num(order.name)}:${istDay(late)}:${page.kind}`, headline: `${order.name} changed after the pickup time: ${what}.`, lines: [`It rides in Qimati${on.order}'s parcel (${on.number}), which may have left.`, 'Its new page waits for the courier\'s morning status (from 9:00 am).'], orders: [num(order.name), on.order] })
       .catch(cause => console.error('rider wait alert not raised', order.name, why(cause)))
     return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
   }
@@ -214,7 +214,11 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
   }
   const states = numbers.map(n => ctx.proofs.get(n))
   if (states.every(state => state === 'unproven')) return undefined
-  return states.includes('proven') ? red(ctx, page, 'check', keptWords, 'KEPT', false) : red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
+  if (states.includes('proven')) return red(ctx, page, 'check', keptWords, 'KEPT', false)
+  // Round 5, item e: a page that waits with the courier unread is told too (its window alert may never have come: no print that night).
+  void ctx.deps.alert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${num(order.name)}:${istDay(ctx.now)}:${page.kind}`, headline: `${order.name} changed after the pickup time: ${what}.`, lines: [`It rides in Qimati${on.order}'s parcel (${parcel}); ${on.courier} could not be read.`, 'Its new page waits; Loupe asks again by itself.'], orders: [num(order.name), on.order] })
+    .catch(cause => console.error('rider wait alert not raised', order.name, why(cause)))
+  return red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
 }
 /** D215 re-check 5: a parcel this order's person may join that was exposed to last night's window (`lateCancel` 'ask') stays
  * frozen until a morning read says unproven. The read is this request's own, at its deadline like the release's, once per number;

@@ -750,3 +750,22 @@ describe('D215 partner round 5, item d: a quiet release clears its hold mark onl
     expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual([null, ['X1000000001'], ['fo1']])
   })
 })
+
+describe('D215 partner round 5, item e: a rider\'s page that waits with the courier unread raises its alert', () => {
+  // His replay: B (7315), riding on A (7314), moved at 16:29; the watcher queued its address page at 16:32; the first print was the
+  // next morning with the courier unread: a red page and zero alerts.
+  it('09:05, unread: the page waits PROOF_UNREAD and the owner and the team are told once', async () => {
+    const MOVED: SlipOrder = { ...as(7315), shippingAddress: { ...as(7315).shippingAddress!, address1: '9 New Road' } }
+    const w = printWorld({ open: [as(7314), MOVED], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unknown', why: 'not read' } as Picked]))
+    w.state.now = new Date('2026-12-08T03:35:00Z')
+    await w.store.queuePage({ orderId: gid(7315), orderNumber: 7315, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    expect(w.pagesOf(7315).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
+    expect(w.state.alerts.filter(alert => alert.key === 'hold_after_cutoff:7315:2026-12-08:address')).toEqual([{ kind: 'hold_after_cutoff', key: 'hold_after_cutoff:7315:2026-12-08:address',
+      headline: 'Qimati7315 changed after the pickup time: its address changed.', lines: ['It rides in Qimati7314\'s parcel (X1000007314); DTDC could not be read.', 'Its new page waits; Loupe asks again by itself.'], orders: [7315, 7314] }])
+  })
+})
