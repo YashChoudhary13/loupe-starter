@@ -241,7 +241,7 @@ describe('the carrying order\'s own pages', () => {
     const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_completed', '2026-12-07T13:20:00Z']) }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
     const late = make('2026-12-07T09:40:00Z') // 15:10 IST; the pickup scan at 18:50, 3 h 40 later
     expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: ['Why: Qimati1\'s page printed at 7 Dec, 03:10 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] })
+    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: ['Why: Qimati1\'s page printed at 7 Dec, 03:10 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces went in the parcel. Ask the owner.'] })
     expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), make('2026-12-07T09:20:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 14:50, before the van could come
   })
   it('before 15:00, a page under 2 hours before an early pickup scan: alert; 2 hours or more before: it goes', async () => {
@@ -264,7 +264,7 @@ describe('the carrying order\'s own pages', () => {
   it('a page of the parcel still waiting to print (a red page that waits for the courier\'s status, an address page): never automatic', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, null, null, null, 'red')] })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
-    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati1 has a page waiting to print; its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'])
+    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati1 has a page waiting to print; its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces went in the parcel. Ask the owner.'])
   })
 })
 

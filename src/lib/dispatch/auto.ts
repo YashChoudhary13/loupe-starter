@@ -280,10 +280,11 @@ export interface AutoOutcome {
 const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof']
 /** What a person does, per reason. The scan's Type box runs the engine without the job's checks (hold marks, kept numbers,
  * late pages), so it is named only where the one failing thing is an R7.8 partner (partner round 4, failure 6: typed and
- * confirmed, failure 1 sent both orders); that line and a hold's come with the alert (`Plain.next`). A late page is checked
- * in the office first and the order held before the number is typed; a stop's own sentence says it all; else the owner. */
-const nextOf = (reason: Reason, late = ''): string[] => (reason === 'stop' ? []
-  : reason === 'late_page' ? [`Check whether ${late}'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.`]
+ * confirmed, failure 1 sent both orders); that line and a hold's come with the alert (`Plain.next`). A late page names every
+ * late order and goes to the owner, never the Type box (partner round 6, item 4); a stop's own sentence says it all; else the
+ * owner. */
+const nextOf = (reason: Reason, late: readonly string[] = []): string[] => (reason === 'stop' ? []
+  : reason === 'late_page' ? (late.length > 1 ? [`Check whether these orders' pieces went in the parcel: ${late.join(', ')}. Ask the owner.`] : holdNext(late[0] ?? 'its orders'))
     : ['Ask the owner.'])
 /** One alert per parcel, number and reason (H's key), named by its carrying order. */
 const alertOf = (p: AutoParcel, reason: Reason, say: string, next = nextOf(reason)): AlertInput => ({
@@ -416,7 +417,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       }
       if (plain.kind === 'alert' && !plain.travels) { await skip(plain.reason, plain.say, proof, plain.next); continue }
       const late = latePage(pages, p.number, named(), pre, p.read, bookedAt(p))
-      if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.name)); continue }
+      if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.names)); continue }
       // An R7.8 partner is named only when it is the one thing that fails (partner round 4, failure 6).
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }
       const scope = outOfScope(p, members.length > 1)

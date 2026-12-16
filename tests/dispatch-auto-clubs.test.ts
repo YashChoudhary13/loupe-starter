@@ -9,7 +9,7 @@ import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { printSlips } from '@/lib/slips/print'
 import type { SlipOrder } from '@/lib/slips/types'
-import { BOOKED, ms, NOW, OWNER, PICKED, setup, trail, WAITING } from './helpers/auto-world'
+import { BOOKED, ms, NOW, OWNER, page, PICKED, setup, trail, WAITING } from './helpers/auto-world'
 import { as, onHold, packing, print, rows, swap, type World } from './helpers/club-world'
 import { order as slipOrder, printWorld, seedRow, T0 as SEEDED } from './helpers/print-world'
 import { X, X2 } from './helpers/scan-case'
@@ -102,7 +102,7 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     const s = job(pw, { [number]: trail(...BOOKED, ['pickup_completed', '2026-12-07T13:20:00Z']) })
     expect(await autoFulfil(ist('19:00'), s.deps)).toMatchObject({ proven: 1, fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:late_page`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`,
-      lines: ['Why: Qimati7402\'s page printed at 7 Dec, 04:45 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati7402\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] }])
+      lines: ['Why: Qimati7402\'s page printed at 7 Dec, 04:45 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'] }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
   })
   it('re-check 3, probe F2 (the partner\'s failure 2), on P1\'s print with its freeze (bc66705): A kept after a late hold; next morning C of the same person prints; B stays on A and nothing is fulfilled for B on C\'s number', async () => {
@@ -134,7 +134,7 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     const { pw, number } = await riding('16:00'), s = job(pw, { [number]: PICKED })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:late_page`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`,
-      lines: ['Why: Qimati7402\'s page printed at 7 Dec, 04:00 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati7402\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] }])
+      lines: ['Why: Qimati7402\'s page printed at 7 Dec, 04:00 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'] }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
   })
   it('R7.8: an older order held at print travels in the parcel; the job never releases or sends it, and one alert says how a person does', async () => {
@@ -155,8 +155,17 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     s.deps.pages = async ids => [...await pages(ids), { order_id: gid(7402), booked_number: null, batch_id: 'b9', printed_at: ist('16:00').toISOString(), state: 'printed' }].filter(page => ids.includes(page.order_id))
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([...s.raised.values()].map(alert => [alert.key, alert.lines])).toEqual([[`left_without_scan:auto:7402:${number}:late_page`, ['Why: Qimati7402\'s page printed at 7 Dec, 04:00 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.',
-      'Check whether Qimati7402\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.']]])
+      'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.']]])
     expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
+  })
+  it('the partner\'s round 6, item 4: two partners\' changed pages printed after the parcel could have left: one alert names both, and never the Type box', async () => {
+    const s = setup({ orders: [shopOrder(2), shopOrder(1), shopOrder(3)], slips: [slip(2, { number: X }, [[1, 'In progress'], [3, 'In progress']]), rider(1, 2, X), rider(3, 2, X)], trails: { [X]: PICKED },
+      pages: [page(2, '2026-12-07T05:00:00Z', 'b1', X), page(1, '2026-12-07T05:00:00Z', 'b1'), page(3, '2026-12-07T05:00:00Z', 'b1'), page(1, '2026-12-07T10:40:00Z', 'b2'), page(3, '2026-12-07T10:50:00Z', 'b3')] })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:2:${X}:late_page`, orders: [1, 2, 3], headline: `DTDC has parcel ${X}; Qimati2 was not fulfilled.`,
+      lines: ['Why: Qimati1\'s page printed at 7 Dec, 04:10 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel. Qimati3\'s page printed at 7 Dec, 04:20 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.',
+        'Check whether these orders\' pieces went in the parcel: Qimati1, Qimati3. Ask the owner.'] }])
+    expect(s.w.fulfil).not.toHaveBeenCalled()
   })
   it('a partner put on hold after print that the watcher has not seen yet: the same question to the owner', async () => {
     const s = setup({ orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
