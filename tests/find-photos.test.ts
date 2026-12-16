@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { codesOf } from '@/lib/find/decode'
-import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, sightings, type PairFacts, type PhotoDeps, type Shot } from '@/lib/find/photos'
+import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, type PairFacts, type PhotoDeps, type Shot } from '@/lib/find/photos'
 import type { OrderLive } from '@/lib/find/query'
 import type { PushResult } from '@/lib/dispatch/push'
 import type { TypedDeps } from '@/lib/dispatch/typed'
@@ -23,10 +23,9 @@ const live = (n: number, more: Partial<OrderLive> = {}): OrderLive => ({ number:
 const shot = (id: string, texts: string[], status: Shot['status'] = 'matched', orders: number[] = []): Shot => ({ id, status, orders, codes: codesOf(texts) })
 const pair = (order: number, number: string) => codesOf([`Qimati${order}`, number])
 const facts = (more: Partial<PairFacts>): PairFacts => ({ slip: null, live: live(0), row: null, inRow: null, use: { orders: [], slips: [], cancelled: [] }, ...more })
-const noSeen = sightings([])
-const plan = (order: number, number: string, more: Partial<PairFacts>, seen = noSeen) => {
+const plan = (order: number, number: string, more: Partial<PairFacts>, shots: Shot[] = []) => {
   const p = pair(order, number)
-  return planPair({ order: p.orders[0], ...p.stickers[0] }, facts({ live: live(order), ...more }), seen)
+  return planPair({ order: p.orders[0], ...p.stickers[0] }, facts({ live: live(order), ...more }), shots)
 }
 
 describe('the switch', () => {
@@ -100,15 +99,28 @@ describe('one exact pair (planPair)', () => {
   })
   it('stops when the window\'s photos tie the sticker to another parcel, or the parcel to another sticker', () => {
     const d = { slip: dSlip(10294, [[10295, 'PACK']]), row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'] }) }
-    const twice = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10400', 'D1029635242'])])
+    const twice = [shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10400', 'D1029635242'])]
     expect(plan(10294, 'D1029635242', d, twice)).toMatchObject({ say: 'D1029635242 is on the photos of Qimati10294 and Qimati10400. Check them, then type the number on the hand list.' })
-    const two = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635243'])])
+    const two = [shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635243'])]
     expect(plan(10294, 'D1029635242', d, two)).toMatchObject({ say: "The photos of Qimati10294's parcel show D1029635242 and D1029635243. Check them, then type the right number on the hand list." })
-    const held = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10296', 'Qimati10294', 'D1029635242'])])
+    const held = [shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10296', 'Qimati10294', 'D1029635242'])]
     expect(plan(10294, 'D1029635242', { ...d, row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'], held: ['Qimati10296'] }) }, held)).toMatchObject({ act: 'person' })
     // Its own traveller photographed with the same sticker is the same parcel.
-    const same = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635242'])])
+    const same = [shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635242'])]
     expect(plan(10294, 'D1029635242', d, same)).toMatchObject({ act: 'fulfil' })
+  })
+  it('stops when an order of the parcel is on a photo without its number: a traveller that left on its own sticker, or another box', () => {
+    const d = { slip: dSlip(10294, [[10295, 'PACK']]), row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'] }) }
+    const mine = shot('a', ['Qimati10294', 'D1029635242'])
+    expect(plan(10294, 'D1029635242', d, [mine, shot('b', ['Qimati10295'])])).toMatchObject({ say: 'A photo of Qimati10295 shows no courier barcode, so it may be another parcel. Check it, then type D1029635242 for Qimati10294 on the hand list.' })
+    // The parcel's own order on a second photo without a sticker: perhaps a second box; a person looks.
+    expect(plan(10294, 'D1029635242', d, [mine, shot('b', ['Qimati10294'])])).toMatchObject({ act: 'person' })
+    expect(plan(10294, 'D1029635242', d, [mine, shot('b', ['D1029635242'], 'review')])).toMatchObject({ say: 'D1029635242 is also on a photo without an order barcode. Check it, then type D1029635242 for Qimati10294 on the hand list.' })
+    // Claude filed a photo without barcodes under the traveller: Claude's reading may stop a fulfilment, never make one.
+    expect(plan(10294, 'D1029635242', d, [mine, { id: 'b', status: 'matched', orders: [10295], codes: null }])).toMatchObject({ say: "A photo without an order barcode looks like Qimati10295 (Claude's guess). Check it, then type D1029635242 for Qimati10294 on the hand list." })
+    expect(plan(10294, 'D1029635242', d, [mine, shot('b', ['Qimati10295', 'Qimati10500'])])).toMatchObject({ say: 'One photo shows Qimati10295 and Qimati10500 together. Check it, then type D1029635242 for Qimati10294 on the hand list.' })
+    // Photographs of other parcels change nothing.
+    expect(plan(10294, 'D1029635242', d, [mine, shot('c', ['Qimati10500', 'D1029635299']), shot('e', ['Qimati10501']), { id: 'f', status: 'matched', orders: [10502], codes: null }])).toMatchObject({ act: 'fulfil' })
   })
 })
 
@@ -254,6 +266,18 @@ describe('a window of photographs (judgePhotos)', () => {
       "1 photo without an order barcode; Claude's guess: Qimati10286 with D1029635235. Check it in Find.",
       `3 photos could not be matched to an order. Check them at ${URL}.`,
     ])
+  })
+  it('sends a parcel to a person when an order of it is photographed without its number, or its number without an order barcode', async () => {
+    const box = [dSlip(10291, [[10292, 'PACK']]), dSlip(10292)], boxRows = [row(10291, 'D tracking', { travelsWith: ['Qimati10292'] })]
+    // The review's case: the traveller photographed alone, its own sticker not decoded; it may have left on that sticker.
+    const alone = window(box, boxRows)
+    const result = await judgePhotos([shot('a', ['Qimati10291', 'D1029635239']), shot('b', ['Qimati10292'])], 'on', alone.deps, URL)
+    expect(alone.push).not.toHaveBeenCalled()
+    expect(result.person).toContain('A photo of Qimati10292 shows no courier barcode, so it may be another parcel. Check it, then type D1029635239 for Qimati10291 on the hand list.')
+    // The number on a photo whose order barcode did not decode: perhaps another parcel's sticker beside this slip.
+    const beside = window(box, boxRows)
+    expect((await judgePhotos([shot('a', ['Qimati10291', 'D1029635239']), shot('b', ['D1029635239'], 'review')], 'on', beside.deps, URL)).person).toContain('D1029635239 is also on a photo without an order barcode. Check it, then type D1029635239 for Qimati10291 on the hand list.')
+    expect(beside.push).not.toHaveBeenCalled()
   })
   it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
     const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })

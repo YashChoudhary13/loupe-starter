@@ -22,10 +22,9 @@ export const PHOTO_ACTOR = 'partner photo'
  * budget the rest go to the hand list as lines. Move them to a timed job if windows grow past ~60 D and Tirupati parcels. */
 export const BUDGET_MS = 80_000
 
-/** One photograph of the window: its row, and what its barcodes said (null: not decoded). */
+/** One photograph of the window: its row (`orders` as filed, by barcode or Claude), and what its barcodes said (null: not
+ * decoded). */
 export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null }
-/** Every order and sticker decoded together on any photograph of the window, both ways. */
-export interface Seen { stickers: Map<number, Set<string>>; orders: Map<string, Set<number>> }
 export interface PairFacts {
   slip: SlipPrintRow | null
   /** Shopify now; null when it did not answer (the engine reads again before it sends). */
@@ -39,18 +38,34 @@ export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[] } | {
 export interface PhotoResult { photos: number; fulfilled: number; would: string[]; booked: number; already: number; person: string[] }
 
 const name = (n: number) => `Qimati${n}`
-const digits = (orderName: string) => Number(orderName.replace(/\D/g, ''))
 const list = (items: readonly string[]) => items.join(' and ')
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const NO_USE: PairFacts['use'] = { orders: [], slips: [], cancelled: [] }
 
-export function sightings(shots: readonly Shot[]): Seen {
-  const seen: Seen = { stickers: new Map(), orders: new Map() }
-  for (const { codes } of shots) for (const order of codes?.orders ?? []) for (const { number } of codes?.stickers ?? []) {
-    seen.stickers.set(order, (seen.stickers.get(order) ?? new Set()).add(number))
-    seen.orders.set(number, (seen.orders.get(number) ?? new Set()).add(order))
+/**
+ * Every photograph of the window that shows an order of the parcel, or its number, must show exactly that parcel: its
+ * orders only, and that one number. Null when they all do, else the line for a person. A photograph without an order
+ * barcode counts when it shows the number, or when Claude filed it under an order of the parcel (another box of it, or a
+ * traveller that left on its own sticker): Claude's reading may stop a fulfilment, never make one.
+ */
+export function stray(n: string, number: string, box: readonly string[], shots: readonly Shot[]): string | null {
+  const inBox = (order: number) => box.includes(name(order)), numbers = (codes: Codes) => codes.stickers.map(item => item.number)
+  for (const { codes, status, orders } of shots) {
+    if (!codes?.orders.length) {
+      if (codes && numbers(codes).includes(number)) return `${number} is also on a photo without an order barcode. Check it, then type ${number} for ${n} on the hand list.`
+      const guessed = status === 'matched' ? orders.filter(inBox).map(name) : []
+      if (guessed.length) return `A photo without an order barcode looks like ${list(guessed)} (Claude's guess). Check it, then type ${number} for ${n} on the hand list.`
+      continue
+    }
+    if (!codes.orders.some(inBox) && !numbers(codes).includes(number)) continue
+    const strangers = codes.orders.filter(order => !inBox(order)).map(name)
+    if (strangers.length && numbers(codes).includes(number)) return `${number} is on the photos of ${n} and ${list(strangers)}. Check them, then type the number on the hand list.`
+    if (strangers.length) return `One photo shows ${list(codes.orders.map(name))} together. Check it, then type ${number} for ${n} on the hand list.`
+    const others = numbers(codes).filter(other => other !== number)
+    if (others.length) return `The photos of ${n}'s parcel show ${list([number, ...others])}. Check them, then type the right number on the hand list.`
+    if (!codes.stickers.length) return `A photo of ${list(codes.orders.map(name))} shows no courier barcode, so it may be another parcel. Check it, then type ${number} for ${n} on the hand list.`
   }
-  return seen
+  return null
 }
 
 /** Every number the slip's parcel may travel on: its own, its boxes', the re-sends', or its carrier's. */
@@ -69,7 +84,7 @@ function mismatch(n: string, number: string, strip: SlipStrip, row: HandRow | nu
 }
 
 /** One exact pair, from facts read before. Pure. Fulfil only when every check holds; any doubt is a line for a person. */
-export function planPair(pair: Pair, f: PairFacts, seen: Seen): Plan {
+export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan {
   const n = name(pair.order), number = pair.number
   const person = (say: string): Plan => ({ act: 'person', say })
   if (f.live && !f.live.found) return person(`${n} is not an order in Shopify, but its parcel was photographed with ${number}. Ask the owner.`)
@@ -86,10 +101,8 @@ export function planPair(pair: Pair, f: PairFacts, seen: Seen): Plan {
   if (!want || handCourier(strip) !== want || (assignedNumber(strip) && assignedNumber(strip)?.number !== number)) return person(mismatch(n, number, strip, f.row))
   // A D or Tirupati sticker on its own courier's slip. The parcel is the row and the orders it sends or will send.
   const box = f.row ? [f.row.orderName, ...f.row.travelsWith, ...f.row.waiting] : [n]
-  const strangers = [...(seen.orders.get(number) ?? [])].map(name).filter(other => !box.includes(other))
-  if (strangers.length) return person(`${number} is on the photos of ${n} and ${list(strangers)}. Check them, then type the number on the hand list.`)
-  const others = [...new Set(box.flatMap(other => [...(seen.stickers.get(digits(other)) ?? [])]))].filter(other => other !== number)
-  if (others.length) return person(`The photos of ${n}'s parcel show ${list([number, ...others])}. Check them, then type the right number on the hand list.`)
+  const odd = stray(n, number, box, shots)
+  if (odd) return person(odd)
   if (!f.row) {
     if (f.inRow?.held.includes(n)) return person(`${n} is on hold, but its parcel was photographed with ${number}. Ask the owner.`)
     if (f.inRow) return person(`${n} travels in ${f.inRow.orderName}'s parcel. Check it, then type ${number} for ${f.inRow.orderName} on the hand list.`)
@@ -115,7 +128,7 @@ export interface PhotoDeps {
 
 /** The window's photographs, decided. `on` fulfils through `fulfilTyped`; `shadow` sends nothing and lists what it would. */
 export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string): Promise<PhotoResult> {
-  const start = deps.now(), seen = sightings(shots)
+  const start = deps.now()
   const single = shots.filter(shot => shot.codes?.orders.length === 1), numbers = [...new Set(single.map(shot => shot.codes!.orders[0]))]
   const slipOf = new Map<number, SlipPrintRow>()
   for (const slip of [...await deps.slips(numbers)].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
@@ -147,7 +160,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
       if (hand(pair) && !rows) plan = { act: 'person', say: `Loupe could not read the hand list, so ${n} was not fulfilled. Type ${number} for it on the hand list.` }
       else {
         const use = hand(pair) ? await numberUse(deps.typed, number) : NO_USE
-        plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use }, seen)
+        plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use }, shots)
       }
       if (plan.act === 'fulfil' && deps.now() - start > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
       if (plan.act === 'fulfil' && mode === 'shadow') {
