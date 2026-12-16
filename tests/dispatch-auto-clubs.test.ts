@@ -280,24 +280,44 @@ describe('the late-hold guard\'s marks (D215), on any order or number of the par
   })
 })
 
-describe('P1\'s proven release (D215, the partner\'s "proven release" seam)', () => {
-  it('P1\'s real quiet release keeps the number as with the courier: the job alerts "kept" and sends nothing (its quiet page is never late)', async () => {
-    // P1's own print run: Qimati1 printed with X1000000001 at 10:30 IST, held at 16:50, lifted; at 17:40 its released page
-    // asks the courier, which has the parcel, so it settles quietly (printed, in no batch) and records the number as kept.
+describe('a quiet settle is bookkeeping, never a late page (lead\'s ruling after re-check 4; d9e63a7 stands)', () => {
+  it('P1\'s parcel of its re-check-4 test (held 16:45, released at 09:05 the next morning and found with the courier, settled quietly): "kept" is the check that answers first', async () => {
+    // P1's keptWorld (tests/slips-release-strip.test.ts), step for step.
     const pw = printWorld({ open: [slipOrder(1)] })
-    seedRow(pw, slipOrder(1), { carrier: 'DTDC', tracking: { number: X, addressKey: 'k', ref: 'Qimati1' } }, SEEDED.toISOString(), 'PACK', { held_at: '2026-12-07T11:20:00Z' })
+    seedRow(pw, slipOrder(1), { carrier: 'DTDC', tracking: { number: X, addressKey: 'k', ref: 'Qimati1' } }, SEEDED.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
     pw.state.pages.get('seedpageQimati1')!.booked_number = X
     pw.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
-    pw.state.now = new Date('2026-12-07T12:10:00Z')
+    pw.state.now = new Date('2026-12-08T03:35:00Z')
     await pw.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'order-watch' })
-    expect(await printSlips('staff', null, pw.deps)).toMatchObject({ printed: 0, batchId: null })
-    expect([...pw.state.kept]).toEqual([X])
-    const pages: PageFact[] = pw.pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at!, state: p.state }))
-    expect(pages).toContainEqual({ order_id: gid(1), booked_number: null, batch_id: null, printed_at: '2026-12-07T12:10:00.000Z', state: 'printed' })
+    await printSlips('staff', null, pw.deps).catch(() => null)
+    expect([[...pw.state.kept], pw.row(1).held_at]).toEqual([[X], null]) // kept as a picked_up row; the hold mark cleared by the settle
+    const pages: PageFact[] = pw.pagesOf(1).filter(p => p.state !== 'dropped').map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at ?? null, state: p.state }))
+    expect(pages).toContainEqual({ order_id: gid(1), booked_number: null, batch_id: null, printed_at: '2026-12-08T03:35:00.000Z', state: 'printed' })
+    const proof = trail(['softdata_upload', '2026-12-07T05:00:00Z'], ['pickup_completed', '2026-12-07T11:40:00Z'])
     expect(latePage(pages, X, [{ id: gid(1), name: 'Qimati1', printed: SEEDED.toISOString() }], { at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC', SEEDED.getTime())).toBeNull()
-    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages })
-    s.deps.guard = vi.fn<AutoDeps['guard']>(async ({ numbers }) => ({ held: [], kept: numbers.filter(n => pw.state.kept.has(n)) }))
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+    // The job at 17:00 the next day: the hold mark is gone and the quiet page is no late page, so the kept number answers.
+    const run = (kept: (n: string) => boolean) => {
+      const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: proof }, pages })
+      s.deps.guard = vi.fn<AutoDeps['guard']>(async ({ orderIds, numbers }) => ({ held: orderIds.filter(id => !!pw.state.rows.get(id)?.held_at), kept: numbers.filter(kept) }))
+      return s
+    }
+    const s = run(n => pw.state.kept.has(n))
+    expect(await autoFulfil(new Date('2026-12-08T11:30:00Z'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([...s.raised.values()].map(alert => [alert.key, alert.lines])).toEqual([[`left_without_scan:auto:1:${X}:kept`, [`Why: Its number ${X} was kept live after a late hold.`, OWNER]]])
+    // It is the only check holding this parcel: without its picked_up row the job would send it.
+    expect(await autoFulfil(new Date('2026-12-08T11:30:00Z'), run(() => false).deps)).toMatchObject({ fulfilled: 1 })
+  })
+  it('the other quiet settle, an older order held at print released into the parcel (R4.5, after 15:00): never sent by the job either; its R7.8 line answers', async () => {
+    const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
+    await print(pw) // 10:30: Qimati7402 books its number; Qimati7401 prints on hold, named on 7402's slip as coming from hold
+    const number = pw.row(7402).strip.tracking!.number, e = watcher(pw)
+    pw.state.now = ist('16:00'); e.change(7401, packing); await e.tick() // its hold lifted after 15:00: its release page waits
+    pw.state.now = ist('16:05'); await print(pw) // P1 rides it on 7402's number quietly: no paper, the mark cleared
+    expect([pw.row(7401).held_at, pw.row(7401).strip.ridesOn, pw.pagesOf(7401).filter(p => p.kind === 'released').map(p => [p.state, p.batch_id])]).toEqual([null, { order: 7402, number, courier: 'DTDC' }, [['printed', null]]])
+    const s = job(pw, { [number]: PICKED })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()].map(alert => [alert.key, alert.lines])).toEqual([[`left_without_scan:auto:7402:${number}:partner`, ['Why: Qimati7401 was on hold when the slip printed; only a person sends it with this parcel.',
+      `Qimati7402's parcel is with DTDC. Qimati7401 was on hold and goes with it. Type ${number} at the scan in Dispatch (Type box) and confirm.`]]])
+    expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
   })
 })
