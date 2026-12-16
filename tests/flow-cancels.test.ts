@@ -127,6 +127,7 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
   const asked = (answer: Picked, row = cancel('X1', { reason: 'courier', order_number: 9801 })) => {
     const w = deps([row]), numbers: string[] = [], told: { headline: string; lines?: readonly string[] }[] = []
     w.d.proof = async (_courier, asked) => { numbers.push(...asked); return new Map(asked.map(n => [n, answer])) }
+    w.d.booked = async asked => new Map(asked.map(n => [n, '2026-12-07T05:00:00Z'])) // printed 10:30 IST: 14:30 is before the window
     const raise = w.d.alert; w.d.alert = async input => { told.push({ headline: input.headline, lines: input.lines }); return raise(input) }
     return { ...w, numbers, told }
   }
@@ -158,6 +159,7 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     vi.stubEnv('AUTO_FULFIL', 'shadow'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeUndefined()
     vi.stubEnv('AUTO_FULFIL', 'on'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
     expect(supabaseCancelDeps({}, async () => undefined).orderCancels).toBeTypeOf('function') // round 5, item b
+    expect(supabaseCancelDeps({}, async () => undefined).booked).toBeTypeOf('function') // round 5, item c
     vi.unstubAllEnvs()
   })
 })
@@ -172,6 +174,7 @@ describe('D215 partner round 5, item b: the executor decides per order, as the r
     w.d.settle = async (id, token, fields) => { const ok = await settle(id, token, fields), r = rows.find(row => row.id === id)!; if (ok) state.set(r.number, { number: r.number, state: fields.state, done_at: fields.done_at ?? null }); return ok }
     w.d.orderCancels = async () => [...state.values()]
     w.d.proof = async (_courier, numbers) => new Map(numbers.map(n => [n, answers[n] ?? { state: 'unknown', why: 'not read' } as Picked]))
+    w.d.booked = async numbers => new Map(numbers.map(n => [n, '2026-12-07T05:00:00Z']))
     return w
   }
   it('main proven, extra unknown or unproven (his replay): neither is sent, both kept, one alert', async () => {
@@ -186,5 +189,30 @@ describe('D215 partner round 5, item b: the executor decides per order, as the r
     const both = order({ X1: { state: 'unproven' }, X2: { state: 'unproven' } })
     await runDueCancels(NOW, both.d)
     expect(both.courier.calls.cancel).toEqual(['X1', 'X2'])
+  })
+})
+
+describe('D215 partner round 5, item c: the executor obeys the departure window, as a new request does', () => {
+  // His sequence: queued at 14:59 IST, the parcel may leave at 15:05, the executor runs at 15:05 with a timeout or a pre-pickup trail.
+  const QUEUED = '2026-12-07T09:29:00Z', AT_1505 = new Date('2026-12-07T09:35:00Z'), AT_0905 = new Date('2026-12-08T03:35:00Z')
+  const run = async (now: Date, answer: Picked | null) => {
+    const w = deps([cancel('X1', { order_number: 9801, reason: 'address', created_at: QUEUED })]), told: string[] = []
+    w.d.proof = async (_courier, numbers) => (answer ? new Map(numbers.map(n => [n, answer])) : Promise.reject(new Error('timeout')))
+    w.d.booked = async numbers => new Map(numbers.map(n => [n, '2026-12-07T05:00:00Z'])) // printed 10:30 IST, before the window
+    const raise = w.d.alert; w.d.alert = async input => { told.push(input.key); return raise(input) }
+    return { w, told, outcome: await runDueCancels(now, w.d) }
+  }
+  it('15:05, a timeout or a pre-pickup trail: not sent; it waits for 09:00, and the owner and the team are told once', async () => {
+    for (const answer of [null, { state: 'unproven' } as Picked]) {
+      const { w, told } = await run(AT_1505, answer)
+      expect([w.courier.calls.cancel, w.settled.map(s => [s.fields.state, s.fields.next_try_at])]).toEqual([[], [['due', '2026-12-08T03:30:00.000Z']]])
+      expect(told).toEqual(['hold_after_cutoff:9801:2026-12-08:X1:address'])
+    }
+  })
+  it('from 09:00 only an unproven read sends it; not read waits (asked again in 5 minutes, told once a day); proven keeps it', async () => {
+    expect((await run(AT_0905, { state: 'unproven' })).w.courier.calls.cancel).toEqual(['X1'])
+    const unread = await run(AT_0905, { state: 'unknown', why: 'not read' })
+    expect([unread.w.courier.calls.cancel, unread.w.settled.map(s => [s.fields.state, s.fields.next_try_at]), unread.told]).toEqual([[], [['due', '2026-12-08T03:40:00.000Z']], ['cancel_failed:DTDC:X1:unread:2026-12-08']])
+    expect((await run(AT_0905, { state: 'proven', at: Date.parse('2026-12-07T09:40:00Z'), by: 'pickup_completed' })).w.settled.map(s => s.fields.state)).toEqual(['picked_up'])
   })
 })
