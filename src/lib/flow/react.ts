@@ -86,6 +86,15 @@ const istAt = (day: string, minutes: number): number => Date.parse(`${day}T${Str
 /** D215: a hold first seen (`seen`) from the courier's pickup time until 09:00 IST the next morning, on a number whose slip
  * printed before that pickup time (that day or earlier: `printedAt`, when the page that booked that number printed), may find
  * the parcel with the courier: its cancel waits until that 09:00, the moment returned. null: R4.1, cancelled at once. */
+/** D215 seam C (partner review 3, failure 3): an automatic cancel, asked `now`, of a number whose page printed at `printedAt`: in a
+ * night after a pickup the parcel could have gone with, it waits for the 09:00 returned; by day after such a night the courier is asked
+ * first ('ask'); null: before its first pickup, as today. */
+export function lateCancel(courier: CourierId, printedAt: string, now: Date): Date | 'ask' | null {
+  const minutes = istMinutes(now), day = minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at
+  return lateHold(courier, printedAt, now) ?? (day && lateHold(courier, printedAt, new Date(istAt(istDay(now), MORNING_IST) - 1)) ? 'ask' : null)
+}
+/** The words of a page whose cancel `requestCancel` holds back (seam C). */
+export const WAITS = { morning: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).', unread: 'Waits for the courier\'s status. Loupe asks again by itself.' } as const
 export function lateHold(courier: CourierId, printedAt: string, seen: Date): Date | null {
   const from = PICKUP_FROM[courier].at, minutes = istMinutes(seen)
   if (minutes >= MORNING_IST && minutes < from) return null

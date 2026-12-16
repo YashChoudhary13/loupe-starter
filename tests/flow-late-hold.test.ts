@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { addressHash, lateHold, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
+import { addressHash, lateCancel as cancelWhen, lateHold, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
 import { ALERT_CHANNELS } from '@/lib/flow/types'
 import type { SlipStrip } from '@/lib/slips/types'
 
@@ -195,5 +195,21 @@ describe('D215 seam D (partner review 3, failure 1): a printed rider put on hold
   it('off: as today (nothing in office hours; R4.8\'s words after the cutoff)', () => {
     expect(react(riding, onHold, ist(7, '14:00'), OPEN)).toEqual([held(ist(7, '14:00'))])
     expect(react(riding, onHold, ist(7, '17:00'), CLOSED).map(a => a.do === 'alert' ? a.alert.headline : a.do)).toEqual(['Qimati9801 was put on hold after the 4:30 pm cutoff.', 'held'])
+  })
+})
+
+describe('D215 seam C (partner review 3, failure 3): when an automatic cancel of a number Loupe booked may go', () => {
+  it('DTDC, its page printed at 15:00: as today before the 16:30 pickup; waits for 09:00 in the night; by day the courier is asked first', () => {
+    const printed = ist(7, '15:00').toISOString()
+    expect([cancelWhen('DTDC', printed, ist(7, '16:00')), cancelWhen('DTDC', printed, ist(7, '16:30')), cancelWhen('DTDC', printed, ist(8, '02:00'))]).toEqual([null, ist(8, '09:00'), ist(8, '09:00')])
+    expect([cancelWhen('DTDC', printed, ist(8, '09:05')), cancelWhen('DTDC', printed, ist(9, '16:00')), cancelWhen('DTDC', printed, ist(9, '17:00'))]).toEqual(['ask', 'ask', ist(10, '09:00')])
+  })
+  it('printed after the pickup (17:00): as today that night and the next morning; its own pickup the next day counts', () => {
+    const printed = ist(7, '17:00').toISOString()
+    expect([cancelWhen('DTDC', printed, ist(7, '18:00')), cancelWhen('DTDC', printed, ist(8, '09:05')), cancelWhen('DTDC', printed, ist(8, '17:00'))]).toEqual([null, null, ist(9, '09:00')])
+  })
+  it('Delhivery, printed at 10:00: from its 11:30 pickup', () => {
+    const printed = ist(7, '10:00').toISOString()
+    expect([cancelWhen('Delhivery', printed, ist(7, '11:00')), cancelWhen('Delhivery', printed, ist(7, '12:00')), cancelWhen('Delhivery', printed, ist(8, '10:00'))]).toEqual([null, ist(8, '09:00'), 'ask'])
   })
 })

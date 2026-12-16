@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 import { slipLines } from '@/lib/flow/numbers'
 import { decideParcel } from '@/lib/slips/club'
-import { firstPrintedOf, paperNumberOf, printSlips, type PrintOutcome } from '@/lib/slips/print'
+import { firstPrintedOf, NewPageQueued, paperNumberOf, printSlips, reprintOne, type PrintOutcome } from '@/lib/slips/print'
 import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
@@ -434,5 +434,33 @@ describe('D215 seam A (partner review 3, failure 2): the whole parcel of a kept-
   })
   it('switch not on: main\'s rules (C takes B into its parcel)', async () => {
     expect((await parcel(false)).row(7315).strip.ridesOn).toEqual({ order: 7316, number: 'X9000000001', courier: 'DTDC' })
+  })
+})
+
+describe('D215 seam C: a page whose cancel requestCancel holds back waits red, with no cancel and no second number', () => {
+  const moved = async (late: 'morning' | 'unread') => {
+    const w = printWorld({ open: [order(1, {}, { address1: '9 New Road' })] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 1, 'X1000000001')
+    w.state.late.set('X1000000001', late)
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    return w
+  }
+  it('the night after the pickup: an address page waits for the morning status, in those words', async () => {
+    const w = await moved('morning')
+    expect(w.pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).' })
+    expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number]).toEqual([[], [], 'X1000000001'])
+  })
+  it('by day, the courier not read: it waits for the courier\'s status', async () => {
+    expect((await moved('unread')).pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD', red_reason: 'Waits for the courier\'s status. Loupe asks again by itself.' })
+  })
+  it('Reprint one order of a moved address: says it waits; no new page, nothing cancelled', async () => {
+    const queuePage = vi.fn(async () => 'queued' as const)
+    const stored = { id: 'r1', batch_id: 'b1', order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK' as const, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], tracking: { number: 'X1000000001', addressKey: 'old address', courier: 'DTDC' as const } }, progress: 'marked' as const, progress_error: null, printed_at: T0.toISOString() }
+    const outcome = await reprintOne(1, 'staff', { loadRow: async () => stored, readOrders: async () => [order(1)], requestCancel: async () => 'morning' as const, queuePage }).catch((error: Error) => error)
+    expect(outcome).toBeInstanceOf(NewPageQueued)
+    expect((outcome as Error).message).toBe('Qimati1: Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).')
+    expect(queuePage).not.toHaveBeenCalled()
   })
 })

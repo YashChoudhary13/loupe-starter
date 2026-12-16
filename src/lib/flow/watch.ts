@@ -8,7 +8,7 @@ import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
-import { isKept, keepPicked, requestCancel, type CancelInput } from './cancels'
+import { isKept, keepPicked, requestCancel, type CancelAnswer, type CancelInput } from './cancels'
 import { istDay, windowDay } from './day'
 import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
@@ -73,7 +73,7 @@ export interface WatchDeps {
   dropPages(orderId: string, reason: string, by: string): Promise<number>
   /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. 'unknown': the row no
    * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
+  requestCancel(input: CancelInput): Promise<CancelAnswer>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
   /** H (D198): stores the alert, then sends it; never throws. 'already' = this key was raised before (no change);
    * 'failed' = it could not be stored, so the tick stops this order and raises it again next time. */
@@ -91,11 +91,15 @@ export interface LateProof {
 }
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
-/** Applies one action; true when it changed something (an answer of 'already' changed nothing). */
-async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean> {
+/** Applies one action; true when it changed something (an answer of 'already' changed nothing). 'waits': requestCancel held the
+ * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. */
+async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits'> {
   const order = { orderId: row.order_id, orderNumber: row.order_number, by: ACTOR }
   switch (action.do) {
-    case 'cancel': return (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })) === 'requested'
+    case 'cancel': {
+      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })
+      return answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
+    }
     case 'ask': {
       const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
       if (asked !== 'unproven') return asked
@@ -180,7 +184,15 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     }
     const run = (rows: readonly WatchRow[]) => each(rows, async (row, order) => {
       const changed: Action[] = []
-      try { for (const action of react(row, order, now, ctx)) if (await apply(row, action, deps, now)) changed.push(action) }
+      let waits = false
+      try {
+        for (const action of react(row, order, now, ctx)) {
+          if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
+          const done = await apply(row, action, deps, now)
+          if (done === 'waits') waits = true
+          else if (done) changed.push(action)
+        }
+      }
       catch (cause) { fail(row, cause) }
       if (!changed.length) return
       outcome.changed += changed.length

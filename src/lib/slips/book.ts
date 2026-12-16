@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
-import { lateHold } from '@/lib/flow/react'
+import { lateHold, WAITS } from '@/lib/flow/react'
 import { boxReference, lineChanges, liveNumbers, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { RedKind, SlipPage } from '@/lib/flow/pages'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
@@ -520,7 +520,9 @@ async function ask(ctx: Ctx, page: SlipPage, older: number, answers: Readonly<Re
 async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Promise<void> {
   const strip = ctx.strips.get(order.id)
   for (const { courier, number } of strip ? liveNumbers(strip) : []) { // its further boxes too (R5.5)
-    if (await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by }) === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
+    const answer = await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by })
+    if (answer === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
+    if (answer === 'morning' || answer === 'unread') throw new Waits(answer) // seam C: nor in the night after the pickup
     const was = ctx.strips.get(order.id)!, t = was.tracking!
     ctx.strips.set(order.id, { ...was, tracking: { ...t, number: t.number === number ? '' : t.number, ...(t.boxes ? { boxes: t.boxes.filter(box => box.number !== number) } : {}), cancelled: [...new Set([...(t.cancelled ?? []), number])] } })
     ctx.out.pages.push({ order: order.name, cancelled: number, courier, reason })
@@ -547,6 +549,11 @@ export async function drop(ctx: Ctx, page: SlipPage, reason: string): Promise<nu
 }
 /** A booking reference still on the page stays (`page.booking_ref`): the next claim settles it before anything is booked.
  * `retry` false: the page waits for a person (DTDC's lost answer); otherwise it is tried again in 5 minutes. */
+/** D215 seam C: `requestCancel` held the cancel back; the page waits red (`stopped`), the number stays, nothing is booked. */
+export class Waits extends Error { constructor(readonly answer: 'morning' | 'unread') { super(WAITS[answer]) } }
+/** A page that threw: a held-back cancel waits for the courier (PROOF_*, as `keptLive`'s); anything else stopped it. */
+export const stopped = (ctx: Ctx, page: SlipPage, cause: unknown): Promise<null> => (cause instanceof Waits ? red(ctx, page, 'check', cause.message, cause.answer === 'morning' ? 'PROOF_MORNING' : 'PROOF_UNREAD')
+  : red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR'))
 export async function red(ctx: Ctx, page: SlipPage, kind: RedKind, reason: string, code: string | null, retry = true): Promise<null> {
   const outcome: PageOutcome = { state: 'red', kind, reason: reason.slice(0, 500), code, nextTryAt: retry ? new Date(ctx.now.getTime() + RED_RETRY_MS).toISOString() : null, redSince: page.red_since ?? ctx.now.toISOString(), bookingRef: page.booking_ref }
   if (await settleAs(ctx, page, outcome, reason)) ctx.out.red.push({ name: `Qimati${page.order_number}`, reason })
