@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dtdcTrails, type Trail } from '@/lib/couriers/proof'
-import { ACTOR, autoFulfil, bookedTimes, courierScan, dryScan, RUN_MS, type AutoMode } from '@/lib/dispatch/auto'
+import { ACTOR, autoFulfil, bookedTimes, courierScan, dryScan, RUN_MS, STATE_KEY, type AutoMode } from '@/lib/dispatch/auto'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders } from '@/lib/flow/morning'
 import { BOOKED, DLV_PICKED, ms, NOW, OWNER, page, PICKED, PRINTED, setup, trail, W, WAITING } from './helpers/auto-world'
@@ -387,6 +387,18 @@ describe('the run itself', () => {
     ])
     expect(named).toEqual([`${ns.slice(1, 11).map(number).join(', ')} … and 15 more.`, `${ns.slice(11, 21).map(number).join(', ')} … and 5 more.`, `${ns.slice(21).map(number).join(', ')}.`])
     expect(s.alertCalls.map(alert => alert.orders)).toEqual([ns.slice(1, 11), ns.slice(11, 21), ns.slice(21)]) // each parcel told with its name
+  })
+  it('re-check 7: a second run in the same minute gets the same alert key and marks nothing as told; the next run names its numbers', async () => {
+    const s = setup({ orders: [1, 2, 3].map(n => shopOrder(n)), slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: 'X1000000003' })], trails: { [X]: WAITING } })
+    for (const run of [0, 1]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
+    const at = new Date(NOW.getTime() + 1_200_000) // 17:50: X2 and X3 reach their third unread run
+    const alert = s.deps.alert
+    s.deps.alert = async input => (input.key.includes(':unread:') ? 'already' : alert(input)) // a manual run raised this minute's key first
+    await autoFulfil(at, s.deps)
+    expect(s.last()).toBeDefined(); expect((await s.deps.state(STATE_KEY) as { unreadTold?: unknown }).unreadTold).toBeUndefined()
+    s.deps.alert = alert
+    await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps) // 18:00
+    expect([...s.raised.values()].map(sent => [sent.key, sent.lines?.[0]])).toEqual([['left_without_scan:auto:unread:DTDC:2026-12-07:1800', `${X2}, X1000000003.`]])
   })
   it('the partner\'s round 6, item 8: an extra box never answered beside an unproven main is told after 3 runs, by its own number', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: WAITING } }) // X2: never an answer

@@ -457,7 +457,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
           headline: `${id}'s tracking of ${one ? names[0] : `${names.length} numbers`} could not be read on ${UNREAD_TOLD} runs in a row.`,
           lines: [...(one ? [] : [`${names.slice(0, 10).join(', ')}${names.length > 10 ? ` … and ${names.length - 10} more` : ''}.`]), `${one ? 'Its parcel is' : 'Their parcels are'} not fulfilled from the courier's scan while this lasts.`, 'Ask the owner.'] })
         alerts[outcome]++
-        if (outcome !== 'failed') for (const [number] of shown) unreadTold.add(number)
+        // Told only by the run whose alert went (re-check 7: a second run in the same minute gets `already` for this key).
+        if (outcome === 'raised') for (const [number] of shown) unreadTold.add(number)
       }
     }
   }
