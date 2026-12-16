@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
-import { lateHold, WAITS } from '@/lib/flow/react'
+import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
 import { boxReference, lineChanges, liveNumbers, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { RedKind, SlipPage } from '@/lib/flow/pages'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
@@ -86,6 +86,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  const waits = await rideWaits(ctx, page, order); if (waits !== undefined) return waits // D215 round 4, 4(c)
   if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
@@ -179,6 +180,23 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   return book(ctx, page, order, courier, 'parcel', decided.pieces, decided.travellers, again, decided.packed)
 }
 
+/** D215 round 4, 4(c): a rider's own page (address, release, club) takes it out of the parcel it rides in. With AUTO_FULFIL on it
+ * waits as a change of that parcel's number would (`lateCancel`): in the departure window PROOF_MORNING (a release keeps its hold
+ * mark meanwhile, so P3 leaves the parcel to a person); by day after one, the courier first: proven, the page stops for a person;
+ * not read, it waits; unproven, as before. A dead number holds nothing; a club page, which follows a cancel that went, waits
+ * only while the number it rides on is still live here. */
+async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
+  const on = (ctx.strips.get(order.id) ?? ctx.rows.get(order.id)?.strip)?.ridesOn, strips = [...ctx.strips.values()]
+  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind)) return undefined
+  if (page.kind === 'club' ? !strips.some(s => s.tracking?.number === on.number) : strips.some(s => s.tracking?.cancelled?.includes(on.number))) return undefined
+  const booked = [...ctx.rows.values()].find(r => r.order_number === on.order)?.booked?.[on.number], late = lateCancel(on.courier, booked, ctx.now)
+  if (late instanceof Date) return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
+  if (!late) return undefined
+  const state = (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
+  if (state === 'unproven') return undefined
+  return state === 'proven' ? red(ctx, page, 'check', `Qimati${on.order}'s parcel is already with ${on.courier} (${on.number}), with ${order.name}'s pieces in it. Loupe changed nothing. Ask the owner.`, 'KEPT', false)
+    : red(ctx, page, 'check', WAITS.unread, 'PROOF_UNREAD')
+}
 /** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
  * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,
  * no booking, no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it (every
