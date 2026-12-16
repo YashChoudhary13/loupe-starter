@@ -449,14 +449,15 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     else {
       // One alert this run for the numbers newly stuck, each named at most once a day (re-check 5: one stuck later in the day is
       // told on its own third run; re-check 6: a partial outage is one message, not one per number).
-      const fresh = stuck.filter(([number]) => !unreadTold.has(number))
+      // Only the first 10 are named; the rest are named by the next run's alert (re-check 7), each with its parcel's orders.
+      const fresh = stuck.filter(([number]) => !unreadTold.has(number)), shown = fresh.slice(0, 10)
       if (fresh.length) {
         const names = fresh.map(([number]) => number), one = names.length === 1, hhmm = String(Math.floor(minutes / 60)).padStart(2, '0') + String(minutes % 60).padStart(2, '0')
-        const outcome = await deps.alert({ kind: 'left_without_scan', key: `${key}:${hhmm}`, orders: [...new Set(fresh.flatMap(([, entry]) => entry.orders))].sort((a, b) => a - b),
+        const outcome = await deps.alert({ kind: 'left_without_scan', key: `${key}:${hhmm}`, orders: [...new Set(shown.flatMap(([, entry]) => entry.orders))].sort((a, b) => a - b),
           headline: `${id}'s tracking of ${one ? names[0] : `${names.length} numbers`} could not be read on ${UNREAD_TOLD} runs in a row.`,
           lines: [...(one ? [] : [`${names.slice(0, 10).join(', ')}${names.length > 10 ? ` … and ${names.length - 10} more` : ''}.`]), `${one ? 'Its parcel is' : 'Their parcels are'} not fulfilled from the courier's scan while this lasts.`, 'Ask the owner.'] })
         alerts[outcome]++
-        if (outcome !== 'failed') for (const number of names) unreadTold.add(number)
+        if (outcome !== 'failed') for (const [number] of shown) unreadTold.add(number)
       }
     }
   }

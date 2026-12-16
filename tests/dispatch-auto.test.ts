@@ -363,10 +363,10 @@ describe('the run itself', () => {
     const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: { [number(1)]: WAITING }, pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
     for (const run of [0, 1, 2]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
     expect(s.alertCalls).toHaveLength(1)
-    expect(s.alertCalls[0]).toEqual({ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07:1750', orders: ns.slice(1), headline: 'DTDC\'s tracking of 25 numbers could not be read on 3 runs in a row.',
+    expect(s.alertCalls[0]).toEqual({ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07:1750', orders: ns.slice(1, 11), headline: 'DTDC\'s tracking of 25 numbers could not be read on 3 runs in a row.',
       lines: [`${ns.slice(1, 11).map(number).join(', ')} … and 15 more.`, 'Their parcels are not fulfilled from the courier\'s scan while this lasts.', OWNER] })
     await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)
-    expect(s.alertCalls).toHaveLength(1) // the same numbers are not named again that day
+    expect(s.alertCalls[1].lines?.[0]).not.toMatch(new RegExp(ns.slice(1, 11).map(number).join('|'))) // the first ten are not named again that day
   })
   it('the partner\'s round 5: a box never read at all beside a proven main gets the 4-hour alert too', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED } }) // X2: never an answer
@@ -374,6 +374,19 @@ describe('the run itself', () => {
     expect(s.last()[X]).toMatchObject({ decision: 'wait', boxes: [X2] })
     expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 1 } }) // 08:50
     expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:box_waits`, headline: 'One box of Qimati1 is with DTDC, the other is not.', lines: [`${X2}: no scan; ${X}: scanned at 7 Dec, 05:24 pm.`, 'Nothing is fulfilled.', OWNER] })
+  })
+  it('re-check 7: the numbers past the 10th are named in the next run\'s alert, so every stuck number is named once', async () => {
+    const ns = Array.from({ length: 26 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_500 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: { [number(1)]: WAITING }, pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    for (const run of [0, 1, 2, 3, 4, 5]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
+    const named = s.alertCalls.map(alert => alert.lines?.[0] ?? '')
+    expect(s.alertCalls.map(alert => [alert.key, alert.headline])).toEqual([
+      ['left_without_scan:auto:unread:DTDC:2026-12-07:1750', 'DTDC\'s tracking of 25 numbers could not be read on 3 runs in a row.'],
+      ['left_without_scan:auto:unread:DTDC:2026-12-07:1800', 'DTDC\'s tracking of 15 numbers could not be read on 3 runs in a row.'],
+      ['left_without_scan:auto:unread:DTDC:2026-12-07:1810', 'DTDC\'s tracking of 5 numbers could not be read on 3 runs in a row.'],
+    ])
+    expect(named).toEqual([`${ns.slice(1, 11).map(number).join(', ')} … and 15 more.`, `${ns.slice(11, 21).map(number).join(', ')} … and 5 more.`, `${ns.slice(21).map(number).join(', ')}.`])
+    expect(s.alertCalls.map(alert => alert.orders)).toEqual([ns.slice(1, 11), ns.slice(11, 21), ns.slice(21)]) // each parcel told with its name
   })
   it('the partner\'s round 6, item 8: an extra box never answered beside an unproven main is told after 3 runs, by its own number', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: WAITING } }) // X2: never an answer
