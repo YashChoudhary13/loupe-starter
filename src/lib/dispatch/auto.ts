@@ -190,11 +190,17 @@ export interface AutoOutcome {
 }
 
 const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof', 'unknown_event']
-/** One alert per order, number and reason (H's key); the words of the brief, with the door that takes X and Delhivery numbers. */
-const alertOf = (p: AutoParcel, reason: Reason, say: string): AlertInput => ({
+/** What a person does, per reason (review, 16 Dec). The scan's Type box runs the same engine, so it is the door only where
+ * the person decides what the engine would send (a partner, a failed send); a doubtful order is checked in the office first;
+ * a doubtful trail, a courier that does not match or a parcel of boxes is the owner's; a stop's own sentence says it all. */
+const nextOf = (reason: Reason, late = ''): string[] => (reason === 'stop' ? []
+  : reason === 'late_page' ? [`Check whether ${late}'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.`]
+    : reason === 'partner' || reason === 'failed' ? ['Fulfil it at the scan in Dispatch (Type box) if it left.'] : ['Ask the owner.'])
+/** One alert per order, number and reason (H's key). `late`: the order a late page names. */
+const alertOf = (p: AutoParcel, reason: Reason, say: string, late?: string): AlertInput => ({
   kind: 'left_without_scan', key: `left_without_scan:auto:${p.order}:${p.number}:${reason}`, orders: p.orders,
   headline: TRAIL_REASONS.includes(reason) ? `${p.read}'s tracking of ${p.number} needs a look; Qimati${p.order} was not fulfilled.` : `${p.read} has parcel ${p.number}; Qimati${p.order} was not fulfilled.`,
-  lines: [`Why: ${say}`, 'Fulfil it at the scan in Dispatch if it left.'],
+  lines: [`Why: ${say}`, ...nextOf(reason, late)],
 })
 
 /** One run (every 10 minutes 11:30 to 21:00 IST, and 09:10). Safe twice at once: the engine sends one fulfilment per order
@@ -233,10 +239,10 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     // Not decided this run (DTDC before 15:30, the run's time used up, a refused call, a read that failed): it keeps what the
     // last run said, and the next run decides.
     const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'wait' } }
-    const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof']) => {
+    const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], late?: string) => {
       set('skipped', { reason, ...(proof ? { proof } : {}) }); n.skipped++
       if (was?.decision !== 'skipped' || was.reason !== reason) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason, say, proof: proof ?? null }, ACTOR)
-      if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, reason, say))]++
+      if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, reason, say, late))]++
     }
     if (!trails.has(p.number)) { keep(); n.unread++; continue }
     n.read++
@@ -255,7 +261,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (plain.kind === 'done') { set('done', { proof }); n.done++; continue }
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof); continue }
       const late = latePage(await deps.pages([p.orderId, ...plain.send.map(order => order.id)]), p.number, plain.send.map(order => ({ ...order, printed: printed.get(order.id) ?? null })), pre, p.read)
-      if (late) { await skip('late_page', late.say, proof); continue }
+      if (late) { await skip('late_page', late.say, proof, late.name); continue }
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), proof }, ACTOR)
