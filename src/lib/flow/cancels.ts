@@ -23,7 +23,9 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   /** D215 seam C: the owner's own button (Change courier, Send again): never held back by `lateChange`. */
   deliberate?: true
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
-  riders?: readonly number[] }
+  riders?: readonly number[]
+  /** Re-check 4: a print request's deadline (epoch ms); `lateChange`'s courier read stops there, as the release's does. */
+  until?: number }
 /** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
 export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread'
 const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced' }
@@ -80,7 +82,7 @@ async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unr
     return 'morning'
   }
   if (!late) return null
-  const answer = (await proofReader(serverEnv, fetch, 4_000)(input.courier, [input.number], new Map([[input.number, Date.parse(booked!)]]), Date.now() + 8_000)).get(input.number)
+  const answer = (await proofReader(serverEnv, fetch, 4_000)(input.courier, [input.number], new Map([[input.number, Date.parse(booked!)]]), Math.min(input.until ?? Infinity, Date.now() + 8_000))).get(input.number)
   if (answer?.state === 'unproven') return null
   if (answer?.state !== 'proven') { // re-check 4: told once a day, to the owner and the team
     void raiseAlert({ kind: 'cancel_failed', key: `cancel_failed:${input.courier}:${input.number}:unread:${istDay(new Date())}`, headline: `Qimati${input.orderNumber}'s ${input.courier} number ${input.number} could not be read from ${input.courier}; nothing was cancelled.`, lines: [`It was to be cancelled: ${WHY[input.reason]}.`, 'Loupe asks again by itself.'], orders: [input.orderNumber], team: true })

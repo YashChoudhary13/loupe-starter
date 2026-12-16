@@ -487,6 +487,15 @@ describe('D215 re-check 4, defect 1: an address page whose cancel goes at print 
     expect([w.state.cancels.map(c => c.number), w.state.asked[0]?.riders]).toEqual([['X1000000001'], [2]])
     expect(w.pagesOf(2).filter(p => p.kind === 'club').map(p => p.state)).toEqual(['queued'])
   })
+  it('re-check 4, item 4: the cancel carries the print request\'s deadline, for the courier read it may make', async () => {
+    const w = printWorld({ open: [order(1, {}, { address1: '9 New Road' })] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK')
+    w.deps.workMs = 123_456
+    await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' })
+    await print(w).catch(() => null)
+    const until = w.state.asked[0]?.until ?? 0
+    expect(until > Date.now() + 100_000 && until <= Date.now() + 123_456).toBe(true)
+  })
   it('switch not on: no page from print (the watcher queues it with its own cancel, as main)', async () => {
     expect((await moved(false)).pagesOf(2).filter(p => p.kind === 'club')).toEqual([])
   })

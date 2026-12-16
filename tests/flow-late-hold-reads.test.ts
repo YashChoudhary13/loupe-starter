@@ -90,6 +90,14 @@ describe('D215: a DTDC answer that does not name the number asked is not read (P
     nameless()
     expect((await deps().proof!.read('DTDC', ['X200'], new Map([['X200', Date.parse('2026-12-07T05:00:00Z')]]))).get('X200')).toEqual({ state: 'unknown', why: 'not read' })
   })
+  it('re-check 4, item 4: inside a print request whose time is up, the courier is not called at all; it waits', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on'); vi.stubEnv('DTDC_API_KEY', 'test-key')
+    const called: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => { called.push(String(url)); return new Response('{}', { status: 200 }) })
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-08T03:35:00Z')) // 09:05 IST
+    expect(await requestCancel({ orderId: gid(9801), orderNumber: 9801, courier: 'DTDC', number: 'X100', reason: 'address', by: 'staff', until: Date.now() - 1 })).toBe('unread')
+    expect([called, db.reads.filter(read => read.startsWith('rpc:'))]).toEqual([[], []])
+  })
   it('seam C by day: requestCancel waits (\'unread\'): no cancel queued, nothing kept', async () => {
     nameless()
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-08T03:35:00Z')) // 09:05 IST; X100 printed 10:30 IST the day before

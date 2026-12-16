@@ -522,7 +522,7 @@ async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Prom
   for (const { courier, number } of strip ? liveNumbers(strip) : []) { // its further boxes too (R5.5)
     // Re-check 4 (AUTO_FULFIL on): the rows riding on it, another person's after an address change, so read, not from ctx.
     const riding = ctx.deps.pickedUp ? (await ctx.deps.store.ridersOf(number, num(order.name))).filter(r => r.strip.ridesOn?.number === number).sort((a, b) => a.order_number - b.order_number) : []
-    const answer = await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by, ...(riding.length ? { riders: riding.map(r => r.order_number) } : {}) })
+    const answer = await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by, until: ctx.deadline, ...(riding.length ? { riders: riding.map(r => r.order_number) } : {}) })
     if (answer === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
     if (answer === 'morning' || answer === 'unread') throw new Waits(answer) // seam C: nor in the night after the pickup
     // The watcher held the riders' page back while this cancel waited; the address page that cancels now hands them on (a held
