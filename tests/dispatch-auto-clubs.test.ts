@@ -9,7 +9,7 @@ import { decideParcel } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { printSlips } from '@/lib/slips/print'
 import type { SlipOrder } from '@/lib/slips/types'
-import { ms, NOW, OWNER, PICKED, setup, TYPE_BOX, WAITING } from './helpers/auto-world'
+import { ms, NOW, OWNER, PICKED, setup, WAITING } from './helpers/auto-world'
 import { as, onHold, packing, print, rows, swap, type World } from './helpers/club-world'
 import { order as slipOrder, printWorld, seedRow, T0 as SEEDED } from './helpers/print-world'
 import { X, X2 } from './helpers/scan-case'
@@ -124,7 +124,7 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:held`, lines: ['Why: Qimati1 is on hold (on hold in Shopify).', 'Check whether Qimati1\'s pieces went in the parcel. Ask the owner.'] }])
     expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
   })
-  it('any other partner the engine would leave out: nothing is fulfilled, one alert in the engine\'s words, the Type box', async () => {
+  it('any other partner the engine would leave out: nothing is fulfilled, one alert in the engine\'s words, sent to the owner', async () => {
     const other = { ...shopOrder(1).shippingAddress!, address1: '9 Johari Bazaar' }
     for (const [partner, why] of [
       [shopOrder(1, 'IN_PROGRESS', { shippingAddress: other }), /^Why: Qimati1: Qimati1's address differs from the parcel\./],
@@ -133,7 +133,7 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     ] as const) {
       const s = setup({ orders: [shopOrder(2), partner], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
       expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
-      expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:partner`, lines: [expect.stringMatching(why), TYPE_BOX] }])
+      expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:partner`, lines: [expect.stringMatching(why), OWNER] }])
       expect(s.w.fulfil).not.toHaveBeenCalled()
     }
   })
@@ -163,6 +163,67 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
   it('CLUBS_BY_JOB off: a club or a parcel of boxes is a person\'s, at the Type box; on, the job decides it', () => {
     expect([outOfScope({ boxes: [], orders: [1] }, false, false), outOfScope({ boxes: [], orders: [1, 2] }, false, false), outOfScope({ boxes: [], orders: [1] }, true, false), outOfScope({ boxes: [X2], orders: [1, 2] }, true, false)]).toEqual([null, 'club', 'club', 'boxes'])
     expect(outOfScope({ boxes: [X2], orders: [1, 2] }, true)).toBeNull()
+  })
+})
+
+describe('the checked parcel is the sent parcel (partner round 4, failure 6)', () => {
+  it('a box the courier\'s scans were not read for is never sent: added before the check, or between the check and the send', async () => {
+    // The booking record read one box; the slip the engine reads has two. Shadow says so too: never "would fulfil".
+    const added = (mode: AutoMode) => {
+      const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED } }), rows = s.deps.slips
+      s.deps.slips = async since => (await rows(since)).map(row => ({ ...row, strip: { ...row.strip, tracking: { ...row.strip.tracking!, boxes: [] } } }))
+      return s
+    }
+    const quiet = added('shadow')
+    expect(await autoFulfil(NOW, quiet.deps)).toMatchObject({ wouldFulfil: 0, skipped: 1 }); expect(quiet.last()[X]).toMatchObject({ decision: 'skipped', reason: 'changed' })
+    const before = added('on')
+    expect(await autoFulfil(NOW, before.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...before.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:changed`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`,
+      lines: [`Why: Its boxes changed after Loupe read the courier's scans (now ${X2} beside its own number); nothing was sent.`, OWNER] }])
+    // One box at the check; a second on the slip by the time the engine sends.
+    const between = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
+    const real = between.w.deps.liveSlips
+    let reads = 0
+    between.w.deps.liveSlips = async n => (await real(n)).map(row => (++reads > 1 ? { ...row, strip: { ...row.strip, tracking: { ...row.strip.tracking!, boxes: [{ number: X2 }] } } } : row))
+    expect(await autoFulfil(NOW, between.deps)).toMatchObject({ fulfilled: 0, skipped: 1, errors: 0, alerts: { raised: 1 } })
+    expect([between.w.fulfil.mock.calls, between.w.parcels, between.w.rows]).toEqual([[], [], []])
+    expect([...between.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:changed`, lines: [expect.stringMatching(/^Why: Its boxes changed after Loupe read the courier's scans \(now X1000000002 beside its own number\); nothing was sent\.$/), OWNER] })
+  })
+  it('an order that joins or leaves the parcel between the check and the send: nothing is sent, one alert', async () => {
+    for (const change of ['joins', 'leaves'] as const) {
+      // Qimati1 rides on Qimati2's number: the check reads it riding or not, the send reads the other.
+      const s = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }), rider(1, 2, X)], trails: { [X]: PICKED } })
+      const real = s.w.deps.ridersOf
+      let reads = 0
+      s.w.deps.ridersOf = async (n, order) => { const found = await real(n, order); return (++reads === 1) === (change === 'joins') ? [] : found }
+      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+      expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:changed`, lines: ['Why: Its orders changed between Loupe\'s check and the send; nothing was sent.', OWNER] }])
+      expect(s.w.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('a partner already fulfilled with another number is never "already": the whole parcel goes to the owner', async () => {
+    const elsewhere = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: 'X1000000099' }] }] })
+    const s = setup({ orders: [shopOrder(2), elsewhere], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect([...s.raised.values()]).toMatchObject([{ key: `left_without_scan:auto:2:${X}:partner`, lines: ['Why: Qimati1: Qimati1 is already fulfilled with another number.', OWNER] }])
+    expect(s.w.fulfil).not.toHaveBeenCalled()
+  })
+  it('the Type box is named only when an R7.8 partner is the one thing that fails; with a hold, a kept number or another partner, the owner', async () => {
+    const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
+    await print(pw)
+    const number = pw.row(7402).strip.tracking!.number
+    const cases: [{ held: string[]; kept: string[] }, string][] = [
+      [{ held: [], kept: [] }, `Qimati7402's parcel is with DTDC. Qimati7401 was on hold and goes with it. Type ${number} at the scan in Dispatch (Type box) and confirm.`],
+      [{ held: [gid(7402)], kept: [] }, 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'],
+      [{ held: [], kept: [number] }, OWNER],
+    ]
+    for (const [marks, line] of cases) {
+      const s = job(pw, { [number]: PICKED })
+      s.deps.guard = vi.fn<AutoDeps['guard']>(async ({ orderIds }) => ({ held: orderIds.filter(id => id === gid(7401) || marks.held.includes(id)), kept: [...marks.kept] }))
+      await autoFulfil(NOW, s.deps)
+      expect([...s.raised.values()].map(alert => alert.lines?.at(-1))).toEqual([line])
+      expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls]).toEqual([[], []])
+    }
   })
 })
 
