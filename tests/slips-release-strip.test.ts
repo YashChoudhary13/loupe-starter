@@ -726,3 +726,27 @@ describe('D215 partner round 5, item a: a proof read that decides a parcel asks 
     expect([w.dtdc!.calls.book, w.row(7315).strip.ridesOn?.number]).toEqual([[], 'X1000007314'])
   })
 })
+
+describe('D215 partner round 5, item d: a quiet release clears its hold mark only once the kept number is saved', () => {
+  // His sequence: held at 16:45, released after the proof, the kept-number save fails. The quiet release still cleared held_at,
+  // and P3 sent the parcel with no alert.
+  const release = async (saves: boolean) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 1, 'X1000000001')
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
+    if (!saves) w.store.keep = async () => { throw new Error('The number could not be kept as picked up.') }
+    w.state.now = new Date('2026-12-07T12:10:00Z') // 17:40 IST
+    await released(w, 1); await print(w).catch(() => null)
+    return w
+  }
+  it('the save fails: the page stays red and the hold mark stays, so P3 never sends; nothing reported In progress', async () => {
+    const w = await release(false)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'KEEP_FAILED', red_reason: 'Qimati1\'s parcel is with the courier (X1000000001), but Loupe could not record it. It tries again in 5 minutes.' })
+    expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual(['2026-12-07T11:15:00Z', [], []])
+  })
+  it('the save goes through: settled quietly as before, the mark cleared, In progress', async () => {
+    const w = await release(true)
+    expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual([null, ['X1000000001'], ['fo1']])
+  })
+})
