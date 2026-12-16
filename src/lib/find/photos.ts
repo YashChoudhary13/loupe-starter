@@ -171,7 +171,8 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     const n = name(pair.order), number = pair.number
     let plan: Plan
     try {
-      if (done.get(n) === number) return // it travelled in a parcel this run already fulfilled
+      // It travelled in a parcel this run already fulfilled (its photograph was checked with that parcel's).
+      if (done.get(n) === number) { await note(ids, { order: pair.order, kind: pair.kind, number, outcome: 'carried' }); return }
       if (hand(pair) && !rows) plan = { act: 'person', say: `Loupe could not read the hand list, so ${n} was not fulfilled. Type ${number} for it on the hand list.` }
       else {
         const use = hand(pair) ? await numberUse(deps.typed, number) : NO_USE

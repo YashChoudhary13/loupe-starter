@@ -276,7 +276,7 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   })
   if (error?.code === '23505') return { duplicate: true } // the same WhatsApp message delivered twice at once
   if (error) throw new ConsoleError('The photo could not be recorded.', error.message, true)
-  if (photoMode() !== 'off' && !window.reported_at) decodeLater(id, input.bytes)
+  if (photoMode() !== 'off' && !window.reported_at) decodeLater(id, storageKey)
   return { duplicate: false }
 }
 
@@ -286,25 +286,23 @@ export const decodedSoFar = (): Promise<void> => decoding
 
 /**
  * D218: with PHOTO_FULFIL shadow or on, a window photograph's barcodes are read after the bot has its answer, one
- * photograph at a time (a pass holds a few megabytes; a forwarded album is a hundred at once). An exact pair is filed
- * under its order at once (and the orders its strip names, as Claude reads them) unless Claude has read it meanwhile, so
- * it is not given to Claude. What was decoded is kept as a `parcel.decoded` event for the end of the window. A restart
- * loses the photographs still queued: they count as photographs without barcodes (Claude's reading, a line for a person).
+ * photograph at a time, read back from storage (a pass holds a few megabytes; a forwarded album is a hundred at once).
+ * What was decoded is kept first, as a `parcel.decoded` event for the end of the window; only then is an exact pair filed
+ * under its order (and the orders its strip names, as Claude reads them), unless Claude read it meanwhile, so it is not
+ * given to Claude. A restart loses the photographs still queued: they count as photographs without barcodes (Claude's
+ * reading, a line for a person).
  */
-function decodeLater(id: string, bytes: Buffer): void {
+function decodeLater(id: string, storageKey: string): void {
   decoding = decoding.then(async () => {
-    const codes = codesOf(await decodeBarcodes(bytes)), pair = pairOf(codes), db = supabaseServer()
-    let filed = false
-    if (pair) {
-      const { data, error } = await db.from('parcel_photos')
-        .update({ status: 'matched', order_numbers: [pair.order, ...await stripOrders(pair.order)], sticker: pair.number, problem: null, confirmed_by: 'barcode', confirmed_at: new Date().toISOString() })
-        .eq('id', id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE).select('id')
-      if (error) console.error('find: a decoded photo was not filed:', error.message)
-      filed = !!data?.length
-    }
-    const detail = { codes: [...codes.orders.map(n => `Qimati${n}`), ...codes.stickers.map(item => item.number)], filed }
+    const codes = codesOf(await decodeBarcodes(await consoleObjectStore().get(storageKey))), pair = pairOf(codes), db = supabaseServer()
+    const detail = { codes: [...codes.orders.map(n => `Qimati${n}`), ...codes.stickers.map(item => item.number)], pair: !!pair }
     const { error } = await db.from('events').insert({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.decoded', detail, actor: 'agent:barcode' })
-    if (error) console.error('find: the decoded barcodes were not recorded:', error.message)
+    if (error) throw new Error(`the decoded barcodes were not recorded (${error.message})`) // unrecorded, it stays Claude's to read
+    if (!pair) return
+    const { error: fileError } = await db.from('parcel_photos')
+      .update({ status: 'matched', order_numbers: [pair.order, ...await stripOrders(pair.order)], sticker: pair.number, problem: null, confirmed_by: 'barcode', confirmed_at: new Date().toISOString() })
+      .eq('id', id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
+    if (fileError) console.error('find: a decoded photo was not filed:', fileError.message)
   }).catch(cause => console.error('find: a window photo was not decoded:', cause instanceof Error ? cause.message : String(cause)))
 }
 

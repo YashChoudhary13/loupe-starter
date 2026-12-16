@@ -9,16 +9,21 @@ import type { SlipPrintRow } from '@/lib/slips/types'
  * the one report is saved. Supabase, storage and the slips are stand-ins; nothing reaches Shopify, a courier or the bot.
  * Every picture is drawn with bwip-js; invented order and sticker numbers only. */
 
-const mocks = vi.hoisted(() => ({ slips: vi.fn(), judge: vi.fn() }))
+const mocks = vi.hoisted(() => ({ slips: vi.fn(), judge: vi.fn(), objects: new Map<string, Buffer>(), reads: [] as string[] }))
 vi.mock('server-only', () => ({}))
-vi.mock('@/lib/console/images', () => ({ consoleObjectStore: () => ({ putImmutable: async () => undefined, presignGet: async () => 'https://storage.example/x' }), signKeys: async () => new Map() }))
+// Storage keeps what was put, and says what was read back.
+vi.mock('@/lib/console/images', () => ({ consoleObjectStore: () => ({
+  putImmutable: async (key: string, bytes: Buffer) => { mocks.objects.set(key, bytes) },
+  get: async (key: string) => { mocks.reads.push(key); const bytes = mocks.objects.get(key); if (!bytes) throw new Error(`no object ${key}`); return bytes },
+  presignGet: async () => 'https://storage.example/x',
+}), signKeys: async () => new Map() }))
 vi.mock('@/lib/slips/store', async original => ({ ...await original<typeof import('@/lib/slips/store')>(), loadRowsByNumbers: mocks.slips }))
 vi.mock('@/lib/find/photos', async original => ({ ...await original<typeof import('@/lib/find/photos')>(), judgePhotos: mocks.judge }))
 // A client that cannot reach Shopify: any read through it fails, as with Shopify down.
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = {}; config = { storeDomain: 'test.myshopify.com' }; async graphql() { throw new Error('No Shopify in this test.') } } }))
 
 interface Op { op: string; args: unknown[] }
-const db = vi.hoisted(() => ({ window: {} as Record<string, unknown>, rows: [] as unknown[], events: [] as unknown[], writes: [] as { table: string; op: string; value: unknown; ops: Op[] }[], updateHits: true }))
+const db = vi.hoisted(() => ({ window: {} as Record<string, unknown>, rows: [] as unknown[], events: [] as unknown[], writes: [] as { table: string; op: string; value: unknown; ops: Op[] }[], updateHits: true, eventFails: false }))
 vi.mock('@/lib/supabase/server', () => ({
   supabaseServer: () => ({
     from(table: string) {
@@ -26,6 +31,7 @@ vi.mock('@/lib/supabase/server', () => ({
       const answer = () => {
         const has = (op: string) => ops.some(item => item.op === op)
         if (has('update') && has('select')) return { data: db.updateHits ? [{ id: 'row' }] : [], error: null } // a conditional update
+        if (table === 'events' && has('insert')) return { error: db.eventFails ? { message: 'events down' } : null }
         if (has('insert') || has('update') || has('upsert')) return { error: null }
         if (table === 'parcel_windows') return { data: has('maybeSingle') || has('single') ? db.window : [db.window], error: null } // one row, or the list
         if (table === 'events') return { data: db.events, error: null }
@@ -68,7 +74,7 @@ async function store(texts: string[], filename = 'wa-1.jpg') {
 
 beforeEach(() => {
   db.window = { id: KEY.window, reply_to: KEY.to, phone_number_id: KEY.phoneNumberId, created_at: '2026-12-16T11:00:00Z', ended_at: '2026-12-16T11:30:00Z', claimed_at: null, claims: 1, reported_at: null, report: null, report_sent: null }
-  db.rows = []; db.events = []; db.writes = []; db.updateHits = true
+  db.rows = []; db.events = []; db.writes = []; db.updateHits = true; db.eventFails = false; mocks.objects.clear(); mocks.reads = []
   mocks.slips.mockReset().mockResolvedValue([clubSlip])
   mocks.judge.mockReset()
   vi.stubEnv('AUTH_BASE_URL', 'https://loupe.example')
@@ -91,7 +97,10 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
       expect(update.value).toMatchObject({ status: 'matched', order_numbers: [10306, 10307, 10301], sticker: 'D1029635237', problem: null, confirmed_by: 'barcode' })
       // Only a photograph still waiting for Claude: a reading Claude already filed is never overwritten.
       expect(update.ops.filter(op => op.op === 'eq').map(op => op.args)).toEqual([['id', inserted('parcel_photos')[0].id], ['status', 'review'], ['problem', WAITING_FOR_CLAUDE]])
-      expect(inserted('events')).toEqual([expect.objectContaining({ entity_type: 'parcel_photo', entity_id: inserted('parcel_photos')[0].id, event: 'parcel.decoded', actor: 'agent:barcode', detail: { codes: ['Qimati10306', 'D1029635237'], filed: true } })])
+      expect(inserted('events')).toEqual([expect.objectContaining({ entity_type: 'parcel_photo', entity_id: inserted('parcel_photos')[0].id, event: 'parcel.decoded', actor: 'agent:barcode', detail: { codes: ['Qimati10306', 'D1029635237'], pair: true } })])
+      // What was decoded is kept before the photograph is filed by it, and the photograph was read back from storage.
+      expect(db.writes.findIndex(write => write.table === 'events')).toBeLessThan(db.writes.indexOf(update))
+      expect(mocks.reads).toEqual([inserted('parcel_photos')[0].storage_key])
       expect(mocks.slips).toHaveBeenCalledWith([10306])
     })
   }
@@ -99,13 +108,13 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
     await store(['Qimati10306'])
     expect(updated()).toEqual([])
-    expect(inserted('events')[0]).toMatchObject({ event: 'parcel.decoded', detail: { codes: ['Qimati10306'], filed: false } })
+    expect(inserted('events')[0]).toMatchObject({ event: 'parcel.decoded', detail: { codes: ['Qimati10306'], pair: false } })
   })
-  it('on: a pair Claude read first keeps Claude\'s filing; its barcodes still count at the end', async () => {
+  it('on: a pair whose barcodes could not be kept is not filed by them; it stays Claude\'s to read', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
-    db.updateHits = false
+    db.eventFails = true
     await store(['Qimati10306', 'D1029635237'])
-    expect(inserted('events')[0]).toMatchObject({ detail: { codes: ['Qimati10306', 'D1029635237'], filed: false } })
+    expect(updated()).toEqual([])
   })
   it('on: a photograph that arrives after its window was read is left for a person and not decoded', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
