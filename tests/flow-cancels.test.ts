@@ -216,3 +216,24 @@ describe('D215 partner round 5, item c: the executor obeys the departure window,
     expect((await run(AT_0905, { state: 'proven', at: Date.parse('2026-12-07T09:40:00Z'), by: 'pickup_completed' })).w.settled.map(s => s.fields.state)).toEqual(['picked_up'])
   })
 })
+
+describe('D215 re-check 7, item 1: a cancel the window held starts its 2 hours of refusals when the window releases it', () => {
+  // The probe: queued at 14:59 IST, held through the window, sent at 09:05 the next day and refused once (a transient 503):
+  // it was "gave up" at once, the 2 hours counted from the request.
+  const held = () => {
+    const w = deps([cancel('X1', { order_number: 9801, created_at: '2026-12-07T09:29:00Z', tries: 1 })], fakeCourier('DTDC', { cancel: [new CourierError('account', 'DTDC answered 503 to the cancel.', 'HTTP_503')] }))
+    w.d.proof = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.d.booked = async numbers => new Map(numbers.map(n => [n, '2026-12-07T05:00:00Z']))
+    return w
+  }
+  it('09:05: the first refusal is tried again in 5 minutes, not given up', async () => {
+    const w = held()
+    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), w.d)).toMatchObject({ gaveUp: 0, retried: 1 })
+  })
+  it('two hours after the 09:00 release it gives up as before; the switch not on: the 2 hours run from the request, as today', async () => {
+    const late = held()
+    expect(await runDueCancels(new Date('2026-12-08T05:31:00Z'), late.d)).toMatchObject({ gaveUp: 1 }) // 11:01 IST
+    const off = deps([cancel('X1', { created_at: '2026-12-07T09:29:00Z' })], fakeCourier('DTDC', { cancel: [new CourierError('account', 'DTDC answered 503 to the cancel.', 'HTTP_503')] }))
+    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), off.d)).toMatchObject({ gaveUp: 1 })
+  })
+})

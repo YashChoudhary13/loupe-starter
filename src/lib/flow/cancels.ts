@@ -9,7 +9,7 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
 import { istDay } from './day'
 import { liveNumbers } from './numbers'
-import { lateCancel } from './react'
+import { lastMorning, lateCancel } from './react'
 import type { SlipStrip } from '@/lib/slips/types'
 import type { AlertInput, CancelReason } from './types'
 
@@ -223,7 +223,9 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} has picked up Qimati${cancel.order_number}'s parcel, but its number ${cancel.number} was meant to be cancelled.`, lines: [`Why it was cancelled: ${cancel.reason}.`, `The courier said: ${error}`, 'Loupe does nothing more; check the parcel with the courier.'], orders: [cancel.order_number] })
       return
     }
-    if (now.getTime() - Date.parse(cancel.created_at) >= GIVE_UP_MS) {
+    // D215 re-check 7: with AUTO_FULFIL on every attempt inside a departure window is held (no send), so a row requested before the
+    // last 09:00 and still due after it was released then: its 2 hours of refusals run from that 09:00 (no column needed).
+    if (now.getTime() - (deps.proof ? Math.max(Date.parse(cancel.created_at), lastMorning(now)) : Date.parse(cancel.created_at)) >= GIVE_UP_MS) {
       if (!(await deps.settle(cancel.id, token, { state: 'gave_up', last_error: error, done_at: at }))) return
       run.gaveUp++
       await deps.record(cancel.id, 'cancel.gave_up', { ...what, error })
