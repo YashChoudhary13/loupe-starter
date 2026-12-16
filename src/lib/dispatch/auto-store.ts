@@ -5,6 +5,7 @@ import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
 import { isKept } from '@/lib/flow/cancels'
 import { daySummary } from '@/lib/flow/dispatch-views'
+import { WAITING_STATES } from '@/lib/flow/summary'
 import { supabaseMorningDeps } from '@/lib/flow/morning-store'
 import { sendTelegram, telegramHtml } from '@/lib/flow/telegram'
 import { ALERT_CHANNELS, type AlertKind } from '@/lib/flow/types'
@@ -12,7 +13,8 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, readDispatchOrder, releaseHolds, updateFulfilmentTracking } from '@/lib/shopify/dispatch-orders'
 import { cancelledSlips, slipsListing } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
-import type { AutoDeps, AutoMode, DayEvent, PageFact, ReportDeps } from './auto'
+import type { AutoDeps, AutoMode, PageFact } from './auto'
+import { DAY_EVENTS, type DayEvent, type ReportDeps } from './auto-report'
 import type { ScanDeps } from './scan'
 import { extraSlips, ridersOf, scanLiveSlips, scanRowsByNumbers } from './scan-slips'
 import { addScanRow, openRowsWithNumber, openScanParcel, parcelRowsOf, supabasePushStore } from './store'
@@ -26,8 +28,10 @@ async function read<T>(query: PromiseLike<{ data: unknown; error: unknown }>): P
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as T[]
 }
+/** Printed pages (by the number they booked), or every page of these orders printed or still waiting to print. */
 const printedPages = async (domain: string, column: 'booked_number' | 'order_id', values: readonly string[]): Promise<PageFact[]> =>
-  (await Promise.all(chunks(values).map(part => read<PageFact>(supabaseServer().from('slip_pages').select('order_id,booked_number,batch_id,printed_at').eq('shop_domain', domain).in(column, part).not('printed_at', 'is', null))))).flat()
+  (await Promise.all(chunks(values).map(part => read<PageFact>(supabaseServer().from('slip_pages').select('order_id,booked_number,batch_id,printed_at,state').eq('shop_domain', domain).in(column, part)
+    .in('state', column === 'booked_number' ? ['printed'] : ['printed', ...WAITING_STATES]))))).flat()
 
 /** The scan screen's engine (scan-server.ts): reads retried as usual, the fulfilment sent once with a 60 s limit. */
 function courierScanDeps(): ScanDeps {
@@ -49,7 +53,7 @@ export function autoDeps(mode: AutoMode): AutoDeps {
       const first = new Map<string, string>()
       for (const page of await printedPages(domain, 'booked_number', numbers)) {
         const was = page.booked_number ? first.get(page.booked_number) : undefined
-        if (page.booked_number && (!was || Date.parse(page.printed_at) < Date.parse(was))) first.set(page.booked_number, page.printed_at)
+        if (page.booked_number && page.printed_at && (!was || Date.parse(page.printed_at) < Date.parse(was))) first.set(page.booked_number, page.printed_at)
       }
       return first
     },
@@ -63,12 +67,11 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   }
 }
 
-const EVENTS = ['dispatch.pushed', 'dispatch.failed', 'dispatch.by_hand', 'auto.would_fulfil']
 export function reportDeps(mode: AutoMode): ReportDeps {
   const morning = supabaseMorningDeps(new ShopifyClient(), {})
   return {
     mode, state: morning.state, save: morning.save, record: morning.record,
-    events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', EVENTS).gte('created_at', since).limit(5000)),
+    events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', [...DAY_EVENTS]).gte('created_at', since).limit(5000)),
     held: async day => { try { return (await daySummary(day)).held } catch (cause) { console.error('day report: held not read', cause instanceof Error ? cause.message : String(cause)); return null } },
     alerts: async since => (await openAlerts(Object.keys(ALERT_CHANNELS) as AlertKind[])).filter(alert => Date.parse(alert.created_at) >= Date.parse(since)).map(alert => ({ headline: alert.headline, orders: alert.orders })),
     send: async (report, key, channels) => Object.fromEntries(await Promise.all(channels.map(async channel =>

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dtdcTrails } from '@/lib/couriers/proof'
-import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer } from '@/lib/dispatch/auto'
+import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, LEAVES_FROM, leftFrom, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
 import type { SlipPrintRow } from '@/lib/slips/types'
-import { BOOKED, DLV_PICKED, ms, NOW, OWNER, page, PICKED, PRINTED, setup, trail, TYPE_BOX, W, WAITING } from './helpers/auto-world'
+import { BOOKED, DLV_PICKED, ms, NOW, OWNER, page, PICKED, PRINTED, setup, trail, W, WAITING } from './helpers/auto-world'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 import { JOBS } from '../scripts/lib/cron-jobs'
 import { X, X2 } from './helpers/scan-case'
@@ -40,6 +40,23 @@ describe('a plain parcel the courier proved picked up', () => {
     await autoFulfil(NOW, s.deps)
     expect(s.named('auto.would_fulfil')).toHaveLength(1)
   })
+  it('shadow, the trial: a parcel staff fulfilled (its row settled today) is still read once; the job records what its own checks say', async () => {
+    const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    const s = setup({ mode: 'shadow', orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ parcels: 1, done: 1, wouldFulfil: 0 })
+    expect(s.named('auto.after_staff').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: [1], proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' }, verdict: 'send', say: null }])
+    expect(s.last()[X]).toMatchObject({ decision: 'done', verdict: 'send' })
+    const reads = vi.mocked(s.deps.trails.DTDC!).mock.calls.length
+    await autoFulfil(NOW, s.deps)
+    expect(vi.mocked(s.deps.trails.DTDC!).mock.calls.length).toBe(reads); expect(s.named('auto.after_staff')).toHaveLength(1); expect(s.last()[X]).toMatchObject({ verdict: 'send' })
+    // Its hold mark still pending (the partner's failure 1, sent by staff): the job would have refused it.
+    const marked = setup({ mode: 'shadow', orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] })
+    marked.deps.guard = async () => ({ held: [gid(1)], kept: [] })
+    await autoFulfil(NOW, marked.deps)
+    expect(marked.named('auto.after_staff')[0].detail).toMatchObject({ verdict: 'held' }); expect(marked.alertCalls).toEqual([])
+    // On, a settled row is not read at all.
+    expect(await autoFulfil(NOW, setup({ orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] }).deps)).toMatchObject({ parcels: 0 })
+  })
   it('two runs at once send one fulfilment (the engine\'s one per order per number)', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     await Promise.all([autoFulfil(NOW, s.deps), autoFulfil(NOW, s.deps)])
@@ -64,7 +81,7 @@ describe('no proof, nothing happens', () => {
   it('a number the courier did not answer for could not be read: never "waiting for the courier\'s scan"', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: {} })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ read: 0, unread: 1 })
-    expect(s.last()[X]).toMatchObject({ decision: 'unread' })
+    expect(s.last()[X]).toMatchObject({ decision: 'unread' }); expect(s.last()[X].askedAt).toBeUndefined() // asked, never answered: still read first
   })
   it('a DTDC answer that does not name its number could not be read; nothing of an answer but its status and event types and times reaches the state, an event or an alert', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })] })
@@ -188,23 +205,34 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
 })
 
 describe('the carrying order\'s own pages', () => {
-  it('items added on a page printed after its slip, less than 2 hours before the pickup scan: alert; 2 hours or more before: it goes', async () => {
-    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
-    const late = make('2026-12-07T10:00:00Z') // 15:30 IST, pickup_completed 17:24
+  it('a single parcel too: items added on a page printed after 15:00, when DTDC could have taken it, are never sent, however long before the scan (partner round 4, failure 2)', async () => {
+    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_completed', '2026-12-07T13:20:00Z']) }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
+    const late = make('2026-12-07T09:40:00Z') // 15:10 IST; the pickup scan at 18:50, 3 h 40 later
+    expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
+    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: ['Why: Qimati1\'s page printed at 7 Dec, 03:10 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] })
+    expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), make('2026-12-07T09:20:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 14:50, before the van could come
+  })
+  it('before 15:00, a page under 2 hours before an early pickup scan: alert; 2 hours or more before: it goes', async () => {
+    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_completed', '2026-12-07T10:24:00Z']) }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
+    const late = make('2026-12-07T08:30:00Z') // 14:00 IST, pickup_completed 15:54
     expect(await autoFulfil(NOW, late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan .*its pieces may not be in the parcel\.$/), 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] })
-    expect(await autoFulfil(NOW, make('2026-12-07T09:54:00Z').deps)).toMatchObject({ fulfilled: 1 }) // exactly 2 hours before
+    expect([...late.raised.values()][0]).toMatchObject({ lines: [expect.stringMatching(/^Why: Qimati1's page printed at 7 Dec, 02:00 pm, less than 2 hours before DTDC's pickup scan at 7 Dec, 03:54 pm; /), expect.any(String)] })
+    expect(await autoFulfil(NOW, make('2026-12-07T08:24:00Z').deps)).toMatchObject({ fulfilled: 1 }) // exactly 2 hours before
   })
   it('the 10 Dec pattern: hand-over 16:10, a page 16:20, the first proof booked_at_hub at 19:25 (no pickup scan): alert, not fulfil', async () => {
-    // X1011864978: DTDC never sent pickup_completed; its hub inscan came 3 h after the hand-over. A first proof that is not a
-    // pickup scan counts back 4 hours, so a page printed after the parcel left is caught.
+    // X1011864978: DTDC never sent pickup_completed; its hub inscan came 3 h after the hand-over.
     const hubFirst = trail(...BOOKED, ['booked_at_hub', '2026-12-07T13:55:00Z'])
     const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: hubFirst }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b7')] })
     const s = make('2026-12-07T10:50:00Z')
     expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 }) // the 19:30 IST run
-    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at .*less than 4 hours before DTDC's first scan at /), expect.any(String)] })
+    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at 7 Dec, 04:20 pm, after the parcel could have left/), expect.any(String)] })
     expect(s.w.fulfil).not.toHaveBeenCalled()
-    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), make('2026-12-07T09:55:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 4 hours or more before
+    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), make('2026-12-07T09:20:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 14:50, more than 4 hours before
+  })
+  it('a page of the parcel still waiting to print (a red page that waits for the courier\'s status, an address page): never automatic', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, null, null, null, 'red')] })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati1 has a page waiting to print; its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'])
   })
 })
 
@@ -213,7 +241,7 @@ describe('the run itself', () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     s.w.behaviour.fulfil = 'fails'
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
-    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:failed`, lines: [expect.stringMatching(/^Why: 0 of 1 order fulfilled .* Qimati1: Shopify timed out/), TYPE_BOX] })
+    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:failed`, lines: [expect.stringMatching(/^Why: 0 of 1 order fulfilled .* Qimati1: Shopify timed out/), OWNER] })
     s.w.behaviour.fulfil = 'lands'
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1 })
     expect(s.w.rows).toMatchObject([{ status: 'fulfilled' }])
@@ -248,6 +276,38 @@ describe('the run itself', () => {
     expect(asked[1]).toEqual(ns.slice(20, 40).map(number)) // then the ones not read yet, before any read again
     expect(asked[2]).toEqual([...ns.slice(40), ...ns.slice(0, 15)].map(number)) // the last five, then the longest unread
     expect(new Set(asked.flat()).size).toBe(45)
+  })
+  it('a slow courier: only a number it answered counts as read, so the run that stops part way never misses the same numbers for ever (partner round 4, failure 7)', async () => {
+    // 20 parcels in one batch; each DTDC call takes a run's time over 18, so a run reads 18 and stops. Four runs.
+    const ns = Array.from({ length: 20 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_300 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: Object.fromEntries(ns.map(n => [number(n), WAITING])), pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    let t = 0
+    const read = s.deps.trails.DTDC!, answered: string[][] = []
+    s.deps.clock = () => t
+    s.deps.trails.DTDC = async numbers => { t += RUN_MS / 18; return read(numbers) }
+    for (const run of [0, 1, 2, 3]) {
+      const at = new Date(NOW.getTime() + run * 600_000)
+      await autoFulfil(at, s.deps)
+      answered.push(ns.map(number).filter(n => s.last()[n].askedAt === at.toISOString()))
+    }
+    expect(answered.map(run => run.length)).toEqual([18, 18, 18, 18])
+    const missed = answered.map(run => ns.map(number).filter(n => !run.includes(n)))
+    expect(missed[0]).toEqual([number(19), number(20)])
+    for (let run = 1; run < 4; run++) expect(missed[run].some(n => missed[run - 1].includes(n))).toBe(false) // never the same twice running
+    expect(s.last()[number(19)]).toMatchObject({ decision: 'wait' }) // read at the second run
+  })
+  it('a parcel waiting on a box (one proven, one not): a line at 21:05, one alert at the 08:50 run if it still waits; never in shadow', async () => {
+    const make = (mode: AutoMode = 'on') => setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED, [X2]: WAITING } })
+    const s = make()
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, fulfilled: 0, alerts: { raised: 0 } }) // 17:30: it waits quietly
+    expect(s.last()[X]).toMatchObject({ decision: 'wait', boxes: [X2] })
+    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 1 } }) // 08:50 the next day
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`,
+      lines: [`Why: ${X2} has no scan from DTDC yet, though the parcel's other box has; it waits.`, OWNER] }])
+    expect(await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
+    const quiet = make('shadow')
+    await autoFulfil(new Date('2026-12-08T03:20:00Z'), quiet.deps)
+    expect(quiet.alertCalls).toEqual([])
   })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
@@ -285,7 +345,7 @@ describe('the run itself', () => {
     const ten = dtdc(10)
     expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), ten.deps)).toMatchObject({ unread: 10, alerts: { raised: 1 } }) // 17:00 IST
     expect([...ten.raised.values()]).toEqual([{ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07', orders: [],
-      headline: 'DTDC\'s tracking could not be read: 0 of 10 numbers answered.', lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Fulfil the parcels that left at the scan in Dispatch (Type box).'] }])
+      headline: 'DTDC\'s tracking could not be read: 0 of 10 numbers answered.', lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', OWNER] }])
     expect(await autoFulfil(new Date('2026-12-07T12:00:00Z'), ten.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
     const nine = dtdc(9)
     expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), nine.deps)).toMatchObject({ alerts: { raised: 0 } })
@@ -328,8 +388,8 @@ describe('the rules, one by one', () => {
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:00:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['pickup_rescheduled'] })
     expect(beforeScan(parcel(), new Map([[X, trail(...BOOKED, ['pickup_completed', '2026-12-07T11:54:00Z'], ['manifest_at_hub', '2026-12-07T11:58:00Z'])]]), booked)).toEqual({ kind: 'wait', unknown: ['manifest_at_hub'] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED]]), booked)).toEqual({ kind: 'wait' }) // the second box not read
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait' }) // every box proven, or it waits
-    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait' })
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, WAITING]]), booked)).toEqual({ kind: 'wait', boxes: [X2] }) // every box proven, or it waits
+    expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, WAITING], [X2, PICKED]]), booked)).toEqual({ kind: 'wait', boxes: [X] })
     expect(beforeScan(parcel({ boxes: [X2] }), new Map([[X, PICKED], [X2, PICKED]]), booked)).toEqual({ kind: 'scan', at, by: 'pickup_completed' })
     expect(beforeScan(parcel({ mismatch: true, courier: 'Delhivery' }), new Map([[X, PICKED]]), booked)).toMatchObject({ kind: 'alert', reason: 'courier_mismatch', at, by: 'pickup_completed' })
     // No booking page (a slip before the print queue): the slip row's own print stands in.
@@ -339,17 +399,20 @@ describe('the rules, one by one', () => {
     const carrying = { id: gid(1), name: 'Qimati1', number: X, courier: 'DTDC' as const }
     const card = (title: string, confirm?: DryAnswer['outcome']['confirm'], lines: DryAnswer['outcome']['lines'] = []): DryAnswer['outcome'] => ({ tone: 'amber', title, say: `${title} said.`, number: X, order: 'Qimati1', lines, fulfilled: 0, ...(confirm ? { confirm } : {}) })
     const confirmOf = (...kinds: [number, string][]): DryAnswer => ({ outcome: card('Confirm', { number: X, lines: kinds.map(([n, kind]) => ({ orderId: gid(n), kind: kind as never })) }, kinds.map(([n]) => ({ orderName: `Qimati${n}`, tone: 'plain' as const, say: `Qimati${n} line.` }))), wrote: null })
-    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }] })
+    expect(plainOf({ outcome: card('Stop'), wrote: 'send' }, carrying)).toEqual({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }], confirm: { number: X, lines: [{ orderId: gid(1), kind: 'fulfil' }] } })
     expect(plainOf({ outcome: card('Not finished'), wrote: 'update' }, carrying)).toMatchObject({ kind: 'alert', reason: 'resent' })
     expect(plainOf({ outcome: card('Stop'), wrote: 'release' }, carrying)).toMatchObject({ kind: 'alert', reason: 'partner' })
     expect(plainOf(confirmOf([2, 'fulfil'], [1, 'fulfil']), carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(2), name: 'Qimati2' }, { id: gid(1), name: 'Qimati1' }], confirm: { number: X } })
-    expect(plainOf(confirmOf([2, 'already'], [1, 'fulfil']), carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }] })
+    const sent = (n: number, number = X) => shopOrder(n, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: `f${n}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number }] }] })
+    expect(plainOf({ ...confirmOf([2, 'already'], [1, 'fulfil']), orders: new Map([[gid(2), sent(2)]]) }, carrying)).toMatchObject({ kind: 'fulfil', send: [{ id: gid(1), name: 'Qimati1' }] })
+    // Already sent, but with another number (partner round 4, failure 6): the whole parcel is a person's.
+    expect(plainOf({ ...confirmOf([1, 'fulfil'], [2, 'already']), orders: new Map([[gid(2), sent(2, 'X1000000099')]]) }, carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2: Qimati2 line.' })
     for (const kind of ['out', 'skip', 'block']) expect(plainOf(confirmOf([2, 'fulfil'], [1, kind]), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati1: Qimati1 line.' })
     // R7.8: held at print, released or lifted since, sent only at a person's confirm, with its own words.
     const travels = 'Qimati1\'s parcel is with DTDC. Qimati2 was on hold and goes with it. Type X1000000001 at the scan in Dispatch (Type box) and confirm.'
-    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'release']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.', next: [travels] })
-    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'lifted']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed; only a person sends it with this parcel.', next: [travels] })
-    expect(plainOf(confirmOf([2, 'already'], [1, 'already']), carrying)).toEqual({ kind: 'done' })
+    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'release']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.', next: [travels], travels: true })
+    expect(plainOf(confirmOf([1, 'fulfil'], [2, 'lifted']), carrying)).toEqual({ kind: 'alert', reason: 'partner', say: 'Qimati2 was on hold when the slip printed; only a person sends it with this parcel.', next: [travels], travels: true })
+    expect(plainOf({ ...confirmOf([1, 'already'], [2, 'already']), orders: new Map([[gid(2), sent(2)]]) }, carrying)).toEqual({ kind: 'done' })
     expect(plainOf({ outcome: card('Already fulfilled'), wrote: null }, carrying)).toEqual({ kind: 'done' })
     for (const title of ['Stop', 'Not a Loupe number', 'Send as usual']) expect(plainOf({ outcome: card(title), wrote: null }, carrying)).toEqual({ kind: 'alert', reason: 'stop', say: `${title} said.` })
   })
@@ -375,24 +438,44 @@ describe('the rules, one by one', () => {
     expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), carrying, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
     expect(plainOf(card('Already fulfilled', null), carrying, mark([1]))).toEqual({ kind: 'done' })
   })
-  it('latePage: a page in another, later print than the booking, under 2 hours before a pickup scan or 4 hours before a later first scan', () => {
-    const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, send = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }]
+  it('leftFrom: the first moment the parcel could have left, DTDC from 15:00, Delhivery from 11:30, or its slip printed inside the window', () => {
+    expect([leftFrom('DTDC', ms('2026-12-07T05:00:00Z')), leftFrom('DTDC', ms('2026-12-07T10:30:00Z')), leftFrom('Delhivery', ms('2026-12-07T05:00:00Z')), leftFrom('Delhivery', ms('2026-12-07T06:30:00Z'))].map(t => new Date(t).toISOString()))
+      .toEqual(['2026-12-07T09:30:00.000Z', '2026-12-07T10:30:00.000Z', '2026-12-07T06:00:00.000Z', '2026-12-07T06:30:00.000Z']) // 15:00, 16:00, 11:30, 12:00 IST
+    expect(LEAVES_FROM).toEqual({ DTDC: 900, Delhivery: 690 })
+  })
+  it('latePage: a page waiting, or printed in another, later print than the booking at or after the parcel could have left, near the proof or after it', () => {
+    // Booked at 10:30 IST (05:00Z): DTDC could take it from 15:00 (09:30Z). Pickup scan 17:24 (11:54Z).
+    const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, one = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }], booked = ms(PRINTED)
     const booking = page(2, PRINTED, 'b1', X), said = (found: ReturnType<typeof latePage>) => found?.say ?? null
-    expect(latePage([booking, page(1, PRINTED, 'b1')], X, send, proof, 'DTDC')).toBeNull()
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b1')], X, send, proof, 'DTDC')).toBeNull() // the same print
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b2')], X, send, proof, 'DTDC')).toMatchObject({ name: 'Qimati1', say: expect.stringMatching(/^Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan/) })
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC')).toBeNull() // a quiet page: no paper
-    expect(latePage([booking, page(1, '2026-12-07T09:55:00Z', 'b2')], X, send, proof, 'DTDC')).not.toBeNull()
-    expect(latePage([booking, page(1, '2026-12-07T09:54:00Z', 'b2')], X, send, proof, 'DTDC')).toBeNull() // 2 hours before
-    expect(latePage([page(1, '2026-12-07T04:00:00Z', 'b0'), booking], X, send, proof, 'DTDC')).toBeNull() // printed before the booking
-    expect(said(latePage([booking], X, [{ ...send[0], printed: null }], proof, 'DTDC'))).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
-    expect(said(latePage([], X, [{ ...send[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC'))).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
-    // Delhivery's pickup scan counts 2 hours; a first proof that is a later scan (DTDC's hub inscan, Delhivery's origin centre) 4.
-    expect(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by: 'UD:X-PPOM' }, 'Delhivery')).toBeNull()
+    const late = (...pages: PageFact[]) => said(latePage([booking, ...pages], X, one, proof, 'DTDC', booked))
+    expect(late(page(1, PRINTED, 'b1'))).toBeNull()
+    expect(late(page(1, '2026-12-07T11:00:00Z', 'b1'))).toBeNull() // printed with the booking
+    expect(late(page(1, '2026-12-07T04:00:00Z', 'b0'))).toBeNull() // before the booking
+    // The partner's round 4, failure 2: 16:45 is more than 2 hours before an 18:50 proof, but after 15:00.
+    expect(said(latePage([booking, page(1, '2026-12-07T11:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T13:20:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/^Qimati1's page printed at 7 Dec, 04:45 pm, after the parcel could have left \(from 7 Dec, 03:00 pm\); its pieces may not be in the parcel\.$/)
+    expect(late(page(1, '2026-12-07T09:31:00Z', 'b2'))).toMatch(/after the parcel could have left/) // 15:01
+    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toMatch(/after the parcel could have left/) // a quiet page counts too
+    expect(late(page(1, '2026-12-07T09:29:00Z', 'b2'))).toBeNull() // 14:59, and more than 2 hours before the scan
+    expect(late(page(1, '2026-12-07T12:00:00Z', 'b2'))).toMatch(/after DTDC's pickup scan at 7 Dec, 05:24 pm/)
+    expect(late(page(1, null, null, null, 'red'))).toBe('Qimati1 has a page waiting to print; its pieces may not be in the parcel.')
+    expect(late(page(1, PRINTED, 'b1'), page(1, null, null, null, 'queued'))).toMatch(/waiting to print/)
+    // Before 15:00, a page under 2 hours before a pickup scan (here 16:00 IST), 4 before a later first scan.
+    expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, one, { at: ms('2026-12-07T10:30:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/at 7 Dec, 02:30 pm, less than 2 hours before DTDC's pickup scan/)
+    expect(latePage([booking, page(1, '2026-12-07T08:29:00Z', 'b2')], X, one, { at: ms('2026-12-07T10:30:00Z'), by: 'pickup_completed' }, 'DTDC', booked)).toBeNull()
     for (const by of ['booked_at_hub', 'intransittohub', 'UD:X-PIOM']) {
-      expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by }, 'DTDC'))).toMatch(/less than 4 hours before DTDC's first scan/)
-      expect(latePage([booking, page(1, '2026-12-07T07:54:00Z', 'b2')], X, send, { at, by }, 'DTDC')).toBeNull()
+      expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, one, { at, by }, 'DTDC', booked))).toMatch(/less than 4 hours before DTDC's first scan/)
+      expect(latePage([booking, page(1, '2026-12-07T07:50:00Z', 'b2')], X, one, { at, by }, 'DTDC', booked)).toBeNull()
     }
+    // Delhivery from 11:30 (06:00Z).
+    expect(said(latePage([booking, page(1, '2026-12-07T06:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T08:00:00Z'), by: 'UD:X-PPOM' }, 'Delhivery', booked))).toMatch(/after the parcel could have left \(from 7 Dec, 11:30 am\)/)
+    expect(latePage([booking, page(1, '2026-12-07T05:50:00Z', 'b2')], X, one, { at: ms('2026-12-07T08:00:00Z'), by: 'UD:X-PPOM' }, 'Delhivery', booked)).toBeNull()
+    // Booked inside the window (15:30): from its own print. Booked the day before: from that day's 15:00.
+    const inside = page(2, '2026-12-07T10:00:00Z', 'b5', X)
+    expect(latePage([inside, page(1, '2026-12-07T09:50:00Z', 'b4')], X, one, proof, 'DTDC', ms('2026-12-07T10:00:00Z'))).toBeNull()
+    expect(said(latePage([inside, page(1, '2026-12-07T10:10:00Z', 'b6')], X, one, proof, 'DTDC', ms('2026-12-07T10:00:00Z')))).toMatch(/from 7 Dec, 03:30 pm/)
+    expect(said(latePage([page(2, '2026-12-06T05:00:00Z', 'b0', X), page(1, '2026-12-07T04:00:00Z', 'b2')], X, one, proof, 'DTDC', ms('2026-12-06T05:00:00Z')))).toMatch(/from 6 Dec, 03:00 pm/)
+    expect(said(latePage([booking], X, [{ ...one[0], printed: null }], proof, 'DTDC', booked))).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
+    expect(said(latePage([], X, [{ ...one[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC', booked))).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
   })
   it('parcelsOf: the live numbers unsettled rows wait on, read by their shape; never a D number or a cancelled one', () => {
     const row = (r: SlipPrintRow, settled = false): MorningSlip => ({ order_id: r.order_id, order_number: r.order_number, strip: r.strip, printed_at: r.printed_at, window_day: null, settled_at: settled ? PRINTED : null })

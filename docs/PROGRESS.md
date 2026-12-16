@@ -130,6 +130,14 @@ gone. `tests/dispatch-auto-clubs.test.ts` reproduces the partner's failure 1 on 
 (guard on the carrying order only, no R7.8 exception, the switch off, the late page on the carrying order only, a fresh
 hold ignored, one box enough) each failed tests. The shared test world moved to `tests/helpers/auto-world.ts`.
 
+**Partner round 4, same night** (lead's points 2, 6, 7 and the trial; branch merged with `claude/auto-main` 9522154 first):
+d5d206a the parcel sent is the parcel checked (boxes held at check and send, the parcel as checked on every send, a partner
+sent with another number is the owner's, the Type box only for an R7.8 partner); 6f14f79 the day report moves to
+`auto-report.ts`; 7e663ae late pages anchored on departure (DTDC 15:00, Delhivery 11:30) and waiting pages, the partner's
+failure 2 reproduced on P1's print and watcher; 4ba7610 no starvation behind a slow courier, a waiting box told; 55a43f5
+shadow as the trial beside the staff's scan (`auto.after_staff`, the trial lines at 21:05, `scripts/auto-trial.ts`). Each
+change failed tests when broken on purpose (seventeen mutations).
+
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
 **Goal this session:** package P2 of the fulfil-auto design (`Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`) for the
