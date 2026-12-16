@@ -5556,6 +5556,13 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     `TOPICS` in `shopify/webhooks.ts`; the 03:00 reconcile or Full reconciliation creates it; the app's
     `read_merchant_managed_fulfillment_orders` covers it). Residual: a notice that arrives after the parcel was sent, or
     never, cannot be seen. The "could not be read" alert names each stuck number, once a day per number.
+  - *Partner round 6.* A hold notice counts up to the moment of each send: the notices are read again just before every
+    send (and before "would fulfil" in shadow), with no cut-off from the run's start. A late-page alert names every late
+    order and never offers the Type box ("Check whether these orders' pieces went in the parcel: ... Ask the owner."). A hold
+    delivery Loupe cannot read is kept as `shopify.hold_unreadable` (topic, time, key names, ids; never a value) and told
+    once a day ("A Shopify hold notice could not be read."). Loupe's own note and tag holds (`slips/plan.ts`, hold words in
+    the note or a tag) make no Shopify hold, so no notice: they stay on the watcher alone. Each extra box keeps its own
+    unread count (`unreadBoxes`, alerted per number at 3 runs), and a proven box beside an unread main warns after 4 hours.
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),

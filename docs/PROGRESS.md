@@ -169,7 +169,10 @@ d7942c1 a Shopify-admin fulfilment counts as sent; 04fc2d5 tests for the two mut
 R7.8 partner named; 2bc65b5 the latest booking of a number counts (a reused number's old proof is `early_proof`). After
 re-check 5 (merged e08eedd): 6ac8e47 page rules and rule tests in their own files; dd3c8c5 one "could not be read" alert per
 number a day; 3e41ee1 Shopify hold notices recorded by the webhook route and read by the job at check and at send (partner
-item 2; the topic is not registered: owner-run).
+item 2; the topic is not registered: owner-run). Partner round 6 (merged d92b470): 07f571e notices count up to each send;
+b6be87c late-page alerts name every late order, never the Type box; 0925ea7 unreadable hold notices kept and told; 9335ba8
+extra boxes counted and told by number, a proven box beside an unread main warns. The read-only scan-stops query for the
+lead is in the scratchpad (not in the repo).
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
