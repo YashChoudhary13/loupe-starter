@@ -136,7 +136,10 @@ sent with another number is the owner's, the Type box only for an R7.8 partner);
 `auto-report.ts`; 7e663ae late pages anchored on departure (DTDC 15:00, Delhivery 11:30) and waiting pages, the partner's
 failure 2 reproduced on P1's print and watcher; 4ba7610 no starvation behind a slow courier, a waiting box told; 55a43f5
 shadow as the trial beside the staff's scan (`auto.after_staff`, the trial lines at 21:05, `scripts/auto-trial.ts`). Each
-change failed tests when broken on purpose (seventeen mutations).
+change failed tests when broken on purpose (seventeen mutations). After re-check 3 (merged tree 8ca1a3f): 3ff6934 a quiet
+page is never late again (P1's test 881aed9 had failed and not compiled on the merged tree) and the departure window is
+P1's constants; 8d9c1b5 one box with the courier and the other not is told after 4 hours, owner and team; e497884 probe F2:
+B stays on A's kept parcel, C's number sends C alone (fails with P1's freeze undone).
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 

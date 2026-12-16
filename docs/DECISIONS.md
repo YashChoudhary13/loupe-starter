@@ -5452,10 +5452,11 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
 - **Partner round 4 (16 Dec evening, lead's rulings; AUTO stays shadow on 17 Dec).**
   - *Late page anchored on departure (failure 2).* The 2 h / 4 h window stays, and any page of any order of the parcel
     printed at or after the first moment the parcel could have left is late: DTDC from 15:00 IST, Delhivery from 11:30
-    (`LEAVES_FROM`, `leftFrom`: that window start on the day the number's slip printed, or the print itself when later). The
-    values are P1's coming cutoff constants, kept in auto.ts until they land in flow/react.ts and are imported. A page still
-    waiting to print (queued, working, red, a question: a held release, a `PROOF_*` page) is late too, and a quiet page counts.
-    The alert is the late page's.
+    (`LEAVES_FROM`, `leftFrom`: that window start on the day the number's slip printed, or the print itself when later), P1's
+    own window constants (`DTDC_WINDOW_FROM`, `DELHIVERY_WINDOW_FROM`, flow/react.ts). A page still waiting to print (queued,
+    working, red, a question: a held release, a `PROOF_*` page) is late too. A page settled quietly (no batch) never counts:
+    it put no paper in the office (P1's test, re-check 4 defect 2; a proven release keeps its number and is told `kept`, a
+    quiet ride is an R7.8 partner). The alert is the late page's.
   - *The checked parcel is the sent parcel (failure 6).* The read-only run reports the orders the engine put in the parcel
     (its row reads) and the carrying slip's boxes. Boxes other than those whose scans were read stop the parcel at the check
     and again at the send (`heldTo`: the live engine's first read, before any write), and every live send carries the parcel
@@ -5466,8 +5467,12 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
     alert ends "Ask the owner." (a partner, a failed send, a changed parcel, a club with the switch off, a silent courier),
     a late page keeps its own line (check the pieces, hold the order, then type), a stop its own sentence.
   - *Starvation (failure 7).* A number counts as asked only when the courier was really sent it, and its `askedAt` moves
-    only when the courier answered for it. A parcel waiting on a box (one proven, one not) keeps those boxes (`boxes`), has
-    its own day-report line and one alert at the 08:50 run while it waits (reason `box_waits`).
+    only when the courier answered for it. A parcel waiting on a box (one proven, one not) keeps those boxes (`boxes`) and has
+    its own day-report line; 4 hours after the first box's scan, one alert to the owner and, once, the team's WhatsApp door
+    ("One box of QimatiN is with DTDC, the other is not." / "Nothing is fulfilled." / "Ask the owner.", reason `box_waits`;
+    re-check 3, defect 2).
+  - *Re-check 3, defect 1 (the partner's failure 2)* is P1's freeze (bc66705): a test on the merged tree (probe F2) shows B
+    staying on A's kept parcel and C's number sending C alone.
   - *Shadow is the trial beside the staff's scan.* In shadow a parcel whose row was settled today is still read; once its
     courier proves it, a parcel someone else fulfilled gets the job's own checks once (`auto.after_staff`: `send`, `held`,
     `kept`, `late_page`), then is read no more. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
