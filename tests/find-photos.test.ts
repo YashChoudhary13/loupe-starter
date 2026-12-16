@@ -39,7 +39,7 @@ describe('the switch', () => {
 describe('one exact pair (planPair)', () => {
   it('fulfils a D sticker on a D slip that is In progress on the hand list, with the orders its row sends', () => {
     const r = row(10306, 'D tracking', { travelsWith: ['Qimati10307'] })
-    expect(plan(10306, 'D1029635237', { slip: dSlip(10306, [[10307, 'PACK']]), row: r })).toEqual({ act: 'fulfil', orderId: gid(10306), travelsWith: ['Qimati10307'] })
+    expect(plan(10306, 'D1029635237', { slip: dSlip(10306, [[10307, 'PACK']]), row: r })).toEqual({ act: 'fulfil', orderId: gid(10306), travelsWith: ['Qimati10307'], held: [] })
   })
   it('fulfils a Tirupati sticker on a Tirupati slip', () => {
     expect(plan(10299, '241600516470', { slip: tSlip(10299), row: row(10299, 'Tirupati') })).toMatchObject({ act: 'fulfil', orderId: gid(10299) })
@@ -278,6 +278,17 @@ describe('a window of photographs (judgePhotos)', () => {
     const beside = window(box, boxRows)
     expect((await judgePhotos([shot('a', ['Qimati10291', 'D1029635239']), shot('b', ['D1029635239'], 'review')], 'on', beside.deps, URL)).person).toContain('D1029635239 is also on a photo without an order barcode. Check it, then type D1029635239 for Qimati10291 on the hand list.')
     expect(beside.push).not.toHaveBeenCalled()
+  })
+  it('sends a parcel naming a cancelled order to a person in the hand list\'s words, and names a held one that stays behind', async () => {
+    const cancelled = window(slips, [row(10306, 'D tracking', { cancelled: ['Qimati10305'] })])
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', cancelled.deps, URL)
+    expect(cancelled.push).not.toHaveBeenCalled()
+    expect(result.person).toEqual(['Qimati10306 was not fulfilled: Qimati10305 is cancelled. Take its items out of this parcel, then type D1029635237 for Qimati10306 on the hand list.'])
+    // A held order its parcel names stays behind, as on the hand list; the report says so.
+    const held = window(slips, [row(10306, 'D tracking', { held: ['Qimati10305'] })])
+    const sent = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', held.deps, URL)
+    expect(held.push).toHaveBeenCalledTimes(1)
+    expect(sent.person).toEqual(["Qimati10305 is on hold. It does not go with D1029635237 (Qimati10306's parcel)."])
   })
   it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
     const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })

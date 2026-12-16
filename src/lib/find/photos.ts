@@ -34,7 +34,8 @@ export interface PairFacts {
   /** Order names that already hold the number: Dispatch parcels, live slips, slips it was cancelled on. */
   use: { orders: string[]; slips: string[]; cancelled: string[] }
 }
-export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
+/** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. */
+export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
 export interface PhotoResult { photos: number; fulfilled: number; would: string[]; booked: number; already: number; person: string[] }
 
 const name = (n: number) => `Qimati${n}`
@@ -109,10 +110,12 @@ export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan
     return person(`${n} is not on the hand list (on hold, or a page of it waits), but its parcel was photographed with ${number}. Ask the owner.`)
   }
   if (!f.row.inProgress) return person(`${n} is not In progress in Shopify, so it was not fulfilled. Retry its In progress mark on Print slips, then type ${number} for it on the hand list.`)
+  // The hand list tells the desk this before Fulfil; a parcel that left cannot be asked, so a person decides.
+  if (f.row.cancelled.length) return person(`${n} was not fulfilled: ${f.row.cancelled.map(other => `${other} is cancelled.`).join(' ')} Take its items out of this parcel, then type ${number} for ${n} on the hand list.`)
   if (f.use.cancelled.length) return person(`${number} was cancelled (${list(f.use.cancelled)}). Check the sticker on ${n}'s parcel.`)
   const holders = [...new Set([...f.use.orders, ...f.use.slips])].filter(other => !box.includes(other))
   if (holders.length) return person(`${number} is already on ${list(holders)}. Check the sticker on ${n}'s parcel.`)
-  return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith] }
+  return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith], held: [...f.row.held] }
 }
 
 export interface PhotoDeps {
@@ -163,7 +166,10 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use }, shots)
       }
       if (plan.act === 'fulfil' && deps.now() - start > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
+      // A held order of the parcel stays behind, as the hand list says; the report names it.
+      const stays = (held: readonly string[]) => { for (const other of held) person.add(`${other} is on hold. It does not go with ${number} (${n}'s parcel).`) }
       if (plan.act === 'fulfil' && mode === 'shadow') {
+        stays(plan.held)
         would.push(`${[n, ...plan.travelsWith].join(' + ')} ${number}`)
         for (const other of [n, ...plan.travelsWith]) done.set(other, number)
         await note(ids, { order: pair.order, kind: pair.kind, number, outcome: 'would_fulfil', travelsWith: plan.travelsWith })
@@ -172,6 +178,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
       if (plan.act === 'fulfil') {
         const outcome = await fulfilTyped({ orderId: plan.orderId, number, travelsWith: plan.travelsWith }, PHOTO_ACTOR, deps.typed)
         fulfilled += outcome.fulfilled
+        if (outcome.fulfilled) stays(plan.held)
         if (outcome.ok) for (const other of [n, ...plan.travelsWith]) done.set(other, number)
         if (outcome.ok && !outcome.fulfilled) already.add(pair.order)
         const left = outcome.lines.filter(line => !line.sent).map(line => line.say)
