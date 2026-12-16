@@ -11,6 +11,7 @@ import { slipMarks } from '@/lib/dispatch/scan-slips'
 import { supabasePushStore } from '@/lib/dispatch/store'
 import { typedDeps } from '@/lib/dispatch/typed'
 import { handList } from '@/lib/flow/dispatch-views'
+import { handCourier } from '@/lib/flow/summary'
 import { makeThumbnail } from '@/lib/images/image'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -280,8 +281,11 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   return { duplicate: false }
 }
 
-/** How long the end of a window waits for the decoding queue, and a decode for its photograph from storage. */
-export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000 }
+/** How long the end of a window waits for the decoding queue, and a decode for its photograph from storage; `pauseMs`
+ * between the report's messages (the bot answers Loupe before it sends to WhatsApp, so back-to-back messages can arrive
+ * out of order). Five messages add 8 s after the decisions, inside the time the 60 s budget leaves before Cloudflare's
+ * 100 s. */
+export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000, pauseMs: 2_000 }
 let decoding: Promise<void> = Promise.resolve()
 const decodingNow = new Set<string>() // photographs handed in and not decoded yet
 /** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it, a while at most). */
@@ -321,12 +325,15 @@ function decodeLater(id: string, storageKey: string): void {
     .finally(() => { decodingNow.delete(id) })
 }
 
-/** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph: never one it lists as
- * staying out (HOLD), which Find would then show in a parcel it was never in. None when the slip is unreadable. */
+/** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph. A HOLD entry means two
+ * things: on a slip numbered by hand (D tracking, Tirupati, India Post …) an order that stays out, never filed here, or Find
+ * would show it in a parcel it was never in; on a booked slip an older order brought from hold into the parcel (R3.4,
+ * R7.8), filed with it. None when the slip is unreadable. */
 async function stripOrders(order: number): Promise<number[]> {
   try {
     const [slip] = (await loadRowsByNumbers([order])).sort((a, b) => b.printed_at.localeCompare(a.printed_at))
-    return [...new Set((slip?.strip.with ?? []).filter(item => item.status !== 'HOLD').map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
+    const byHand = !!slip && !!handCourier(slip.strip)
+    return [...new Set((slip?.strip.with ?? []).filter(item => !(byHand && item.status === 'HOLD')).map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
   } catch { return [] }
 }
 
@@ -474,8 +481,11 @@ export async function finishWindow(windowId: string, note: string | null = null)
     const { data: first } = await db.from('parcel_windows').select('report, report_sent').eq('id', windowId).maybeSingle<{ report: string | null; report_sent: boolean | null }>()
     return { report: first?.report ?? report, sent: first?.report_sent === true }
   }
-  let sent = true // every message, in order; one that fails does not stop the rest
-  for (const part of parts) sent = (await sendWindowReport(window.reply_to, window.phone_number_id, part)) && sent
+  let sent = true // every message, in order, a pause between them; one that fails does not stop the rest
+  for (const [at, part] of parts.entries()) {
+    if (at) await after(WINDOW_WAITS.pauseMs)
+    sent = (await sendWindowReport(window.reply_to, window.phone_number_id, part)) && sent
+  }
   if (sent) {
     const { error: sentError } = await db.from('parcel_windows').update({ report_sent: true }).eq('id', windowId)
     if (sentError) console.error('find: the report was sent, but that was not recorded:', sentError.message)

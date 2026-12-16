@@ -195,8 +195,9 @@ sender gets one report; behind `PHOTO_FULFIL`, off by default. Then review 1 (in
 - Review 2 (the lead's reviewer, on 5e02733): seven items, one commit each, test first (826fe35 HOLD entries, e37b9a4 a
   second X photo, 5b8e780 waiting travellers, d004028 Claude-filed orders and a reader that did not run, a2ab658 waiting
   only with AUTO_FULFIL on, 87daa08 the report in up to five messages and lines back in To check, 5acb7b2 bounded waits),
-  and the mutation survivors killed (c26d99a).
-- New tests: `find-decode` (12), `find-photos` (42), `find-window-photos` (21), `find-routes-import` (2), on drawn barcodes
+  and the mutation survivors killed (c26d99a). Re-check: HOLD entries kept on booked slips (8ecd5f6), its uncaught
+  mutations killed (1952c93), 2 s between the report's messages (426c62e).
+- New tests: `find-decode` (12), `find-photos` (43), `find-window-photos` (24), `find-routes-import` (2), on drawn barcodes
   and stand-ins, never a real photograph or a live system. Whole suite: 209 files pass, the 23 that fail are the database
   and Shopify-secret tests that refuse on this Mac, the same 23 on f2cdd69. tsc, eslint and next build clean.
 

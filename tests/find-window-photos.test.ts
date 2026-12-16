@@ -64,6 +64,7 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 
 import { claimWindow, decodedSoFar, finishWindow, gateWindow, storeWindowPhoto, WINDOW_WAITS } from '@/lib/find/server'
+const PAUSE_AS_SHIPPED = (WINDOW_WAITS as { pauseMs?: number }).pauseMs
 import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
 
 const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
@@ -72,7 +73,8 @@ async function photo(texts: string[]): Promise<Buffer> {
   const layers = await Promise.all(texts.map(async (text, at) => ({ input: await bar(text), left: 150 + at * 650, top: 200 + at * 250 })))
   return sharp({ create: { width: 1600, height: 900, channels: 3, background: '#c9b28f' } }).composite(layers).jpeg({ quality: 80 }).toBuffer()
 }
-const clubSlip = { order_number: 10306, printed_at: '2026-12-16T05:00:00Z', strip: { with: [{ number: 10307, status: 'PACK' }, { number: 10301, status: 'HOLD' }] } } as unknown as SlipPrintRow
+// A D tracking slip (numbered by hand) whose strip sends 10307 and keeps 10301 out (HOLD).
+const clubSlip = { order_number: 10306, printed_at: '2026-12-16T05:00:00Z', strip: { carrier: 'DTDC', dTracking: true, with: [{ number: 10307, status: 'PACK' }, { number: 10301, status: 'HOLD' }] } } as unknown as SlipPrintRow
 const inserted = (table: string) => db.writes.filter(write => write.table === table && write.op === 'insert').map(write => write.value as Record<string, unknown>)
 const updated = () => db.writes.filter(write => write.table === 'parcel_photos' && write.op === 'update')
 /** The bot's request, then the decoding that follows its answer. */
@@ -86,6 +88,7 @@ async function store(texts: string[], filename = 'wa-1.jpg') {
 beforeEach(() => {
   db.window = { id: KEY.window, reply_to: KEY.to, phone_number_id: KEY.phoneNumberId, created_at: '2026-12-16T11:00:00Z', ended_at: '2026-12-16T11:30:00Z', claimed_at: null, claims: 1, reported_at: null, report: null, report_sent: null }
   db.staleWindow = null; db.rows = []; db.events = []; db.writes = []; db.eventFails = false; mocks.objects.clear(); mocks.reads = []
+  Object.assign(WINDOW_WAITS, { pauseMs: 0 }) // no pause between a test's messages, unless the test says so
   mocks.slips.mockReset().mockResolvedValue([clubSlip])
   mocks.judge.mockReset()
   vi.stubEnv('AUTH_BASE_URL', 'https://loupe.example')
@@ -135,6 +138,18 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
     expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: 'Arrived after its tracking window was read.' })])
     expect(updated()).toEqual([])
     expect(inserted('events')).toEqual([])
+  })
+  it('on: files a pair under a held order its booked slip brings into the parcel, never one a hand-numbered slip keeps out', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    // A booked slip (its own X number): a HOLD entry is an older order brought from hold into this parcel (R3.4, R7.8).
+    mocks.slips.mockResolvedValue([{ ...clubSlip, strip: { ...clubSlip.strip, dTracking: undefined, tracking: { number: 'X1011864850', addressKey: 'k' } } }])
+    await store(['Qimati10306', 'D1029635237'], 'wa-40.jpg')
+    expect(updated()[0].value).toMatchObject({ order_numbers: [10306, 10307, 10301] })
+    // A D tracking slip, numbered by hand: a HOLD entry stays out of the parcel.
+    db.writes = []
+    mocks.slips.mockResolvedValue([clubSlip])
+    await store(['Qimati10306', 'D1029635237'], 'wa-41.jpg')
+    expect(updated()[0].value).toMatchObject({ order_numbers: [10306, 10307] })
   })
   it('on: a pair whose slip cannot be read is filed under its order alone', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
@@ -272,6 +287,42 @@ describe('the end of the window (finishWindow)', () => {
     db.rows = [{ id: rows[1].id, filename: 'wa-1.jpg', storage_key: 'parcels/2026-12-16/1.jpg' }]
     expect(await claimWindow('canada-1')).toEqual({ id: KEY.window, photos: [{ id: rows[1].id, filename: 'wa-1.jpg', url: 'https://storage.example/x' }] })
     expect(db.writes.filter(write => write.table === 'parcel_windows').map(write => write.value)).toEqual([expect.objectContaining({ claims: 2, runner: 'canada-1' })])
+  })
+  it('keeps sending in order after one message fails, and records the report as not sent', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    const texts: string[] = []
+    const posts = vi.fn(async (_url: string, init: RequestInit) => {
+      const text = JSON.parse(String(init.body)).text as string
+      if (!texts.includes(text)) texts.push(text)
+      return new Response(null, { status: texts.indexOf(text) === 1 ? 500 : 200 }) // the second message never lands
+    })
+    vi.stubGlobal('fetch', posts)
+    db.rows = rows
+    const person = Array.from({ length: 120 }, (_, at) => `Qimati${10000 + at}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+    mocks.judge.mockResolvedValue({ ...result, person })
+    const { report, sent } = await finishWindow(KEY.window)
+    expect(texts.length).toBeGreaterThanOrEqual(3)
+    expect(texts.join('\n\n')).toBe(report) // every message tried, in order, the third after the failed second
+    expect(sent).toBe(false)
+    expect(db.writes.some(write => write.table === 'parcel_windows' && (write.value as { report_sent?: boolean }).report_sent === true)).toBe(false)
+    vi.unstubAllGlobals()
+  })
+  it('pauses 2 s between the report\'s messages: the bot answers Loupe before it sends, so they would cross', async () => {
+    expect(PAUSE_AS_SHIPPED).toBe(2_000)
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    Object.assign(WINDOW_WAITS, { pauseMs: 120 })
+    const at: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async () => { at.push(Date.now()); return new Response(null, { status: 200 }) }))
+    db.rows = rows
+    mocks.judge.mockResolvedValue({ ...result, person: Array.from({ length: 60 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) })
+    await finishWindow(KEY.window)
+    expect(at.length).toBeGreaterThan(1)
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(110)
+    vi.unstubAllGlobals()
   })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
