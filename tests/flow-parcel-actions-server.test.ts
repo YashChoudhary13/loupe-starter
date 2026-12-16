@@ -76,7 +76,7 @@ describe('Change courier (R5.4)', () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k', boxes: [{ number: B2 }] } })
     expect(await changeCourierAction(9801, 'Speed Post')).toEqual({ ok: true, message: `${X1} and ${B2} are cancelled. Qimati9801's new slip with India Post prints with the next print.` })
     expect(m.calls).toEqual([`cancel ${X1}`, `cancel ${B2}`, 'queue courier'])
-    expect(m.cancel).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, courier: 'DTDC', number: X1, reason: 'courier', by: OWNER.email })
+    expect(m.cancel).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, courier: 'DTDC', number: X1, reason: 'courier', by: OWNER.email, deliberate: true }) // D215 seam C: his own button
     expect(m.queue).toHaveBeenCalledWith({ orderId: 'gid://shopify/Order/9801', orderNumber: 9801, kind: 'courier', detail: { courier: 'Speed Post' }, by: OWNER.email })
   })
   it('D215 re-check 3, fix 3: a number kept with the courier: nothing cancelled, nothing queued, the owner told why', async () => {
@@ -150,7 +150,7 @@ describe('Send again (R5.6)', () => {
     put(left(9801, [X1]), { tracking: { number: X1, addressKey: 'k', resent: [{ number: R1, at: '2026-12-08T05:00:00Z', courier: 'DTDC' }] } })
     expect(await sendAgainAction(9801, [])).toEqual({ ok: true, message: `${R1} is cancelled. Qimati9801's new number is booked and printed with the next print. Scan it at the table to send the parcel.` })
     expect(m.calls).toEqual([`cancel ${R1}`, 'queue resend'])
-    expect(m.cancel).toHaveBeenCalledWith(expect.objectContaining({ number: R1, courier: 'DTDC', reason: 'rebook' }))
+    expect(m.cancel).toHaveBeenCalledWith(expect.objectContaining({ number: R1, courier: 'DTDC', reason: 'rebook', deliberate: true }))
   })
   it('an order still in the office is refused', async () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })

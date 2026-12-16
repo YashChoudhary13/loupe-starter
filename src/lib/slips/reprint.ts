@@ -1,7 +1,8 @@
 import type { CourierLabel } from '@/lib/couriers/types'
-import type { CancelInput } from '@/lib/flow/cancels'
+import type { CancelAnswer, CancelInput } from '@/lib/flow/cancels'
 import type { QueuePageInput } from '@/lib/flow/pages'
 import { liveNumbers } from '@/lib/flow/numbers'
+import { WAITS } from '@/lib/flow/react'
 import { addressKey } from './dtdc'
 import type { PrintDeps } from './print'
 import { NEED_ADDRESS, type SlipOrder, type SlipPrintRow } from './types'
@@ -12,7 +13,7 @@ export class NewPageQueued extends Error { constructor(message: string) { super(
 export interface ReprintDeps {
   readOrders: PrintDeps['readOrders']
   loadRow(orderNumber: number): Promise<SlipPrintRow | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
+  requestCancel(input: CancelInput): Promise<CancelAnswer>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
   /** D216: Delhivery's label, read again for a slip that printed without it. */
   label?(number: string): Promise<CourierLabel>
@@ -29,7 +30,11 @@ export async function reprintOne(orderNumber: number, by: string, deps: ReprintD
   const gotAddress = stored.strip.flags.includes(NEED_ADDRESS) && !!order.shippingAddress?.address1
   const live = stored.strip.tracking?.number, moved = !!live && stored.strip.tracking!.addressKey !== addressKey(order)
   if (open && (gotAddress || moved)) {
-    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) if (await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by }) === 'kept') throw new NewPageQueued(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner.`) // its further boxes too (R5.5); D215
+    if (moved) for (const { courier, number } of liveNumbers(stored.strip)) { // its further boxes too (R5.5)
+      const answer = await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by })
+      if (answer === 'kept') throw new NewPageQueued(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner.`) // D215
+      if (answer === 'morning' || answer === 'unread') throw new NewPageQueued(`${order.name}: ${WAITS[answer]}`) // D215 seam C: no page, nothing cancelled
+    }
     const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })
     throw new NewPageQueued(`${order.name}'s address ${gotAddress ? 'arrived' : 'changed'} after its slip printed${moved ? `, so its number ${live} is cancelled` : ''}. ${queued === 'already' ? 'Its new slip is already waiting' : 'A new slip is queued'}: it prints with the next print (press Print, or the office PC within 3 minutes).`)
   }

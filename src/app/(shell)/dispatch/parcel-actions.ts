@@ -105,7 +105,7 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
     const cancelled: string[] = []
     try {
       for (const live of liveNumbers(f.row.strip)) {
-        if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
+        if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by, deliberate: true }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
         cancelled.push(live.number)
       }
       const queued = await page(f, 'courier', by, { courier })
@@ -143,7 +143,7 @@ export async function sendAgainAction(orderNumber: number, alsoGoes: readonly st
     if ([...card.alsoGoes].sort().join() !== [...alsoGoes].sort().join()) return { ok: false, message: `The parcel changed since you looked: it carried ${card.alsoGoes.join(', ') || `only Qimati${n}`}. Look it up again.` }
     if (card.unused) {
       const courier = f.row.strip.tracking?.resent?.find(sent => sent.number === card.unused)?.courier ?? resendCourier(f.row.strip)
-      await requestCancel({ orderId: f.order.id, orderNumber: n, courier, number: card.unused, reason: 'rebook', by })
+      await requestCancel({ orderId: f.order.id, orderNumber: n, courier, number: card.unused, reason: 'rebook', by, deliberate: true })
     }
     try {
       const queued = await page(f, 'resend', by)

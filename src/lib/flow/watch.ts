@@ -8,7 +8,7 @@ import { readFlowOrders, updatedOrderIds } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
-import { isKept, keepPicked, requestCancel, type CancelInput } from './cancels'
+import { isKept, keepPicked, requestCancel, type CancelAnswer, type CancelInput } from './cancels'
 import { istDay, windowDay } from './day'
 import { liveNumbers } from './numbers'
 import { dropPages, queuePage, type QueuePageInput } from './pages'
@@ -73,7 +73,7 @@ export interface WatchDeps {
   dropPages(orderId: string, reason: string, by: string): Promise<number>
   /** `flow_request_cancel`: queues the cancel and takes the number out of use in one statement. 'unknown': the row no
    * longer holds that number (B booked or moved it meanwhile); nothing was queued, nothing changed. */
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
+  requestCancel(input: CancelInput): Promise<CancelAnswer>
   /** H: 'already' (a repeated key) is no change; any other answer is. */
   /** H (D198): stores the alert, then sends it; never throws. 'already' = this key was raised before (no change);
    * 'failed' = it could not be stored, so the tick stops this order and raises it again next time. */
@@ -91,14 +91,21 @@ export interface LateProof {
 }
 export interface WatchOutcome { at: string; skipped?: true; read: number; swept: number | null; changed: number; failed: { order: string; error: string }[] }
 
-/** Applies one action; true when it changed something (an answer of 'already' changed nothing). */
-async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean> {
+/** Applies one action; true when it changed something (an answer of 'already' changed nothing). 'waits': requestCancel held the
+ * cancel back (D215 seam C), so the row is not settled this time and the next read asks again. */
+async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date): Promise<boolean | 'waits'> {
   const order = { orderId: row.order_id, orderNumber: row.order_number, by: ACTOR }
   switch (action.do) {
-    case 'cancel': return (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })) === 'requested'
+    case 'cancel': {
+      const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason })
+      return answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
+    }
     case 'ask': {
       const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
-      return asked === 'unproven' ? (await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: 'hold' })) === 'requested' : asked
+      if (asked !== 'unproven') return asked
+      let cancelled = false // every box unproven: every number goes, as R4.1
+      for (const number of action.numbers) cancelled = (await deps.requestCancel({ ...order, courier: action.courier, number, reason: 'hold' })) === 'requested' || cancelled
+      return cancelled
     }
     case 'drop': return (await deps.dropPages(row.order_id, action.reason, ACTOR)) > 0
     case 'queue': {
@@ -119,19 +126,23 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date):
 /** D215 (review, defect 1): a late hold's wait has ended, so the courier is asked before its number is cancelled. Proven: it is
  * not cancelled, it is kept as picked up, and the owner and the team are told once. Not known (not read, an unknown event): nothing
  * is cancelled, the next sweep asks again, and the owner hears "could not be read" once a day. 'unproven': cancelled as R4.1. */
-async function ask(row: WatchRow, { courier, number }: Extract<Action, { do: 'ask' }>, proof: LateProof, deps: WatchDeps, now: Date): Promise<boolean | 'unproven'> {
-  if (await proof.kept(courier, number)) return false // found with the courier before: the owner decides
-  const booked = row.booked?.[number]
-  const answer = (await proof.read(courier, [number], new Map(booked ? [[number, Date.parse(booked)]] : []))).get(number) ?? { state: 'unknown', why: 'not read' }
-  if (answer.state === 'unproven') return 'unproven'
+async function ask(row: WatchRow, { courier, numbers }: Extract<Action, { do: 'ask' }>, proof: LateProof, deps: WatchDeps, now: Date): Promise<boolean | 'unproven'> {
+  if ((await Promise.all(numbers.map(number => proof.kept(courier, number)))).every(Boolean)) return false // found with the courier before: the owner decides
+  const answers = await proof.read(courier, numbers, new Map(numbers.flatMap(number => (row.booked?.[number] ? [[number, Date.parse(row.booked[number]!)] as [string, number]] : []))))
+  const picked = numbers.map(number => answers.get(number) ?? { state: 'unknown' as const, why: 'not read' })
+  if (picked.every(answer => answer.state === 'unproven')) return 'unproven'
+  // Seam B: one decision for the order's boxes. Any box not read waits; every box proven, or some proven and some not, keeps them all.
   const when = (at: number) => `${new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })} on ${new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}`
-  const alert: AlertInput = answer.state === 'proven'
-    ? { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${number}`, headline: `${row.order_name} was put on hold after the pickup time, but ${courier} has the parcel (${answer.by}, ${when(answer.at)}).`, lines: [`Its number ${number} is not cancelled.`, 'Ask the owner.'], orders: [row.order_number] }
-    : { kind: 'cancel_failed', key: `cancel_failed:${courier}:${number}:unread:${istDay(now)}`, headline: `${row.order_name}'s ${courier} number ${number} is not cancelled: ${courier} could not be read (${answer.why}).`, lines: [`It was put on hold after the pickup time. Loupe asks ${courier} again at the next sweep, every 30 minutes.`], orders: [row.order_number] }
+  const unread = picked.find(answer => answer.state === 'unknown'), proven = picked.flatMap(answer => (answer.state === 'proven' ? [answer] : [])), mixed = !unread && proven.length < numbers.length
+  const not = numbers.filter((_, at) => picked[at]!.state !== 'proven'), first = proven.sort((a, b) => a.at - b.at)[0], many = numbers.length > 1
+  const alert: AlertInput = unread
+    ? { kind: 'cancel_failed', key: `cancel_failed:${courier}:${numbers[0]}:unread:${istDay(now)}`, headline: `${row.order_name}'s ${courier} number${many ? 's' : ''} ${numbers.join(', ')} ${many ? 'are' : 'is'} not cancelled: ${courier} could not be read (${unread.state === 'unknown' ? unread.why : ''}).`, lines: [`It was put on hold after the pickup time. Loupe asks ${courier} again at the next sweep, every 30 minutes.`], orders: [row.order_number] }
+    : mixed ? { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${numbers[0]}:mixed`, headline: `${row.order_name} was put on hold after the pickup time: one box is with the courier, one is not.`, lines: [`${courier} has ${numbers.filter(number => !not.includes(number)).join(', ')}; not ${not.join(', ')}.`, 'Nothing is cancelled. Ask the owner.'], orders: [row.order_number] }
+      : { kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${numbers[0]}`, headline: `${row.order_name} was put on hold after the pickup time, but ${courier} has the parcel (${first!.by}, ${when(first!.at)}).`, lines: [`Its number${many ? 's' : ''} ${numbers.join(', ')} ${many ? 'are' : 'is'} not cancelled.`, 'Ask the owner.'], orders: [row.order_number] }
   const raised = await deps.raiseAlert(alert)
   if (raised === 'failed') throw new Error(`The alert ${alert.key} could not be stored.`)
-  if (answer.state === 'proven') await proof.keep({ orderId: row.order_id, orderNumber: row.order_number, courier, number, reason: 'hold', by: ACTOR }) // after its alert, so a failed keep asks again
-  return answer.state === 'proven' || raised === 'raised'
+  if (!unread) for (const number of numbers) await proof.keep({ orderId: row.order_id, orderNumber: row.order_number, courier, number, reason: 'hold', by: ACTOR }) // after its alert, so a failed keep asks again
+  return !unread || raised === 'raised'
 }
 
 /** `clock` is wall time, for the lease only; `now` is the tick's time for every rule. */
@@ -173,7 +184,15 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     }
     const run = (rows: readonly WatchRow[]) => each(rows, async (row, order) => {
       const changed: Action[] = []
-      try { for (const action of react(row, order, now, ctx)) if (await apply(row, action, deps, now)) changed.push(action) }
+      let waits = false
+      try {
+        for (const action of react(row, order, now, ctx)) {
+          if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
+          const done = await apply(row, action, deps, now)
+          if (done === 'waits') waits = true
+          else if (done) changed.push(action)
+        }
+      }
       catch (cause) { fail(row, cause) }
       if (!changed.length) return
       outcome.changed += changed.length

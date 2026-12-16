@@ -1,10 +1,13 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { proofReader } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { raiseAlert } from './alerts'
+import { istDay } from './day'
+import { lateCancel } from './react'
 import type { AlertInput, CancelReason } from './types'
 
 /**
@@ -16,7 +19,12 @@ import type { AlertInput, CancelReason } from './types'
  * accepts a cancel for a parcel already in transit: any state but booked or cancelled alerts the owner (design 2.4 point
  * 23); a read that fails is tried on the next runs, three reads in all.
  */
-export interface CancelInput { orderId: string; orderNumber: number; courier: CourierId; number: string; reason: CancelReason; by: string }
+export interface CancelInput { orderId: string; orderNumber: number; courier: CourierId; number: string; reason: CancelReason; by: string
+  /** D215 seam C: the owner's own button (Change courier, Send again): never held back by `lateChange`. */
+  deliberate?: true }
+/** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
+export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread'
+const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced' }
 export type CancelState = 'due' | 'working' | 'tracking' | 'done' | 'picked_up' | 'gave_up'
 /** `done_at` set while the row is claimed: the courier cancelled it and its tracking read is still owed (`track_tries` so far). */
 export interface NumberCancel { id: string; order_id: string; order_number: number; courier: CourierId; number: string; reason: CancelReason; state: CancelState; tries: number; track_tries: number; next_try_at: string; last_error: string | null; lease_token: string | null; created_at: string; done_at: string | null }
@@ -46,15 +54,34 @@ export async function keepPicked(input: CancelInput): Promise<void> {
  * 'already' when this number was queued before; the row is still made safe. 'unknown': the row never held this number
  * (review-b N2), so nothing is queued. 'kept' (D215, AUTO_FULFIL on): the courier has the parcel; nothing is cancelled or
  * moved, and the owner and the team are told once; a page that wanted it gone stops rather than books a second number. */
-export async function requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'> {
-  if (serverEnv.autoFulfil === 'on' && await isKept(input.courier, input.number)) {
-    void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [input.orderNumber] })
-    return 'kept'
-  }
+export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
+  const late = serverEnv.autoFulfil !== 'on' ? null : (await isKept(input.courier, input.number)) ? 'kept' : input.deliberate ? null : await lateChange(input)
+  if (late === 'kept') void raiseAlert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${input.courier}:${input.number}:kept`, headline: `Qimati${input.orderNumber}'s parcel is already with ${input.courier} (${input.number}).`, lines: ['Loupe changed nothing.', 'Ask the owner.'], orders: [input.orderNumber] })
+  if (late) return late
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
   if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
+}
+
+/** D215 seam C (partner review 3, failure 3): the one place every automatic cancel passes (an address change, Reprint, the bag rule's
+ * courier change, a club rule, an order cancelled in Shopify; the late hold's own wait is the watcher's). A number whose page printed
+ * before a pickup it could have gone with is not cancelled in the night after it ('morning'; the owner and the team are told once,
+ * with the reason); by day the courier is asked first: proven keeps it ('kept'), not read waits ('unread'), unproven goes on (null). */
+async function lateChange(input: CancelInput): Promise<'kept' | 'morning' | 'unread' | null> {
+  const { data, error } = await supabaseServer().from('slip_pages').select('printed_at').eq('shop_domain', shop()).eq('booked_number', input.number).not('printed_at', 'is', null).order('printed_at').limit(1)
+  if (error) throw new Error('The slip pages could not be read.')
+  const booked = (data?.[0] as { printed_at?: string } | undefined)?.printed_at, late = booked ? lateCancel(input.courier, booked, new Date()) : null
+  if (late instanceof Date) {
+    void raiseAlert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${input.orderNumber}:${istDay(late)}:${input.number}:${input.reason}`, headline: `Qimati${input.orderNumber} changed after the pickup time: ${WHY[input.reason]}.`, lines: [`Its ${input.courier} number ${input.number} is not cancelled, and no new number is booked.`, `If the parcel is still in the office, keep it back. Loupe asks ${input.courier} from 9:00 am.`], orders: [input.orderNumber] })
+    return 'morning'
+  }
+  if (!late) return null
+  const answer = (await proofReader(serverEnv, fetch, 4_000)(input.courier, [input.number], new Map([[input.number, Date.parse(booked!)]]), Date.now() + 8_000)).get(input.number)
+  if (answer?.state === 'unproven') return null
+  if (answer?.state !== 'proven') return 'unread'
+  await keepPicked(input)
+  return 'kept'
 }
 
 export interface CancelDeps {

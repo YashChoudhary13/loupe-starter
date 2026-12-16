@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { ProofRead } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
-import type { CancelInput } from '@/lib/flow/cancels'
+import type { CancelAnswer, CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
-import { drop, FIRST, patch, red, why, work, type CourierHealth, type Ctx, type Ready } from './book'
+import { drop, FIRST, patch, stopped, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
@@ -100,7 +100,7 @@ export interface PrintStore {
   setTracking(orderId: string, tracking: Record<string, unknown>, patch?: Record<string, unknown>): Promise<SlipStrip | null>
   book(input: BookInput): Promise<SlipStrip | null>
   patchStrip(orderId: string, patch: Record<string, unknown>): Promise<SlipStrip | null>
-  requestCancel(input: CancelInput): Promise<'requested' | 'already' | 'unknown' | 'kept'>
+  requestCancel(input: CancelInput): Promise<CancelAnswer>
   /** D215 (re-check 3, fix 3): a number proven with the courier at release, kept as the watcher's `ask` keeps it (`keepPicked`). */
   keep(input: CancelInput): Promise<void>
   queuePage(input: QueuePageInput): Promise<'queued' | 'already'>
@@ -423,7 +423,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
         if (kept.get(page.order_id) === page) ctx.ahead.delete(page.order_id)
         const done = await work(page, ctx)
         if (done) { ready.push(done); booked ||= !!done.booked || page.kind === 'courier' } // R1.11: a courier page also settles what waited for it
-      } catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') } // a booking sent before the stop keeps its reference: recover() settles it
+      } catch (cause) { await stopped(ctx, page, cause) } // a booking sent before the stop keeps its reference: recover() settles it
     }
     if (booked) await again(ctx, same, lock, ready)
     // A page that follows prints its order's slip as this request leaves it, when the change it follows printed now, or printed
@@ -473,7 +473,7 @@ async function again(ctx: Ctx, same: readonly string[], lock: string | null, rea
   for (const page of pages.sort((a, b) => a.order_number - b.order_number)) {
     ctx.printing.add(page.order_id)
     try { const done = await work(page, ctx); if (done) ready.push(done) }
-    catch (cause) { await red(ctx, page, 'check', `Loupe stopped on this page: ${why(cause)}. It is tried again in 5 minutes.`, 'ERROR') }
+    catch (cause) { await stopped(ctx, page, cause) }
   }
 }
 

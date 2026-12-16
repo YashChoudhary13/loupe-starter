@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { addressHash, lateHold, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
+import { addressHash, lateCancel as cancelWhen, lateHold, react, slipLines, type Action, type FlowOrder, type WatchContext, type WatchRow } from '@/lib/flow/react'
 import { ALERT_CHANNELS } from '@/lib/flow/types'
 import type { SlipStrip } from '@/lib/slips/types'
 
@@ -37,7 +37,7 @@ function after(r: WatchRow, actions: readonly Action[]): WatchRow {
 }
 const cancel = (number = 'X100'): Action => ({ do: 'cancel', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', number, reason: 'hold' })
 /** What a late hold's wait ends with (review, defect 1b): the watcher asks the courier before any cancel. */
-const lateCancel = (number = 'X100'): Action => ({ do: 'ask', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', number })
+const lateCancel = (number = 'X100'): Action => ({ do: 'ask', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', numbers: [number] })
 const held = (at: Date): Action => ({ do: 'held', at: at.toISOString() })
 const late = (key: string, headline: string, last: string): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key, headline, lines: ['If the parcel is still in the office, take it out.', last], orders: [9801] } })
 const PRINTED = ist(7, '10:30')
@@ -113,9 +113,9 @@ describe('D215: AUTO_FULFIL=on, Delhivery (from 11:30, its pickup comes from 11:
 })
 
 describe('D215: AUTO_FULFIL=on leaves everything else as it was', () => {
-  it('a parcel with no number of its own (a rider, D tracking) gets R4.8\'s alert as today', () => {
-    const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
-    expect(react(riding, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([
+  it('a parcel with no number of its own and no carrier (D tracking) gets R4.8\'s alert as today', () => {
+    const dSeries = row(PRINTED, { carrier: 'DTDC', dTracking: true })
+    expect(react(dSeries, onHold, ist(7, '16:45'), ON_CLOSED)).toEqual([
       { do: 'alert', alert: { kind: 'hold_after_cutoff', key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after the 4:30 pm cutoff.', lines: ['Courier: DTDC. No number of its own to cancel.', 'Make sure its parcel does not leave.'], orders: [9801] } },
       held(ist(7, '16:45'))])
   })
@@ -174,5 +174,42 @@ describe('D215 review, defect 1d: with the switch not on, react asks nothing and
       }
     }
     expect(answers).toBeGreaterThan(2000)
+  })
+})
+
+describe('D215 seam B (partner review 3, failure 4): a parcel of several boxes is asked about as one order', () => {
+  it('when the wait ends, one ask names every live number of the order, a box booked later too', () => {
+    const boxed = row(PRINTED, { carrier: 'DTDC', tracking: { number: 'X100', addressKey: '', boxes: [{ number: 'X101' }] } }, { booked: { X100: PRINTED.toISOString(), X101: ist(7, '17:00').toISOString() }, held_at: ist(7, '17:10').toISOString() })
+    expect(react(boxed, onHold, ist(8, '09:00'), ON_CLOSED)).toEqual([{ do: 'ask', courier: 'DTDC', numbers: ['X100', 'X101'] }])
+  })
+})
+
+describe('D215 seam D (partner review 3, failure 1): a printed rider put on hold is told at once, at any hour', () => {
+  const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
+  const told = (at: Date): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).'], orders: [9801] } })
+  it('on: at 14:00 with the office open, and at 17:00 in place of R4.8\'s words, one alert; once', () => {
+    expect(react(riding, onHold, ist(7, '14:00'), ON_OPEN)).toEqual([told(ist(7, '14:00')), held(ist(7, '14:00'))])
+    expect(react(riding, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([told(ist(7, '17:00')), held(ist(7, '17:00'))])
+    expect(react({ ...riding, held_at: ist(7, '14:00').toISOString() }, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([])
+  })
+  it('off: as today (nothing in office hours; R4.8\'s words after the cutoff)', () => {
+    expect(react(riding, onHold, ist(7, '14:00'), OPEN)).toEqual([held(ist(7, '14:00'))])
+    expect(react(riding, onHold, ist(7, '17:00'), CLOSED).map(a => a.do === 'alert' ? a.alert.headline : a.do)).toEqual(['Qimati9801 was put on hold after the 4:30 pm cutoff.', 'held'])
+  })
+})
+
+describe('D215 seam C (partner review 3, failure 3): when an automatic cancel of a number Loupe booked may go', () => {
+  it('DTDC, its page printed at 15:00: as today before the 16:30 pickup; waits for 09:00 in the night; by day the courier is asked first', () => {
+    const printed = ist(7, '15:00').toISOString()
+    expect([cancelWhen('DTDC', printed, ist(7, '16:00')), cancelWhen('DTDC', printed, ist(7, '16:30')), cancelWhen('DTDC', printed, ist(8, '02:00'))]).toEqual([null, ist(8, '09:00'), ist(8, '09:00')])
+    expect([cancelWhen('DTDC', printed, ist(8, '09:05')), cancelWhen('DTDC', printed, ist(9, '16:00')), cancelWhen('DTDC', printed, ist(9, '17:00'))]).toEqual(['ask', 'ask', ist(10, '09:00')])
+  })
+  it('printed after the pickup (17:00): as today that night and the next morning; its own pickup the next day counts', () => {
+    const printed = ist(7, '17:00').toISOString()
+    expect([cancelWhen('DTDC', printed, ist(7, '18:00')), cancelWhen('DTDC', printed, ist(8, '09:05')), cancelWhen('DTDC', printed, ist(8, '17:00'))]).toEqual([null, null, ist(9, '09:00')])
+  })
+  it('Delhivery, printed at 10:00: from its 11:30 pickup', () => {
+    const printed = ist(7, '10:00').toISOString()
+    expect([cancelWhen('Delhivery', printed, ist(7, '11:00')), cancelWhen('Delhivery', printed, ist(7, '12:00')), cancelWhen('Delhivery', printed, ist(8, '10:00'))]).toEqual([null, ist(8, '09:00'), 'ask'])
   })
 })

@@ -5363,6 +5363,21 @@ paper.ts: `clubMember`, `customerParcel`): nothing rides on it, R3.7 and the bag
 deferring without an end (loses R4.1's net); checking proof in the cancel queue (by then the number is off the slip, and a
 hold's cancel there cannot be told from a late hold's).
 
+Seams (partner review 3), switch on only. A: a kept-back order's whole parcel is frozen (`frozen` in paper.ts, used by
+`club` and `customerParcel`): an order riding on its number is never taken into a new parcel nor re-pointed. B: when a late
+hold's wait ends, one `ask` names every live number of the order: all proven keep all; any not read waits; all unproven
+cancel all; some proven and some not keep all, cancel nothing, and tell the owner and the team "one box is with the courier,
+one is not. Ask the owner." C: `requestCancel` (cancels.ts) is the one place every automatic cancel passes; its
+`lateChange` (with `lateCancel` beside `lateHold`) holds back a number whose page printed before a pickup it could have gone
+with: in the night after it, no cancel and nothing moved ('morning', one `hold_after_cutoff` alert naming the reason); by day
+after such a night, the courier first (proven: kept, 'kept'; not read: 'unread'; unproven: as before). Its page waits red
+(`Waits` in book.ts: PROOF_MORNING "Changed after the pickup time. Waits for the courier's morning status (from 9:00 am)." /
+PROOF_UNREAD), Reprint says so and queues nothing, and the watcher does not settle a cancelled order's row while its cancel
+waits. The owner's Change courier and Send again pass `deliberate`. Known ceiling: `lateChange` decides per number, so a
+mixed parcel there can lose one box (only the late hold's path decides per order). D: a hold first seen on a printed rider
+tells the owner and the team at once, at any hour: "Qimati<B> was put on hold. Take its pieces out of Qimati<A>'s parcel
+(<number>)."
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
