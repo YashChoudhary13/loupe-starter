@@ -47,6 +47,9 @@ export const DELHIVERY_PROOF: ReadonlySet<string> = new Set([
 /** Not proof: every "Manifested" scan is booking-side: `X-UCI` "Manifest uploaded", `FMPUR-101` "Pickup scheduled",
  * `FMEOD-152` "Shipment not ready for pickup", and `DTUP-203` "Package details changed by shipper" (live watch, 16 Dec). */
 export const DELHIVERY_NOT_PROOF: ReadonlySet<string> = new Set(['UD:X-UCI', 'UD:FMPUR-101', 'UD:FMEOD-152', 'UD:DTUP-203'])
+/** The couriers' own pickup scans. A first proof that is any other event (DTDC's hub inscan for 13 of 349 parcels) came
+ * 1.75 to 3.44 h after the parcel left the office. */
+export const PICKUP_SCANS: ReadonlySet<string> = new Set(['pickup_completed', 'UD:X-PPOM'])
 /** Scan types that are never proof (delhivery.ts: RT a return leg, PU a reverse pickup, CN cancelled), whatever the code. */
 export const DELHIVERY_BLOCK_TYPES: ReadonlySet<string> = new Set(['RT', 'PU', 'CN'])
 const DELHIVERY_STATUS: ReadonlySet<string> = new Set(['UD', 'DL'])

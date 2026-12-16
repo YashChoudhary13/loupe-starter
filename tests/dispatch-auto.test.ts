@@ -191,7 +191,7 @@ describe('parcels with partners', () => {
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 2 })
     expect(s.w.calls).toEqual(['fulfil fo2', 'fulfil fo1'])
   })
-  it('printed less than 90 minutes before the pickup, but in the same print as the parcel\'s own slip: both go', async () => {
+  it('printed less than 2 hours before the pickup scan, but in the same print as the parcel\'s own slip: both go', async () => {
     const s = club(shopOrder(1), 'In progress', { pages: [page(2, '2026-12-07T11:00:00Z', 'b1', X), page(1, '2026-12-07T11:00:01Z', 'b1')] })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 2 })
   })
@@ -213,13 +213,25 @@ describe('parcels with partners', () => {
       expect([...s.raised.values()][0].lines?.[0]).toMatch(why); expect(s.w.fulfil).not.toHaveBeenCalled()
     }
   })
-  it('a rider whose page printed in a later print, less than 90 minutes before the pickup: alert; 90 minutes or more before: it goes', async () => {
+  it('a rider whose page printed in a later print, less than 2 hours before the pickup scan: alert; 2 hours or more before: it goes', async () => {
     const make = (printed: string) => setup({ orders: [shopOrder(2), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)], trails: { [X]: PICKED }, pages: [page(2, PRINTED, 'b1', X), page(3, printed, 'b2')] })
-    const late = make('2026-12-07T11:00:00Z') // 16:30 IST, pickup 17:24
+    const late = make('2026-12-07T10:00:00Z') // 15:30 IST, pickup_completed 17:24
     expect(await autoFulfil(NOW, late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:2:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati3's page printed at .*less than 90 minutes before DTDC's pickup scan .*its pieces may not be in the parcel\.$/), HAND] })
-    const early = make('2026-12-07T10:24:00Z') // exactly 90 minutes before
+    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:2:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati3's page printed at .*less than 2 hours before DTDC's pickup scan .*its pieces may not be in the parcel\.$/), expect.any(String)] })
+    const early = make('2026-12-07T09:54:00Z') // exactly 2 hours before
     expect(await autoFulfil(NOW, early.deps)).toMatchObject({ fulfilled: 2 })
+  })
+  it('the 10 Dec pattern: hand-over 16:10, a rider\'s page 16:20, the first proof booked_at_hub at 19:25 (no pickup scan): alert, not fulfil', async () => {
+    // X1011864978: DTDC never sent pickup_completed; its hub inscan came 3 h after the hand-over. A first proof that is not a
+    // pickup scan counts back 4 hours, so a page printed after the parcel left is caught.
+    const hubFirst = trail(...BOOKED, ['booked_at_hub', '2026-12-07T13:55:00Z'])
+    const s = setup({ orders: [shopOrder(2), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)], trails: { [X]: hubFirst }, pages: [page(2, PRINTED, 'b1', X), page(3, '2026-12-07T10:50:00Z', 'b7')] })
+    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 }) // the 19:30 IST run
+    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:2:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati3's page printed at .*less than 4 hours before DTDC's first scan at /), expect.any(String)] })
+    expect(s.w.fulfil).not.toHaveBeenCalled()
+    // A page printed 4 hours or more before the hub scan goes.
+    const old = setup({ orders: [shopOrder(2), shopOrder(3)], slips: [slip(2, { number: X }), rider(3, 2, X)], trails: { [X]: hubFirst }, pages: [page(2, PRINTED, 'b1', X), page(3, '2026-12-07T09:55:00Z', 'b7')] })
+    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), old.deps)).toMatchObject({ fulfilled: 2 })
   })
   it('items added to the carrying order on a page printed after its slip, close to the pickup: alert', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, '2026-12-07T11:30:00Z', 'b3')] })
@@ -317,17 +329,24 @@ describe('the rules, one by one', () => {
     expect(plainOf({ outcome: card('Already fulfilled'), wrote: null }, carrying)).toEqual({ kind: 'done' })
     for (const title of ['Stop', 'Not a Loupe number', 'Send as usual']) expect(plainOf({ outcome: card(title), wrote: null }, carrying)).toEqual({ kind: 'alert', reason: 'stop', say: `${title} said.` })
   })
-  it('latePage: a page in another, later print than the booking, under 90 minutes before the proof', () => {
-    const proof = ms('2026-12-07T11:54:00Z'), send = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }]
-    const booking = page(2, PRINTED, 'b1', X)
+  it('latePage: a page in another, later print than the booking, under 2 hours before a pickup scan or 4 hours before a later first scan', () => {
+    const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, send = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }]
+    const booking = page(2, PRINTED, 'b1', X), said = (found: ReturnType<typeof latePage>) => found?.say ?? null
     expect(latePage([booking, page(1, PRINTED, 'b1')], X, send, proof, 'DTDC')).toBeNull()
     expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b1')], X, send, proof, 'DTDC')).toBeNull() // the same print
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b2')], X, send, proof, 'DTDC')).toMatch(/^Qimati1's page printed at/)
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC')).toMatch(/^Qimati1's page printed at/) // a quiet page
-    expect(latePage([booking, page(1, '2026-12-07T10:24:00Z', 'b2')], X, send, proof, 'DTDC')).toBeNull()
+    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b2')], X, send, proof, 'DTDC')).toMatchObject({ name: 'Qimati1', say: expect.stringMatching(/^Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan/) })
+    expect(said(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC'))).toMatch(/^Qimati1's page printed at/) // a quiet page
+    expect(latePage([booking, page(1, '2026-12-07T09:55:00Z', 'b2')], X, send, proof, 'DTDC')).not.toBeNull()
+    expect(latePage([booking, page(1, '2026-12-07T09:54:00Z', 'b2')], X, send, proof, 'DTDC')).toBeNull() // 2 hours before
     expect(latePage([page(1, '2026-12-07T04:00:00Z', 'b0'), booking], X, send, proof, 'DTDC')).toBeNull() // printed before the booking
-    expect(latePage([booking], X, [{ ...send[0], printed: null }], proof, 'DTDC')).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
-    expect(latePage([], X, [{ ...send[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC')).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
+    expect(said(latePage([booking], X, [{ ...send[0], printed: null }], proof, 'DTDC'))).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
+    expect(said(latePage([], X, [{ ...send[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC'))).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
+    // Delhivery's pickup scan counts 2 hours; a first proof that is a later scan (DTDC's hub inscan, Delhivery's origin centre) 4.
+    expect(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by: 'UD:X-PPOM' }, 'Delhivery')).toBeNull()
+    for (const by of ['booked_at_hub', 'intransittohub', 'UD:X-PIOM']) {
+      expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by }, 'DTDC'))).toMatch(/less than 4 hours before DTDC's first scan/)
+      expect(latePage([booking, page(1, '2026-12-07T07:54:00Z', 'b2')], X, send, { at, by }, 'DTDC')).toBeNull()
+    }
   })
   it('parcelsOf: the live numbers unsettled rows wait on, read by their shape; never a D number or a cancelled one', () => {
     const row = (r: SlipPrintRow, settled = false): MorningSlip => ({ order_id: r.order_id, order_number: r.order_number, strip: r.strip, printed_at: r.printed_at, window_day: null, settled_at: settled ? PRINTED : null })

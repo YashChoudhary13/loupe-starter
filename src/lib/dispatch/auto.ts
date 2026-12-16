@@ -1,4 +1,4 @@
-import { delhiveryProof, dtdcProof, type Proof, type Trail, type TrailRead } from '@/lib/couriers/proof'
+import { delhiveryProof, dtdcProof, PICKUP_SCANS, type Proof, type Trail, type TrailRead } from '@/lib/couriers/proof'
 import type { CourierId } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { numbersOf, readStates, type MorningSlip } from '@/lib/flow/morning'
@@ -13,7 +13,8 @@ import { scanCarrier, SENDS, type ScanExpectation, type ScanKind } from './scan-
  * fulfils, with the actor "courier scan". A number Loupe booked is fulfilled only when its courier's trail proves the
  * pickup (`couriers/proof.ts`), the engine, run first on reads only, would send the parcel plainly (the carrying order at
  * once, or a confirm whose every other order is In progress and simply sent), and no order of the parcel had a page
- * printed after the parcel's own and less than 90 minutes before the proof. Anything else is an alert to the owner and an
+ * printed after the parcel's own and shortly before the proof (2 h before a pickup scan, 4 h before a later first scan).
+ * Anything else is an alert to the owner and an
  * `auto.skipped` event, never a fulfilment. AUTO_FULFIL: off (nothing runs), shadow (decides and records, sends nothing,
  * alerts nothing), on.
  */
@@ -27,8 +28,10 @@ export const STATE_KEY = 'auto:last'
  * left keeps its state and is read and decided at the next run. */
 const BATCH = 20
 export const RUN_MS = 270_000
-/** Brief: an order whose page printed less than 90 minutes before the proof may have joined the parcel after it left. */
-export const LATE_MS = 90 * 60_000
+/** An order whose page printed this soon before the proof may have joined the parcel after it left (review, 16 Dec: hand-over
+ * to pickup scan took up to 1.5 h and more for 21 parcels; a hub inscan as the first proof came up to 3.44 h after it). */
+export const LATE_PICKUP_MS = 2 * 3_600_000
+export const LATE_HUB_MS = 4 * 3_600_000
 /** A parcel of several boxes waits this long after its first box's proof for the others (worst proof lag measured 3.4 h). */
 export const BOX_GRACE_MS = 4 * 3_600_000
 const DAY_MS = 86_400_000
@@ -119,19 +122,21 @@ export function plainOf({ outcome, wrote }: DryAnswer, carrying: { id: string; n
   return { kind: 'alert', reason: 'stop', say: outcome.say }
 }
 
-/** The 90-minute rule, pure. An order about to be sent whose latest page printed in another print than the page that booked
- * the number, later than it, and less than 90 minutes before the proof may be missing from the box: a rider that joined, a
- * hold released into the parcel, items added. A row printed before the print queue has no pages: its own print stands in. */
-export function latePage(pages: readonly PageFact[], number: string, send: readonly { id: string; name: string; printed: string | null }[], proofAt: number, courier: CourierId): string | null {
+/** The late-page rule, pure. An order about to be sent whose latest page printed in another print than the page that booked
+ * the number, later than it, and less than 2 hours before the courier's pickup scan (4 hours when the first proof is a later
+ * event) may be missing from the box: a rider that joined, a hold released into the parcel, items added. A row printed
+ * before the print queue has no pages: its own print stands in. */
+export function latePage(pages: readonly PageFact[], number: string, send: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId): { name: string; say: string } | null {
+  const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS
   const time = (page: PageFact) => Date.parse(page.printed_at)
   const booking = pages.filter(page => page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
   const bookedAt = booking ? time(booking) : -Infinity
   for (const order of send) {
     const latest = pages.filter(page => page.order_id === order.id).sort((a, b) => time(b) - time(a))[0]
     const printed = latest ? time(latest) : order.printed ? Date.parse(order.printed) : NaN
-    if (Number.isNaN(printed)) return `Loupe cannot tell when ${order.name}'s slip printed.`
+    if (Number.isNaN(printed)) return { name: order.name, say: `Loupe cannot tell when ${order.name}'s slip printed.` }
     const together = !!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id
-    if (!together && printed > bookedAt && printed > proofAt - LATE_MS) return `${order.name}'s page printed at ${at(printed)}, less than 90 minutes before ${courier}'s pickup scan at ${at(proofAt)}; its pieces may not be in the parcel.`
+    if (!together && printed > bookedAt && printed > proof.at - window) return { name: order.name, say: `${order.name}'s page printed at ${at(printed)}, less than ${window / 3_600_000} hours before ${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}; its pieces may not be in the parcel.` }
   }
   return null
 }
@@ -249,8 +254,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       const plain = plainOf(await dryScan(p.number, deps.scan), { id: p.orderId, name: `Qimati${p.order}` })
       if (plain.kind === 'done') { set('done', { proof }); n.done++; continue }
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof); continue }
-      const late = latePage(await deps.pages([p.orderId, ...plain.send.map(order => order.id)]), p.number, plain.send.map(order => ({ ...order, printed: printed.get(order.id) ?? null })), pre.at, p.read)
-      if (late) { await skip('late_page', late, proof); continue }
+      const late = latePage(await deps.pages([p.orderId, ...plain.send.map(order => order.id)]), p.number, plain.send.map(order => ({ ...order, printed: printed.get(order.id) ?? null })), pre, p.read)
+      if (late) { await skip('late_page', late.say, proof); continue }
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), proof }, ACTOR)
