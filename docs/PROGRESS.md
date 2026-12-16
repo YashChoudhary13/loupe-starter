@@ -27,6 +27,47 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D217: fulfilment from the courier's scan, package P3 (branch `claude/auto-fulfil`, not pushed, dormant)
+
+**Goal this session:** package P3 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: fulfil the parcels Loupe booked
+once their courier proves the pickup, through the scan engine, behind `AUTO_FULFIL`, for the 17 Dec launch.
+
+**Built:** (rules in D217)
+- `src/lib/couriers/proof.ts` → strict proof from the full trail: exact DTDC and Delhivery lists (every type of the real
+  trails classified), unknown flagged, cancel or return leg never proof, proof older than the booking never proof; the
+  trail parsers and the two trail reads (`track` untouched).
+- `src/lib/dispatch/auto.ts` → `parcelsOf`, `beforeScan`, `plainOf`, `latePage` (pure), `dryScan` (the engine on reads
+  only), `autoFulfil`, `dayReport`, `sendDayReport`; `src/lib/dispatch/auto-store.ts` → the live wiring.
+- `src/app/api/cron/auto-fulfil/route.ts`, `src/app/api/cron/day-report/route.ts`; four jobs in `scripts/lib/cron-jobs.ts`;
+  `serverEnv.autoFulfil` (`src/lib/env.ts`), `AUTO_FULFIL=` in `.env.local.example`.
+- Outside P3's files, the smallest changes: `readStates` in `src/lib/flow/morning.ts` takes any answer type (type only,
+  the morning check unchanged); `sendDoor` in `src/lib/flow/alerts.ts` exported.
+- `tests/couriers-proof.test.ts` (replay over `tests/fixtures/courier-trails-2026-12.json`, 372 + 67 trails cut to types
+  and times), `tests/dispatch-auto.test.ts` (35, every fulfilment through the real `scanParcel` over the scan tests' world),
+  `tests/dispatch-auto-routes.test.ts` (report and routes).
+
+**Verified:** the three new files 58 tests pass; the replay proves all 349 DTDC and 20 Delhivery parcels at the analysis's
+event and minute, the 13 hub-first ones by `booked_at_hub`, no pre-pickup event at any of 3,000+ trail moments, every
+cancelled number never. Five rules broken on purpose (lifted partner as plain, no late-page rule, a write let through the
+read-only run, unknown types ignored, boxes not required) each failed tests. Whole suite: 208 files pass, 23 fail, every
+one a database or Shopify-secret test with no `.env` in this worktree (`Missing NEXT_PUBLIC_SUPABASE_URL`, "Loupe moved to
+server 3 ... LOUPE_DB_URL", `SHOPIFY_CLIENT_SECRET` undefined); none imports a changed module. `npx tsc --noEmit` clean,
+eslint clean on every changed file, `npx next build` built both routes.
+
+**Not finished / known broken:**
+- Nothing ran against a real courier, Shopify or database. The store's queries (`slip_pages` by number and by order, the
+  day's events) and the DTDC/Delhivery trail reads are unproven until shadow on the server.
+- The 09:00 morning check still sends its "left without the fulfilment scan" digest for parcels the 09:10 run then
+  fulfils (morning.ts is P2's file).
+- Throughput is one parcel at a time (about 3 s each): a batch of 250 pickups clears in 3 to 5 runs.
+
+**Surprises:** DTDC's `return_to_branch` and `rtb_manifested` are the delivery branch after a failed try, never a return to
+Qimati (all 9 trails were delivered after them). Delhivery sent `DTUP-203` (package details changed) live on 16 Dec, not
+in the trails. The `flow_alerts` kind check would need a migration for a new kind, so the alerts reuse `left_without_scan`.
+
+**Next session should start with:** `AUTO_FULFIL=shadow` on the server and the first evening's `auto.would_fulfil` /
+`auto.skipped` events read against the staff scans.
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
