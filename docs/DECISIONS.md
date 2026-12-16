@@ -5357,7 +5357,9 @@ itself." / "Waits for the courier's morning status (from 9:00 am)."; Print slips
 the print request's deadline and a 4 s limit per courier call; a release asks about every box and is quiet only when all are
 proven; a number proven at release is kept like the watcher's, and with the switch on `requestCancel` answers `kept` for a
 kept number (nothing cancelled or moved, one alert "<order>'s parcel is already with <courier> (<number>). Loupe changed
-nothing. Ask the owner."), so a page that wanted it gone stops red rather than books a second number. Rejected: a new alert kind (needs a migration);
+nothing. Ask the owner."), so a page that wanted it gone stops red rather than books a second number. While a kept number's
+release has not settled (its row keeps `held_at` and the number), the club rules count that order as held (`keptBack` in
+paper.ts: `clubMember`, `customerParcel`): nothing rides on it, R3.7 and the bag rule never cancel it. Rejected: a new alert kind (needs a migration);
 deferring without an end (loses R4.1's net); checking proof in the cancel queue (by then the number is off the slip, and a
 hold's cancel there cannot be told from a late hold's).
 

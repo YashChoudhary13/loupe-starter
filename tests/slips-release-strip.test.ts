@@ -377,3 +377,39 @@ describe('D215 re-check 3, fix 4: a parcel of two boxes settles quietly only whe
     expect([w.state.cancels, w.state.reported]).toEqual([[], ['fo1']])
   })
 })
+
+describe('D215 re-check 3, item 5: a parcel the guard keeps counts as held for the club rules while its release waits', () => {
+  // The same customer (R0): 7314's hold came at 16:45 and was lifted; its number X1000007314 is still kept and its release has not
+  // settled (its row keeps held_at). Then its new order 7316 prints at 17:50 IST. `on`: the print route gives the proof reader.
+  const TOTE = { title: 'Jaipur Bags 001 (Tote Bag)', variantTitle: null, sku: 'JBG1', quantity: 2, unfulfilledQuantity: 2, requiresShipping: true, imageUrl: null }
+  const kept = async (on: boolean, options: { older?: boolean; bags?: boolean } = {}) => {
+    const w = printWorld({ open: [...(options.older ? [as(7310)] : []), as(7314), as(7316, options.bags ? { lines: [TOTE] } : {})], decide: decideParcel })
+    if (options.older) seedRow(w, as(7310), { carrier: 'DTDC', tracking: { number: 'X1000007310', addressKey: 'k', ref: 'Qimati7310' } }, T0.toISOString(), 'PACK')
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 7314, 'X1000007314')
+    const asked: string[] = []
+    if (on) w.deps.pickedUp = async (_courier, numbers) => { asked.push(...numbers); return new Map(numbers.map(n => [n, { state: 'unproven' } as Picked])) }
+    w.state.now = new Date('2026-12-07T12:20:00Z')
+    await print(w).catch(() => null)
+    return { w, asked }
+  }
+  it('a new order of the customer books its own number; nothing rides on the kept one', async () => {
+    const { w, asked } = await kept(true)
+    expect([w.row(7316).strip.tracking?.number, w.row(7316).strip.ridesOn]).toEqual(['X9000000001', undefined])
+    expect([w.row(7314).strip.tracking?.number, w.state.cancels, asked]).toEqual(['X1000007314', [], []])
+  })
+  it('with an older live order, the new order rides on that one and R3.7 does not cancel the kept number', async () => {
+    const { w } = await kept(true, { older: true })
+    expect(w.row(7316).strip.ridesOn).toEqual({ order: 7310, number: 'X1000007310', courier: 'DTDC' })
+    expect([w.row(7314).strip.tracking?.number, w.state.cancels]).toEqual(['X1000007314', []])
+  })
+  it('a parcel of many bags (R1.11) goes D by itself; the kept X parcel is not sent to D', async () => {
+    const { w } = await kept(true, { bags: true })
+    expect([w.row(7316).strip.dTracking, w.pagesOf(7314).some(p => p.kind === 'courier'), w.row(7314).strip.tracking?.number, w.state.cancels]).toEqual([true, false, 'X1000007314', []])
+  })
+  it('switch not on: the club rules are main\'s (the state cannot arise then: a late hold is cancelled at once)', async () => {
+    expect((await kept(false)).w.row(7316).strip.ridesOn).toEqual({ order: 7314, number: 'X1000007314', courier: 'DTDC' })
+    expect((await kept(false, { older: true })).w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000007314', reason: 'club' })])
+    expect((await kept(false, { bags: true })).w.pagesOf(7314).some(p => p.kind === 'courier')).toBe(true)
+  })
+})
