@@ -18,7 +18,8 @@ export interface PrintBatch { id: string; printedBy: string; printedAt: string; 
 export interface AutoPrint { due: boolean; readAt: string }
 /** A page that did not print (D192): red (its booking or courier check failed, tried again by itself), a question (R3.6),
  * or stuck in a print that stopped. `stopped`: red for 2 days, so it waits for Retry. */
-export interface WaitingPage { id: string; name: string; kind: PageKind; state: 'red' | 'question' | 'working'; red: 'account' | 'check' | 'answer_lost' | 'wait' | null; reason: string; since: string | null; older: number | null; stopped: boolean }
+/** `code`: the page's red code; `PROOF_…` (D215) is a release waiting for the courier's status. */
+export interface WaitingPage { id: string; name: string; kind: PageKind; state: 'red' | 'question' | 'working'; red: 'account' | 'check' | 'answer_lost' | 'wait' | null; code?: string | null; reason: string; since: string | null; older: number | null; stopped: boolean }
 /** Point 37: a batch made more than two minutes ago that the page never acknowledged handing to the browser's print. */
 /** D212, paper watch on only: `paper`, what the printer said of a batch handed to the print (null: never handed); `auto`,
  * whether the office PC's page may print it again by itself. */
@@ -175,7 +176,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
       <p className="mt-1 text-[13px] text-ink-soft">These did not print. A slip prints only once its courier has booked it; red pages are tried again every 5 minutes while the office prints.</p>
       <ul className="mt-3 grid gap-2">{waiting.map(page => <li key={page.id} className="rounded-panel border border-chip bg-white p-3 text-[13px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><span className="font-medium">{page.name}</span><span className="text-ink-soft"> · {KIND_NAME(page.kind)}</span>{page.state === 'red' && page.red && <span className="ml-2 rounded-pill bg-chip px-2 py-0.5 text-[11px] text-amber">{RED_WORD[page.red]}</span>}{page.since && <span className="text-ink-soft"> · since {fmtWhen(page.since)} IST</span>}</div>
+          <div><span className="font-medium">{page.name}</span><span className="text-ink-soft"> · {KIND_NAME(page.kind)}</span>{page.state === 'red' && page.red && <span className="ml-2 rounded-pill bg-chip px-2 py-0.5 text-[11px] text-amber">{page.code?.startsWith('PROOF_') ? 'Waits for the courier' : RED_WORD[page.red]}</span>}{page.since && <span className="text-ink-soft"> · since {fmtWhen(page.since)} IST</span>}</div>
           <div className="flex flex-wrap gap-2">
             {page.state === 'question' ? <>
               <button type="button" className={`${pill} bg-ink text-white`} disabled={busy === page.id} onClick={() => act(page.id, () => answerStillHereAction(page.id, 'here'))}>Still here</button>

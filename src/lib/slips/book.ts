@@ -186,10 +186,11 @@ async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredR
   const kept = liveNumbers(strip).filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, seen))
   if (!kept.length) return undefined
   const answers = await ctx.deps.pickedUp!(kept[0]!.courier, kept.map(held => held.number), new Map(kept.map(held => [held.number, Date.parse(row.booked![held.number]!)])))
-  const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown'), { courier } = kept[0]!, numbers = kept.map(held => held.number).join(', ')
-  if (states.includes('unknown')) return red(ctx, page, 'wait', `${courier} could not say whether it has ${numbers}, kept live after a late hold; Loupe asks again before it cancels or books anything.`, 'PROOF_UNREAD')
+  const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown'), { courier } = kept[0]!
+  // Red kind `check` (re-check 3, fix 1): the Day tab and Print slips show these words and a Retry; `wait` reads as a booking that failed.
+  if (states.includes('unknown')) return red(ctx, page, 'check', 'Waits for the courier\'s status. Loupe asks again by itself.', 'PROOF_UNREAD')
   if (states.includes('proven')) return { page, order, mark: ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: kept[0]!.number, quiet: true }
-  if (ctx.now < lateHold(courier, row.booked![kept[0]!.number]!, seen)!) return red(ctx, page, 'wait', `${courier} has not scanned ${numbers} yet, kept live after a late hold; a parcel in the van can read so for hours, so this page waits for the courier's status from 09:00 before it cancels or books anything.`, 'PROOF_MORNING')
+  if (ctx.now < lateHold(courier, row.booked![kept[0]!.number]!, seen)!) return red(ctx, page, 'check', 'Waits for the courier\'s morning status (from 9:00 am).', 'PROOF_MORNING')
   return undefined
 }
 

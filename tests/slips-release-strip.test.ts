@@ -251,7 +251,7 @@ describe('D215 review, defect 1c: a release of a number the late-hold guard kept
   })
   it('unknown: nothing cancelled or booked; the page waits red and is asked again at the next print', async () => {
     const { w } = await keptLive({ state: 'unknown', why: 'not read' })
-    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'wait', red_code: 'PROOF_UNREAD', next_try_at: new Date(w.state.now.getTime() + 5 * 60_000).toISOString() })
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_UNREAD', red_reason: 'Waits for the courier\'s status. Loupe asks again by itself.', next_try_at: new Date(w.state.now.getTime() + 5 * 60_000).toISOString() })
     expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
   })
   it('unproven: as before: the old number cancelled for the hold, a new one booked, the page printed', async () => {
@@ -281,8 +281,7 @@ describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hol
   }
   it('17:40, unproven: nothing cancelled, nothing booked; the page waits for the courier\'s morning status', async () => {
     const { w } = await keptLiveAt({ state: 'unproven' }, EVENING)
-    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'wait', red_code: 'PROOF_MORNING',
-      red_reason: 'DTDC has not scanned X1000000001 yet, kept live after a late hold; a parcel in the van can read so for hours, so this page waits for the courier\'s status from 09:00 before it cancels or books anything.' })
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Waits for the courier\'s morning status (from 9:00 am).' })
     expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number, w.state.reported]).toEqual([[], [], 'X1000000001', []])
   })
   it('17:40, proven: settled quietly and In progress at once', async () => {
