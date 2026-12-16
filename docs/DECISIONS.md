@@ -5308,25 +5308,30 @@ Package P1 of the fulfilment-without-the-scan build (`fulfil-auto-2026-12-16/DES
 **`RELEASE_STRIP=on` (R4.5 as the owner changed it on 16 Dec: "just print order ID : XXXX hold -> in progress and the label,
 not the whole packing slip").** `render.ts` `slip()`: a `released` page prints `Order ID: Qimati<n>   Hold -> In progress` on
 top, the strip (its club words and courier) and the head: the courier's label block for DTDC X and Delhivery, else the old
-header (order barcode, order, Ship to; a rider's "Travels with"). No items table, photos or notes. "Paste this label over the
-old one." follows the top line when the page carries a number of its own and the order's tracking lists a cancelled number
-(the hold's, or an earlier one whose label may be on the parcel; a stale booking that never reached paper also shows it, the
-safe side). The quiet release (D202), an `added` page printed with the release and every other page are unchanged. Paper
-date: `firstPrintedOf(…, paper)` skips a printed `released` page while the switch is on, so "N more lines on the slip
-printed <date>" never names a page without items; `store.ts` `rowsOf` reads each page's `kind` for it. `firstPrinted`, the
-club rules' date (paper.ts), still counts it: the parcel exists and is labelled. The switch is read at render and at the
-read, so a batch reprint shows the page the switch now says; turning the switch off after strip pages printed lets a later
-page name one again (known limit). Reprint one order still prints the order's full slip, as before.
+header (order barcode, order, Ship to; a rider's "Travels with"). No items table, photos or notes. The switch is read once,
+when the page settles (`print.ts`): the page records `detail.bare` (the existing JSON, no migration), and the page is drawn
+bare, and `firstPrintedOf(…, paper)` skips it, from that record, so "N more lines on the slip printed <date>" never names a
+page without items and a reprint shows what printed, whatever the switch says later (review, defect 4). `firstPrinted`, the
+club rules' date (paper.ts), still counts it: the parcel exists and is labelled. It also records `detail.dead`: the order's
+own number on its last label that reached paper (`paperNumberOf`: the latest slip, released, address, courier or club page in
+a batch that booked one), when that number is cancelled now. Under the top line a page with a number of its own then says
+"Paste this label over the old one."; a rider, D tracking, Tirupati, India Post, International or a roll sticker says "Take
+the old label off." A number that never reached paper (a stale booking) gives no line (review, defect 3); nor does an order
+printed before D192, which has no pages (known limit). The quiet release (D202), an `added` page printed with the release
+and every other page are unchanged. Reprint one order still prints the order's full slip, as before.
 
 **`AUTO_FULFIL=on` (partner review 2, risk 1).** `react.ts` `lateHold()`: a hold first seen (`held_at`, or now on the first
 sighting) from 16:30 IST for a DTDC number or 11:30 IST for a Delhivery one (its pickups come from 11:55) until 09:00 the next
-morning, on a number whose row printed before that time that day or earlier, is not cancelled before that 09:00. Any day is a
-possible pickup day, the print day included, so every deferral ends before the next pickup. The row's first print time is
-used for "the slip printed": a number booked on a later page can only wait longer, never past that 09:00. The first sighting
-raises `hold_after_cutoff` at once, office open or not, with the key R4.8 uses, in place of R4.8's words: "Qimati<n> was put
+morning, on a number whose own slip printed before that time that day or earlier, is not cancelled before that 09:00. "Its
+own slip": when the page that booked that number printed (`WatchRow.booked`, read by the watcher from `slip_pages` with the
+switch on); a number whose page is not found never waits (review, defect 2). Any day is a possible pickup day, the print day
+included, so every deferral ends before the next pickup. The first sighting raises `hold_after_cutoff` at once, office open
+or not, under a key that names the numbers it holds back (`hold_after_cutoff:<n>:<window day>:<numbers>`), so a later hold
+on a number booked since is told under R4.8's own key and not dropped as a repeat; its words: "Qimati<n> was put
 on hold after 4:30 pm (11:30 am)." / "If the parcel is still in the office, take it out." / "Its DTDC number … is cancelled
 tomorrow (this) morning if the courier never scans it." With the switch on that kind goes to the team's door too
-(`ALERT_CHANNELS` getter; R4.8's own after-cutoff alerts as well): no new kind, as `flow_alerts.kind` is checked by the database. From 09:00 the watcher's next read
+(`ALERT_CHANNELS` getter; R4.8's own after-cutoff alerts as well): no new kind, as `flow_alerts.kind` is checked by the database;
+the Day tab titles that kind "Late hold" (defect 5). From 09:00 the watcher's next read
 of the row (the 30-minute sweep reads every row with a live number) cancels as R4.1. A hold before the pickup time, a row
 printed at or after it, a parcel with no number of its own, the switch off or `shadow`: as before. React has no courier read:
 the morning cancel does not look at P3's proof; a parcel the courier did take is then caught by R4.3 (the cancel is refused,
