@@ -1,7 +1,7 @@
 import type { CourierId } from '@/lib/couriers/types'
 import { holdReason, num } from '@/lib/slips/plan'
 import type { DryAnswer, Marks, Reason } from './auto'
-import { cannotRelease, holdNext, noticedSay, oddSay } from './auto-words'
+import { cannotRelease, holdNext, KEEP_BACK, keepBack, noticedSay, oddSay } from './auto-words'
 import { sameNumber, SENDS, type ScanExpectation, type ScanKind } from './scan-plan'
 
 /**
@@ -11,8 +11,8 @@ import { sameNumber, SENDS, type ScanExpectation, type ScanKind } from './scan-p
 
 /** `confirm`: the parcel as checked, handed to the live engine, which sends nothing if it finds another (`Changed`); `release`:
  * the older orders held at print whose hold the engine releases at that send (R7.8). `next`: what a person does, where the
- * reason alone does not say it. */
-export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; release: { id: string; name: string }[]; confirm: ScanExpectation } | { kind: 'done' } | { kind: 'alert'; reason: Reason; say: string; next?: string[] }
+ * reason alone does not say it; `team`: the team is told too (a clubbed parcel kept back). */
+export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; release: { id: string; name: string }[]; confirm: ScanExpectation } | { kind: 'done' } | { kind: 'alert'; reason: Reason; say: string; next?: string[]; team?: true }
 const NO_MARKS: Marks = { held: [], kept: [] }
 /** The carrying order and its number; `outside`: AutoParcel's. */
 export interface Carrying { id: string; name: string; number: string; courier: CourierId; outside?: readonly number[] }
@@ -32,7 +32,7 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
   if (wrote === 'update') return { kind: 'alert', reason: 'resent', say: 'It was sent again; Loupe does not change the tracking of a re-send by itself.' }
   // The engine releases a hold only at a confirm, which its read-only run never sends.
   if (wrote === 'release') return { kind: 'alert', reason: 'partner', say: 'The engine would release a hold without a confirm; nothing was sent.' }
-  type Fail = { rank: number; reason: Reason; say: string; next?: string[] }
+  type Fail = { rank: number; reason: Reason; say: string; next?: string[]; team?: true }
   type Line = { orderId: string; kind: ScanKind; name: string; say: string }
   const lines: Line[] | null = outcome.confirm
     ? outcome.confirm.lines.map((line, i) => ({ ...line, name: outcome.lines[i]?.orderName ?? line.orderId, say: outcome.lines[i]?.say ?? '' }))
@@ -49,7 +49,10 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
     const hold = holdOf(newest.orderId), noticed = marks.noticed?.find(one => one.id === newest.orderId)
     const say = hold ? `${newest.name} is on hold (${hold}).` : marks.held.includes(newest.orderId) ? `${newest.name} was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.`
       : noticed ? noticedSay(newest.name, noticed.at) : ''
-    return say ? { rank: 0, reason: 'held', say, next: holdNext(newest.name) } : null
+    if (!say) return null
+    // A club: the whole parcel is kept back, the owner and the team told (owner, 16 Dec); one order alone keeps its words.
+    const others = inside.filter(one => one !== newest).map(one => one.name)
+    return others.length ? { rank: 0, reason: 'held', say: keepBack(newest.name, carrying.name, carrying.number, others), next: [KEEP_BACK], team: true } : { rank: 0, reason: 'held', say, next: holdNext(newest.name) }
   })()
   const kept: Fail | null = marks.kept.length ? { rank: 1, reason: 'kept', say: `Its number ${marks.kept.join(', ')} was kept live after a late hold.` } : null
   const stuck = (id: string, name: string): Fail | null => {
@@ -58,7 +61,7 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
   }
   const first = (fails: readonly (Fail | null)[]): Plain | null => {
     const fail = fails.filter((one): one is Fail => !!one).sort((a, b) => a.rank - b.rank)[0]
-    return fail ? { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}) } : null
+    return fail ? { kind: 'alert', reason: fail.reason, say: fail.say, ...(fail.next ? { next: fail.next } : {}), ...(fail.team ? { team: fail.team } : {}) } : null
   }
   if (!lines) {
     if (outcome.title === 'Already fulfilled' || outcome.title === 'Fulfilled') return { kind: 'done' }

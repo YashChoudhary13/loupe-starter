@@ -12,7 +12,7 @@ import { sameNumber, scanCarrier } from './scan-plan'
 import type { DispatchOrderDetail } from './types'
 import { latePage, type PageFact } from './auto-pages'
 import { newestOf, plainOf } from './auto-plain'
-import { alertOf, boxesAlert, holdNext, nextOf, noticedSay } from './auto-words'
+import { alertOf, boxesAlert, holdNext, KEEP_BACK, keepBack, nextOf, noticedSay } from './auto-words'
 import { idTail } from './hold-notice'
 export { bookedTimes, LATE_HUB_MS, LATE_PICKUP_MS, latePage, LEAVES_FROM, leftFrom, type PageFact } from './auto-pages'
 export { newestOf, plainOf, type Carrying, type Plain } from './auto-plain'
@@ -285,18 +285,21 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
     // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
     const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'unread' } }
-    const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], next?: string[]) => {
+    /** An alert to the owner, and with `team` to the team as well, once it is raised (never in shadow). */
+    const tell = async (input: AlertInput, team = false) => {
+      const outcome = await deps.alert(input)
+      alerts[outcome]++
+      if (team && outcome === 'raised') await deps.team?.(input).catch(cause => console.error('auto-fulfil: the team was not told', p.number, cause instanceof Error ? cause.message : String(cause)))
+    }
+    const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], next?: string[], team = false) => {
       set('skipped', { reason, ...(proof ? { proof } : {}) }); n.skipped++
       if (was?.decision !== 'skipped' || was.reason !== reason) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason, say, proof: proof ?? null }, ACTOR)
-      if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, reason, say, next))]++
+      if (deps.mode === 'on') await tell(alertOf(p, reason, say, next), team)
     }
     // One box with the courier and another not, 4 hours after the first box's scan: one alert, to the owner and the team
     // (partner round 4, failure 7; re-check 3, defect 2). The parcel keeps waiting; the 21:05 report lists it.
     const boxWarning = async (waiting: readonly string[], first: number) => {
-      if (now.getTime() - first < BOX_WAIT_MS || deps.mode !== 'on') return
-      const input = boxesAlert(p, waiting, first), outcome = await deps.alert(input)
-      alerts[outcome]++
-      if (outcome === 'raised') await deps.team?.(input).catch(cause => console.error('auto-fulfil: the team was not told', p.number, cause instanceof Error ? cause.message : String(cause)))
+      if (now.getTime() - first >= BOX_WAIT_MS && deps.mode === 'on') await tell(boxesAlert(p, waiting, first), true)
     }
     const pre = beforeScan(p, trails, booked)
     if (!trails.has(p.number)) {
@@ -329,7 +332,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       // Every order of the parcel, as the engine put it together.
       const named = () => members.map(id => ({ id, name: dry.orders?.get(id)?.name ?? (id === p.orderId ? `Qimati${p.order}` : id), printed: printed.get(id) ?? null }))
       // Its newest order, which decides for the whole parcel (owner, 16 Dec); never one that keeps its own slip.
-      const newest = () => newestOf(named().filter(order => !p.outside?.includes(num(order.name))))
+      const within = named().filter(order => !p.outside?.includes(num(order.name))), top = newestOf(within)
       const [guarded, pages] = await Promise.all([deps.guard({ courier: p.read, numbers: [p.number, ...p.boxes], orderIds: members }), deps.pages(members)])
       // Shopify's hold notices on an order of the parcel after its last slip printed (partner item 2): a hold placed and lifted
       // between two watcher reads, which leaves no mark and no page. Its last paper page, else its row, else the booking.
@@ -349,16 +352,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
         // they sent, so the job sends only if every member went with this very number (a member left out, as for a partner at
         // another address, is the live job's `partner`); then its own checks: a hold mark or notice on the newest order (an
         // older order's, held at print or after, goes with the parcel: owner, 16 Dec), kept numbers, late pages.
-        const name = (id: string) => dry.orders?.get(id)?.name ?? id, top = newest().id
+        const name = (id: string) => dry.orders?.get(id)?.name ?? id
         const out = members.find(id => { const order = dry.orders?.get(id); return !order || !sameNumber(order, p.number) })
         const partner = out ? `${name(out)} is not fulfilled with ${p.number}.` : null
-        const heldMark = marks.held.includes(top) || !!marks.noticed?.some(one => one.id === top)
+        const heldMark = marks.held.includes(top.id) || !!marks.noticed?.some(one => one.id === top.id)
         const late = trial && !heldMark && !marks.kept.length && !partner ? latePage(pages, p.number, named(), pre, p.read, bookedAt(p)) : null
         const verdict = trial ? (heldMark ? 'held' : marks.kept.length ? 'kept' : partner ? 'partner' : late ? 'late_page' : 'send') : undefined
         if (verdict) await deps.record('auto.after_staff', { number: p.number, courier: p.read, orders: p.orders, proof, verdict, say: verdict === 'partner' ? partner : late?.say ?? null }, ACTOR)
         set('done', { proof, ...(verdict ? { verdict } : {}) }); n.done++; continue
       }
-      if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }
+      if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next, plain.team); continue }
       const late = latePage(pages, p.number, named(), pre, p.read, bookedAt(p))
       if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.names)); continue }
       const scope = outOfScope(p, members.length > 1)
@@ -366,8 +369,12 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       // A hold Shopify reported since this run's read on the parcel's newest order (an older order's goes with the parcel),
       // read again just before the send (or, in shadow, before "would fulfil"): the parcel stops before anything is written
       // (partner round 6, item 1).
-      const top = newest(), lately = deps.holds ? noticedIn(await deps.holds(readAt)).find(one => one.id === top.id) : undefined
-      if (lately) { await skip('held', noticedSay(top.name, lately.at), proof, holdNext(top.name)); continue }
+      const lately = deps.holds ? noticedIn(await deps.holds(readAt)).find(one => one.id === top.id) : undefined
+      if (lately) {
+        const others = within.filter(order => order !== top).map(order => order.name), carrying = `Qimati${p.order}`
+        await (others.length ? skip('held', keepBack(top.name, carrying, p.number, others), proof, [KEEP_BACK], true) : skip('held', noticedSay(top.name, lately.at), proof, holdNext(top.name)))
+        continue
+      }
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, orders: plain.send.map(order => order.name), ...(plain.release.length ? { released: plain.release.map(order => order.name) } : {}), proof }, ACTOR)

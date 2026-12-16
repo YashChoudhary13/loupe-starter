@@ -21,6 +21,8 @@ import { gid, rider, shopOrder, slip } from './helpers/scan-world'
 // over the in-memory print world. Invented orders and numbers only.
 const ist = (hhmm: string, day = '2026-12-07') => new Date(`${day}T${hhmm}:00+05:30`)
 const held = (n: number) => ['Why: Qimati' + n + ' was put on hold and its release page has not printed yet, though Shopify no longer shows the hold.', `Check whether Qimati${n}'s pieces went in the parcel. Ask the owner.`]
+/** The owner's rule (16 Dec): the newest order of a clubbed parcel on hold keeps the whole parcel back. */
+const back = (newest: number, carrying: number, number: string) => [`Why: Qimati${newest} is on hold and is packed in Qimati${carrying}'s parcel (${number}).`, 'Keep the whole parcel back.']
 afterEach(() => { vi.unstubAllEnvs() })
 
 /** The job over the print world as P1's print and watcher left it: Shopify's orders (club-world's mapping to the scan's
@@ -79,9 +81,12 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     // 17:24 DTDC's pickup scan of A's number. The engine alone would send both: it sees B free of the hold, riding A.
     const s = job(pw, { [number]: PICKED })
     expect((await dryScan(number, s.deps.scan)).outcome.confirm?.lines.map(line => [num(line.orderId), line.kind])).toEqual([[7401, 'fulfil'], [7402, 'fulfil']])
+    s.deps.team = vi.fn(async () => 'sent')
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ proven: 1, fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
     expect([s.w.fulfil.mock.calls, s.w.releaseHolds.mock.calls, s.w.parcels]).toEqual([[], [], []])
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:held`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`, lines: held(7402) }])
+    // B is the newest order of the parcel: the whole parcel is kept back, the owner and the team told once.
+    const alert = { kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:held`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`, lines: back(7402, 7401, number) }
+    expect([[...s.raised.values()], vi.mocked(s.deps.team).mock.calls]).toEqual([[alert], [[alert]]])
     expect(s.deps.guard).toHaveBeenCalledWith({ courier: 'DTDC', numbers: [number], orderIds: [gid(7401), gid(7402)] })
     // 17:40 its release page prints (P1's print clears the mark): a late page, so still nothing, and the next run's one alert says so.
     pw.state.now = ist('17:40'); await print(pw)
@@ -147,6 +152,22 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     expect(s.w.releaseHolds.mock.calls).toEqual([[[{ fulfillmentOrderId: 'fo7401', holdIds: ['h1'] }]]])
     expect(s.w.events.filter(e => e.event === 'dispatch.hold_released').map(e => e.detail.order)).toEqual(['Qimati7401'])
     expect(s.named('auto.fulfilled')[0].detail).toMatchObject({ number, fulfilled: 2 })
+  })
+  it('the newest order is the carrying order, put on hold after print: nothing is fulfilled or released; the owner and the team are told to keep the whole parcel back', async () => {
+    const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
+    await print(pw)
+    swap(pw, 7402, onHold) // Shopify: on hold; the watcher has not read it yet
+    const number = pw.row(7402).strip.tracking!.number, s = job(pw, { [number]: PICKED })
+    s.deps.team = vi.fn(async () => 'sent')
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    const lines = [`Why: Qimati7402 is on hold, and Qimati7401 is packed in its parcel (${number}).`, 'Keep the whole parcel back.']
+    expect([...s.raised.values()].map(alert => [alert.key, alert.lines])).toEqual([[`left_without_scan:auto:7402:${number}:held`, lines]])
+    expect(s.deps.team).toHaveBeenCalledTimes(1); expect(s.w.calls).toEqual([])
+    // Shadow: the same decision recorded; nobody told.
+    const quiet = job(pw, { [number]: PICKED }, 'shadow')
+    quiet.deps.team = vi.fn(async () => 'sent')
+    await autoFulfil(NOW, quiet.deps)
+    expect(quiet.named('auto.skipped').map(e => [e.detail.reason, e.detail.say])).toEqual([['held', lines[0].slice(5)]]); expect([quiet.alertCalls, vi.mocked(quiet.deps.team).mock.calls, quiet.w.calls]).toEqual([[], [], []])
   })
   it('Shopify refuses the release: the newest order went, the older one did not, and one alert says so', async () => {
     const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
@@ -251,8 +272,7 @@ describe('Shopify\'s hold notices (partner item 2): a hold placed and lifted bet
     expect([blind.result.fulfilled, blind.s.alertCalls]).toEqual([2, []])
     const { s, number, result } = await run([notice(7402, '16:31')])
     expect(result).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:held`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`,
-      lines: ['Why: Qimati7402 was put on hold at 7 Dec, 04:31 pm, after its slip printed; Shopify shows no hold now.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'] }])
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:7401:${number}:held`, orders: [7401, 7402], headline: `DTDC has parcel ${number}; Qimati7401 was not fulfilled.`, lines: back(7402, 7401, number) }])
     expect(s.w.fulfil).not.toHaveBeenCalled()
   })
   it('the same sequence on the older order, Qimati7401 (held 16:31, lifted 16:32 before the watcher reads): the newest is free, so both go', async () => {
@@ -272,15 +292,16 @@ describe('Shopify\'s hold notices (partner item 2): a hold placed and lifted bet
     // Recorded at 17:31:15, after the run's first read at 17:30: the read just before the send has it.
     s.deps.holds = vi.fn(async () => (++reads > 1 ? [{ fulfillmentOrder: 'fo7402', at: '2026-12-07T12:01:15Z' }] : []))
     expect(await autoFulfil(ist('17:30'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
-    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati7402 was put on hold at 7 Dec, 05:31 pm, after its slip printed; Shopify shows no hold now.', 'Check whether Qimati7402\'s pieces went in the parcel. Ask the owner.'])
+    expect([...s.raised.values()][0].lines).toEqual(back(7402, 7401, number))
     expect([s.w.fulfil.mock.calls, s.w.parcels]).toEqual([[], []])
   })
   it('a notice that lands between the check and the send: nothing sent, the same alert', async () => {
     const { pw, number } = await riding('11:00'), s = job(pw, { [number]: PICKED })
     let reads = 0
     s.deps.holds = vi.fn(async () => (++reads > 1 ? [notice(7402, '17:29')] : []))
+    s.deps.team = vi.fn(async () => 'sent')
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
-    expect([...s.raised.values()][0].lines?.[0]).toBe('Why: Qimati7402 was put on hold at 7 Dec, 05:29 pm, after its slip printed; Shopify shows no hold now.')
+    expect([...s.raised.values()][0].lines).toEqual(back(7402, 7401, number)); expect(s.deps.team).toHaveBeenCalledTimes(1)
     expect([s.w.fulfil.mock.calls, s.w.parcels]).toEqual([[], []])
   })
   it('a hold before an order\'s slip printed, or on an order not in the parcel, changes nothing: the clean club goes', async () => {

@@ -14,6 +14,12 @@ export const cannotRelease = (name: string, hold: string) => `${name} is on hold
 /** A hold Shopify reported (partner item 2) and what a person does about any hold on an order of a parcel that left. */
 export const noticedSay = (name: string, time: number) => `${name} was put on hold at ${at(time)}, after its slip printed; Shopify shows no hold now.`
 export const holdNext = (name: string) => [`Check whether ${name}'s pieces went in the parcel. Ask the owner.`]
+/** The newest order of a clubbed parcel on hold, a hold mark or a hold notice (owner, 16 Dec): nothing of the parcel is
+ * fulfilled and the whole parcel is kept back, since pieces are never taken out of it. To the owner and the team. */
+export const keepBack = (newest: string, carrying: string, number: string, others: readonly string[]) => (newest === carrying
+  ? `${newest} is on hold, and ${others.length > 1 ? `${others.slice(0, -1).join(', ')} and ${others.at(-1)} are` : `${others[0]} is`} packed in its parcel (${number}).`
+  : `${newest} is on hold and is packed in ${carrying}'s parcel (${number}).`)
+export const KEEP_BACK = 'Keep the whole parcel back.'
 const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof']
 /** What a person does, per reason. The scan's Type box runs the engine without the job's checks (hold marks, kept numbers,
  * late pages), so no alert names it (partner round 4, failure 6); a hold's line comes with the alert (`Plain.next`). A late
