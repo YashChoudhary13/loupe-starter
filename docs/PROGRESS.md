@@ -165,6 +165,46 @@ all while it is off. Rule 4: `DELHIVERY_PICKUP=on` in `~/loupe/shared/.env` (and
 runs every 30 minutes, so no cron change; its 16:30 run stores `pickup:delhivery:<next working day>` in `order_flow_state`
 with Delhivery's pickup id.
 
+## 2026-12-16 — D218: parcel photos fulfil D and Tirupati orders by barcode (package P5, switch off)
+
+**Goal this session:** package P5 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: a TRACKING window's photographs
+fulfil D and Tirupati parcels from an exact pair of decoded barcodes, only through the hand list's own engine, and the
+sender gets one report; behind `PHOTO_FULFIL`, off by default. Then review 1 (independent, Opus) with the lead's rulings.
+
+**Built:** (rules in D218; branch `claude/auto-photos`, local only, never pushed)
+- `src/lib/find/decode.ts` → zxing-wasm 3.1.8 (new dependency, .wasm read from node_modules, imported on first use) with
+  sharp: four turns, two scales, a contrast pass; `classify`, `codesOf`, `pairOf`.
+- `src/lib/find/photos.ts` → `photoMode`, `stray` and `planPair` (pure), `judgePhotos` (the window: `fulfilTyped` with
+  actor `partner photo` and the row's travellers), `photoReport` (today's checks kept).
+- `src/lib/find/server.ts` → `storeWindowPhoto` queues the decoding after the bot's answer (storage keys, one photograph
+  at a time; event first, then the filing); `finishWindow` waits for the queue, decides, records the report before sending
+  it (one report a window); the runner's last try takes the lease first.
+- `.env.local.example` → `PHOTO_FULFIL=`.
+
+**Verified:**
+- The decoder on the partner's 11 photographs of 16 Dec (throwaway script outside the repo): 21 of 22 barcodes, 10 exact
+  pairs (6 D, 3 Tirupati, 1 V), about 0.65 s a photograph; the 22nd is an older slip printed without an order barcode.
+  The installed @zxing/library read 10 of 22.
+- Review 1: six findings, one commit each, each with a test that failed before its fix (afbd48d, 8ec531e, 76d6269,
+  7d5d68d, 5105139, 0556ed9), and the two test gaps closed (223f507: the real `pushParcel` and `handPlan` under the window;
+  shadow and on decide the same). The window's sentences: 5e02733.
+- Review 2 (the lead's reviewer, on 5e02733): seven items, one commit each, test first (826fe35 HOLD entries, e37b9a4 a
+  second X photo, 5b8e780 waiting travellers, d004028 Claude-filed orders and a reader that did not run, a2ab658 waiting
+  only with AUTO_FULFIL on, 87daa08 the report in up to five messages and lines back in To check, 5acb7b2 bounded waits),
+  and the mutation survivors killed (c26d99a).
+- New tests: `find-decode` (12), `find-photos` (42), `find-window-photos` (21), `find-routes-import` (2), on drawn barcodes
+  and stand-ins, never a real photograph or a live system. Whole suite: 209 files pass, the 23 that fail are the database
+  and Shopify-secret tests that refuse on this Mac, the same 23 on f2cdd69. tsc, eslint and next build clean.
+
+**Not finished / known broken:**
+- Not proven without live systems: a real window end to end (burst timing, the runner, the bot's delivery), Shopify's
+  answers, the hand list read on live orders, the time a window's fulfilments take (estimated 2.5 s an order).
+- The four sentences Loupe gives the bot during a window (`gateWindow`) are unchanged: new wording was proposed to the lead.
+
+**Surprises:** a long barcode turned more than about 10 degrees is missed (its bars no longer share a row of pixels).
+
+**Next session should start with:** the go-live steps in D218, then compare the first shadow reports with the hand list.
+
 ## 2026-12-14 — D212: a slip batch is printed only once the printer confirms it (paper watch, dormant)
 
 **Goal this session:** after the 14 Dec batch of 16 slips that was marked printed and never came out, make "printed" and
