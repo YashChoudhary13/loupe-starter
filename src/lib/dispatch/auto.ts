@@ -11,6 +11,7 @@ import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
 import { sameNumber, scanCarrier, type ScanExpectation, type ScanKind } from './scan-plan'
 import type { DispatchOrderDetail } from './types'
 import { latePage, type PageFact } from './auto-pages'
+import { alertOf, boxesAlert, holdNext, nextOf, noticedSay, oddSay, r78 } from './auto-words'
 import { idTail } from './hold-notice'
 export { bookedTimes, LATE_HUB_MS, LATE_PICKUP_MS, latePage, LEAVES_FROM, leftFrom, type PageFact } from './auto-pages'
 
@@ -132,17 +133,7 @@ export interface Marks { held: readonly string[]; kept: readonly string[]; notic
 /** `confirm`: the parcel as checked, handed to the live engine, which sends nothing if it finds another (`Changed`). `next`:
  * what a person does, where the reason alone does not say it; `travels`: the one failing thing is an R7.8 partner. */
 export type Plain = { kind: 'fulfil'; send: { id: string; name: string }[]; confirm: ScanExpectation } | { kind: 'done' } | { kind: 'alert'; reason: Reason; say: string; next?: string[]; travels?: true }
-const oddSay = (name: string, kind: ScanKind, say: string) =>
-  kind === 'release' ? `${name} was on hold when the slip printed and would be released now; Loupe never lifts a hold by itself.`
-    : kind === 'lifted' ? `${name} was on hold when the slip printed; only a person sends it with this parcel.` : `${name}: ${say}`
-/** R7.8 (lead, 16 Dec): an older order held at print travels in the parcel; a person sends it, at the scan's confirm. Every
- * such partner is named (partner round 5). */
-const r78 = (carrying: { name: string; number: string; courier: CourierId }, names: readonly string[]) =>
-  `${carrying.name}'s parcel is with ${carrying.courier}. ${names.length === 1 ? `${names[0]} was on hold and goes with it` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} were on hold and go with it`}. Type ${carrying.number} at the scan in Dispatch (Type box) and confirm.`
 const NO_MARKS: Marks = { held: [], kept: [] }
-/** A hold Shopify reported (partner item 2) and what a person does about any hold on an order of a parcel that left. */
-const noticedSay = (name: string, time: number) => `${name} was put on hold at ${at(time)}, after its slip printed; Shopify shows no hold now.`
-const holdNext = (name: string) => [`Check whether ${name}'s pieces went in the parcel. Ask the owner.`]
 /** The engine's side and the guard's marks, pure: what the job sends, nothing left to send, or the one reason it sends
  * nothing (owner, 16 Dec: one order that fails stops the whole parcel, the carrying order too). Every order the engine puts
  * in the parcel (each line of a confirm; on a direct send the carrying order and its partners, all already sent) is In
@@ -275,30 +266,6 @@ export interface AutoDeps {
 export interface AutoOutcome {
   mode: AutoMode; day: string; parcels?: number; read?: number; unread?: number; later?: number; waiting?: number; proven?: number
   fulfilled?: number; wouldFulfil?: number; skipped?: number; done?: number; errors?: number; alerts?: Record<'raised' | 'already' | 'failed', number>
-}
-
-const TRAIL_REASONS: readonly Reason[] = ['cancelled', 'returned', 'early_proof']
-/** What a person does, per reason. The scan's Type box runs the engine without the job's checks (hold marks, kept numbers,
- * late pages), so it is named only where the one failing thing is an R7.8 partner (partner round 4, failure 6: typed and
- * confirmed, failure 1 sent both orders); that line and a hold's come with the alert (`Plain.next`). A late page names every
- * late order and goes to the owner, never the Type box (partner round 6, item 4); a stop's own sentence says it all; else the
- * owner. */
-const nextOf = (reason: Reason, late: readonly string[] = []): string[] => (reason === 'stop' ? []
-  : reason === 'late_page' ? (late.length > 1 ? [`Check whether these orders' pieces went in the parcel: ${late.join(', ')}. Ask the owner.`] : holdNext(late[0] ?? 'its orders'))
-    : ['Ask the owner.'])
-/** One alert per parcel, number and reason (H's key), named by its carrying order. */
-const alertOf = (p: AutoParcel, reason: Reason, say: string, next = nextOf(reason)): AlertInput => ({
-  kind: 'left_without_scan', key: `left_without_scan:auto:${p.order}:${p.number}:${reason}`, orders: p.orders,
-  headline: TRAIL_REASONS.includes(reason) ? `${p.read}'s tracking of ${p.number} needs a look; Qimati${p.order} was not fulfilled.` : `${p.read} has parcel ${p.number}; Qimati${p.order} was not fulfilled.`,
-  lines: [`Why: ${say}`, ...next],
-})
-
-/** A parcel some of whose boxes the courier has and some not (the lead's words, re-check 3). */
-const boxesAlert = (p: AutoParcel, waiting: readonly string[], first: number): AlertInput => {
-  const scanned = [p.number, ...p.boxes].filter(number => !waiting.includes(number))
-  return { kind: 'left_without_scan', key: `left_without_scan:auto:${p.order}:${p.number}:box_waits`, orders: p.orders,
-    headline: `${scanned.length === 1 ? 'One box' : `${scanned.length} boxes`} of Qimati${p.order} ${scanned.length === 1 ? 'is' : 'are'} with ${p.read}, ${waiting.length === 1 ? 'the other is' : `${waiting.length} others are`} not.`,
-    lines: [`${waiting.join(', ')}: no scan; ${scanned.join(', ')}: scanned at ${at(first)}.`, 'Nothing is fulfilled.', 'Ask the owner.'] }
 }
 
 /** One run (every 10 minutes 11:30 to 21:00 IST, and 08:50). Safe twice at once: the engine sends one fulfilment per order
