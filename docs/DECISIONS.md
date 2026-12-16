@@ -5431,8 +5431,15 @@ save leaves the page red (KEEP_FAILED) and the hold mark on. No silent delay: a 
 unread is told, and a printed rider cancelled before it left is told at once ("Take its pieces out of ...").
 Known limits: a number the executor keeps was already moved off its slip by the request (`flow_request_cancel`), so the slip
 reads it as cancelled and a replacement page may already have booked; moving it back needs a guarded SQL write (a
-migration), so the owner's alert is the answer for now. A cancel that waited overnight has spent its 2-hour refusal budget
-(counted from the request) by 09:00, so one refusal then ends in the "would not cancel" alert.
+migration). Until then the executor's alert tells the owner what to do (re-check 7): "Qimati<N>'s parcel is already with
+<courier> on <X> (the label that left)." / "Its cancel was not sent." / "Fulfil Qimati<N> in Shopify with <X>, and cancel the
+unused booking <Y>." (Y only when the slip carries another live number, `liveOf`). After re-check 7 a cancel the window
+held starts its 2 hours of refusals at the 09:00 that released it (`lastMorning`: every attempt inside a window is held,
+so a row requested before the last 09:00 and still due after it was released then). The owner's own Change courier and
+Send again cancels are still held by the executor's window like any other: the row carries no `deliberate` mark (the
+reason column's check has no owner value, and the print's own cancels carry a person as created_by too), so telling them
+apart needs a column or a reason value: a migration, to go with the slip write above. A rider page stopped KEPT is told
+once; KEEP_FAILED once a day.
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 

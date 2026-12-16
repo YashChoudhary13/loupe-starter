@@ -76,6 +76,10 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   never books), 6e245f9 (b: the executor decides per order), 738473a (c: the executor obeys the window), 45296d3 (d: a quiet
   release saves its kept number before it settles), 7581bc1 (e: no silent delay for riders). Full suite after: 2815 passed,
   the same 23 files failing; tsc, eslint and next build clean.
+  Re-check 7, after fast-forwarding to auto-main e08eedd: 30322e8 (the refusal clock starts at the window's release), d356f02
+  (the kept-after-queue alert says what to do), fc3626d (a KEPT rider page and KEEP_FAILED are told). Item 3 (deliberate
+  cancels past the window) needs a migration: told, not built. Full suite after: 2824 passed, the same 23 files failing;
+  tsc, eslint and next build clean.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
