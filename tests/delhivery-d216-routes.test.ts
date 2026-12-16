@@ -62,9 +62,19 @@ describe('the wallet cron books the next working day\'s pickup beside the wallet
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const body = await (await call(WALLET, 'delhivery-wallet', { DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' })).json()
     expect(body).toMatchObject({ ok: true, pickup: { error: 'The Delhivery pickup could not be checked; it is tried again at the next run.', alert: 'raised' } })
-    expect(mocks.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:ERROR', headline: 'The Delhivery pickup could not be checked.',
+    expect(mocks.alerts).toEqual([{ kind: 'no_pickup', key: 'no_pickup:request:2026-12-16:2026-12-17:ERROR', headline: 'The Delhivery pickup could not be checked.',
       lines: ['Loupe tries again at its next run (every 30 minutes, 08:30 to 17:00). If this repeats, check the pickups on Delhivery One.'] }])
     expect(mocks.requests).toEqual([])
+  })
+  it('final look 2: the ERROR key carries the day asked for, so a morning failure does not silence the evening one', async () => {
+    mocks.broken = true
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const env = { DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' }
+    vi.setSystemTime(new Date('2026-12-16T09:00:00+05:30')) // the rescue asks for today
+    await call(WALLET, 'delhivery-wallet', env)
+    vi.setSystemTime(new Date('2026-12-16T16:30:00+05:30')) // the evening asks for tomorrow
+    await call(WALLET, 'delhivery-wallet', env)
+    expect(mocks.alerts.map(alert => (alert as { key: string }).key)).toEqual(['no_pickup:request:2026-12-16:2026-12-16:ERROR', 'no_pickup:request:2026-12-16:2026-12-17:ERROR'])
   })
 })
 
@@ -74,6 +84,17 @@ describe('the 12:00 route hands the check Delhivery\'s track only with DELHIVERY
     expect(mocks.pickupDeps).toHaveBeenLastCalledWith(true, expect.objectContaining({ id: 'Delhivery', track: expect.any(Function) }))
     await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_API_KEY: 'k' })
     expect(mocks.pickupDeps).toHaveBeenLastCalledWith(true, undefined)
+  })
+  it('final look 1: at 12:00 one request in all from the wallet job and the 12:00 check together; at 11:30 and 12:30 the wallet job still rescues', async () => {
+    const env = { DELHIVERY_BOOKING: 'on', DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' }
+    vi.setSystemTime(new Date('2026-12-17T12:00:00+05:30')) // yesterday's parcel waits, no pickup stored for today
+    await Promise.all([call(WALLET, 'delhivery-wallet', env), call(PICKUP, 'pickup-check', env)])
+    expect(mocks.requests).toEqual([['2026-12-17', 1]])
+    for (const time of ['11:30', '12:30']) {
+      mocks.requests.length = 0; vi.setSystemTime(new Date(`2026-12-17T${time}:00+05:30`))
+      expect(await (await call(WALLET, 'delhivery-wallet', env)).json()).toMatchObject({ pickup: { day: '2026-12-17', parcels: 1, id: 900000101 } })
+      expect(mocks.requests).toEqual([['2026-12-17', 1]])
+    }
   })
   it('review 2 (C): at 12:00 with the switch on, the check runs the morning rescue first; off, it never asks Delhivery', async () => {
     vi.setSystemTime(new Date('2026-12-17T12:00:00+05:30')) // yesterday's parcel waits, no pickup stored for today

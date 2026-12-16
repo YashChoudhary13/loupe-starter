@@ -14,7 +14,7 @@ const handlePost = createCronPostHandler({
     const store = await import('@/lib/flow/morning-store')
     const courier = serverEnv.delhiveryPickup ? (await import('@/lib/couriers/delhivery')).delhiveryCourier({ apiKey: serverEnv.delhiveryApiKey, one: null }) : undefined
     // Re-check C: the check runs the morning rescue itself first, so the wallet job's rescue in the same minute cannot race it.
-    return pickupCheck(new Date(), { ...store.pickupDeps(serverEnv.delhiveryBooking, courier), ...(courier ? { rescue: (now: Date) => ensurePickup(now, store.pickupRequestDeps(courier)) } : {}) })
+    return pickupCheck(new Date(), { ...store.pickupDeps(serverEnv.delhiveryBooking, courier), ...(courier ? { rescue: (now: Date) => ensurePickup(now, store.pickupRequestDeps(courier), { check: true }) } : {}) })
   },
 })
 

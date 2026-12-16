@@ -5439,7 +5439,8 @@ migration.
     the day's whole (Delhivery has no call to change a count).
   - the morning rescue, on a pickup day (not Sunday), runs 08:30 up to and including 13:00: earlier days' parcels still
     wait and today has no pickup id (the evening request was refused or never ran) → today's 14:00 pickup. The only time
-    today is asked for.
+    today is asked for. The 12:00 minutes (11:55 to 12:05) belong to the 12:00 check's own rescue; the wallet job's run then
+    asks nothing, so the two never send today's request together.
   - in the office: Delhivery numbers booked by pages printed in the last 7 days that their slips still carry (the booking
     record), minus those Delhivery's track shows picked up, delivered, returned or cancelled; a number its answer leaves out
     still waits. A read that fails, or names none of them, counts nothing: no request, alert reason TRACK. Not Shopify's
@@ -5448,8 +5449,8 @@ migration.
     Delhivery's answer names the asked day (a new pickup's `pickup_date`, pr_exist's "for DD Mon"); another day alerts
     MOVED. Never asked again for a day that has an id.
   - failures: kind `no_pickup`, key `no_pickup:request:<today>:<asked day>:<reason>` (WALLET, HTTP_<n>, NO_ANSWER, REFUSED,
-    MOVED, TRACK), so once a day per asked day and reason; the route's own `no_pickup:request:<today>:ERROR` when the step
-    itself breaks. Asked again at the next run.
+    MOVED, TRACK), so once a day per asked day and reason; the route's own `no_pickup:request:<today>:<asked day>:ERROR` when
+    the step itself breaks. Asked again at the next run.
     Each alert says what comes next (5 pm and tomorrow's rescue, or every 30 minutes until 1 pm, then Delhivery One).
 - **12:00 check, switch on:** never on a Sunday (Saturday's parcels wait for Monday); it runs the morning rescue itself
   first (so a pickup booked in the same minute is never alerted about); nothing when today then has a pickup id;
