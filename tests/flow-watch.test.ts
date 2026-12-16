@@ -488,6 +488,37 @@ describe('D215 review, defect 1b: when a late hold\'s wait ends, the courier is 
   })
 })
 
+describe('D215 seam B: at the 09:00 read, a parcel of two boxes is decided as one order', () => {
+  const boxes = async (first: Picked, second: Picked) => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try {
+      const w = world([order(9801)], [row(9801, 'X9801', { strip: { ...row(9801).strip, tracking: { number: 'X9801', addressKey: '', boxes: [{ number: 'X9802' }] } }, booked: { X9801: t(-120).toISOString(), X9802: t(-120).toISOString() } })])
+      w.proof.answers.set('X9801', first); w.proof.answers.set('X9802', second)
+      await watch(t(0), w.deps)
+      w.change(9801, t(190), hold); await watch(t(195), w.deps) // 16:45: late, both boxes wait
+      await watch(t(1200), w.deps) // 09:30 the next day: asked
+      return w
+    } finally { vi.unstubAllEnvs() }
+  }
+  const proven: Picked = { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }
+  it('one box with the courier, one not: both kept, nothing cancelled; the owner and the team are asked to look', async () => {
+    const w = await boxes(proven, { state: 'unproven' })
+    expect([w.cancels, [...w.proof.kept].sort(), w.proof.asked]).toEqual([[], ['X9801', 'X9802'], ['X9801', 'X9802']])
+    expect(w.alerts.get('picked_up_while_cancelling:DTDC:X9801:mixed')).toEqual({ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X9801:mixed',
+      headline: 'Qimati9801 was put on hold after the pickup time: one box is with the courier, one is not.', lines: ['DTDC has X9801; not X9802.', 'Nothing is cancelled. Ask the owner.'], orders: [9801] })
+  })
+  it('both with the courier: both kept, one alert naming both', async () => {
+    const w = await boxes(proven, proven)
+    expect([w.cancels, [...w.proof.kept].sort()]).toEqual([[], ['X9801', 'X9802']])
+    expect(w.alerts.get('picked_up_while_cancelling:DTDC:X9801')?.lines).toEqual(['Its numbers X9801, X9802 are not cancelled.', 'Ask the owner.'])
+  })
+  it('neither: both cancelled; one not read: nothing cancelled or kept, asked again', async () => {
+    expect((await boxes({ state: 'unproven' }, { state: 'unproven' })).cancels).toEqual([{ number: 'X9801', reason: 'hold' }, { number: 'X9802', reason: 'hold' }])
+    const unread = await boxes(proven, { state: 'unknown', why: 'not read' })
+    expect([unread.cancels, [...unread.proof.kept], unread.alerts.has('cancel_failed:DTDC:X9801:unread:2026-12-08')]).toEqual([[], [], true])
+  })
+})
+
 describe('the watcher\'s Shopify reads', () => {
   const raw = (n: number, changes: Record<string, unknown> = {}) => ({
     id: gid(n), name: `Qimati${n}`, createdAt: '2026-12-06T05:00:00Z', cancelledAt: null, closed: false, note: null, tags: [], email: null, phone: null,

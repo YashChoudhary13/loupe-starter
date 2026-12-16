@@ -37,7 +37,7 @@ function after(r: WatchRow, actions: readonly Action[]): WatchRow {
 }
 const cancel = (number = 'X100'): Action => ({ do: 'cancel', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', number, reason: 'hold' })
 /** What a late hold's wait ends with (review, defect 1b): the watcher asks the courier before any cancel. */
-const lateCancel = (number = 'X100'): Action => ({ do: 'ask', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', number })
+const lateCancel = (number = 'X100'): Action => ({ do: 'ask', courier: number.startsWith('X') ? 'DTDC' : 'Delhivery', numbers: [number] })
 const held = (at: Date): Action => ({ do: 'held', at: at.toISOString() })
 const late = (key: string, headline: string, last: string): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key, headline, lines: ['If the parcel is still in the office, take it out.', last], orders: [9801] } })
 const PRINTED = ist(7, '10:30')
@@ -174,5 +174,12 @@ describe('D215 review, defect 1d: with the switch not on, react asks nothing and
       }
     }
     expect(answers).toBeGreaterThan(2000)
+  })
+})
+
+describe('D215 seam B (partner review 3, failure 4): a parcel of several boxes is asked about as one order', () => {
+  it('when the wait ends, one ask names every live number of the order, a box booked later too', () => {
+    const boxed = row(PRINTED, { carrier: 'DTDC', tracking: { number: 'X100', addressKey: '', boxes: [{ number: 'X101' }] } }, { booked: { X100: PRINTED.toISOString(), X101: ist(7, '17:00').toISOString() }, held_at: ist(7, '17:10').toISOString() })
+    expect(react(boxed, onHold, ist(8, '09:00'), ON_CLOSED)).toEqual([{ do: 'ask', courier: 'DTDC', numbers: ['X100', 'X101'] }])
   })
 })

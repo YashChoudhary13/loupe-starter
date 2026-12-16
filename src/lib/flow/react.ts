@@ -49,8 +49,9 @@ export type Action =
   | { do: 'settle'; at: string }
   /** ED (lead): `strip.edited` set (true) or removed (false). */
   | { do: 'edited'; on: boolean }
-  /** D215 (review, defect 1): a late hold's wait has ended: the watcher asks the courier (P3's strict proof) before any cancel. */
-  | { do: 'ask'; courier: CourierId; number: string }
+  /** D215 (review, defect 1): a late hold's wait has ended: the watcher asks the courier (P3's strict proof) before any cancel,
+   * about every live number of the order at once (seam B: its boxes are one parcel). */
+  | { do: 'ask'; courier: CourierId; numbers: string[] }
 
 /** Held, one definition everywhere (RULES §0): the packing list's hold rule, or not fully paid (R1.3). '' = not held. */
 export function heldReason(o: HoldFacts & Pick<SlipOrder, 'financialStatus'>): string {
@@ -168,7 +169,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     const wait = (n: HeldNumber) => { const until = due(n); return until && now < until ? until : null }
     const late = live.filter(n => wait(n)), going = live.filter(n => !late.includes(n))
     // Review, defect 1: once that wait has ended the courier is asked first (`ask`), never cancelled blind.
-    const out: Action[] = [...going.map(({ courier, number }): Action => (due({ courier, number }) ? { do: 'ask', courier, number } : { do: 'cancel', courier, number, reason: 'hold' })), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
+    const out: Action[] = [...(going.some(n => due(n)) ? [{ do: 'ask', courier: going[0]!.courier, numbers: going.map(n => n.number) } as Action] : going.map(({ courier, number }): Action => ({ do: 'cancel', courier, number, reason: 'hold' }))), ...edits(row, fresh, ctx)] // ED: no page while held; once released, an Order edited page
     if (row.held_at) return out
     const numbers = (some: readonly HeldNumber[]) => some.map(n => `${n.courier} number ${n.number}`).join(', ')
     // D215: told at once, office open or not, under a key that names the numbers (a later hold with another number is told too).
