@@ -40,7 +40,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   const admin = (await currentOperator())?.role === 'admin'
   // The office PC's page prints the day's hold list by itself after 4:30 pm (D197, R4.6): the server says when its copy is due.
   const holdDue = auto ? await holdListDueToday() : false
-  const pickup = auto ? null : await pickupToday(serverEnv.delhiveryBooking).catch(() => null) // R6.8 (D200): a failed read only hides the button
+  // R6.8 (D200): a failed read only hides the button. D216: with DELHIVERY_PICKUP on Loupe books the pickup, so no button.
+  const pickup = auto || serverEnv.delhiveryPickup ? null : await pickupToday(serverEnv.delhiveryBooking).catch(() => null)
   if (picked.status === 'fulfilled') {
     const selection = picked.value
     rows = selection.rows.map(row => ({ id: row.order.id, number: num(row.order.name), name: row.order.name, mark: row.mark, detail: row.strip.detail, flags: row.strip.flags, how: row.strip.how, customer: name(row.order), phone: showPhone(row.order), city: city(row.order), units: units(row.order), status: row.order.fulfillmentStatus.replace(/_/g, ' ').toLowerCase() }))

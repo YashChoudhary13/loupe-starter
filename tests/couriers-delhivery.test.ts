@@ -290,7 +290,7 @@ describe('Delhivery label on the slip (R1.5)', () => {
 })
 
 describe('the wallet cron route', () => {
-  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'DELHIVERY_BOOKING', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
+  const secret = 'a'.repeat(64), keys = ['CRON_SECRET', 'DELHIVERY_BOOKING', 'DELHIVERY_PICKUP', 'DELHIVERY_API_KEY', 'D1_CLIENT_ID', 'D1_CLIENT_SECRET', 'D1_AUTH_URL', 'D1_REALM', 'D1_CLIENT_CMS', 'D1_MCP_URL', 'D1_USER_EMAIL']
   const raised: AlertInput[] = []
   const call = async (env: Record<string, string>, auth = `Bearer ${secret}`) => {
     vi.resetModules(); vi.doMock('server-only', () => ({}))

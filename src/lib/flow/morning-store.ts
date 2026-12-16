@@ -1,11 +1,12 @@
 import 'server-only'
-import type { Couriers } from '@/lib/couriers/types'
+import { WAYBILL, type DelhiveryCourier } from '@/lib/couriers/delhivery'
+import type { Courier, Couriers } from '@/lib/couriers/types'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts, raiseAlert, resolveAlert } from './alerts'
 import { istDay } from './day'
-import { bookedToday, MORNING_ACTOR, numbersOf, pickupKey, type MorningDeps, type MorningSlip, type PickupDeps, type PickupMark, type PickupMarkDeps, type PickupToday } from './morning'
+import { bookedOn, MORNING_ACTOR, numbersOf, pickupKey, stillHere, type BookedOn, type MorningDeps, type MorningSlip, type PickupDeps, type PickupMark, type PickupMarkDeps, type PickupRequestDeps, type PickupToday } from './morning'
 
 /** The courier checks' reads and writes (D200): slip rows and pages, `order_flow_state`, `flow_alerts` through H, events.
  * ponytail: rows are paged by 1000 and filtered for a number here; slip_prints grows ~100 rows a day. */
@@ -59,27 +60,41 @@ export function supabaseMorningDeps(client: ShopifyClient, couriers: Couriers): 
   }
 }
 
-/** Today's Delhivery parcels: numbers booked by pages printed this IST day, as their slips still carry them. */
-async function booked(day: string) {
-  const start = new Date(`${day}T00:00:00+05:30`), end = new Date(start.getTime() + 86_400_000)
-  const pages = await read<{ order_id: string; booked_number: string }>(db().from('slip_pages').select('order_id,booked_number').eq('shop_domain', shop()).not('booked_number', 'is', null).gte('printed_at', start.toISOString()).lt('printed_at', end.toISOString()).limit(1000))
+/** Delhivery parcels: numbers booked by pages printed from `from` to `to` (whole IST days), as their slips still carry them,
+ * with the day each printed. Pages are read 1000 at a time (D216: a week of DTDC pages passes 1000); only a page whose number
+ * is a Delhivery waybill (all digits) has its slip read. */
+async function bookedFrom(from: string, to: string): Promise<BookedOn[]> {
+  const start = new Date(`${from}T00:00:00+05:30`), end = new Date(Date.parse(`${to}T00:00:00+05:30`) + 86_400_000)
+  const pages: { order_id: string; booked_number: string; printed_at: string }[] = []
+  for (let at = 0; ; at += 1000) {
+    const page = await read<{ order_id: string; booked_number: string; printed_at: string }>(db().from('slip_pages').select('order_id,booked_number,printed_at').eq('shop_domain', shop()).not('booked_number', 'is', null).gte('printed_at', start.toISOString()).lt('printed_at', end.toISOString()).order('printed_at').range(at, at + 999))
+    pages.push(...page.filter(row => WAYBILL.test(row.booked_number)))
+    if (page.length < 1000) break
+  }
   if (!pages.length) return []
   const ids = [...new Set(pages.map(page => page.order_id))]
   const slips = (await Promise.all(chunks(ids).map(part => read<Pick<MorningSlip, 'order_number' | 'strip'>>(db().from('slip_prints').select('order_number,strip').eq('shop_domain', shop()).in('order_id', part))))).flat()
-  return bookedToday(new Set(pages.map(page => page.booked_number)), slips)
+  return bookedOn(new Map(pages.map(page => [page.booked_number, istDay(new Date(page.printed_at))])), slips)
+}
+/** Today's Delhivery parcels: numbers booked by pages printed this IST day, as their slips still carry them. */
+const booked = (day: string) => bookedFrom(day, day)
+/** D216: the parcels of those days still in the office, by Delhivery's track (50 numbers a call); a failed read keeps them all. */
+const waitingWith = (courier: Pick<Courier, 'track'>) => async (from: string, to: string): Promise<BookedOn[]> => {
+  const parcels = await bookedFrom(from, to)
+  return parcels.length ? stillHere(parcels, await courier.track([...new Set(parcels.map(parcel => parcel.number))]).catch(() => new Map())) : []
 }
 
-export const pickupDeps = (booking: boolean): PickupDeps => ({ booking, booked, state, alert: raiseAlert })
+/** `courier`: given with DELHIVERY_PICKUP on (D216), the 12:00 check then asks about the parcels still in the office. */
+export const pickupDeps = (booking: boolean, courier?: Pick<Courier, 'track'>): PickupDeps => ({ booking, booked, state, alert: raiseAlert, ...(courier ? { waiting: waitingWith(courier) } : {}) })
 
-export const pickupMarkDeps: PickupMarkDeps = {
-  state,
-  saveOnce: async (key, value) => {
-    const { data, error } = await db().from('order_flow_state').upsert({ shop_domain: shop(), key, value }, { onConflict: 'shop_domain,key', ignoreDuplicates: true }).select('key')
-    if (error) throw new Error('The mark could not be saved. Try again.')
-    return (data ?? []).length > 0
-  },
-  record,
+async function saveOnce(key: string, value: unknown): Promise<boolean> {
+  const { data, error } = await db().from('order_flow_state').upsert({ shop_domain: shop(), key, value }, { onConflict: 'shop_domain,key', ignoreDuplicates: true }).select('key')
+  if (error) throw new Error('The mark could not be saved. Try again.')
+  return (data ?? []).length > 0
 }
+export const pickupMarkDeps: PickupMarkDeps = { state, saveOnce, record }
+/** D216: the wallet cron's pickup request (`ensurePickup`). */
+export const pickupRequestDeps = (courier: DelhiveryCourier): PickupRequestDeps => ({ waiting: waitingWith(courier), request: (day, count) => courier.pickup(day, count), state, saveOnce, alert: raiseAlert, record })
 
 /** What Print slips shows: today's Delhivery parcels (none while Delhivery booking is off) and the mark. */
 export async function pickupToday(booking: boolean, now = new Date()): Promise<PickupToday> {

@@ -82,6 +82,11 @@ export const serverEnv = {
   get delhiveryBooking(): boolean {
     return process.env.DELHIVERY_BOOKING === 'on'
   },
+  /** D216: Loupe books the next working day's Delhivery pickup itself (the wallet cron) and the 12:00 check asks about the
+   * parcels still in the office; on only for exactly `on`. Off: the "Delhivery pickup booked today" button, as before. */
+  get delhiveryPickup(): boolean {
+    return process.env.DELHIVERY_PICKUP === 'on'
+  },
   /** Delhivery One's MCP gateway, read only for the prepaid wallet (D194, R2.5): the six D1_* values of the owner's
    * DELHIVERY_MCP.json, D1_USER_EMAIL optional. Any of the six empty, or a URL not on https = null, the wallet is not read. */
   get delhiveryOne(): DelhiveryOneConfig | null {

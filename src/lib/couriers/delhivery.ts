@@ -10,7 +10,8 @@ import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tr
  * Delhivery at the slip printer (D194, R1.5): a parcel that goes by Delhivery is booked when its slip prints, the slip
  * carries Delhivery's label content and barcode, and the prepaid wallet is watched (R2.5). The calls are the ones the
  * owner's Mac scripts proved (`delhivery_book.py`, `delhivery_mcp.py`, the `d1-mcp-mint` proxy); the answers are read
- * in the shapes saved in `Qimati SHIPPING/delhivery-bookings` and Delhivery's public API pages. Never a pickup (R1.10).
+ * in the shapes saved in `Qimati SHIPPING/delhivery-bookings` and Delhivery's public API pages. A pickup only through
+ * `pickup`, for the next working day, when the wallet cron asks for one (D216, DELHIVERY_PICKUP).
  * Every failure is a CourierError whose kind decides R2.1: `account` waits in red with an alert, `order` moves the
  * parcel to the next courier, `unknown` may have booked (the caller asks `findByReference` first).
  */
@@ -25,6 +26,8 @@ const BOOK_TIMEOUT_MS = 20_000
 const LABEL_TIMEOUT_MS = 10_000
 /** The registered Delhivery One facility (302004), as `delhivery_book.py` books. */
 export const PICKUP_LOCATION = 'Qimati'
+/** D216: the pickup time Loupe asks for, the 14:00 slot of every saved answer. */
+export const PICKUP_TIME = '14:00:00'
 /** Every Loupe booking goes Express, as the Mac books by default. */
 export const MODE = 'Express'
 /** R2.5: below this many rupees the owner and the two team numbers are told. */
@@ -32,7 +35,8 @@ export const WALLET_FLOOR = 1000
 /** D216 (owner, 16 Dec): every Delhivery parcel is booked as 0.5 kg in a 24x17x6 cm box, whatever it holds. The guessed
  * 30x22x12 box was billed as 1.584 kg, Rs 402 instead of Rs 109. Delhivery weighs again at its hub; DTDC keeps parcelGuess. */
 export const PARCEL = { grams: 500, cm: [24, 17, 6] } as const
-const WAYBILL = /^\d{10,16}$/
+/** A Delhivery waybill: all digits (DTDC's numbers start with a letter). */
+export const WAYBILL = /^\d{10,16}$/
 /** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
 /** No connection was made, so nothing reached Delhivery: its system is down for us. Any other network failure may have
@@ -185,7 +189,32 @@ export function readWallet(text: string): number {
   return pick.amount
 }
 
-export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): Courier {
+/** A pickup request's answer (D216): the pickup id; `existed` when Delhivery already held one (the request is idempotent);
+ * `day`: the pickup day the answer names, the asked day when it names that one, else Delhivery's own words ('' for none). */
+export interface PickupAnswer { id: number; existed: boolean; day: string }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** Delhivery's answer to `fm/request/new` in the three shapes saved in `Qimati SHIPPING/delhivery-bookings`: a new pickup
+ * (`pickup_id` and its `pickup_date`, which Delhivery moves on its own: a Sunday or a late hour went to the next day), one
+ * that already exists (`pr_exist`, error 669, "... Already Exist for 17 Nov in slot 14:00 - 18:00"), and the wallet
+ * refusal (HTTP 400, `prepaid`: "Client wallet balance is 135.98 which is less than 500.0"). Read from the body, whatever
+ * the status: an id is an answer. Anything else throws, its code the alert's reason (WALLET, HTTP_<n>, REFUSED). */
+export function readPickup(json: unknown, status: number, asked: string): PickupAnswer {
+  const answer = (json && typeof json === 'object' ? json : {}) as { pickup_id?: unknown; pickup_date?: unknown; pr_exist?: unknown; prepaid?: unknown; rmk?: unknown; data?: { message?: unknown } | null; error?: unknown }
+  const error = answer.error && typeof answer.error === 'object' ? (answer.error as { message?: unknown }).message : answer.error
+  const said = mask(String([answer.prepaid, answer.data?.message, error, answer.rmk].find(text => typeof text === 'string' && text.trim()) ?? '')).slice(0, 200)
+  const id = Number(answer.pickup_id)
+  if (Number.isSafeInteger(id) && id > 0) {
+    if (answer.pr_exist !== true) return { id, existed: false, day: typeof answer.pickup_date === 'string' ? answer.pickup_date.slice(0, 10) : '' }
+    const at = new Date(`${asked}T00:00:00Z`), named = `${String(at.getUTCDate()).padStart(2, '0')} ${MONTHS[at.getUTCMonth()]}`
+    return { id, existed: true, day: said.includes(`for ${named} `) ? asked : /\bfor (\d{1,2} [A-Z][a-z]{2})\b/.exec(said)?.[1] ?? '' }
+  }
+  if (/wallet|balance/i.test(said)) throw new CourierError('account', `Delhivery refused the pickup: ${said}`, 'WALLET')
+  throw new CourierError('account', `Delhivery did not book the pickup: ${said || `it answered ${status}`}`, status >= 200 && status < 300 ? 'REFUSED' : `HTTP_${status}`)
+}
+
+/** Delhivery's adapter: the Courier, plus the pickup request no other courier has (D216). */
+export interface DelhiveryCourier extends Courier { pickup(day: string, count: number): Promise<PickupAnswer> }
+export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = fetch): DelhiveryCourier {
   /** One request; a network failure or a refused HTTP status becomes a classified CourierError. */
   const request = async (url: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> => {
     let response: Response
@@ -217,6 +246,16 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
       for (let at = 0; at < numbers.length; at += 50) for (const [number, tracked] of readTrack(await track(`waybill=${numbers.slice(at, at + 50).map(encodeURIComponent).join(',')}`))) out.set(number, tracked)
       return out
     },
+    // D216: the fields `delhivery_book.py` sends (lines 144-145). Asked again it answers pr_exist, so a retry never makes two.
+    pickup: async (day, count) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(count) || count < 1) throw new CourierError('account', 'A pickup needs a day and a parcel count.', 'OUR_DATA')
+      let response: Response
+      try {
+        response = await send(`${BASE}/fm/request/new/`, { method: 'POST', headers: { Authorization: `Token ${config.apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pickup_time: PICKUP_TIME, pickup_date: day, pickup_location: PICKUP_LOCATION, expected_package_count: count }), signal: AbortSignal.timeout(TIMEOUT_MS) })
+      } catch { throw new CourierError('unknown', 'Delhivery did not answer the pickup request.', 'NO_ANSWER') }
+      return readPickup(await response.json().catch(() => null), response.status, day)
+    },
     // The wallet lives only behind the Delhivery One MCP gateway (design risk 4): a client_credentials token, then one
     // tools/call with the headers `d1-mcp-mint` sends. ponytail: a token minted per read; cache it if reads get frequent.
     ...(one ? {
@@ -233,9 +272,6 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
     } : {}),
   }
 }
-
-/** Delhivery's pickups are not readable yet (design risk 4): null = not known, until a read of the gateway is found. */
-export const pickupToday = async (): Promise<boolean | null> => null
 
 /** R2.5: one wallet read; below Rs 1,000 a `wallet_low` alert (owner's bot and the two team numbers), keyed by the IST day
  * so it goes once a day however often the cron reads. Without the gateway settings nothing is read and the answer says so. */
