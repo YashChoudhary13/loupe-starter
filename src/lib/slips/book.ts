@@ -190,7 +190,11 @@ async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<nu
   if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind)) return undefined
   if (page.kind === 'club' ? !strips.some(s => s.tracking?.number === on.number) : strips.some(s => s.tracking?.cancelled?.includes(on.number))) return undefined
   const booked = [...ctx.rows.values()].find(r => r.order_number === on.order)?.booked?.[on.number], late = lateCancel(on.courier, booked, ctx.now)
-  if (late instanceof Date) return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
+  if (late instanceof Date) { // every change alerts and waits (round 4): once a night per page kind, never awaited in a print request
+    void ctx.deps.alert({ kind: 'hold_after_cutoff', key: `hold_after_cutoff:${num(order.name)}:${istDay(late)}:${page.kind}`, headline: `${order.name} changed after the pickup time: ${page.kind === 'address' ? 'its address changed' : page.kind === 'released' ? 'its hold was lifted' : 'its parcel changed'}.`, lines: [`It rides in Qimati${on.order}'s parcel (${on.number}), which may have left.`, 'Its new page waits for the courier\'s morning status (from 9:00 am).'], orders: [num(order.name), on.order] })
+      .catch(cause => console.error('rider wait alert not raised', order.name, why(cause)))
+    return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
+  }
   if (!late) return undefined
   const state = (await ctx.deps.pickedUp(on.courier, [on.number], new Map(booked ? [[on.number, Date.parse(booked)]] : []), ctx.deadline)).get(on.number)?.state ?? 'unknown'
   if (state === 'unproven') return undefined

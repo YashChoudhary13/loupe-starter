@@ -567,6 +567,9 @@ describe('D215 round 4, item 4 (c): a frozen rider\'s own pages (address, releas
       expect(page).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).' })
       expect([w.dtdc!.calls.book, w.row(7315).strip.ridesOn?.number]).toEqual([[], 'X1000007314'])
       if (kind === 'released') expect(w.row(7315).held_at).toBe('2026-12-07T11:20:00Z')
+      // the model: every change alerts and waits; once a night per page kind
+      expect(w.state.alerts.filter(alert => alert.key === `hold_after_cutoff:7315:2026-12-08:${kind}`)).toEqual([{ kind: 'hold_after_cutoff', key: `hold_after_cutoff:7315:2026-12-08:${kind}`,
+        headline: `Qimati7315 changed after the pickup time: ${{ address: 'its address changed', released: 'its hold was lifted', club: 'its parcel changed' }[kind]}.`, lines: ['It rides in Qimati7314\'s parcel (X1000007314), which may have left.', 'Its new page waits for the courier\'s morning status (from 9:00 am).'], orders: [7315, 7314] }])
     }
   })
   it('by day after the window the courier is asked about the parcel first: unproven goes on; proven stops for a person; not read waits', async () => {
