@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader'
 
 /**
  * D218 (P5): every barcode in a parcel photograph, and what each one is. The delivery partner photographs each parcel:
@@ -48,12 +47,16 @@ const PASSES = [0, 90, 180, 270].flatMap(turn => [1, 2].flatMap(scale => [false,
 /** A larger photograph is shrunk to this long edge first, so the doubled pass stays near 4000 px. */
 const LONG_EDGE = 2000
 
-let ready: Promise<unknown> | null = null
-/** zxing-wasm fetches its .wasm from a CDN unless it is handed the file: it is read from node_modules, once. */
-function decoder(): Promise<unknown> {
+type Zxing = typeof import('zxing-wasm/reader')
+let ready: Promise<Zxing> | null = null
+/** Loaded on the first photograph only, so with PHOTO_FULFIL off nothing depends on it loading. zxing-wasm fetches its
+ * .wasm from a CDN unless it is handed the file: it is read from node_modules, once. */
+function decoder(): Promise<Zxing> {
   ready ??= (async () => {
+    const zxing = await import('zxing-wasm/reader')
     const file = readFileSync(join(process.cwd(), 'node_modules', 'zxing-wasm', 'dist', 'reader', 'zxing_reader.wasm'))
-    return prepareZXingModule({ overrides: { wasmBinary: file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) }, fireImmediately: true })
+    await zxing.prepareZXingModule({ overrides: { wasmBinary: file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) }, fireImmediately: true })
+    return zxing
   })().catch(cause => { ready = null; throw cause })
   return ready
 }
@@ -63,7 +66,7 @@ const pgm = (pixels: Buffer, width: number, height: number) => Buffer.concat([Bu
 
 /** The distinct texts of every Code 128 barcode in the photograph. Throws when the bytes are not a picture. */
 export async function decodeBarcodes(image: Buffer): Promise<string[]> {
-  await decoder()
+  const { readBarcodes } = await decoder()
   const base = await sharp(image).rotate().resize({ width: LONG_EDGE, height: LONG_EDGE, fit: 'inside', withoutEnlargement: true }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true })
   const found = new Set<string>()
   for (const pass of PASSES) {
