@@ -137,7 +137,14 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     expect([w.courier.calls.cancel, w.numbers]).toEqual([[], ['X1']])
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'picked_up', done_at: NOW.toISOString(), last_error: 'the courier has the parcel: not cancelled' } }])
     expect([w.events, w.alerts]).toEqual([[{ id: 'c-X1', event: 'cancel.kept' }], [{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:not_sent' }]])
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC (X1): its cancel was not sent.', lines: ['Why it was to be cancelled: courier.', 'Ask the owner.'] }])
+    // Re-check 7, item 2: the request already took X1 off its slip, so Loupe's hand list refuses it: the owner is told what to do.
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1.'] }])
+  })
+  it('re-check 7, item 2: the slip now carries another live number (its replacement page booked it): the alert names it to cancel', async () => {
+    const w = asked(PROVEN)
+    w.d.liveOf = async () => ['X9']
+    await runDueCancels(NOW, w.d)
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Fulfil Qimati9801 in Shopify with X1, and cancel the unused booking X9.'] }])
   })
   it('unproven, not read, or the read failing: sent as today', async () => {
     for (const answer of [{ state: 'unproven' }, { state: 'unknown', why: 'not read' }] as Picked[]) {
@@ -160,6 +167,7 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     vi.stubEnv('AUTO_FULFIL', 'on'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
     expect(supabaseCancelDeps({}, async () => undefined).orderCancels).toBeTypeOf('function') // round 5, item b
     expect(supabaseCancelDeps({}, async () => undefined).booked).toBeTypeOf('function') // round 5, item c
+    expect(supabaseCancelDeps({}, async () => undefined).liveOf).toBeTypeOf('function') // re-check 7, item 2
     vi.unstubAllEnvs()
   })
 })
@@ -214,5 +222,26 @@ describe('D215 partner round 5, item c: the executor obeys the departure window,
     const unread = await run(AT_0905, { state: 'unknown', why: 'not read' })
     expect([unread.w.courier.calls.cancel, unread.w.settled.map(s => [s.fields.state, s.fields.next_try_at]), unread.told]).toEqual([[], [['due', '2026-12-08T03:40:00.000Z']], ['cancel_failed:DTDC:X1:unread:2026-12-08']])
     expect((await run(AT_0905, { state: 'proven', at: Date.parse('2026-12-07T09:40:00Z'), by: 'pickup_completed' })).w.settled.map(s => s.fields.state)).toEqual(['picked_up'])
+  })
+})
+
+describe('D215 re-check 7, item 1: a cancel the window held starts its 2 hours of refusals when the window releases it', () => {
+  // The probe: queued at 14:59 IST, held through the window, sent at 09:05 the next day and refused once (a transient 503):
+  // it was "gave up" at once, the 2 hours counted from the request.
+  const held = () => {
+    const w = deps([cancel('X1', { order_number: 9801, created_at: '2026-12-07T09:29:00Z', tries: 1 })], fakeCourier('DTDC', { cancel: [new CourierError('account', 'DTDC answered 503 to the cancel.', 'HTTP_503')] }))
+    w.d.proof = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.d.booked = async numbers => new Map(numbers.map(n => [n, '2026-12-07T05:00:00Z']))
+    return w
+  }
+  it('09:05: the first refusal is tried again in 5 minutes, not given up', async () => {
+    const w = held()
+    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), w.d)).toMatchObject({ gaveUp: 0, retried: 1 })
+  })
+  it('two hours after the 09:00 release it gives up as before; the switch not on: the 2 hours run from the request, as today', async () => {
+    const late = held()
+    expect(await runDueCancels(new Date('2026-12-08T05:31:00Z'), late.d)).toMatchObject({ gaveUp: 1 }) // 11:01 IST
+    const off = deps([cancel('X1', { created_at: '2026-12-07T09:29:00Z' })], fakeCourier('DTDC', { cancel: [new CourierError('account', 'DTDC answered 503 to the cancel.', 'HTTP_503')] }))
+    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), off.d)).toMatchObject({ gaveUp: 1 })
   })
 })

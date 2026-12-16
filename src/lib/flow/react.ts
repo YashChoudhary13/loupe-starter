@@ -91,6 +91,8 @@ export function lateCancel(courier: CourierId, printedAt: string | undefined, no
   const minutes = istMinutes(now), day = minutes >= MORNING_IST && minutes < PICKUP_FROM[courier].at
   return lateHold(courier, printedAt, now) ?? (day && lateHold(courier, printedAt, new Date(istAt(istDay(now), MORNING_IST) - 1)) ? 'ask' : null)
 }
+/** The most recent 09:00 IST at or before `now` (epoch ms): where every departure window ends. */
+export const lastMorning = (now: Date): number => { const today = istAt(istDay(now), MORNING_IST); return now.getTime() >= today ? today : today - 86_400_000 }
 /** The words of a page whose cancel `requestCancel` holds back (seam C). */
 export const WAITS = { morning: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).', unread: 'Waits for the courier\'s status. Loupe asks again by itself.' } as const
 /** D215: a hold or change first seen (`seen`) inside the departure window, on a number whose page printed before it (`printedAt`,

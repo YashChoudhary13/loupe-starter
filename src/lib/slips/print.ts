@@ -3,6 +3,7 @@ import type { ProofRead } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelAnswer, CancelInput } from '@/lib/flow/cancels'
 import { windowDay } from '@/lib/flow/day'
+import { istDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
@@ -299,6 +300,9 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       // save fails the page waits red and the mark stays, so P3 never sends on a failed save.
       if (!on && done.booked && !(await store.keep({ orderId: done.order.id, orderNumber: num(done.order.name), courier: done.strip.tracking?.courier ?? 'DTDC', number: done.booked, reason: 'hold', by }).then(() => true, cause => { console.error('kept number not recorded', done.order.name, why(cause)); return false }))) {
         await red(ctx, done.page, 'check', `${done.order.name}'s parcel is with the courier (${done.booked}), but Loupe could not record it. It tries again in 5 minutes.`, 'KEEP_FAILED')
+        const courier = done.strip.tracking?.courier ?? 'DTDC' // re-check 7, item 4: told once a day
+        void ctx.deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${courier}:${num(done.order.name)}:keep_failed:${istDay(ctx.now)}`, headline: `${done.order.name}'s parcel is with ${courier} (${done.booked}), but Loupe could not record it.`, lines: ['Its release waits; Loupe tries again every 5 minutes.'], orders: [num(done.order.name)] })
+          .catch(cause => console.error('keep failed alert not raised', done.order.name, why(cause)))
         continue
       }
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
