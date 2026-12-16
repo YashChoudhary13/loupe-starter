@@ -154,7 +154,9 @@ a606a53 the shadow trial note goes to the owner's bot only; 3703a38 a quiet sett
 test `kept` answers first (the R4.5 quiet ride is an R7.8 partner). Trial fixes from re-check 4: fbbcc1e after-staff `send`
 only with every member sent on this number (else `partner`); 3fd8c14 "no courier scan read" counts X and Delhivery only;
 d7942c1 a Shopify-admin fulfilment counts as sent; 04fc2d5 tests for the two mutations re-check 4 left alive. Frozen for the
-17 Dec shadow trial.
+17 Dec shadow trial. Partner round 5 (branch reopened, merged 13626d0): eb537a0 reads by the last attempt, a number unread on
+3 runs told, a box never read waits as one; 6b9694b at the send an already-sent partner must still be on this number, every
+R7.8 partner named; 2bc65b5 the latest booking of a number counts (a reused number's old proof is `early_proof`).
 
 ## 2026-12-16 — D216: Delhivery at print: fixed size, bag contents, a label that does not depend on one read, Loupe's pickups (package P2, dormant)
 
