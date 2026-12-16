@@ -4,7 +4,7 @@ import { delhiveryTrailsOf, dtdcTrails } from '@/lib/couriers/proof'
 import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
 import { daySummary } from '@/lib/flow/dispatch-views'
-import { pickupMarkDeps, supabaseMorningDeps } from '@/lib/flow/morning-store'
+import { supabaseMorningDeps } from '@/lib/flow/morning-store'
 import { sendTelegram, telegramHtml } from '@/lib/flow/telegram'
 import { ALERT_CHANNELS, type AlertKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -61,13 +61,11 @@ const EVENTS = ['dispatch.pushed', 'dispatch.failed', 'dispatch.by_hand', 'auto.
 export function reportDeps(mode: AutoMode): ReportDeps {
   const morning = supabaseMorningDeps(new ShopifyClient(), {})
   return {
-    mode, state: morning.state, record: morning.record, once: pickupMarkDeps.saveOnce,
+    mode, state: morning.state, save: morning.save, record: morning.record,
     events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', EVENTS).gte('created_at', since).limit(5000)),
     held: async day => { try { return (await daySummary(day)).held } catch (cause) { console.error('day report: held not read', cause instanceof Error ? cause.message : String(cause)); return null } },
     alerts: async since => (await openAlerts(Object.keys(ALERT_CHANNELS) as AlertKind[])).filter(alert => Date.parse(alert.created_at) >= Date.parse(since)).map(alert => ({ headline: alert.headline, orders: alert.orders })),
-    send: async (report, key) => {
-      const [owner, team] = await Promise.all([sendTelegram(telegramHtml(report), process.env, fetch), sendDoor('team', whatsappText(report), key, process.env, fetch)])
-      return { owner: owner.state, team: team.state }
-    },
+    send: async (report, key, channels) => Object.fromEntries(await Promise.all(channels.map(async channel =>
+      [channel, (channel === 'owner' ? await sendTelegram(telegramHtml(report), process.env, fetch) : await sendDoor('team', whatsappText(report), key, process.env, fetch)).state] as const))),
   }
 }

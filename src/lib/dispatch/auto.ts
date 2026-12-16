@@ -373,30 +373,36 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
   return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
 }
 
+export type ReportChannel = 'owner' | 'team'
 export interface ReportDeps {
   mode: AutoMode
   /** Today's fulfilment events (see DayEvent), from `since`. */
   events(since: string): Promise<DayEvent[]>
   state(key: string): Promise<unknown>
+  save(key: string, value: unknown): Promise<void>
   /** Held orders of today's window (R8.1), or null when it could not be read. */
   held(day: string): Promise<number | null>
   /** Alerts raised since `since` and not resolved. */
   alerts(since: string): Promise<{ headline: string; orders: number[] }[]>
-  /** Keeps the value unless the key has one; true when this call kept it. */
-  once(key: string, value: unknown): Promise<boolean>
-  /** To the owner's bot and the team's WhatsApp door; each channel's outcome. */
-  send(report: { headline: string; lines: string[] }, key: string): Promise<Record<string, string>>
+  /** To these of the owner's bot and the team's WhatsApp door; each one's outcome (sent, held, waiting, off, failed). */
+  send(report: { headline: string; lines: string[] }, key: string, channels: readonly ReportChannel[]): Promise<Partial<Record<ReportChannel, string>>>
   record(event: string, detail: Record<string, unknown>, by: string): Promise<void>
 }
-/** 21:05 IST, once a day, only in shadow or on. */
+/** A channel that took the report, or never will (not set up, refused for good); `waiting` goes again at the next run. */
+const SETTLED: ReadonlySet<string> = new Set(['sent', 'held', 'off', 'failed'])
+/** 21:05 IST, and 21:20 for a channel that did not take it; only in shadow or on. `auto:report:<day>` keeps each channel's
+ * outcome, written after the send (review 7). */
 export async function sendDayReport(now: Date, deps: ReportDeps): Promise<Record<string, unknown>> {
   const day = istDay(now)
   if (deps.mode === 'off') return { mode: 'off', day }
+  const key = `auto:report:${day}`, before = ((await deps.state(key)) as { channels?: Partial<Record<ReportChannel, string>> } | null)?.channels ?? {}
+  const due = (['owner', 'team'] as const).filter(channel => !SETTLED.has(before[channel] ?? ''))
+  if (!due.length) return { mode: deps.mode, day, sent: 'already' }
   const since = new Date(`${day}T00:00:00+05:30`).toISOString()
   const [events, state, held, alerts] = await Promise.all([deps.events(since), deps.state(STATE_KEY), deps.held(day), deps.alerts(since)])
   const report = dayReport({ day, mode: deps.mode, now, events, state: state as Partial<AutoState> | null, held, alerts })
-  if (!(await deps.once(`auto:report:${day}`, { at: now.toISOString() }))) return { mode: deps.mode, day, sent: 'already' }
-  const channels = await deps.send(report, `day_report:${day}`)
+  const channels = { ...before, ...await deps.send(report, `day_report:${day}`, due) }
+  await deps.save(key, { at: now.toISOString(), channels })
   await deps.record('auto.day_report', { day, ...report, channels }, ACTOR)
   return { mode: deps.mode, day, ...report, channels }
 }

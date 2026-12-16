@@ -56,14 +56,39 @@ describe('the day report (D217)', () => {
   it('a quiet day says so', () => {
     expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events: [], state: null, held: null, alerts: [] }).lines).toEqual(['Nothing was fulfilled today and nothing waits.'])
   })
-  it('is sent once a day, and not at all with AUTO_FULFIL off', async () => {
-    const kept = new Set<string>(), send = vi.fn(async () => ({ owner: 'sent', team: 'sent' })), record = vi.fn(async () => {})
-    const deps = (mode: AutoMode): ReportDeps => ({ mode, events: async () => events, state: async () => state, held: async () => 6, alerts: async () => [], send, record, once: async key => (kept.has(key) ? false : (kept.add(key), true)) })
+  it('is marked sent only once a channel took it: one that did not answer goes again at the next run, alone; never with AUTO_FULFIL off', async () => {
+    const kept = new Map<string, unknown>(), record = vi.fn(async () => {})
+    const answers: Record<string, string>[] = [{ owner: 'waiting', team: 'sent' }, { owner: 'sent' }]
+    const send = vi.fn(async (_report: { headline: string; lines: string[] }, _key: string, channels: readonly string[]) => Object.fromEntries(channels.map(channel => [channel, answers[0][channel]])))
+    const deps = (mode: AutoMode): ReportDeps => ({ mode, events: async () => events, state: async key => kept.get(key) ?? (key === 'auto:last' ? state : null), held: async () => 6, alerts: async () => [], send, record, save: async (key, value) => { kept.set(key, value) } })
     expect(await sendDayReport(NOW, deps('off'))).toEqual({ mode: 'off', day: '2026-12-07' })
-    expect(await sendDayReport(NOW, deps('on'))).toMatchObject({ mode: 'on', day: '2026-12-07', headline: expect.stringMatching(/^Day report 7 Dec/), channels: { owner: 'sent', team: 'sent' } })
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ headline: expect.any(String), lines: expect.any(Array) }), 'day_report:2026-12-07')
+    expect(await sendDayReport(NOW, deps('on'))).toMatchObject({ mode: 'on', day: '2026-12-07', headline: expect.stringMatching(/^Day report 7 Dec/), channels: { owner: 'waiting', team: 'sent' } })
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ headline: expect.any(String), lines: expect.any(Array) }), 'day_report:2026-12-07', ['owner', 'team'])
+    answers.shift()
+    expect(await sendDayReport(NOW, deps('on'))).toMatchObject({ channels: { owner: 'sent', team: 'sent' } })
+    expect(send).toHaveBeenLastCalledWith(expect.anything(), 'day_report:2026-12-07', ['owner'])
     expect(await sendDayReport(NOW, deps('on'))).toEqual({ mode: 'on', day: '2026-12-07', sent: 'already' })
-    expect(send).toHaveBeenCalledTimes(1); expect(record).toHaveBeenCalledWith('auto.day_report', expect.objectContaining({ day: '2026-12-07' }), ACTOR)
+    expect(send).toHaveBeenCalledTimes(2); expect(record).toHaveBeenCalledWith('auto.day_report', expect.objectContaining({ day: '2026-12-07' }), ACTOR)
+    expect(kept.get('auto:report:2026-12-07')).toMatchObject({ channels: { owner: 'sent', team: 'sent' } })
+  })
+  it('a channel that is not set up, or refused for good, is not tried again', async () => {
+    const kept = new Map<string, unknown>(), send = vi.fn(async () => ({ owner: 'off', team: 'failed' }))
+    const deps: ReportDeps = { mode: 'on', events: async () => [], state: async key => kept.get(key) ?? null, held: async () => null, alerts: async () => [], send, record: async () => {}, save: async (key, value) => { kept.set(key, value) } }
+    await sendDayReport(NOW, deps)
+    expect(await sendDayReport(NOW, deps)).toMatchObject({ sent: 'already' }); expect(send).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('AUTO_FULFIL (D217)', () => {
+  it('is on or shadow only for exactly those words; anything else, or unset, is off', async () => {
+    const { serverEnv } = await vi.importActual<typeof import('@/lib/env')>('@/lib/env')
+    const before = process.env.AUTO_FULFIL
+    try {
+      for (const [value, mode] of [['on', 'on'], ['shadow', 'shadow'], [' on ', 'on'], ['ON', 'off'], ['Shadow', 'off'], ['true', 'off'], ['1', 'off'], ['', 'off'], [undefined, 'off']] as const) {
+        if (value === undefined) delete process.env.AUTO_FULFIL; else process.env.AUTO_FULFIL = value
+        expect([value, serverEnv.autoFulfil]).toEqual([value, mode])
+      }
+    } finally { if (before === undefined) delete process.env.AUTO_FULFIL; else process.env.AUTO_FULFIL = before }
   })
 })
 
@@ -72,7 +97,7 @@ describe('the cron routes (D217)', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW)
     mocks.auto.mockImplementation((mode: AutoMode): Partial<AutoDeps> & { mode: AutoMode } => ({ mode, slips: async () => [], booked: async () => new Map(), pages: async () => [], trails: {}, state: async () => null, save: async () => {}, alert: async () => 'raised', record: async () => {}, clock: () => 0, sleep: async () => {} }))
-    mocks.report.mockImplementation((mode: AutoMode): ReportDeps => ({ mode, events: async () => [], state: async () => null, held: async () => null, alerts: async () => [], once: async () => true, send: async () => ({ owner: 'off', team: 'off' }), record: async () => {} }))
+    mocks.report.mockImplementation((mode: AutoMode): ReportDeps => ({ mode, events: async () => [], state: async () => null, held: async () => null, alerts: async () => [], save: async () => {}, send: async () => ({ owner: 'off', team: 'off' }), record: async () => {} }))
   })
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
   it('refuse a call without the cron secret', async () => {
@@ -102,5 +127,8 @@ describe('the timed jobs (D217)', () => {
     const schedules = (path: string) => JOBS.filter(job => job.path === path).map(job => job.schedule)
     expect(schedules('/api/cron/auto-fulfil')).toEqual(['*/10 6-14 * * *', '0-30/10 15 * * *', '20 3 * * *'])
     expect(schedules('/api/cron/morning-check')).toEqual(['30 3 * * *'])
+  })
+  it('the day report at 21:05 IST, and at 21:20 for a channel that did not take it', () => {
+    expect(JOBS.filter(job => job.path === '/api/cron/day-report').map(job => job.schedule)).toEqual(['35 15 * * *', '50 15 * * *'])
   })
 })

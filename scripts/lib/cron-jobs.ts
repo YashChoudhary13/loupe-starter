@@ -137,6 +137,13 @@ export const JOBS: readonly CronJob[] = [
     path: '/api/cron/day-report',
     timeoutMilliseconds: 60_000,
   },
+  {
+    // D217: 21:20 Asia/Kolkata, the day report again to a channel that did not take it at 21:05 (nothing when both did).
+    name: 'loupe-day-report-retry',
+    schedule: '50 15 * * *',
+    path: '/api/cron/day-report',
+    timeoutMilliseconds: 60_000,
+  },
 ]
 
 /** The crontab block for server 3 (user ubuntu): one line per job, each calling scripts/cron-call.sh on this server's

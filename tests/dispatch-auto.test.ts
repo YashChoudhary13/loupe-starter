@@ -165,6 +165,10 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     expect(s.named('auto.skipped')).toEqual([]); expect(s.w.fulfil).not.toHaveBeenCalled()
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ alerts: { raised: 0, already: 2 } })
   })
+  it('shadow: an event Loupe does not know alerts nobody either', async () => {
+    const s = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:50:00Z']) } })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } }); expect(s.alertCalls).toEqual([])
+  })
   it('a pickup scan older than Loupe\'s booking of the number', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, '2026-12-07T11:55:00Z', 'b1', X)] })
     await autoFulfil(NOW, s.deps)
@@ -401,9 +405,12 @@ describe('the rules, one by one', () => {
       row(slip(6, { number: W, courier: 'Delhivery', boxes: [{ number: '53190000000018' }] }, [], 'Delhivery')),
       row(slip(7, { number: 'X1000000007' }), true), row(slip(8, { number: 'X1000000008', courier: 'Delhivery' })),
       row(slip(9, { number: X })), // a second slip on X
+      row(slip(10, { number: 'X1000000010', cancelled: ['X1000000010'] })), // its own number cancelled, the slip not yet rewritten
+      row(slip(11, { number: 'X1000000011', boxes: [{ number: 'X1000000012' }], cancelled: ['X1000000012'] })), // a cancelled box
     ])
     expect(found.map(p => [p.number, p.read, p.mismatch, p.order, p.orders, p.boxes])).toEqual([
       [X, 'DTDC', false, 2, [1, 2, 5], []], [W, 'Delhivery', false, 6, [6], ['53190000000018']], ['X1000000008', 'DTDC', true, 8, [8], []],
+      ['X1000000011', 'DTDC', false, 11, [11], []],
     ])
   })
 })

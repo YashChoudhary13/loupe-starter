@@ -76,10 +76,14 @@ export const delhiveryProof = (trail: Trail, bookedAt: number): Proof => prove(t
 // --- the answers --------------------------------------------------------------------------------------------------------
 
 /** DTDC's /track answer (live, 8 Dec 2026): `status` and `events[]` with `type` and `event_time` (epoch ms) at the top level.
- * null = nothing readable (an error, the old shape, an event without its type or time): no decision is made on it. */
-export function dtdcTrail(json: unknown): Trail | null {
-  const answer = json as { status?: unknown; events?: unknown } | null
+ * null = nothing readable (an error, the old shape, an event without its type or time): no decision is made on it. An answer
+ * whose `reference_number` names another number than `asked` is not this number's (review 7); one that names none is read,
+ * as the reads recorded so far named none. */
+export function dtdcTrail(json: unknown, asked?: string): Trail | null {
+  const answer = json as { status?: unknown; events?: unknown; reference_number?: unknown } | null
   if (!answer || !Array.isArray(answer.events)) return null
+  const norm = (number: string) => number.replace(/\s+/g, '').toUpperCase()
+  if (asked !== undefined && typeof answer.reference_number === 'string' && norm(answer.reference_number) !== norm(asked)) return null
   const events: TrailEvent[] = []
   for (const event of answer.events as ({ type?: unknown; event_time?: unknown } | null)[]) {
     if (typeof event?.type !== 'string' || typeof event.event_time !== 'number' || !Number.isFinite(event.event_time)) return null
@@ -116,7 +120,7 @@ export const dtdcTrails = (apiKey: string, send: typeof fetch = fetch): TrailRea
   for (const number of numbers) {
     try {
       const response = await send(`${DTDC_BASE}/track?reference_number=${encodeURIComponent(number)}`, { headers: { 'api-key': apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) })
-      const trail = response.ok ? dtdcTrail(await response.json().catch(() => null)) : null
+      const trail = response.ok ? dtdcTrail(await response.json().catch(() => null), number) : null
       if (trail) out.set(number, trail)
     } catch { /* not read: the next run asks again */ }
   }

@@ -160,6 +160,15 @@ describe('reading the answers', () => {
     const found = await dtdcTrails('key', send)(['X1', 'X2', 'X3'])
     expect([...found.keys()]).toEqual(['X1']); expect(asked).toEqual(['X1 key', 'X2 key', 'X3 key'])
   })
+  it('DTDC: an answer that names another number than the one asked is not read (an answer that names none still is)', async () => {
+    const send = (async (url: string) => {
+      const number = new URL(url).searchParams.get('reference_number')!
+      return new Response(JSON.stringify({ ...(number === 'X3' ? {} : { reference_number: number === 'X1' ? 'X9' : number }), status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: 9 }] }))
+    }) as unknown as typeof fetch
+    expect([...(await dtdcTrails('key', send)(['X1', 'X2', 'X3'])).keys()]).toEqual(['X2', 'X3'])
+    expect(dtdcTrail({ reference_number: ' x2', status: 'pickup_completed', events: [] }, 'X2')).toEqual({ status: 'pickup_completed', events: [] })
+    expect(dtdcTrail({ reference_number: 'X9', status: 'pickup_completed', events: [] }, 'X2')).toBeNull()
+  })
   it('Delhivery reads 50 waybills a call and keeps only the numbers it asked for', async () => {
     const calls: string[][] = []
     const send = (async (url: string) => {
