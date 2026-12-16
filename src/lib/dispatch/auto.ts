@@ -237,7 +237,8 @@ export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled
  * one; `verdict` (shadow): what the job's own checks said of a parcel someone else fulfilled. */
 export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; unreadBoxes?: Record<string, number>; boxes?: string[]; verdict?: 'send' | Reason }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
-export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry> }
+/** `unreadTold`: the numbers already named in a "could not be read" alert that IST day (each at most once a day). */
+export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry>; unreadTold?: { day: string; numbers: string[] } }
 export interface AutoDeps {
   mode: AutoMode
   /** Slip rows with a number, unsettled or settled since `since` (the morning check's read). */
@@ -277,7 +278,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const start = clock(), since = new Date(now.getTime() - DAYS * DAY_MS).toISOString()
   const [rows, stored, notices] = await Promise.all([deps.slips(since), deps.state(STATE_KEY), deps.holds?.(since) ?? []])
   const readAt = now.toISOString()
-  const before = ((stored as Partial<AutoState> | null)?.numbers ?? {}) as Record<string, AutoEntry>
+  const before = ((stored as Partial<AutoState> | null)?.numbers ?? {}) as Record<string, AutoEntry>, lastTold = (stored as Partial<AutoState> | null)?.unreadTold
+  const unreadTold = new Set(lastTold?.day === day ? lastTold.numbers : [])
   // Shadow is the trial beside the staff's scan (lead, 16 Dec): a parcel staff fulfilled today is still read, once, so its
   // courier's proof and the job's own checks can be set against what staff did (the 21:05 trial lines, scripts/auto-trial.ts).
   const trial = deps.mode === 'shadow', found = parcelsOf(rows, trial ? new Date(`${day}T00:00:00+05:30`).toISOString() : undefined)
@@ -444,16 +446,26 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       ...Object.entries(entry.unreadBoxes ?? {}).filter(([, runs]) => runs >= UNREAD_TOLD).map(([box]) => [box, entry] as const)])
     if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [],
       headline: `${id}'s tracking could not be read: 0 of ${count} numbers answered.`, lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
-    // One alert per number a day, so a number stuck later in the day is told on its own third run (re-check 5).
-    else for (const [number, entry] of stuck) alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:${id}:${number}:${day}`, orders: entry.orders,
-      headline: `${id}'s tracking of ${number} could not be read on ${UNREAD_TOLD} runs in a row.`, lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
+    else {
+      // One alert this run for the numbers newly stuck, each named at most once a day (re-check 5: one stuck later in the day is
+      // told on its own third run; re-check 6: a partial outage is one message, not one per number).
+      const fresh = stuck.filter(([number]) => !unreadTold.has(number))
+      if (fresh.length) {
+        const names = fresh.map(([number]) => number), one = names.length === 1, hhmm = String(Math.floor(minutes / 60)).padStart(2, '0') + String(minutes % 60).padStart(2, '0')
+        const outcome = await deps.alert({ kind: 'left_without_scan', key: `${key}:${hhmm}`, orders: [...new Set(fresh.flatMap(([, entry]) => entry.orders))].sort((a, b) => a - b),
+          headline: `${id}'s tracking of ${one ? names[0] : `${names.length} numbers`} could not be read on ${UNREAD_TOLD} runs in a row.`,
+          lines: [...(one ? [] : [`${names.slice(0, 10).join(', ')}${names.length > 10 ? ` … and ${names.length - 10} more` : ''}.`]), `${one ? 'Its parcel is' : 'Their parcels are'} not fulfilled from the courier's scan while this lasts.`, 'Ask the owner.'] })
+        alerts[outcome]++
+        if (outcome !== 'failed') for (const number of names) unreadTold.add(number)
+      }
+    }
   }
   // A courier event Loupe does not know, on a parcel with no proof yet: once a day per type, so a person classifies it.
   if (deps.mode === 'on') for (const { courier, type, number, order } of unknownTypes.values()) {
     alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:type:${courier}:${type.replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 60)}:${day}`, orders: [order],
       headline: `${courier} sent an event Loupe does not know: ${type || 'no status'}.`, lines: [`First seen on ${number} (Qimati${order}).`, 'Parcels showing it are not fulfilled from the courier\'s scan until Loupe knows it.'] })]++
   }
-  await deps.save(STATE_KEY, { at: now.toISOString(), mode: deps.mode, numbers: entries } satisfies AutoState)
+  await deps.save(STATE_KEY, { at: now.toISOString(), mode: deps.mode, numbers: entries, ...(unreadTold.size ? { unreadTold: { day, numbers: [...unreadTold] } } : {}) } satisfies AutoState)
   const outcome: AutoOutcome = { mode: deps.mode, day, parcels: parcels.length, ...n, alerts }
   await deps.record('auto.run', { ...outcome }, ACTOR)
   return outcome

@@ -343,20 +343,30 @@ describe('the run itself', () => {
     for (const n of ns) expect(tried.filter(run => run.includes(number(n))).length).toBeGreaterThanOrEqual(2) // every number tried in turn
     expect(s.last()[number(1)]).toMatchObject({ decision: 'unread' }); expect(s.last()[number(1)].askedAt).toBeUndefined() // never answered
   })
-  it('a number its courier never answers on 3 runs in a row, while it answers others: one "could not be read" alert per number a day, a later one too', async () => {
+  it('a number its courier never answers on 3 runs in a row, while it answers others: one "could not be read" alert that run; each number named once a day', async () => {
     const s = setup({ orders: [1, 2, 3].map(n => shopOrder(n)), slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: 'X1000000003' })], trails: { [X]: WAITING, [X2]: WAITING } })
     for (const run of [0, 1]) expect(await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)).toMatchObject({ alerts: { raised: 0 } })
     expect(s.last()['X1000000003']).toMatchObject({ decision: 'unread', unread: 2 })
-    expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } })
-    const told = (number: string, order: number) => ({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:DTDC:${number}:2026-12-07`, orders: [order], headline: `DTDC's tracking of ${number} could not be read on 3 runs in a row.`,
+    expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } }) // 17:50
+    const told = (hhmm: string, number: string, order: number) => ({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:DTDC:2026-12-07:${hhmm}`, orders: [order], headline: `DTDC's tracking of ${number} could not be read on 3 runs in a row.`,
       lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', OWNER] })
-    expect([...s.raised.values()]).toEqual([told('X1000000003', 3)])
-    expect(await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
-    // Later the same day X2 stops answering too: it is told on its own third run, not at 21:05 (re-check 5).
+    expect([...s.raised.values()]).toEqual([told('1750', 'X1000000003', 3)])
+    expect(await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)).toMatchObject({ alerts: { raised: 0 } }) // still stuck, named already today
+    // Later the same day X2 stops answering too: told on its own third run, alone.
     const read = s.deps.trails.DTDC!
     s.deps.trails.DTDC = async numbers => new Map([...await read(numbers)].filter(([number]) => number !== X2))
     for (const run of [4, 5, 6]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
-    expect([...s.raised.values()]).toEqual([told('X1000000003', 3), told(X2, 2)])
+    expect([...s.raised.values()]).toEqual([told('1750', 'X1000000003', 3), told('1830', X2, 2)])
+  })
+  it('re-check 6: a partial DTDC outage (25 numbers stuck while it answers others) is one alert that run, naming the first 10 and how many more', async () => {
+    const ns = Array.from({ length: 26 }, (_, i) => i + 1), number = (n: number) => `X${1_000_000_500 + n}`
+    const s = setup({ orders: ns.map(n => shopOrder(n)), slips: ns.map(n => slip(n, { number: number(n) })), trails: { [number(1)]: WAITING }, pages: ns.map(n => page(n, new Date(ms(PRINTED) + n * 60_000).toISOString(), 'b1', number(n))) })
+    for (const run of [0, 1, 2]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
+    expect(s.alertCalls).toHaveLength(1)
+    expect(s.alertCalls[0]).toEqual({ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07:1750', orders: ns.slice(1), headline: 'DTDC\'s tracking of 25 numbers could not be read on 3 runs in a row.',
+      lines: [`${ns.slice(1, 11).map(number).join(', ')} … and 15 more.`, 'Their parcels are not fulfilled from the courier\'s scan while this lasts.', OWNER] })
+    await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)
+    expect(s.alertCalls).toHaveLength(1) // the same numbers are not named again that day
   })
   it('the partner\'s round 5: a box never read at all beside a proven main gets the 4-hour alert too', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED } }) // X2: never an answer
@@ -370,13 +380,13 @@ describe('the run itself', () => {
     for (const run of [0, 1]) expect(await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } })
     expect(s.last()[X]).toMatchObject({ decision: 'wait', unreadBoxes: { [X2]: 2 } })
     expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } })
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:unread:DTDC:${X2}:2026-12-07`, orders: [1], headline: `DTDC's tracking of ${X2} could not be read on 3 runs in a row.`,
+    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07:1750', orders: [1], headline: `DTDC's tracking of ${X2} could not be read on 3 runs in a row.`,
       lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', OWNER] }])
   })
   it('the reverse: the main never answered beside a proven box: the unread alert for the main, and the box warning 4 hours after the box\'s scan', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X2]: PICKED } }) // X: never an answer
     for (const run of [0, 1, 2]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps) // 17:30 to 17:50
-    expect([...s.raised.keys()]).toEqual([`left_without_scan:auto:unread:DTDC:${X}:2026-12-07`])
+    expect([...s.raised.keys()]).toEqual(['left_without_scan:auto:unread:DTDC:2026-12-07:1750'])
     expect(s.last()[X]).toMatchObject({ decision: 'unread', boxes: [X] })
     await autoFulfil(new Date('2026-12-08T03:20:00Z'), s.deps) // 08:50
     expect([...s.raised.values()].find(alert => alert.key.endsWith(':box_waits'))).toEqual({ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:box_waits`, orders: [1], headline: 'One box of Qimati1 is with DTDC, the other is not.',
