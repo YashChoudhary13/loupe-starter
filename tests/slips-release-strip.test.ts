@@ -7,6 +7,7 @@ import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
 import { proofReader } from '@/lib/couriers'
+import { latePage, type PageFact } from '@/lib/dispatch/auto'
 import type { Picked } from '@/lib/couriers/proof'
 import { gid, held, order, printWorld, seedRow, T0 } from './helpers/print-world'
 
@@ -341,6 +342,11 @@ describe('D215 re-check 3, fix 3: a number proven at release is kept, and no lat
   it('kept as the watcher\'s ask keeps it (a picked_up cancel row), the number still live', async () => {
     const w = await keptWorld()
     expect([[...w.state.kept], w.row(1).strip.tracking?.number]).toEqual([['X1000000001'], 'X1000000001'])
+  })
+  it('re-check 4, defect 2: P3\'s late-page rule (d9e63a7) never counts this quiet settle, the next morning in no batch', async () => {
+    const pages: PageFact[] = (await keptWorld()).pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at! }))
+    expect(pages).toContainEqual(expect.objectContaining({ batch_id: null, printed_at: '2026-12-08T03:35:00.000Z' }))
+    expect(latePage(pages, 'X1000000001', [{ id: gid(1), name: 'Qimati1', printed: T0.toISOString() }], { at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC')).toBeNull()
   })
   it('an address page later: not cancelled at the courier, not moved off the slip, no second number; the page says why', async () => {
     const w = await keptWorld()
