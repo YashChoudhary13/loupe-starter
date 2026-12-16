@@ -155,19 +155,22 @@ describe('reading the answers', () => {
       const number = new URL(url).searchParams.get('reference_number')!
       asked.push(`${number} ${(init.headers as Record<string, string>)['api-key']}`)
       if (number === 'X3') throw new TypeError('fetch failed')
-      return new Response(JSON.stringify(number === 'X1' ? { status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: 9 }] } : { message: 'Too many requests' }), { status: number === 'X1' ? 200 : 429 })
+      return new Response(JSON.stringify(number === 'X1' ? { reference_number: 'X1', status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: 9 }] } : { message: 'Too many requests' }), { status: number === 'X1' ? 200 : 429 })
     }) as unknown as typeof fetch
     const found = await dtdcTrails('key', send)(['X1', 'X2', 'X3'])
     expect([...found.keys()]).toEqual(['X1']); expect(asked).toEqual(['X1 key', 'X2 key', 'X3 key'])
   })
-  it('DTDC: an answer that names another number than the one asked is not read (an answer that names none still is)', async () => {
+  it('DTDC: only an answer whose reference_number is the number asked is read (live, 16 Dec: it always is)', async () => {
+    // The live answer's top-level keys (pickup analyst, two reads of 16 Dec); customer_reference_number is Loupe's reference.
+    const live = (number: string) => ({ attempt_count: 0, cod_amount: 0, creation_date: 1, customer_reference_number: 'Qimati10321', events: [{ type: 'pickup_completed', event_time: 9, hub_name: 'x', customer_update: 'x' }], hub_code: 'x', is_cod: false, reference_number: number, service_type_id: 'PRIORITY', status: 'pickup_completed', weight: 0.3 })
     const send = (async (url: string) => {
       const number = new URL(url).searchParams.get('reference_number')!
-      return new Response(JSON.stringify({ ...(number === 'X3' ? {} : { reference_number: number === 'X1' ? 'X9' : number }), status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: 9 }] }))
+      const nameless: Record<string, unknown> = live(number); delete nameless.reference_number
+      return new Response(JSON.stringify(number === 'X1' ? live('X9') : number === 'X3' ? nameless : live(number)))
     }) as unknown as typeof fetch
-    expect([...(await dtdcTrails('key', send)(['X1', 'X2', 'X3'])).keys()]).toEqual(['X2', 'X3'])
+    expect([...(await dtdcTrails('key', send)(['X1', 'X2', 'X3'])).keys()]).toEqual(['X2'])
     expect(dtdcTrail({ reference_number: ' x2', status: 'pickup_completed', events: [] }, 'X2')).toEqual({ status: 'pickup_completed', events: [] })
-    expect(dtdcTrail({ reference_number: 'X9', status: 'pickup_completed', events: [] }, 'X2')).toBeNull()
+    for (const answer of [{ reference_number: 'X9', status: 's', events: [] }, { status: 's', events: [] }, { reference_number: 5, status: 's', events: [] }]) expect(dtdcTrail(answer, 'X2')).toBeNull()
   })
   it('Delhivery reads 50 waybills a call and keeps only the numbers it asked for', async () => {
     const calls: string[][] = []
