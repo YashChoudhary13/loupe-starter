@@ -575,6 +575,11 @@ describe('D215 round 4, item 4 (c): a frozen rider\'s own pages (address, releas
     expect(kept.page).toMatchObject({ state: 'red', red_code: 'KEPT', next_try_at: null, red_reason: 'Qimati7314\'s parcel is already with DTDC (X1000007314), with Qimati7315\'s pieces in it. Loupe changed nothing. Ask the owner.' })
     expect((await rider('address', { at: MORNING, answer: { state: 'unknown', why: 'not read' } })).page).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
   })
+  it('round 4, item 5: a rider held and lifted the same evening keeps its hold mark until the morning read; then, unproven, its release settles', async () => {
+    expect((await rider('released')).w.row(7315).held_at).toBe('2026-12-07T11:20:00Z')
+    const morning = await rider('released', { at: MORNING })
+    expect([morning.page.state, morning.w.row(7315).held_at, morning.w.row(7315).strip.ridesOn?.number]).toEqual(['printed', null, 'X1000007314'])
+  })
   it('a club page whose number is dead here goes on (it follows a cancel that went); the switch not on: as main', async () => {
     expect((await rider('club', { dead: true })).page.state).not.toBe('red')
     expect((await rider('address', { on: false })).w.row(7315).strip.tracking?.number).toBe('X9000000001')

@@ -187,10 +187,12 @@ describe('D215 seam B (partner review 3, failure 4): a parcel of several boxes i
 
 describe('D215 seam D (partner review 3, failure 1): a printed rider put on hold is told at once, at any hour', () => {
   const riding = row(PRINTED, { carrier: 'DTDC', ridesOn: { order: 9800, number: 'X050', courier: 'DTDC' } })
-  const told = (at: Date): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).'], orders: [9801] } })
+  // Round 4, item 5: inside the departure window (DTDC from 15:00) the parcel may have left, so a second line says what then.
+  const told = (at: Date, gone = at.getTime() >= ist(7, '15:00').getTime()): Action => ({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:9801:${at.getTime() < ist(7, '16:31').getTime() ? '2026-12-07' : '2026-12-08'}:rider`, headline: 'Qimati9801 was put on hold.', lines: ['Take its pieces out of Qimati9800\'s parcel (X050).', ...(gone ? ['If the parcel has already left, tell the owner.'] : [])], orders: [9801] } })
   it('on: at 14:00 with the office open, and at 17:00 in place of R4.8\'s words, one alert; once', () => {
     expect(react(riding, onHold, ist(7, '14:00'), ON_OPEN)).toEqual([told(ist(7, '14:00')), held(ist(7, '14:00'))])
     expect(react(riding, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([told(ist(7, '17:00')), held(ist(7, '17:00'))])
+    expect([react(riding, onHold, ist(7, '14:59'), ON_OPEN)[0], react(riding, onHold, ist(7, '15:00'), ON_OPEN)[0]]).toEqual([told(ist(7, '14:59'), false), told(ist(7, '15:00'), true)])
     expect(react({ ...riding, held_at: ist(7, '14:00').toISOString() }, onHold, ist(7, '17:00'), ON_CLOSED)).toEqual([])
   })
   it('off: as today (nothing in office hours; R4.8\'s words after the cutoff)', () => {
