@@ -343,14 +343,20 @@ describe('the run itself', () => {
     for (const n of ns) expect(tried.filter(run => run.includes(number(n))).length).toBeGreaterThanOrEqual(2) // every number tried in turn
     expect(s.last()[number(1)]).toMatchObject({ decision: 'unread' }); expect(s.last()[number(1)].askedAt).toBeUndefined() // never answered
   })
-  it('a number its courier never answers on 3 runs in a row, while it answers others: the existing "could not be read" alert, once a day', async () => {
+  it('a number its courier never answers on 3 runs in a row, while it answers others: one "could not be read" alert per number a day, a later one too', async () => {
     const s = setup({ orders: [1, 2, 3].map(n => shopOrder(n)), slips: [slip(1, { number: X }), slip(2, { number: X2 }), slip(3, { number: 'X1000000003' })], trails: { [X]: WAITING, [X2]: WAITING } })
     for (const run of [0, 1]) expect(await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)).toMatchObject({ alerts: { raised: 0 } })
     expect(s.last()['X1000000003']).toMatchObject({ decision: 'unread', unread: 2 })
     expect(await autoFulfil(new Date(NOW.getTime() + 1_200_000), s.deps)).toMatchObject({ alerts: { raised: 1 } })
-    expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: 'left_without_scan:auto:unread:DTDC:2026-12-07', orders: [3], headline: 'DTDC\'s tracking of 1 number could not be read on 3 runs in a row.',
-      lines: ['X1000000003.', 'Its parcels are not fulfilled from the courier\'s scan while this lasts.', OWNER] }])
+    const told = (number: string, order: number) => ({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:DTDC:${number}:2026-12-07`, orders: [order], headline: `DTDC's tracking of ${number} could not be read on 3 runs in a row.`,
+      lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', OWNER] })
+    expect([...s.raised.values()]).toEqual([told('X1000000003', 3)])
     expect(await autoFulfil(new Date(NOW.getTime() + 1_800_000), s.deps)).toMatchObject({ alerts: { raised: 0, already: 1 } })
+    // Later the same day X2 stops answering too: it is told on its own third run, not at 21:05 (re-check 5).
+    const read = s.deps.trails.DTDC!
+    s.deps.trails.DTDC = async numbers => new Map([...await read(numbers)].filter(([number]) => number !== X2))
+    for (const run of [4, 5, 6]) await autoFulfil(new Date(NOW.getTime() + run * 600_000), s.deps)
+    expect([...s.raised.values()]).toEqual([told('X1000000003', 3), told(X2, 2)])
   })
   it('the partner\'s round 5: a box never read at all beside a proven main gets the 4-hour alert too', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: PICKED } }) // X2: never an answer

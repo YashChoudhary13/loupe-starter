@@ -435,9 +435,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     const stuck = Object.entries(entries).filter(([, entry]) => entry.courier === id && (entry.unread ?? 0) >= UNREAD_TOLD)
     if (count >= silent.least && !got && minutes >= silent.from) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [],
       headline: `${id}'s tracking could not be read: 0 of ${count} numbers answered.`, lines: ['Its parcels are not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
-    else if (stuck.length) alerts[await deps.alert({ kind: 'left_without_scan', key, orders: [...new Set(stuck.flatMap(([, entry]) => entry.orders))].sort((a, b) => a - b),
-      headline: `${id}'s tracking of ${stuck.length} number${stuck.length === 1 ? '' : 's'} could not be read on ${UNREAD_TOLD} runs in a row.`,
-      lines: [...Array.from({ length: Math.ceil(stuck.length / 15) }, (_, i) => `${stuck.slice(i * 15, i * 15 + 15).map(([number]) => number).join(', ')}.`), `${stuck.length === 1 ? 'Its parcels are' : 'Their parcels are'} not fulfilled from the courier's scan while this lasts.`, 'Ask the owner.'] })]++
+    // One alert per number a day, so a number stuck later in the day is told on its own third run (re-check 5).
+    else for (const [number, entry] of stuck) alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:unread:${id}:${number}:${day}`, orders: entry.orders,
+      headline: `${id}'s tracking of ${number} could not be read on ${UNREAD_TOLD} runs in a row.`, lines: ['Its parcel is not fulfilled from the courier\'s scan while this lasts.', 'Ask the owner.'] })]++
   }
   // A courier event Loupe does not know, on a parcel with no proof yet: once a day per type, so a person classifies it.
   if (deps.mode === 'on') for (const { courier, type, number, order } of unknownTypes.values()) {
