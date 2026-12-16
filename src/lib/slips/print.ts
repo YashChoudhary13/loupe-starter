@@ -34,7 +34,9 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
  * slip printed ..." names; null prints the full list. */
 /** `paperNumber` (D215): the order's own number on its last label that reached paper (`paperNumberOf`). `booked` (D215): when the
  * page that booked each of its numbers printed (`bookedOf`). */
-export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null; booked?: Record<string, string> }
+export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null; booked?: Record<string, string>
+  /** D215 round 4 (AUTO_FULFIL on): its live numbers kept as with the courier (a `picked_up` cancel row). */
+  kept?: string[] }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
  * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
  * items too (`detail.bare`), so "more lines on the slip printed ..." never names it; the club rules' date does not. */

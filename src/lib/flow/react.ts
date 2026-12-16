@@ -189,7 +189,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     // R4.8: a new hold while the office is closed. A row held at print has held_at (B at print, or the one pass over rows
     // from before B), so a null held_at here is a hold placed since: also on a released D-series slip, which has no number.
     const on = row.strip.ridesOn // D215 seam D: a printed rider held, switch on: told at once, at any hour (no hand-over scan now)
-    if (ctx.autoFulfil && on && !live.length) out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:rider`, headline: `${row.order_name} was put on hold.`, lines: [`Take its pieces out of Qimati${on.order}'s parcel (${on.number}).`], orders: [row.order_number] } })
+    // Round 4, item 5: inside the departure window its carrier's parcel may have left; its release then waits for the morning read
+    // (rideWaits in book.ts), so its hold mark stays and P3 leaves the parcel to a person.
+    if (ctx.autoFulfil && on && !live.length) out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:rider`, headline: `${row.order_name} was put on hold.`, lines: [`Take its pieces out of Qimati${on.order}'s parcel (${on.number}).`, ...(lateHold(on.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : [])], orders: [row.order_number] } })
     else if (ctx.officeClosed && (going.length || !live.length)) {
       const lines = [going.length ? `Its ${numbers(going)} is being cancelled.` : `Courier: ${courierName(row.strip)}. No number of its own to cancel.`, 'Make sure its parcel does not leave.']
       out.push({ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}`, headline: `${row.order_name} was put on hold after the 4:30 pm cutoff.`, lines, orders: [row.order_number] } })

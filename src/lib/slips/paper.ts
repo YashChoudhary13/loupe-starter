@@ -1,5 +1,6 @@
 import type { SlipPage } from '@/lib/flow/pages'
 import { assignedNumber } from '@/lib/flow/numbers'
+import { lateHold } from '@/lib/flow/react'
 import { family, handCourier, paperTravellers } from '@/lib/flow/summary'
 import type { Ctx, Ready } from './book'
 import { indiaPostTag } from './carrier'
@@ -374,7 +375,7 @@ export async function passHandClub(ctx: Ctx, page: SlipPage, strip: SlipStrip): 
  * that are not held. A held one stays out, so it counts only where it would go all the same (R3.4, R7.8): in the booked
  * parcel it travels in, read as this request found it so every page of the person weighs alike, and, when `order` is held
  * itself, beside the other held orders a new booking would take with it. Never one the desk said has left (R3.6). */
-export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'marks' | 'answers' | 'deps'>, order: SlipOrder): SlipOrder[] {
+export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'marks' | 'answers' | 'deps' | 'now' | 'out'>, order: SlipOrder): SlipOrder[] {
   const key = personKey(order), mine = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === key), rides = (o: SlipOrder) => ctx.rows.get(o.id)?.strip.ridesOn?.order
   const left = (n: number | undefined) => n !== undefined && ctx.answers.get(key)?.[n] === 'left'
   const goes = (o: SlipOrder) => { const k = [order, ...mine].find(c => num(c.name) === rides(o)); return heldNow(order) ? mayTravel(o) : !!k && goesIn(ctx, o, k) }
@@ -384,11 +385,17 @@ export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'mark
  * `held_at` and a live number is a parcel the late-hold guard keeps, its release not settled (only the guard leaves both): for
  * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel. */
 export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips'>, o: SlipOrder): boolean => !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!(ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
-/** D215 (partner review 3, failure 2): the whole parcel of a kept-back order is frozen, the orders riding on its number too: no new
- * order takes them, no club rule moves or cancels them (`club` in book.ts, `customerParcel`). */
-export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open'>, o: SlipOrder): boolean {
-  const on = (ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.ridesOn?.order, carrier = on === undefined ? undefined : [...ctx.open.values()].find(c => num(c.name) === on)
-  return keptBack(ctx, o) || (!!carrier && keptBack(ctx, carrier))
+/** D215: a frozen parcel, with AUTO_FULFIL on: no new order joins it and no club rule moves or cancels anything in it, the orders
+ * riding on its number included (`club` in book.ts, `customerParcel`). A kept-back order's at any hour (partner review 3, failure 2);
+ * a kept number's, which the courier has, at any hour (round 4, 4d); and inside the departure window any parcel whose number
+ * printed before now, or with no print time (round 4, 4a and 4b): it may be in the van. A number this request booked is not
+ * on paper yet. */
+export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open' | 'now' | 'out'>, o: SlipOrder): boolean {
+  const strip = ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip, on = strip?.ridesOn, number = on?.number ?? strip?.tracking?.number
+  if (!ctx.deps.pickedUp || !number) return false
+  const carrier = on ? [...ctx.open.values()].find(c => num(c.name) === on.order) : o, row = [...ctx.rows.values()].find(r => r.order_number === (on?.order ?? num(o.name)))
+  if ((carrier && keptBack(ctx, carrier)) || row?.kept?.includes(number)) return true
+  return !Object.values(ctx.out.booked).includes(number) && !!lateHold(on?.courier ?? strip?.tracking?.courier ?? 'DTDC', row?.booked?.[number], ctx.now)
 }
 /** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
  * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its

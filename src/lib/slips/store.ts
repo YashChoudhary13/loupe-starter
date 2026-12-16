@@ -2,6 +2,8 @@ import 'server-only'
 import type { LinedSlipRow } from '@/lib/dispatch/scan-plan'
 import { ridersOf } from '@/lib/dispatch/scan-slips'
 import { keepPicked, requestCancel } from '@/lib/flow/cancels'
+import { liveNumbers } from '@/lib/flow/numbers'
+import { serverEnv } from '@/lib/env'
 import { followPage, queuePage, recordPage, type SlipPage } from '@/lib/flow/pages'
 import type { PageDetail } from '@/lib/flow/types'
 import { paperWatchOn } from '@/lib/print-relay/client'
@@ -199,7 +201,14 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
     const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null; batch_id: string | null; detail: PageDetail | null; kind: string; booked_number: string | null }[]
-    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)), firstPaper: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id), true), paperNumber: paperNumberOf(all.filter(page => page.order_id === row.order_id)), booked: bookedOf(all.filter(page => page.order_id === row.order_id)) })
+    // D215 round 4 (AUTO_FULFIL on): which live numbers are kept as with the courier, so no new order ever joins them.
+    const live = ((rows.data ?? []) as unknown as StoredRow[]).flatMap(row => liveNumbers(row.strip).map(n => n.number)), kept = new Set<string>()
+    if (serverEnv.autoFulfil === 'on' && live.length) {
+      const { data, error } = await db().from('number_cancels').select('number').eq('shop_domain', shop()).eq('state', 'picked_up').in('number', live)
+      if (error) throw new Error(READ_FAILED)
+      for (const row of (data ?? []) as { number: string }[]) kept.add(row.number)
+    }
+    for (const row of (rows.data ?? []) as unknown as StoredRow[]) out.push({ ...row, held_at: row.held_at ?? null, lines: row.lines ?? null, firstPrinted: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id)), firstPaper: firstPrintedOf(row, all.filter(page => page.order_id === row.order_id), true), paperNumber: paperNumberOf(all.filter(page => page.order_id === row.order_id)), booked: bookedOf(all.filter(page => page.order_id === row.order_id)), kept: liveNumbers(row.strip).map(n => n.number).filter(n => kept.has(n)) })
   }
   return out
 }

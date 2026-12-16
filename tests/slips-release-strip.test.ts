@@ -409,10 +409,10 @@ describe('D215 re-check 3, item 5: a parcel the guard keeps counts as held for t
     expect([w.row(7316).strip.tracking?.number, w.row(7316).strip.ridesOn]).toEqual(['X9000000001', undefined])
     expect([w.row(7314).strip.tracking?.number, w.state.cancels, asked]).toEqual(['X1000007314', [], []])
   })
-  it('with an older live order, the new order rides on that one and R3.7 does not cancel the kept number', async () => {
+  it('with an older live order: inside the departure window (round 4, 4a) the new order rides on neither and books its own; R3.7 cancels nothing', async () => {
     const { w } = await kept(true, { older: true })
-    expect(w.row(7316).strip.ridesOn).toEqual({ order: 7310, number: 'X1000007310', courier: 'DTDC' })
-    expect([w.row(7314).strip.tracking?.number, w.state.cancels]).toEqual(['X1000007314', []])
+    expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number]).toEqual([undefined, 'X9000000001'])
+    expect([w.row(7314).strip.tracking?.number, w.row(7310).strip.tracking?.number, w.state.cancels]).toEqual(['X1000007314', 'X1000007310', []])
   })
   it('a parcel of many bags (R1.11) goes D by itself; the kept X parcel is not sent to D', async () => {
     const { w } = await kept(true, { bags: true })
@@ -503,5 +503,88 @@ describe('D215 re-check 4, defect 1: an address page whose cancel goes at print 
   })
   it('switch not on: no page from print (the watcher queues it with its own cancel, as main)', async () => {
     expect((await moved(false)).pagesOf(2).filter(p => p.kind === 'club')).toEqual([])
+  })
+})
+
+describe('D215 round 4, item 4 (a, b, d): inside the departure window a parcel printed before now is frozen for the club rules', () => {
+  // A (7314) printed PACK at 10:30 IST with X1000007314; C (7316), the same customer, prints its first slip later.
+  const world = (open: SlipOrder[], on: boolean, at: string) => {
+    const w = printWorld({ open, decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date(at)
+    return w
+  }
+  const AFTERNOON = '2026-12-07T10:00:00Z', EARLY = '2026-12-07T09:00:00Z' // 15:30 and 14:30 IST
+  it('(a) from 15:00 a new order of the same customer books its own number; before 15:00, or the switch not on, it rides as R3.3', async () => {
+    const ride = { order: 7314, number: 'X1000007314', courier: 'DTDC' }
+    const at = async (on: boolean, when: string) => { const w = world([as(7314), as(7316)], on, when); await print(w).catch(() => null); return [w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number] }
+    expect(await at(true, AFTERNOON)).toEqual([undefined, 'X9000000001'])
+    expect([await at(true, EARLY), await at(false, AFTERNOON)]).toEqual([[ride, undefined], [ride, undefined]])
+  })
+  it('(b) a rider is never taken out of a printed parcel, also before the carrier\'s hold mark has landed', async () => {
+    const w = world([onHold(as(7314)), as(7315), as(7316)], true, AFTERNOON) // A held in Shopify; the watcher has not marked it yet
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    await print(w).catch(() => null)
+    expect([w.row(7315).strip.ridesOn, w.row(7316).strip.tracking?.number, w.state.cancels]).toEqual([{ order: 7314, number: 'X1000007314', courier: 'DTDC' }, 'X9000000001', []])
+  })
+  it('a parcel this request booked is not on paper yet: a release printing with it still joins it (R4.5)', async () => {
+    const w = printWorld({ open: [as(7314), as(7316)], decide: decideParcel })
+    seedRow(w, as(7316), { carrier: 'DTDC' }, T0.toISOString(), 'HOLD') // 7316 printed HOLD at 10:30 and was lifted: its release waits
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date(AFTERNOON)
+    await released(w, 7316); await print(w).catch(() => null)
+    expect([w.row(7314).strip.tracking?.number, w.row(7316).strip.ridesOn?.number, w.row(7316).strip.tracking?.number]).toEqual(['X9000000001', 'X9000000001', undefined])
+  })
+  it('(d) a kept number is never joinable, also the next morning after a proven quiet release cleared its mark', async () => {
+    const w = world([as(7314), as(7316)], true, '2026-12-08T04:30:00Z') // 10:00 IST the next day: outside the window
+    w.state.kept.add('X1000007314')
+    await print(w).catch(() => null)
+    expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number]).toEqual([undefined, 'X9000000001'])
+  })
+})
+
+describe('D215 round 4, item 4 (c): a frozen rider\'s own pages (address, release, club) wait as its parcel\'s change would', () => {
+  // A (7314) printed PACK at 10:30 IST with X1000007314; B (7315), the same customer, rides on it (joined at 11:30).
+  const EVENING = '2026-12-07T12:00:00Z', MORNING = '2026-12-08T03:35:00Z' // 17:30 IST; 09:05 IST the next day
+  const MOVED = (o: SlipOrder): SlipOrder => ({ ...o, shippingAddress: { ...o.shippingAddress!, address1: '9 New Road' } })
+  const rider = async (kind: 'address' | 'released' | 'club', options: { on?: boolean; at?: string; answer?: Picked; dead?: boolean } = {}) => {
+    const b = kind === 'address' ? MOVED(as(7315)) : as(7315)
+    const w = printWorld({ open: [as(7314), b], decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: options.dead ? 'X1000007399' : 'X1000007314', addressKey: 'k', ref: 'Qimati7314', ...(options.dead ? { cancelled: ['X1000007314'] } : {}) } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB', kind === 'released' ? { held_at: '2026-12-07T11:20:00Z' } : {})
+    if (options.on !== false) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, options.answer ?? { state: 'unproven' } as Picked]))
+    w.state.now = new Date(options.at ?? EVENING)
+    await w.store.queuePage({ orderId: gid(7315), orderNumber: 7315, kind, by: 'order-watch' })
+    await print(w).catch(() => null)
+    return { w, page: w.pagesOf(7315).find(p => p.kind === kind)! }
+  }
+  it('in the window, each waits for the morning status: nothing booked for the rider, which still rides; a release keeps its hold mark', async () => {
+    for (const kind of ['address', 'released', 'club'] as const) {
+      const { w, page } = await rider(kind)
+      expect(page).toMatchObject({ state: 'red', red_kind: 'check', red_code: 'PROOF_MORNING', red_reason: 'Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).' })
+      expect([w.dtdc!.calls.book, w.row(7315).strip.ridesOn?.number]).toEqual([[], 'X1000007314'])
+      if (kind === 'released') expect(w.row(7315).held_at).toBe('2026-12-07T11:20:00Z')
+      // the model: every change alerts and waits; once a night per page kind
+      expect(w.state.alerts.filter(alert => alert.key === `hold_after_cutoff:7315:2026-12-08:${kind}`)).toEqual([{ kind: 'hold_after_cutoff', key: `hold_after_cutoff:7315:2026-12-08:${kind}`,
+        headline: `Qimati7315 changed after the pickup time: ${{ address: 'its address changed', released: 'its hold was lifted', club: 'its parcel changed' }[kind]}.`, lines: ['It rides in Qimati7314\'s parcel (X1000007314), which may have left.', 'Its new page waits for the courier\'s morning status (from 9:00 am).'], orders: [7315, 7314] }])
+    }
+  })
+  it('by day after the window the courier is asked about the parcel first: unproven goes on; proven stops for a person; not read waits', async () => {
+    expect((await rider('address', { at: MORNING })).w.row(7315).strip.tracking?.number).toBe('X9000000001')
+    const kept = await rider('address', { at: MORNING, answer: { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' } })
+    expect(kept.page).toMatchObject({ state: 'red', red_code: 'KEPT', next_try_at: null, red_reason: 'Qimati7314\'s parcel is already with DTDC (X1000007314), with Qimati7315\'s pieces in it. Loupe changed nothing. Ask the owner.' })
+    expect((await rider('address', { at: MORNING, answer: { state: 'unknown', why: 'not read' } })).page).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
+  })
+  it('round 4, item 5: a rider held and lifted the same evening keeps its hold mark until the morning read; then, unproven, its release settles', async () => {
+    expect((await rider('released')).w.row(7315).held_at).toBe('2026-12-07T11:20:00Z')
+    const morning = await rider('released', { at: MORNING })
+    expect([morning.page.state, morning.w.row(7315).held_at, morning.w.row(7315).strip.ridesOn?.number]).toEqual(['printed', null, 'X1000007314'])
+  })
+  it('a club page whose number is dead here goes on (it follows a cancel that went); the switch not on: as main', async () => {
+    expect((await rider('club', { dead: true })).page.state).not.toBe('red')
+    expect((await rider('address', { on: false })).w.row(7315).strip.tracking?.number).toBe('X9000000001')
   })
 })

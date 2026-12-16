@@ -240,3 +240,15 @@ describe('D215 round 4, item 3: requestCancel decides on all of the order\'s liv
     expect([...new Set(alerts.map(alert => alert.key))]).toEqual(['hold_after_cutoff:9801:2026-12-08:X100,X101:address']) // one key: raiseAlert sends it once
   })
 })
+
+describe('D215 round 4, item 4 (d): the print reads which live numbers are kept, only with AUTO_FULFIL on', () => {
+  it('on: each row with its kept live numbers; off or shadow: number_cancels is not read', async () => {
+    const { rowsOf } = await import('@/lib/slips/store')
+    db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' }, { shop_domain: 'shop', courier: 'DTDC', number: 'X201', state: 'done' })
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    expect((await rowsOf([gid(9801)]))[0]!.kept).toEqual(['X200'])
+    vi.stubEnv('AUTO_FULFIL', 'shadow'); db.reads.length = 0
+    expect((await rowsOf([gid(9801)]))[0]!.kept).toEqual([])
+    expect(db.reads.some(read => read.startsWith('number_cancels:'))).toBe(false)
+  })
+})

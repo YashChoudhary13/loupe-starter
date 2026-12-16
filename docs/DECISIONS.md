@@ -5387,6 +5387,21 @@ was cancelled." / "Loupe asks again by itself."); an alert may ask for the team 
 while R4.3's give-up stays the owner's. Inside a print request the read stops at the request's deadline (`until`). P3's
 d9e63a7 (no-batch pages are never late pages) is confirmed on P1's own next-morning quiet settle.
 
+The departure window (partner round 4, the lead's one model): without the hand-over scan Loupe cannot know a parcel has left
+until the courier's first scan (lag up to 3.4 h), so with AUTO_FULFIL on, from the first moment a parcel can have left until
+the courier answers, it is frozen: nothing cancels, rebooks, joins or leaves by itself; every change alerts and waits for the
+morning read or a person. The window is [`DTDC_WINDOW_FROM` 15:00 (pickup scans from 15:54) | `DELHIVERY_WINDOW_FROM` 11:30,
+the next 09:00) and covers every number whose booking page printed before the change; no print time is protected, never a
+bypass (`lateHold`, `lateCancel`). The cancel executor reads P3's proof once before any cancel goes to a courier (automatic,
+queued earlier, or the owner's buttons): proven is never sent, kept, and told. `lateChange` decides on all of an order's live
+numbers at once (rule B; all unproven cancels all from one answer). Inside the window `frozen` covers any parcel printed
+before now whatever its marks, and a kept number at any hour: a new order of the same customer books its own number (R3.2
+in place of R3.3 while the parcel may have left: R3.6's "has left = fulfilled" no longer holds once the scan is gone; the
+owner's word is needed before the switch goes on), and no club rule takes a carrier or rider out. A frozen rider's own
+address, release and club pages wait like its parcel's change (`rideWaits`: PROOF_MORNING, by day the courier first), and
+tell the owner and the team once; a rider held in the window gets a second alert line ("If the parcel has already left,
+tell the owner.") and keeps its hold mark until the morning read, so P3 leaves its parcel to a person.
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
