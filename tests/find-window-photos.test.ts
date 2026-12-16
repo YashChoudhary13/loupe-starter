@@ -146,7 +146,7 @@ describe('the end of the window (finishWindow)', () => {
     { id: 'aaaaaaaa-0000-4000-8000-000000000001', status: 'matched', order_numbers: [10306, 10307], problem: null },
     { id: 'aaaaaaaa-0000-4000-8000-000000000002', status: 'review', order_numbers: [], problem: 'Claude could not read this photo.' },
   ]
-  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] } }
+  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] } }
   const saved = () => db.writes.filter(write => write.table === 'parcel_windows' && write.op === 'update').map(write => write.value as { report: string; report_sent: boolean }).at(-1)
   it('on: decides the photographs from the barcodes recorded as they arrived, and saves the new report', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')

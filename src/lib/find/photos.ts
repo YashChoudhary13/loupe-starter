@@ -41,10 +41,11 @@ export interface PairFacts {
  * In progress yet, not held; they get the same number later, on their own rows. */
 export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[]; waiting: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
 /** `waiting`: X and Delhivery orders on their booked number, not fulfilled yet (the courier's scan fulfils them: normal, not
- * an alarm). `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks, kept. */
+ * an alarm). `notFulfilled`, `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks,
+ * kept. `readerOff`: no photograph of the window was decoded, so nothing was fulfilled from them. */
 export interface PhotoResult {
-  photos: number; filed: number; fulfilled: number; would: string[]; waiting: number[]; already: number
-  noTracking: number[]; cancelled: number[]; unknown: number[]; twice: number[]; person: string[]
+  photos: number; filed: number; fulfilled: number; would: string[]; waiting: number[]; already: number; readerOff: boolean
+  notFulfilled: number[]; noTracking: number[]; cancelled: number[]; unknown: number[]; twice: number[]; person: string[]
   check: { photos: number; problems: [string, number][] }
 }
 
@@ -152,8 +153,10 @@ export interface PhotoDeps {
  * `started`: when `finishWindow` began, for the time budget. */
 export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string, started = deps.now()): Promise<PhotoResult> {
   const single = shots.filter(shot => shot.codes?.orders.length === 1), numbers = [...new Set(single.map(shot => shot.codes!.orders[0]))]
+  // Orders Claude filed a photograph under that has no order barcode read: checked as today's report checked them.
+  const claude = [...new Set(shots.filter(shot => !shot.codes?.orders.length && shot.status === 'matched').flatMap(shot => shot.orders))]
   const slipOf = new Map<number, SlipPrintRow>()
-  for (const slip of [...await deps.slips(numbers)].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
+  for (const slip of [...await deps.slips([...new Set([...numbers, ...claude])])].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
   // Shopify for every order a photograph shows or was filed under (today's report asked the same), five at a time.
   const matched = shots.filter(shot => shot.status === 'matched')
   const asked = [...new Set([...numbers, ...matched.flatMap(shot => shot.orders)])]
@@ -248,6 +251,14 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     else person.add(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   }
   if (guesses.length) person.add(`${count(guesses.length, 'photo')} without an order barcode; Claude's guess: ${[...new Set(guesses)].join(', ')}. Check ${guesses.length === 1 ? 'it' : 'them'} in Find.`)
+  const notFulfilled = new Set<number>()
+  for (const order of claude) {
+    const live = liveOf.get(order), slip = slipOf.get(order)
+    if (decided.has(order) || done.has(name(order)) || !live?.found || live.cancelled) continue // the lists below name these
+    if (live.shippedAt) { if (live.tracking.length) already.add(order); continue }
+    if (slip && scannable(slip.strip)) waiting.add(order)
+    else notFulfilled.add(order)
+  }
   // Today's report's checks, on every order a photograph shows or was filed under. A pair decided above speaks for itself.
   const sorted = (keep: (order: number) => boolean) => asked.filter(keep).sort((a, b) => a - b)
   const own = (order: number) => !decided.has(order) && !done.has(name(order))
@@ -255,6 +266,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   for (const shot of shots) if (shot.status === 'review') problems.set(shot.problem ?? 'Not read.', (problems.get(shot.problem ?? 'Not read.') ?? 0) + 1)
   return {
     photos: shots.length, filed: matched.length, fulfilled, would, waiting: [...waiting].sort((a, b) => a - b), already: already.size,
+    readerOff: shots.length > 0 && shots.every(shot => !shot.codes), notFulfilled: [...notFulfilled].sort((a, b) => a - b),
     noTracking: sorted(order => own(order) && !!liveOf.get(order)?.shippedAt && !liveOf.get(order)?.tracking.length),
     cancelled: sorted(order => !!liveOf.get(order)?.cancelled),
     unknown: sorted(order => own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found)),
@@ -276,7 +288,10 @@ const names = (orders: readonly number[]) => orders.slice(0, 40).map(name).join(
 /** The one message after END: counts first, today's checks, then only what needs a person, each saying what to do. */
 export function photoReport(result: PhotoResult, mode: 'shadow' | 'on', parcelsUrl: string): string {
   if (!result.photos) return '📦 *Tracking window*: no parcel photo reached Loupe in this window.'
-  const lines = [`📦 *Tracking window*${mode === 'shadow' ? ' (trial: nothing was sent to Shopify)' : ''}: ${count(result.photos, 'parcel photo')}, ${result.filed} filed in Find.`, '']
+  const lines = [
+    ...(result.readerOff ? ['The barcode reader did not run. Nothing was fulfilled from photos.'] : []),
+    `📦 *Tracking window*${mode === 'shadow' ? ' (trial: nothing was sent to Shopify)' : ''}: ${count(result.photos, 'parcel photo')}, ${result.filed} filed in Find.`, '',
+  ]
   // The list is capped so the lines for a person always fit; every decision is also a `parcel.photo` event.
   const shown = result.would.slice(0, WOULD_SHOWN).join(', ') + (result.would.length > WOULD_SHOWN ? ` and ${result.would.length - WOULD_SHOWN} more` : '')
   lines.push(mode === 'on' ? `✅ Fulfilled from the photos: ${count(result.fulfilled, 'order')}` : `🧪 Would fulfil from the photos: ${result.would.length}${result.would.length ? ` (${shown})` : ''}`)
@@ -284,6 +299,7 @@ export function photoReport(result: PhotoResult, mode: 'shadow' | 'on', parcelsU
   if (mode === 'shadow' && result.would.length) lines.push('Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.')
   const flag = (title: string, orders: readonly number[]) => { if (orders.length) lines.push(`${title} (${orders.length}): ${names(orders)}`) }
   flag("⏳ Waiting for the courier's scan", result.waiting)
+  flag('⚠️ *Not fulfilled in Shopify*', result.notFulfilled)
   if (result.already) lines.push(`✔️ Already fulfilled: ${count(result.already, 'order')}`)
   flag('⚠️ Fulfilled, but no tracking number', result.noTracking)
   flag('❌ *Cancelled order, but packed*', result.cancelled)

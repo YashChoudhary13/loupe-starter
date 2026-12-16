@@ -412,8 +412,26 @@ describe('the report keeps every check of today\'s report', () => {
   })
 })
 
+describe('photos with no barcode read keep today\'s Shopify check (review 2 item 3)', () => {
+  it('checks the orders Claude filed like barcode ones, and says first when the barcode reader did not run', async () => {
+    const shipped = { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: 'D1029600099', url: null }] }
+    const w = window([dSlip(10400), xSlip(10401, 'X1011864900')], [], { live: async n => live(n, n === 10402 ? { cancelled: true } : n === 10403 ? shipped : {}) })
+    const filed = (id: string, order: number): Shot => ({ id, status: 'matched', orders: [order], codes: null, problem: null })
+    const result = await judgePhotos([filed('a', 10400), filed('b', 10401), filed('c', 10402), filed('d', 10403)], 'on', w.deps, URL)
+    const text = [photoReport(result, 'on', URL)].flat().join('\n')
+    expect(text.startsWith('The barcode reader did not run. Nothing was fulfilled from photos.')).toBe(true)
+    expect(text).toContain('⚠️ *Not fulfilled in Shopify* (1): Qimati10400')
+    expect(text).toContain("⏳ Waiting for the courier's scan (1): Qimati10401")
+    expect(text).toContain('❌ *Cancelled order, but packed* (1): Qimati10402')
+    expect(text).toContain('✔️ Already fulfilled: 1 order')
+    // One photograph decoded is enough to say the reader ran.
+    const ran = await judgePhotos([filed('a', 10400), shot('e', [], 'review')], 'on', window([dSlip(10400)], []).deps, URL)
+    expect([photoReport(ran, 'on', URL)].flat().join('\n')).not.toContain('did not run')
+  })
+})
+
 describe('the report after END (photoReport)', () => {
-  const base: PhotoResult = { photos: 42, filed: 40, fulfilled: 18, would: [], waiting: [10201, 10202], already: 4, noTracking: [], cancelled: [], unknown: [], twice: [], person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'], check: { photos: 0, problems: [] } }
+  const base: PhotoResult = { photos: 42, filed: 40, fulfilled: 18, would: [], waiting: [10201, 10202], already: 4, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'], check: { photos: 0, problems: [] } }
   it('gives the counts first, then only the lines for a person', () => {
     expect(photoReport(base, 'on', URL)).toBe([
       '📦 *Tracking window*: 42 parcel photos, 40 filed in Find.',
