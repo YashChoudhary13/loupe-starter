@@ -5388,15 +5388,23 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
 - **The job (`src/lib/dispatch/auto.ts`, `autoFulfil`).** Every live number of a carrying slip that an unsettled slip row
   still waits on (so a partner that failed after its carrying order went is looked at again), booked in the last 8 days,
   newest first, 20 at a time: DTDC two calls at a time with the morning check's passes (`readStates`, now in
-  `couriers/proof.ts`), Delhivery 50 a call. DTDC is read from 16:35 IST and at the 08:50 run only (its pickups came 15:54
-  to 20:45), never while the office books and prints on the same key (until 16:30). A run starts nothing after 270 s; what
-  is left keeps its state for the next run. A number is fulfilled
+  `couriers/proof.ts`), Delhivery 50 a call, the longest unread first (never asked: the oldest booking first), so no parcel
+  is starved. DTDC is read from 16:35 IST and at the 08:50 run only (its pickups came 15:54 to 20:45), never while the office
+  books and prints on the same key (until 16:30): as the jobs fire, the first evening DTDC read is the 16:40 run, the 16:30
+  run reads none. A run starts nothing after 270 s; what is left keeps its state for the next run.
+- **Launch scope (17 Dec, lead after the partner's round 3; `CLUBS_BY_JOB = false`).** The job fulfils only a plain single
+  parcel: one carrying order, nothing else listed on its slip (held ones too) or riding on its number or order, one box, no
+  re-send. Any other proven parcel is skipped (`club`, `boxes`; a partner only the engine finds is a club too) with no alert
+  of its own: one alert a day from 16:35 ("Club and two-box parcels are not fulfilled by the courier scan. Scan them at
+  hand-over as before: ...") and a day-report line. Never automatic either, with an alert that sends staff to the owner:
+  the carrying order's hold mark still pending (`held_at`: its release page waits) or its number kept live by the late-hold
+  guard (a `picked_up` cancel row), even with Shopify In progress. The confirm path below stays, off. A number is fulfilled
   only when (1) every number of the parcel, boxes too, is proven; (2) the engine, run on reads only (every write held back,
   `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other orders are all In progress (`fulfil`)
   or already sent; (3) no order about to be sent had a page printed in a later print than the page that booked the number
   and less than 2 hours before the courier's pickup scan (`pickup_completed`, `UD:X-PPOM`), or 4 hours before any later
   first proof (a hub inscan came up to 3.44 h after the hand-over): a rider joined, items added, a hold released into the
-  box. Then the engine
+  box; a page settled quietly with no paper (no batch: P1's proven release) never counts. Then the engine
   runs live (the confirm handed back as the desk's tap would), with hold releases and re-send changes refused outright.
 - **Never automatic, an alert instead** (kind `left_without_scan`, the owner's bot, key
   `left_without_scan:auto:<order>:<number>:<reason>`, so one per order, number and reason): any stop of the engine; a

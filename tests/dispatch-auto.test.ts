@@ -8,6 +8,7 @@ import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
+import { JOBS } from '../scripts/lib/cron-jobs'
 import { X, X2 } from './helpers/scan-case'
 
 // D217: fulfilment from the courier's scan. Every fulfilment goes through the real scan engine (scanParcel) over the
@@ -123,6 +124,24 @@ describe('no proof, nothing happens', () => {
       expect(await autoFulfil(new Date(iso), s.deps)).toMatchObject({ fulfilled: 2 })
       expect(s.deps.trails.DTDC).toHaveBeenCalledWith([X])
     }
+  })
+  it('as the timed jobs fire, the first evening DTDC read is the 16:40 run: the 16:30 run reads none', async () => {
+    const matches = (field: string, value: number, max: number) => field.split(',').some(part => {
+      const [range, step] = part.split('/'), [from, to] = range === '*' ? [0, max] : range.includes('-') ? range.split('-').map(Number) : [Number(range), step ? max : Number(range)]
+      return value >= from && value <= to && (value - from) % Number(step ?? 1) === 0
+    })
+    const runs = JOBS.filter(job => job.path === '/api/cron/auto-fulfil').flatMap(job => {
+      const [minute, hour] = job.schedule.split(' ')
+      return Array.from({ length: 1440 }, (_, m) => m).filter(m => matches(minute, m % 60, 59) && matches(hour, Math.floor(m / 60), 23)).map(m => new Date(Date.UTC(2026, 11, 7, 0, m)))
+    }).filter(at => at.getTime() >= Date.UTC(2026, 11, 7, 10, 0) && at.getTime() <= Date.UTC(2026, 11, 7, 11, 30)).sort((a, b) => a.getTime() - b.getTime()) // 15:30 to 17:00 IST
+    const read: string[] = []
+    for (const at of runs) {
+      const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: WAITING } })
+      await autoFulfil(at, s.deps)
+      if (vi.mocked(s.deps.trails.DTDC!).mock.calls.length) read.push(new Date(at.getTime() + 330 * 60_000).toISOString().slice(11, 16))
+    }
+    expect(runs.map(at => new Date(at.getTime() + 330 * 60_000).toISOString().slice(11, 16))).toEqual(['15:30', '15:40', '15:50', '16:00', '16:10', '16:20', '16:30', '16:40', '16:50', '17:00'])
+    expect(read[0]).toBe('16:40')
   })
   it('a D-series number on a slip is the hand list\'s: not read, not touched', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: 'D1017550054' })], trails: { D1017550054: PICKED } })
