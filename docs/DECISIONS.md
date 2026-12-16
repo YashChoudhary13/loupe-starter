@@ -5338,10 +5338,21 @@ tomorrow (this) morning if the courier never scans it." With the switch on that 
 (`ALERT_CHANNELS` getter; R4.8's own after-cutoff alerts as well): no new kind, as `flow_alerts.kind` is checked by the database;
 the Day tab titles that kind "Late hold" (defect 5). From 09:00 the watcher's next read
 of the row (the 30-minute sweep reads every row with a live number) cancels as R4.1. A hold before the pickup time, a row
-printed at or after it, a parcel with no number of its own, the switch off or `shadow`: as before. React has no courier read:
-the morning cancel does not look at P3's proof; a parcel the courier did take is then caught by R4.3 (the cancel is refused,
-or its tracking read alerts). A late-held order released before then queues its released page (R4.5), and that page cancels
-the old number when it prints (`book.ts` `REPLACES.released`), whether or not the parcel left: outside this package. Rejected: a new alert kind (needs a migration); deferring without an end (loses R4.1's net).
+printed at or after it, a parcel with no number of its own, the switch off or `shadow`: as before.
+
+After the merge with P3 (review, defect 1): the switch is `serverEnv.autoFulfil === 'on'`, read by the watcher and passed to
+`react` in its context (react stays pure; `alerts.ts` adds the team channel, as `flow/types.ts` is imported by a client
+screen). When a late hold's wait has ended, `react` answers `ask` instead of a cancel, and the watcher reads P3's strict
+proof (`pickedUp`, through `proofReader` in `couriers/index.ts`) first. Proven: not cancelled; the number stays live and is
+kept as a `picked_up` row of `number_cancels` (R4.3's state, no migration), so later sweeps read nothing; the owner and the
+team get `picked_up_while_cancelling` ("... but DTDC has the parcel (event, time). Its number ... is not cancelled. Ask the
+owner."). Unknown: not cancelled, read again at the next sweep, and the owner gets `cancel_failed` "could not be read" once a
+day. Unproven: cancelled as R4.1. A release of a number the guard kept (`book.ts` `keptLive`, before `REPLACES`) asks the
+courier too, through `PrintDeps.pickedUp`, given by the print route only with the switch on: proven, no cancel, no booking
+and no page, the page settled as a quiet release (D202's way) so the order goes In progress and P3 fulfils it; unknown, the
+page waits red (`PROOF_UNREAD`) for the next print; unproven, as before. Rejected: a new alert kind (needs a migration);
+deferring without an end (loses R4.1's net); checking proof in the cancel queue (by then the number is off the slip, and a
+hold's cancel there cannot be told from a late hold's).
 
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
