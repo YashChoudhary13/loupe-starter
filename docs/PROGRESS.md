@@ -65,6 +65,9 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   decided together), 926d7a8 (printed parcels frozen in the window; kept numbers never joinable), fc6d0e2 (a frozen rider's
   own pages wait), 42b9e8c (a held rider in the window: second line, mark kept until morning), 1368087 (a waiting rider page
   alerts once). Full suite after: 2774 passed, the same 23 files failing; tsc, eslint and next build clean.
+  Re-check 5, after merging auto-main 1b434fd: 2043f1d (a parcel exposed to last night's window stays frozen until a morning read
+  says unproven), ca29d7c (a mixed answer sends one alert; LateProof's comment). Full suite after: 2790 passed, the same 23
+  files failing; tsc, eslint and next build clean.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,

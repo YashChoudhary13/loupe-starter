@@ -5402,6 +5402,13 @@ address, release and club pages wait like its parcel's change (`rideWaits`: PROO
 tell the owner and the team once; a rider held in the window gets a second alert line ("If the parcel has already left,
 tell the owner.") and keeps its hold mark until the morning read, so P3 leaves its parcel to a person.
 
+After re-check 5: a parcel exposed to last night's window (`lateCancel` 'ask': printed before this morning's 09:00, not kept,
+not fulfilled) stays frozen until a morning courier read says unproven; proven stays frozen (the job or a person fulfils it).
+The read is the print request's own (`morningReads`, before any club rule): one call per courier at the request's deadline,
+as the release's read, once per number per request (`Ctx.proofs`, shared with `rideWaits`); while it is not known, the new
+order books its own number, as inside the window. The kept alert is keyed per order, and a mixed answer is told under it, so
+one parcel makes one alert.
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
