@@ -27,6 +27,36 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D215: the last check on paper (package P1, dormant until AUTO_FULFIL on)
+
+**Goal this session:** build the lead's decision on the last check before the pickup: one list, an early check per
+courier, P3's dry scan as the engine, never a silent short list, and the Qimati10200 state carried every day.
+
+**Built:**
+- `src/lib/flow/last-check.ts` → the check (pure): every parcel through `dryScan`, every order In progress whose only
+  numbers are cancelled; Keep back / Take out / Check first / Pages not printed yet in fixed words; time-bounded reads,
+  the gap counted and alerted once; each courier's check time (`DTDC_CHECK_AT` 15:40, `DELHIVERY_CHECK_AT` 11:15) and print.
+- `src/lib/flow/last-check-store.ts` → its reads (unsettled slip rows, waiting pages, orders 25 a call with a one-by-one
+  fallback, P3's scan wiring), its facts and the PC's print claim in `order_flow_state`.
+- `src/lib/shopify/dispatch-orders.ts` → `readDispatchOrders` with the scan's own fragment (shared with `readDispatchOrder`).
+- `hold-list.ts`, `-render.ts`, `-store.ts`, `HoldList.tsx` → the four sections on top with the switch on; the gap line;
+  `printable`; the PC waits for the cron's list; the courier check's own header.
+- `/api/cron/last-check`, `/api/slips/last-check`, the Print slips page and `useHoldListPrint(path)` → the courier checks.
+
+**Verified:** `npx vitest run`: 2871+ passed, 2 failed, the same 23 failing files as main's baseline (database tests);
+`tsc --noEmit` and `eslint src` clean; `next build` passed. The switch-off paper equals today's byte for byte
+(`tests/fixtures/hold-list-paper-*.html`, captured before the change).
+
+**Not finished / known broken:**
+- The owner adds the two timed jobs (lead's report): `loupe-last-check-delhivery` 05:45 UTC and `loupe-last-check-dtdc`
+  10:10 UTC, both `/api/cron/last-check`, 295 s. Not in `scripts/lib/cron-jobs.ts` yet.
+- Shopify's cost cap on 25 dispatch orders a call is unproven on the real store (the run falls back to one by one).
+- No Dispatch button to reprint a courier's check (the route takes `courier=`).
+
+**Surprises:** a direct send held back by `dryScan` answers as a Stop with `wrote: 'send'` (P3 reads `wrote` first; so does the check).
+
+**Next session should start with:** one read-only call of `readDispatchOrders` with 25 real order ids on the server, to see the cost.
+
 ## 2026-12-16 — D215: released page as order + label; late-hold guard (package P1, dormant)
 
 **Goal this session:** package P1 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: the released page without items

@@ -5444,6 +5444,32 @@ reason column's check has no owner value, and the print's own cancels carry a pe
 apart needs a column or a reason value: a migration, to go with the slip write above. A rider page stopped KEPT is told
 once; KEEP_FAILED once a day.
 
+The last check on paper (lead's decision, 16 Dec; AUTO_FULFIL exactly on only, no migration). `flow/last-check.ts`: every
+parcel Loupe booked (P3's `parcelsOf` over every unsettled slip row) goes through P3's `dryScan` (the scan engine on reads
+only), and every order In progress whose only numbers are cancelled (`numberCancelled`, the scan's own "This number was
+cancelled" stop: Qimati10200, scanned twice on 15 Dec) is read; what must not leave as it is goes on paper in four sections,
+fixed words only, sorted by courier then order number: Keep back (cancelled, on hold, unpaid, address changed, edited,
+cancelled number, else "ask the owner"; named by the order that stops the parcel), Take out (a partner the scan takes out:
+"Take out <order>'s pieces from <parcel>'s parcel: <reason>"), Check first (an R7.8 partner, one the scan leaves out, one
+sent with another number), Pages not printed yet (a page still to print, by its top line; a hold mark kept while Shopify
+shows no hold reads as the release page still to come). One line per order. The orders are read ahead 25 a call
+(`readDispatchOrders`, the scan's own fragment) and the engine's `readOrder` answers from them; a refused batch call ends
+batching for the run (one by one then). Every read is bounded by the check's time (70 s inside the 4:30 pm list, 240 s for a
+courier's check): a parcel not reached, or whose read failed or hung, is counted, the paper says "The check could not be
+completed: <n> parcels not checked." and one alert (`hold_list_unchecked`, `team`) goes; a check that read nothing says so.
+The 4:30 pm list gains the sections on top when the switch is on (an order already on today's sections stays there, once);
+its gap is kept in `order_flow_state` (`last_check:all:<day>`) and read back with the list, so a list with nothing but the
+gap still prints and sends no "Hold list: none today"; the office PC prints only the list the 16:31 cron made, so the check
+never runs twice at once. Each courier's own check (`DTDC_CHECK_AT` 15:40, `DELHIVERY_CHECK_AT` 11:15, IST; one route,
+`/api/cron/last-check`, made once a day, a missed minute still runs within the hour) prints from the office PC's Print
+slips page ("DTDC · BEFORE THE PICKUP") only when it has a line or a gap, its one copy claimed in `order_flow_state`
+(`last_check:<courier>:<day>:printed`); an empty check prints and sends nothing; after 4:30 pm the hold list carries the
+lines. Switch not on: no check, no read, and the hold list and its paper byte for byte as before (fixture test).
+Known limits: a change after the paper printed is the alerts' and the window's; a parcel already proven picked up still
+shows when its order is held (its alert has gone already); a re-sent parcel is not checked; the gap alert reuses the kind
+"Hold list not checked" (a new kind needs a migration); whether Shopify takes 25 dispatch orders in one call (its query cost
+cap) is not yet seen on the real store: if it refuses, the run reads one by one and may run out of its time.
+
 ### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
