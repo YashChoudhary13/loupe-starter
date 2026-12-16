@@ -25,7 +25,9 @@ export const BUDGET_MS = 60_000
 
 /** One photograph of the window: its row (`orders` as filed, by barcode or Claude), and what its barcodes said (null: not
  * decoded). */
-export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null; problem: string | null }
+export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null; problem: string | null
+  /** The barcode reader did not read it in time (or could not): nothing is fulfilled from it, and it is named. */
+  unread?: boolean }
 export interface PairFacts {
   slip: SlipPrintRow | null
   /** Shopify now; null when it did not answer (the engine reads again before it sends). */
@@ -246,9 +248,10 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
 
   // Photographs that are not a pair.
   const decided = new Set(all.map(({ pair }) => pair.order)), guesses: string[] = [], guessed: [string, string][] = []
+  const unread = shots.filter(shot => shot.unread)
   for (const shot of shots) {
     const codes = shot.codes
-    if (codes && pairOf(codes)) continue
+    if (shot.unread || (codes && pairOf(codes))) continue
     // No order barcode: Claude's reading (checked against Shopify's PIN code) is shown as a guess, beside the sticker decoded.
     // A photograph Claude could not file is in today's "To check by hand" below.
     const line = (text: string) => { person.add(text); back([shot.id], text) }
@@ -267,6 +270,10 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     if (live?.shippedAt) already.add(order)
     else if (slip && scannable(slip.strip)) onItsNumber(order)
     else line(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+  }
+  if (unread.length) {
+    person.add(`${count(unread.length, 'photo')} not read by the barcode reader in time: nothing was fulfilled from ${unread.length === 1 ? 'it. It is' : 'them. They are'} in To check.`)
+    back(unread.map(shot => shot.id), 'Not read by the barcode reader in time; nothing was fulfilled from it.')
   }
   if (guesses.length) person.add(`${count(guesses.length, 'photo')} without an order barcode; Claude's guess: ${[...new Set(guesses)].join(', ')}. Check ${guesses.length === 1 ? 'it' : 'them'} in Find.`)
   for (const order of claude) {
@@ -289,7 +296,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   for (const shot of shots) for (const order of ordersOf(shot)) if (notFulfilled.has(order)) back([shot.id], `${name(order)} is not fulfilled in Shopify. ${slipOf.get(order) && scannable(slipOf.get(order)!.strip) ? 'Fulfil it with its booked number on Dispatch.' : 'Read its number on the photo, then type it on the hand list.'}`)
   return {
     photos: shots.length, filed: matched.length, fulfilled, would, waiting: [...waiting].sort((a, b) => a - b), already: already.size,
-    readerOff: shots.length > 0 && shots.every(shot => !shot.codes), notFulfilled: [...notFulfilled].sort((a, b) => a - b),
+    readerOff: shots.length > 0 && shots.every(shot => !shot.codes && !shot.unread), notFulfilled: [...notFulfilled].sort((a, b) => a - b),
     noTracking: sorted(order => own(order) && !!liveOf.get(order)?.shippedAt && !liveOf.get(order)?.tracking.length),
     cancelled: sorted(order => !!liveOf.get(order)?.cancelled),
     unknown: sorted(order => silent.has(order) || (own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found))),

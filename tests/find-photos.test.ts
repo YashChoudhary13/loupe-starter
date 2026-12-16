@@ -492,6 +492,14 @@ describe('a report too long for one message (review 2 item 1)', () => {
   })
 })
 
+describe('photos the barcode reader did not read in time (review 2 item 6)', () => {
+  it('are a line and go back to "To check": nothing was fulfilled from them', async () => {
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237']), { id: 'late', status: 'review', orders: [], codes: null, problem: null, unread: true }], 'on', window([dSlip(10306)], [row(10306, 'D tracking')]).deps, URL)
+    expect(result.person).toContain('1 photo not read by the barcode reader in time: nothing was fulfilled from it. It is in To check.')
+    expect(new Map(result.toCheck).get('late')).toBe('Not read by the barcode reader in time; nothing was fulfilled from it.')
+  })
+})
+
 describe('the report after END (photoReport)', () => {
   const base: PhotoResult = { photos: 42, filed: 40, fulfilled: 18, would: [], waiting: [10201, 10202], already: 4, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'], check: { photos: 0, problems: [] }, toCheck: [] }
   it('gives the counts first, then only the lines for a person', () => {

@@ -280,9 +280,14 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   return { duplicate: false }
 }
 
+/** How long the end of a window waits for the decoding queue, and a decode for its photograph from storage. */
+export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000 }
 let decoding: Promise<void> = Promise.resolve()
-/** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it). */
+const decodingNow = new Set<string>() // photographs handed in and not decoded yet
+/** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it, a while at most). */
 export const decodedSoFar = (): Promise<void> => decoding
+const after = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref() })
+const within = <T>(work: Promise<T>, ms: number, what: string): Promise<T> => Promise.race([work, after(ms).then((): never => { throw new Error(what) })])
 
 /**
  * D218: with PHOTO_FULFIL shadow or on, a window photograph's barcodes are read after the bot has its answer, one
@@ -293,8 +298,17 @@ export const decodedSoFar = (): Promise<void> => decoding
  * reading, a line for a person).
  */
 function decodeLater(id: string, storageKey: string): void {
+  decodingNow.add(id)
   decoding = decoding.then(async () => {
-    const codes = codesOf(await decodeBarcodes(await consoleObjectStore().get(storageKey))), pair = pairOf(codes), db = supabaseServer()
+    const db = supabaseServer()
+    let codes: Codes
+    try { codes = codesOf(await decodeBarcodes(await within(consoleObjectStore().get(storageKey), WINDOW_WAITS.readMs, 'the photo was not read from storage in time'))) }
+    catch (cause) { // not read: kept as such, so the window's end names it instead of taking it for a photo without barcodes
+      const { error } = await db.from('events').insert({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.decoded', detail: { failed: cause instanceof Error ? cause.message : String(cause) }, actor: 'agent:barcode' })
+      if (error) console.error('find: a photo not decoded was not recorded:', error.message)
+      throw cause
+    }
+    const pair = pairOf(codes)
     const detail = { codes: [...codes.orders.map(n => `Qimati${n}`), ...codes.stickers.map(item => item.number)], pair: !!pair }
     const { error } = await db.from('events').insert({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.decoded', detail, actor: 'agent:barcode' })
     if (error) throw new Error(`the decoded barcodes were not recorded (${error.message})`) // unrecorded, it stays Claude's to read
@@ -304,6 +318,7 @@ function decodeLater(id: string, storageKey: string): void {
       .eq('id', id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
     if (fileError) console.error('find: a decoded photo was not filed:', fileError.message)
   }).catch(cause => console.error('find: a window photo was not decoded:', cause instanceof Error ? cause.message : String(cause)))
+    .finally(() => { decodingNow.delete(id) })
 }
 
 /** The other orders the slip's strip sends in this parcel, as Claude reads them off the photograph: never one it lists as
@@ -419,7 +434,9 @@ export async function finishWindow(windowId: string, note: string | null = null)
   const { data: window, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('id', windowId).maybeSingle<WindowDb>()
   if (error || !window) throw new ConsoleError('That tracking window was not found.', error?.message ?? null, false)
   if (window.reported_at) return { report: window.report ?? '', sent: window.report_sent === true }
-  await decodedSoFar() // D218: the window's photographs handed in to this process are decoded before anything is decided
+  // D218: the window's photographs handed in to this process are decoded before anything is decided, waiting a while at
+  // most (one queue serves every window); one still waiting is handed on as not read in time, never as a bare photo.
+  await Promise.race([decodedSoFar(), after(WINDOW_WAITS.queueMs)])
   const { error: unreadError } = await db.from('parcel_photos').update({ problem: UNREAD }).eq('window_id', windowId).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
   if (unreadError) throw new ConsoleError('The unread photos could not be marked.', unreadError.message, true)
   const { data: rows, error: rowsError } = await db.from('parcel_photos').select('id, status, order_numbers, problem').eq('window_id', windowId).in('status', ['review', 'matched'])
@@ -482,16 +499,18 @@ async function backToCheck(toCheck: readonly (readonly [string, string])[]): Pro
 
 /** The window's photographs with the barcodes decoded when each arrived (`parcel.decoded`); none recorded is null. */
 async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[]; problem: string | null }[]): Promise<Shot[]> {
-  const codes = new Map<string, Codes>()
+  const codes = new Map<string, Codes>(), failed = new Set<string>()
   for (let at = 0; at < photos.length; at += 100) {
     const { data, error } = await supabaseServer().from('events').select('entity_id, detail').eq('entity_type', 'parcel_photo').eq('event', 'parcel.decoded').in('entity_id', photos.slice(at, at + 100).map(photo => photo.id))
     if (error) throw new ConsoleError('The decoded barcodes could not be read.', error.message, true)
     for (const event of data ?? []) {
-      const texts = (event.detail as { codes?: unknown } | null)?.codes
-      if (Array.isArray(texts)) codes.set(event.entity_id as string, codesOf(texts.filter((text): text is string => typeof text === 'string')))
+      const detail = event.detail as { codes?: unknown; failed?: unknown } | null
+      if (Array.isArray(detail?.codes)) codes.set(event.entity_id as string, codesOf(detail.codes.filter((text): text is string => typeof text === 'string')))
+      if (typeof detail?.failed === 'string') failed.add(event.entity_id as string)
     }
   }
-  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null, problem: photo.problem }))
+  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null, problem: photo.problem,
+    ...(!codes.has(photo.id) && (failed.has(photo.id) || decodingNow.has(photo.id)) ? { unread: true } : {}) }))
 }
 
 /** The hand list's own engine as its Fulfil button wires it (typed-actions.ts): reads retry, the fulfilment is sent once. */

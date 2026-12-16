@@ -9,12 +9,16 @@ import type { SlipPrintRow } from '@/lib/slips/types'
  * the one report is saved. Supabase, storage and the slips are stand-ins; nothing reaches Shopify, a courier or the bot.
  * Every picture is drawn with bwip-js; invented order and sticker numbers only. */
 
-const mocks = vi.hoisted(() => ({ slips: vi.fn(), judge: vi.fn(), objects: new Map<string, Buffer>(), reads: [] as string[] }))
+const mocks = vi.hoisted(() => ({ slips: vi.fn(), judge: vi.fn(), objects: new Map<string, Buffer>(), reads: [] as string[], stall: { count: 0, waiters: [] as (() => void)[] } }))
 vi.mock('server-only', () => ({}))
 // Storage keeps what was put, and says what was read back.
 vi.mock('@/lib/console/images', () => ({ consoleObjectStore: () => ({
   putImmutable: async (key: string, bytes: Buffer) => { mocks.objects.set(key, bytes) },
-  get: async (key: string) => { mocks.reads.push(key); const bytes = mocks.objects.get(key); if (!bytes) throw new Error(`no object ${key}`); return bytes },
+  get: async (key: string) => {
+    mocks.reads.push(key)
+    if (mocks.stall.count > 0) { mocks.stall.count--; await new Promise<void>(resolve => mocks.stall.waiters.push(resolve)) } // a storage read that hangs
+    const bytes = mocks.objects.get(key); if (!bytes) throw new Error(`no object ${key}`); return bytes
+  },
   presignGet: async () => 'https://storage.example/x',
 }), signKeys: async () => new Map() }))
 vi.mock('@/lib/slips/store', async original => ({ ...await original<typeof import('@/lib/slips/store')>(), loadRowsByNumbers: mocks.slips }))
@@ -52,7 +56,7 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 
-import { claimWindow, decodedSoFar, finishWindow, gateWindow, storeWindowPhoto } from '@/lib/find/server'
+import { claimWindow, decodedSoFar, finishWindow, gateWindow, storeWindowPhoto, WINDOW_WAITS } from '@/lib/find/server'
 import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
 
 const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
@@ -131,13 +135,13 @@ describe('a window photograph as it arrives (storeWindowPhoto)', () => {
     await store(['Qimati10306', 'D1029635237'])
     expect(updated()[0].value).toMatchObject({ status: 'matched', order_numbers: [10306] })
   })
-  it('on: bytes that are not a picture wait for Claude, with nothing decoded', async () => {
+  it('on: bytes that are not a picture wait for Claude, and are kept as not read (the window\'s end names them)', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
     await storeWindowPhoto(KEY, { filename: 'wa-2.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: Buffer.from('not a picture') })
     await decodedSoFar()
     expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: WAITING_FOR_CLAUDE })])
     expect(updated()).toEqual([])
-    expect(inserted('events')).toEqual([])
+    expect(inserted('events')).toEqual([expect.objectContaining({ event: 'parcel.decoded', detail: { failed: expect.any(String) } })])
   })
 })
 
@@ -257,6 +261,34 @@ describe('the end of the window (finishWindow)', () => {
     expect(mocks.judge).not.toHaveBeenCalled()
     expect(report).toContain('1 parcel photo, 0 filed in Find')
     expect(report).not.toContain('could not check')
+  })
+})
+
+describe('no wait without a limit (review 2 item 6)', () => {
+  const stuck = <T>(work: Promise<T>, ms = 3_000) => Promise.race([work, new Promise<'stuck'>(resolve => setTimeout(() => resolve('stuck'), ms))])
+  const waits = { ...WINDOW_WAITS }
+  afterEach(() => { Object.assign(WINDOW_WAITS, waits); for (const release of mocks.stall.waiters.splice(0)) release(); mocks.stall.count = 0 })
+  it('finishes a window while a photo is still being decoded, and hands that photo on as not read in time', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    Object.assign(WINDOW_WAITS, { queueMs: 50, readMs: 60_000 })
+    mocks.stall.count = 1
+    mocks.judge.mockResolvedValue({ photos: 1, filed: 0, fulfilled: 0, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 0, problems: [] }, toCheck: [] })
+    await storeWindowPhoto(KEY, { filename: 'wa-30.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: await photo(['Qimati10306', 'D1029635237']) })
+    const id = inserted('parcel_photos')[0].id as string
+    db.rows = [{ id, status: 'review', order_numbers: [], problem: WAITING_FOR_CLAUDE }]
+    expect(await stuck(finishWindow(KEY.window))).not.toBe('stuck')
+    expect(mocks.judge.mock.calls[0][0]).toEqual([expect.objectContaining({ id, codes: null, unread: true })])
+  })
+  it('gives up a storage read that hangs, records the photo as not read, and decodes the next one', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    Object.assign(WINDOW_WAITS, { readMs: 50 })
+    mocks.stall.count = 1
+    await storeWindowPhoto(KEY, { filename: 'wa-31.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: await photo(['Qimati10306', 'D1029635237']) })
+    await storeWindowPhoto(KEY, { filename: 'wa-32.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: await photo(['Qimati10307', 'D1029635238']) })
+    expect(await stuck(decodedSoFar())).not.toBe('stuck')
+    const [first, second] = inserted('parcel_photos').map(row => row.id)
+    expect(inserted('events').find(event => event.entity_id === first)?.detail).toMatchObject({ failed: expect.stringContaining('in time') })
+    expect(inserted('events').find(event => event.entity_id === second)?.detail).toMatchObject({ codes: ['Qimati10307', 'D1029635238'] })
   })
 })
 
