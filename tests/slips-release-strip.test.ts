@@ -6,6 +6,7 @@ import { firstPrintedOf, paperNumberOf, printSlips, type PrintOutcome } from '@/
 import { renderSlipDocument } from '@/lib/slips/render'
 import type { DocumentPage, SlipDocumentRow, SlipOrder, SlipStrip } from '@/lib/slips/types'
 import { as, onHold, print as printClub, swap } from './helpers/club-world'
+import { proofReader } from '@/lib/couriers'
 import type { Picked } from '@/lib/couriers/proof'
 import { gid, held, order, printWorld, seedRow, T0 } from './helpers/print-world'
 
@@ -293,5 +294,36 @@ describe('D215 review, defect 1c, re-check 3: before the 09:00 that ends the hol
     const { w, outcome } = await keptLiveAt({ state: 'unproven' }, MORNING)
     expect(outcome).toMatchObject({ printed: 1, booked: { Qimati1: 'X9000000001' } })
     expect(w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000000001', reason: 'hold' })])
+  })
+})
+
+describe('D215 re-check 3, fix 2: the release\'s courier read keeps inside the print request', () => {
+  /** A DTDC that never answers: each call waits until its signal gives up. */
+  const silent = () => {
+    const calls: string[] = []
+    const send = ((url: string, init?: RequestInit) => { calls.push(String(url)); return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))) }) as typeof fetch
+    return { calls, send }
+  }
+  const world = (send: typeof fetch) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1' } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 1, 'X1000000001')
+    w.deps.pickedUp = proofReader({ dtdc: { apiKey: 'test-key' }, delhiveryApiKey: '' }, send, 50)
+    w.state.now = new Date('2026-12-08T03:35:00Z')
+    return w
+  }
+  it('a courier that never answers: each call gives up after the short timeout, the page waits, the print goes on', async () => {
+    const dtdc = silent(), w = world(dtdc.send), began = Date.now()
+    await released(w, 1); await print(w).catch(() => null)
+    expect(Date.now() - began).toBeLessThan(2_000)
+    expect(dtdc.calls.length).toBeGreaterThan(0)
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
+    expect([w.state.cancels, w.dtdc!.calls.book]).toEqual([[], []])
+  })
+  it('past the print request\'s own deadline, the courier is not called at all', async () => {
+    const dtdc = silent(), w = world(dtdc.send)
+    w.deps.workMs = 0 // the request's time is up before the page is worked
+    await released(w, 1); await print(w).catch(() => null)
+    expect([dtdc.calls, w.pagesOf(1).find(p => p.kind === 'released')!.red_code]).toEqual([[], 'PROOF_UNREAD'])
   })
 })

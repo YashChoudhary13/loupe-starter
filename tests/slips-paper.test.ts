@@ -7,6 +7,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 /** Design 2.4 point 37: paper follows every batch. The store functions run against a pretend database that records each
  * call; the routes run with the sign-in, Shopify and the batch read pretended. */
 const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
+const readers = vi.hoisted(() => [] as unknown[][])
 const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS') }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
@@ -21,7 +22,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: str
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({ email: 'op@example.test', role: 'operator' }), actorFor: (operator: { email: string }) => operator.email, NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: { delhiveryPhones: '', delhiveryApiKey: '' } }))
-vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC', proofReader: () => 'the courier proof reader' }))
+vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC', proofReader: (...args: unknown[]) => { readers.push(args); return 'the courier proof reader' } }))
 vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))
 vi.mock('@/lib/slips/print', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/print')>()), printSlips: mocks.printSlips }))
 vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/store')>()), loadBatch: mocks.loadBatch, rowsOf: mocks.rowsOf, record: mocks.record }))
@@ -182,6 +183,7 @@ describe('D215 review, defect 1c and d: the print queue gets the courier proof r
     }
     delete serverEnv.autoFulfil
     expect(given).toEqual(['the courier proof reader', undefined, undefined, undefined])
+    expect(readers.at(-1)![2]).toBeLessThanOrEqual(5_000) // re-check 3, fix 2: a short timeout on each courier call
   })
 })
 

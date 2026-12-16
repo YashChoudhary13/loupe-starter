@@ -46,7 +46,8 @@ const bookable = (choice: Choice): choice is { carrier: CourierId; dTracking: fa
 const PLAIN_RIDE = /^Goes in \d+'s parcel, under \d+'s number\.( Also in it: [\d, ]+\.)?$/
 export interface Ready { page: SlipPage; order: SlipOrder; mark: Mark; strip: SlipStrip; booked: string | null; quiet?: true }
 export interface Ctx {
-  deps: PrintDeps; by: string; token: string; now: Date
+  /** `deadline` (D215, re-check 3): the request's own work time (wall clock, `WORK_MS`), which a courier read must not pass. */
+  deps: PrintDeps; by: string; token: string; now: Date; deadline: number
   open: Map<string, SlipOrder>; byId: Map<string, SlipOrder>; planned: Map<string, SlipRow>
   rows: Map<string, StoredRow>; strips: Map<string, SlipStrip>; printing: Set<string>; ahead: Set<string>; marks: Map<string, number>; gone: Map<string, SlipOrder>; deciding: Set<string>
   /** R3.6 answers known for each person (personKey), from all their pages in this request (point 29). */
@@ -185,7 +186,7 @@ async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredR
   const strip = ctx.strips.get(order.id) ?? row.strip, seen = new Date(row.held_at!)
   const kept = liveNumbers(strip).filter(held => !!row.booked?.[held.number] && !!lateHold(held.courier, row.booked[held.number]!, seen))
   if (!kept.length) return undefined
-  const answers = await ctx.deps.pickedUp!(kept[0]!.courier, kept.map(held => held.number), new Map(kept.map(held => [held.number, Date.parse(row.booked![held.number]!)])))
+  const answers = await ctx.deps.pickedUp!(kept[0]!.courier, kept.map(held => held.number), new Map(kept.map(held => [held.number, Date.parse(row.booked![held.number]!)])), ctx.deadline)
   const states = kept.map(held => answers.get(held.number)?.state ?? 'unknown'), { courier } = kept[0]!
   // Red kind `check` (re-check 3, fix 1): the Day tab and Print slips show these words and a Retry; `wait` reads as a booking that failed.
   if (states.includes('unknown')) return red(ctx, page, 'check', 'Waits for the courier\'s status. Loupe asks again by itself.', 'PROOF_UNREAD')

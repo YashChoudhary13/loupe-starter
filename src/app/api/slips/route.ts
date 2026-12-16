@@ -68,7 +68,8 @@ export async function POST(request: Request) {
       alert: async input => { void raiseAlert(input) }, // point 20: stored first, sent without holding up the print
       now: () => new Date(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), newToken: randomUUID,
       paperWatch: paperWatchOn(), // D212: In progress once the printer confirms the paper
-      ...(serverEnv.autoFulfil === 'on' ? { pickedUp: proofReader(serverEnv) } : {}), // D215, defect 1c: never read with the switch off
+      // D215, defect 1c: never read with the switch off; each courier call gives up after 4 s, none starts past the request's time.
+      ...(serverEnv.autoFulfil === 'on' ? { pickedUp: proofReader(serverEnv, fetch, 4_000) } : {}),
     }, onlyNumber)
     if (!outcome.printed) return text(nothingPrinted(outcome), 409, outcome.left)
     const html = renderSlipDocument({ rows: outcome.rows, orders: outcome.orders, title: `Qimati packing slips ${outcome.printedAt.slice(0, 10)}`, printedBy: by, printedAt: outcome.printedAt, backHref: '/dispatch/print' })

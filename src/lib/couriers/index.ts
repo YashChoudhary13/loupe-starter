@@ -20,12 +20,14 @@ export function couriers(env: CourierEnv, send: typeof fetch = fetch): Couriers 
  * a parcel it says no to prints naming the courier with no number, as before D194. */
 export const canBook = (courier: CourierId, env: { delhiveryBooking: boolean }): boolean => courier === 'DTDC' || env.delhiveryBooking
 /** D215 (review, defect 1): P3's strict proof (`pickedUp`) of these numbers, read with the couriers' keys; a courier without its
- * key is never read and answers unknown. Given to the order watcher and the print queue only with AUTO_FULFIL on. */
-export type ProofRead = (courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>) => Promise<Map<string, Picked>>
-export function proofReader(env: { dtdc: { apiKey: string }; delhiveryApiKey: string }, send: typeof fetch = fetch): ProofRead {
-  const trails: Partial<Record<CourierId, TrailRead>> = { ...(env.dtdc.apiKey ? { DTDC: dtdcTrails(env.dtdc.apiKey, send) } : {}), ...(env.delhiveryApiKey ? { Delhivery: delhiveryTrailsOf(env.delhiveryApiKey, send) } : {}) }
-  return async (courier, numbers, booked) => {
+ * key is never read and answers unknown. Given to the order watcher and the print queue only with AUTO_FULFIL on. `until`: no
+ * call starts after it; `timeoutMs`: each call gives up after it (re-check 3: the print request's own limits). Unread = unknown. */
+export type ProofRead = (courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>, until?: number) => Promise<Map<string, Picked>>
+export function proofReader(env: { dtdc: { apiKey: string }; delhiveryApiKey: string }, send: typeof fetch = fetch, timeoutMs?: number): ProofRead {
+  const call: typeof fetch = timeoutMs ? (input, init) => send(input, { ...init, signal: AbortSignal.timeout(timeoutMs) }) : send
+  const trails: Partial<Record<CourierId, TrailRead>> = { ...(env.dtdc.apiKey ? { DTDC: dtdcTrails(env.dtdc.apiKey, call) } : {}), ...(env.delhiveryApiKey ? { Delhivery: delhiveryTrailsOf(env.delhiveryApiKey, call) } : {}) }
+  return async (courier, numbers, booked, until) => {
     const read = trails[courier]
-    return read ? pickedUp(courier, numbers, read, { booked }) : new Map(numbers.map((number): [string, Picked] => [number, { state: 'unknown', why: `${courier} is not set up in Loupe` }]))
+    return read ? pickedUp(courier, numbers, read, { booked, ...(until !== undefined ? { until } : {}) }) : new Map(numbers.map((number): [string, Picked] => [number, { state: 'unknown', why: `${courier} is not set up in Loupe` }]))
   }
 }

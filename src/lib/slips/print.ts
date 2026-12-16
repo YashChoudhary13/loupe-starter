@@ -254,7 +254,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   const byId = new Map((missing.length ? await deps.readOrders(missing) : []).map(order => [order.id, order]))
   const planned = new Map(samePerson(plan(selection.orders, () => true), selection.orders).map(row => [row.order.id, row]))
   const ctx: Ctx = {
-    deps, by, token, now, open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), deciding: new Set(), answers: new Map(),
+    deps, by, token, now, deadline: started + (deps.workMs ?? WORK_MS), open, byId, planned, rows: new Map(), strips: new Map(), printing: new Set(pages.map(page => page.order_id)), ahead: new Set(), marks: new Map(), gone: new Map(), deciding: new Set(), answers: new Map(),
     health: new Map(), changed: new Set(), probe: new Map(), alerted: new Set(), pins: new Map(), choices: new Map(),
     out: { booked: {}, red: [], questions: [], dropped: [], pages: [] },
   }
@@ -263,7 +263,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   // for at most 60 s (point 36).
   const people = new Map<string, SlipPage[]>()
   for (const page of pages) { const o = open.get(page.order_id), key = o ? personKey(o) : `order:${page.order_id}`; people.set(key, [...(people.get(key) ?? []), page]) }
-  const ready: Ready[] = [], unstarted: SlipPage[] = [], deadline = started + (deps.workMs ?? WORK_MS) // counted from the request's start
+  const ready: Ready[] = [], unstarted: SlipPage[] = [], deadline = ctx.deadline // counted from the request's start
   const queue = [...people.entries()]
   let begun = 0
   await Promise.all(Array.from({ length: Math.min(GROUPS_AT_ONCE, queue.length) }, async () => {
