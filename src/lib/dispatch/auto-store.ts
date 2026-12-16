@@ -86,10 +86,11 @@ export async function recordHoldNotice(notice: HoldNotice): Promise<void> {
     detail: { fulfillment_order: notice.fulfillmentOrder, order: notice.order ?? null, hold: notice.hold ?? null, reason: notice.reason ?? null, at: notice.at, topic: notice.topic } })
   if (error) throw new Error('The hold notice could not be recorded.')
 }
-/** A hold delivery Loupe could not read (partner round 6, item 5): kept as unreadable (ids and key names only) and told to the
- * owner once a day. Throws when it could not be kept, so the route answers 500 and Shopify delivers it again. */
+/** A hold delivery Loupe could not read (partner round 6, item 5): kept as unreadable (ids and key names only) in every mode,
+ * and told to the owner once a day only with AUTO_FULFIL on (re-check 7). Throws when it could not be kept, so the route
+ * answers 500 and Shopify delivers it again. */
 export async function recordUnreadableHoldNotice(notice: UnreadableNotice): Promise<void> {
   const { error } = await supabaseServer().from('events').insert({ entity_type: HOLD_ENTITY, entity_id: null, event: HOLD_UNREADABLE_EVENT, actor: 'shopify', detail: { ...notice } })
   if (error) throw new Error('The unreadable hold notice could not be recorded.')
-  await raiseAlert(unreadableAlert(istDay(new Date(notice.at))))
+  if (serverEnv.autoFulfil === 'on') await raiseAlert(unreadableAlert(istDay(new Date(notice.at))))
 }
