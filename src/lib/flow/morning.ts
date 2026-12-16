@@ -1,4 +1,5 @@
-import type { Courier, CourierId, Couriers, Tracked } from '@/lib/couriers/types'
+import { readStates } from '@/lib/couriers/proof'
+import type { CourierId, Couriers, Tracked } from '@/lib/couriers/types'
 import { istClock, istMinutes } from '@/lib/slips/auto'
 import type { SlipStrip } from '@/lib/slips/types'
 import { istDay } from './day'
@@ -39,11 +40,6 @@ const COUNTED_DAYS = 7
 export const ORDERS_A_MORNING = 400
 /** How long one morning reads the couriers (the call goes through Cloudflare's 100 s); the rest is read the next morning. */
 export const READ_MS = 60_000
-/** DTDC answers one number a call and refuses bursts (live, 7 Dec 2026): two calls at a time, and what it refused once more
- * one by one, at most twice. Delhivery answers up to 50 numbers in one call. */
-const CALLS: Readonly<Record<CourierId, { size: number; atOnce: number }>> = { DTDC: { size: 1, atOnce: 2 }, Delhivery: { size: 50, atOnce: 1 } }
-const PASSES = 3
-const PAUSE_MS = 500
 /** H keeps at most 50 orders on an alert, and an order is told once because it is on one. */
 const ORDERS_AN_ALERT = 50
 
@@ -184,22 +180,8 @@ export const stillAlert = (item: StillHere): AlertInput => ({
 // --- 09:00: the morning check -----------------------------------------------------------------------------------------
 
 interface Clock { clock(): number; sleep(ms: number): Promise<unknown> }
-/** The couriers' answers for these numbers, inside the morning's time (`until`). Nothing here throws: a number that was
- * refused, timed out or not reached has no answer, or `unknown`. Also reads the full trails of D217 (`track` there answers
- * a trail, which has no `state`: an answer is a read). */
-export async function readStates<T extends object = Tracked>(courier: Pick<Courier, 'id'> & { track(numbers: readonly string[]): Promise<Map<string, T>> }, numbers: readonly string[], until: number, { clock, sleep }: Clock): Promise<Map<string, T>> {
-  const answers = new Map<string, T>(), { size, atOnce } = CALLS[courier.id]
-  const known = (number: string) => answers.has(number) && (answers.get(number) as { state?: unknown }).state !== 'unknown'
-  for (let pass = 0; pass < PASSES; pass++) {
-    if (pass && !numbers.some(known)) break // the courier is down, not busy
-    for (const calls of chunks(chunks(numbers.filter(number => !known(number)), size), pass ? 1 : atOnce)) {
-      if (pass) await sleep(PAUSE_MS)
-      if (clock() >= until) return answers
-      for (const answer of await Promise.all(calls.map(part => courier.track(part).catch(() => new Map<string, T>())))) for (const [number, tracked] of answer) answers.set(number, tracked)
-    }
-  }
-  return answers
-}
+/** D217: the couriers' paced reads live beside the couriers, so the order watcher reads proof without importing this file. */
+export { readStates }
 
 export interface MorningDeps extends Partial<Clock> {
   /** Every row with a number that is not settled, or settled since `since`. */

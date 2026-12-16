@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { DELHIVERY_NOT_PROOF, DELHIVERY_PROOF, delhiveryProof, delhiveryTrails, delhiveryTrailsOf, DTDC_BLOCK, DTDC_NOT_PROOF, DTDC_PROOF, dtdcProof, dtdcTrail, dtdcTrails, type Trail } from '@/lib/couriers/proof'
+import { describe, expect, it, vi } from 'vitest'
+import { DELHIVERY_NOT_PROOF, DELHIVERY_PROOF, delhiveryProof, delhiveryTrails, delhiveryTrailsOf, DTDC_BLOCK, DTDC_NOT_PROOF, DTDC_PROOF, dtdcProof, dtdcTrail, dtdcTrails, pickedUp, type Trail } from '@/lib/couriers/proof'
 
 // D217: the strict proof of pickup, replayed over the real trails of 8 to 16 Dec 2026 (the pickup analyst's data cut to
 // event types and times: tests/fixtures/courier-trails-2026-12.json, no names, no places, no order numbers).
@@ -179,5 +179,50 @@ describe('reading the answers', () => {
     const numbers = Array.from({ length: 51 }, (_, i) => String(53190000000000 + i))
     const found = await delhiveryTrailsOf('key', send)(numbers)
     expect(calls.map(call => call.length)).toEqual([50, 1]); expect(found.size).toBe(51); expect(found.has('other')).toBe(false)
+  })
+})
+
+describe('pickedUp: the strict proof for the order watcher (P1: before a deferred cancel, before a released page rebooks)', () => {
+  const T0 = Date.UTC(2026, 11, 17, 5, 0, 0)
+  const ev = (type: string, minutes: number) => ({ type, at: T0 + minutes * 60_000 })
+  const quick = { clock: () => 0, sleep: async () => undefined }
+  it('DTDC: proven with the event and time, unproven, or unknown (not read, an event Loupe does not know, a cancel after a pickup, a proof older than the booking)', async () => {
+    const trails: Record<string, Trail> = {
+      X1: { status: 'pickup_completed', events: [ev('softdata_upload', 0), ev('pickup_completed', 400)] },
+      X2: { status: 'not_picked_up', events: [ev('softdata_upload', 0), ev('pickup_arrival', 400), ev('not_picked_up', 401)] },
+      X4: { status: 'softdata_upload', events: [ev('softdata_upload', 0), ev('pickup_rescheduled', 300)] },
+      X5: { status: 'cancelled', events: [ev('softdata_upload', 0), ev('cancelled', 200)] },
+      X6: { status: 'cancelled', events: [ev('pickup_completed', 400), ev('cancelled', 500)] },
+      X7: { status: 'pickup_completed', events: [ev('pickup_completed', 400)] },
+    }
+    const read = vi.fn(async (numbers: readonly string[]) => new Map(numbers.filter(n => trails[n]).map(n => [n, trails[n]])))
+    const found = await pickedUp('DTDC', ['X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7'], read, { ...quick, booked: new Map([['X7', T0 + 401 * 60_000]]) })
+    expect(Object.fromEntries(found)).toEqual({
+      X1: { state: 'proven', at: T0 + 400 * 60_000, by: 'pickup_completed' },
+      X2: { state: 'unproven' },
+      X3: { state: 'unknown', why: 'not read' },
+      X4: { state: 'unknown', why: 'an event Loupe does not know: pickup_rescheduled' },
+      X5: { state: 'unproven' },
+      X6: { state: 'unknown', why: 'cancelled after a pickup scan' },
+      X7: { state: 'unknown', why: 'its pickup scan is older than the booking' },
+    })
+  })
+  it('Delhivery: X-PPOM proves; a return leg beside it is unknown; a booking cancelled before any pickup is unproven', async () => {
+    const trails: Record<string, Trail> = {
+      '1': { status: 'UD', events: [ev('UD:X-UCI', 0), ev('UD:X-PPOM', 300)] },
+      '2': { status: 'RT', events: [ev('UD:X-PPOM', 300), ev('RT:X-ILL1F', 900)] },
+      '3': { status: 'CN', events: [ev('UD:X-UCI', 0)] },
+    }
+    const found = await pickedUp('Delhivery', ['1', '2', '3'], async numbers => new Map(numbers.map(n => [n, trails[n]])), quick)
+    expect(Object.fromEntries(found)).toEqual({ 1: { state: 'proven', at: T0 + 300 * 60_000, by: 'UD:X-PPOM' }, 2: { state: 'unknown', why: 'a return or cancel after a pickup scan (RT)' }, 3: { state: 'unproven' } })
+  })
+  it('reads DTDC two calls at a time, one number a call, and Delhivery 50 a call', async () => {
+    let now = 0, most = 0
+    const dtdc = vi.fn(async (numbers: readonly string[]) => { now++; most = Math.max(most, now); await new Promise(resolve => setTimeout(resolve, 2)); now--; return new Map(numbers.map(n => [n, { status: 'softdata_upload', events: [] }])) })
+    await pickedUp('DTDC', ['X1', 'X2', 'X3', 'X4', 'X5'], dtdc, quick)
+    expect(dtdc.mock.calls.map(([numbers]) => numbers.length)).toEqual([1, 1, 1, 1, 1]); expect(most).toBe(2)
+    const delhivery = vi.fn(async (numbers: readonly string[]) => new Map(numbers.map(n => [n, { status: 'UD', events: [] }])))
+    await pickedUp('Delhivery', Array.from({ length: 51 }, (_, i) => String(i)), delhivery, quick)
+    expect(delhivery.mock.calls.map(([numbers]) => numbers.length)).toEqual([50, 1])
   })
 })

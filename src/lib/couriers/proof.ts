@@ -1,4 +1,5 @@
 import { BASE as DTDC_BASE, TIMEOUT_MS } from '@/lib/slips/dtdc'
+import type { Courier, CourierId, Tracked } from './types'
 
 /**
  * Proof that the courier has a parcel (D217): strict and pure. A trail proves the parcel was picked up at its first event
@@ -137,4 +138,56 @@ export const delhiveryTrailsOf = (apiKey: string, send: typeof fetch = fetch): T
     } catch { /* not read: the next run asks again */ }
   }
   return out
+}
+
+// --- pacing, and the proof for the order watcher ------------------------------------------------------------------------
+
+const chunks = <T>(items: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
+/** DTDC answers one number a call and refuses bursts (live, 7 Dec 2026): two calls at a time, and what it refused once more
+ * one by one, at most twice. Delhivery answers up to 50 numbers in one call. */
+const CALLS: Readonly<Record<CourierId, { size: number; atOnce: number }>> = { DTDC: { size: 1, atOnce: 2 }, Delhivery: { size: 50, atOnce: 1 } }
+const PASSES = 3
+const PAUSE_MS = 500
+export interface Clock { clock(): number; sleep(ms: number): Promise<unknown> }
+/** The couriers' answers for these numbers, inside the caller's time (`until`), at each courier's pace: the morning check's
+ * statuses (D200) and the full trails (D217, whose answers have no `state`: an answer is a read). Nothing here throws: a
+ * number that was refused, timed out or not reached has no answer, or `unknown`. Here, beside the couriers, so the order
+ * watcher can read proof without importing the morning check. */
+export async function readStates<T extends object = Tracked>(courier: Pick<Courier, 'id'> & { track(numbers: readonly string[]): Promise<Map<string, T>> }, numbers: readonly string[], until: number, { clock, sleep }: Clock): Promise<Map<string, T>> {
+  const answers = new Map<string, T>(), { size, atOnce } = CALLS[courier.id]
+  const known = (number: string) => answers.has(number) && (answers.get(number) as { state?: unknown }).state !== 'unknown'
+  for (let pass = 0; pass < PASSES; pass++) {
+    if (pass && !numbers.some(known)) break // the courier is down, not busy
+    for (const calls of chunks(chunks(numbers.filter(number => !known(number)), size), pass ? 1 : atOnce)) {
+      if (pass) await sleep(PAUSE_MS)
+      if (clock() >= until) return answers
+      for (const answer of await Promise.all(calls.map(part => courier.track(part).catch(() => new Map<string, T>())))) for (const [number, tracked] of answer) answers.set(number, tracked)
+    }
+  }
+  return answers
+}
+
+/** `proven`: the courier's first proof event and its time. `unproven`: read, and nothing proves a pickup (also a booking the
+ * courier cancelled before any proof event). `unknown`: not read, an event Loupe does not know, a return or a cancel after a
+ * proof event, or a proof older than the booking: a person looks, nothing is decided from it. */
+export type Picked = { state: 'proven'; at: number; by: string } | { state: 'unproven' } | { state: 'unknown'; why: string }
+/** For the order watcher (P1, D215): has the courier got these parcels, by the same strict lists and the same pace (DTDC two
+ * calls at a time, Delhivery 50 a call)? `read`: `dtdcTrails` or `delhiveryTrailsOf`; `booked`: when Loupe booked each
+ * number (epoch ms), for the early check; `until`: the reads stop then (default 30 s from now). No cache: each call reads. */
+export async function pickedUp(courier: CourierId, numbers: readonly string[], read: TrailRead, options: Partial<Clock> & { booked?: ReadonlyMap<string, number>; until?: number } = {}): Promise<Map<string, Picked>> {
+  const { clock = Date.now, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) } = options
+  const trails = await readStates({ id: courier, track: read }, numbers, options.until ?? clock() + 30_000, { clock, sleep })
+  const prove = courier === 'DTDC' ? dtdcProof : delhiveryProof, proofList = courier === 'DTDC' ? DTDC_PROOF : DELHIVERY_PROOF
+  return new Map(numbers.map((number): [string, Picked] => {
+    const trail = trails.get(number)
+    if (!trail) return [number, { state: 'unknown', why: 'not read' }]
+    const proof = prove(trail, options.booked?.get(number) ?? -Infinity)
+    if (proof.proven) return [number, { state: 'proven', at: proof.at, by: proof.by }]
+    if (proof.why === 'waiting') return [number, { state: 'unproven' }]
+    if (proof.why === 'unknown') return [number, { state: 'unknown', why: `an event Loupe does not know: ${proof.unknown.join(', ') || 'no status'}` }]
+    if (proof.why === 'early') return [number, { state: 'unknown', why: 'its pickup scan is older than the booking' }]
+    // A cancel or a return leg: harmless before any proof event when it is a cancel; anything else means the courier had it.
+    const picked = trail.events.some(event => proofList.has(event.type)), cancel = /^(cancelled|CN)/.test(proof.by)
+    return [number, !picked && cancel ? { state: 'unproven' } : { state: 'unknown', why: cancel ? 'cancelled after a pickup scan' : `a return or cancel after a pickup scan (${proof.by.split(':')[0]})` }]
+  }))
 }
