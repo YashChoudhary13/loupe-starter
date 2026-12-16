@@ -24,7 +24,7 @@ export const BUDGET_MS = 80_000
 
 /** One photograph of the window: its row (`orders` as filed, by barcode or Claude), and what its barcodes said (null: not
  * decoded). */
-export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null }
+export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null; problem: string | null }
 export interface PairFacts {
   slip: SlipPrintRow | null
   /** Shopify now; null when it did not answer (the engine reads again before it sends). */
@@ -36,7 +36,13 @@ export interface PairFacts {
 }
 /** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. */
 export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
-export interface PhotoResult { photos: number; fulfilled: number; would: string[]; booked: number; already: number; person: string[] }
+/** `waiting`: X and Delhivery orders on their booked number, not fulfilled yet (the courier's scan fulfils them: normal, not
+ * an alarm). `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks, kept. */
+export interface PhotoResult {
+  photos: number; filed: number; fulfilled: number; would: string[]; waiting: number[]; already: number
+  noTracking: number[]; cancelled: number[]; unknown: number[]; twice: number[]; person: string[]
+  check: { photos: number; problems: [string, number][] }
+}
 
 const name = (n: number) => `Qimati${n}`
 const list = (items: readonly string[]) => items.join(' and ')
@@ -135,8 +141,11 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   const single = shots.filter(shot => shot.codes?.orders.length === 1), numbers = [...new Set(single.map(shot => shot.codes!.orders[0]))]
   const slipOf = new Map<number, SlipPrintRow>()
   for (const slip of [...await deps.slips(numbers)].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
+  // Shopify for every order a photograph shows or was filed under (today's report asked the same), five at a time.
+  const matched = shots.filter(shot => shot.status === 'matched')
+  const asked = [...new Set([...numbers, ...matched.flatMap(shot => shot.orders)])]
   const liveOf = new Map<number, OrderLive | null>()
-  for (let at = 0; at < numbers.length; at += 5) await Promise.all(numbers.slice(at, at + 5).map(async n => liveOf.set(n, await deps.live(n).catch(() => null))))
+  for (let at = 0; at < asked.length; at += 5) await Promise.all(asked.slice(at, at + 5).map(async n => liveOf.set(n, await deps.live(n).catch(() => null))))
   // One decision per parcel: the same order and sticker on two photographs is one parcel.
   const pairs = new Map<string, { pair: Pair; ids: string[] }>()
   for (const shot of single) {
@@ -150,7 +159,9 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   const rowOf = (n: string) => rows?.find(row => row.orderName === n) ?? null
   const inRowOf = (n: string) => rows?.find(row => [...row.travelsWith, ...row.waiting, ...row.held, ...row.cancelled].includes(n)) ?? null
 
-  const person = new Set<string>(), booked = new Set<number>(), already = new Set<number>(), would: string[] = []
+  const person = new Set<string>(), waiting = new Set<number>(), already = new Set<number>(), would: string[] = []
+  // A cancelled order is named in today's "Cancelled order, but packed" list, never also as a line.
+  const say = (order: number, line: string) => { if (!liveOf.get(order)?.cancelled) person.add(line) }
   const done = new Map<string, string>() // order name -> the number this run fulfilled it with (or would have)
   let fulfilled = 0
   // An audit row that fails to write must never turn a known outcome into an error.
@@ -182,16 +193,16 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         if (outcome.ok) for (const other of [n, ...plan.travelsWith]) done.set(other, number)
         if (outcome.ok && !outcome.fulfilled) already.add(pair.order)
         const left = outcome.lines.filter(line => !line.sent).map(line => line.say)
-        if (!outcome.ok) person.add(`${n}, ${number}: ${outcome.fulfilled ? `${outcome.say} ${left.join(' ')}` : outcome.say}`)
+        if (!outcome.ok) say(pair.order, `${n}, ${number}: ${outcome.fulfilled ? `${outcome.say} ${left.join(' ')}` : outcome.say}`)
         await note(ids, { order: pair.order, kind: pair.kind, number, outcome: outcome.ok ? 'fulfilled' : 'refused', fulfilled: outcome.fulfilled, say: outcome.say })
         return
       }
     } catch (cause) {
       plan = { act: 'person', say: `Loupe could not check ${n} (${cause instanceof Error ? cause.message : 'no answer'}), so nothing was sent. Type ${number} for it on the hand list.` }
     }
-    if (plan.act === 'booked') booked.add(pair.order)
+    if (plan.act === 'booked') waiting.add(pair.order) // Shopify had no fulfilment with it when asked (or did not answer)
     if (plan.act === 'already') already.add(pair.order)
-    if (plan.act === 'person') person.add(plan.say)
+    if (plan.act === 'person') say(pair.order, plan.say)
     await note(ids, { order: pair.order, kind: pair.kind, number, outcome: plan.act, ...(plan.act === 'person' ? { say: plan.say } : {}) })
   }
   // Rows first, two at a time (each order is in one row only, and a number seen in two rows stops both); then the rest,
@@ -202,24 +213,34 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
 
   // Photographs that are not a pair.
   const decided = new Set(all.map(({ pair }) => pair.order)), guesses: string[] = []
-  let unmatched = 0
   for (const shot of shots) {
     const codes = shot.codes
     if (codes && pairOf(codes)) continue
     // No order barcode: Claude's reading (checked against Shopify's PIN code) is shown as a guess, beside the sticker decoded.
-    if (!codes?.orders.length) { if (shot.status === 'matched' && shot.orders.length) guesses.push(`${name(shot.orders[0])}${codes?.stickers.length ? ` with ${list(codes.stickers.map(item => item.number))}` : ''}`); else unmatched++; continue }
+    // A photograph Claude could not file is in today's "To check by hand" below.
+    if (!codes?.orders.length) { if (shot.status === 'matched' && shot.orders.length) guesses.push(`${name(shot.orders[0])}${codes?.stickers.length ? ` with ${list(codes.stickers.map(item => item.number))}` : ''}`); continue }
     if (codes.orders.length > 1) { person.add(`One photo shows ${list(codes.orders.map(name))}${codes.stickers.length ? ` with ${list(codes.stickers.map(item => item.number))}` : ''}. Check it at ${parcelsUrl}.`); continue }
     const order = codes.orders[0], n = name(order), live = liveOf.get(order), slip = slipOf.get(order)
-    if (decided.has(order) || done.has(n)) continue
-    if (live?.cancelled) person.add(`${n} is cancelled, but its parcel was photographed. Ask the owner.`)
-    else if (live?.shippedAt) already.add(order)
+    if (decided.has(order) || done.has(n) || live?.cancelled) continue
+    if (live?.shippedAt) already.add(order)
     else if (codes.stickers.length > 1) person.add(`${n}'s photo shows two numbers, ${list(codes.stickers.map(item => item.number))}. Ask the owner which one it left on.`)
-    else if (slip && scannable(slip.strip)) booked.add(order)
+    else if (slip && scannable(slip.strip)) waiting.add(order)
     else person.add(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   }
   if (guesses.length) person.add(`${count(guesses.length, 'photo')} without an order barcode; Claude's guess: ${[...new Set(guesses)].join(', ')}. Check ${guesses.length === 1 ? 'it' : 'them'} in Find.`)
-  if (unmatched) person.add(`${count(unmatched, 'photo')} could not be matched to an order. Check ${unmatched === 1 ? 'it' : 'them'} at ${parcelsUrl}.`)
-  return { photos: shots.length, fulfilled, would, booked: booked.size, already: already.size, person: [...person] }
+  // Today's report's checks, on every order a photograph shows or was filed under. A pair decided above speaks for itself.
+  const sorted = (keep: (order: number) => boolean) => asked.filter(keep).sort((a, b) => a - b)
+  const own = (order: number) => !decided.has(order) && !done.has(name(order))
+  const problems = new Map<string, number>()
+  for (const shot of shots) if (shot.status === 'review') problems.set(shot.problem ?? 'Not read.', (problems.get(shot.problem ?? 'Not read.') ?? 0) + 1)
+  return {
+    photos: shots.length, filed: matched.length, fulfilled, would, waiting: [...waiting].sort((a, b) => a - b), already: already.size,
+    noTracking: sorted(order => own(order) && !!liveOf.get(order)?.shippedAt && !liveOf.get(order)?.tracking.length),
+    cancelled: sorted(order => !!liveOf.get(order)?.cancelled),
+    unknown: sorted(order => own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found)),
+    twice: sorted(order => matched.filter(shot => shot.orders[0] === order).length > 1),
+    person: [...person], check: { photos: shots.filter(shot => shot.status === 'review').length, problems: [...problems] },
+  }
 }
 
 async function numberUse(typed: TypedDeps, number: string): Promise<PairFacts['use']> {
@@ -230,17 +251,25 @@ async function numberUse(typed: TypedDeps, number: string): Promise<PairFacts['u
 const REPORT_MAX = 3900 // one WhatsApp text holds 4,096 characters
 const WOULD_SHOWN = 30
 
-/** The one message after END: counts first, then only what needs a person, each saying what to do. */
-export function photoReport(result: PhotoResult, mode: 'shadow' | 'on'): string {
+const names = (orders: readonly number[]) => orders.slice(0, 40).map(name).join(', ') + (orders.length > 40 ? ` and ${orders.length - 40} more` : '')
+
+/** The one message after END: counts first, today's checks, then only what needs a person, each saying what to do. */
+export function photoReport(result: PhotoResult, mode: 'shadow' | 'on', parcelsUrl: string): string {
   if (!result.photos) return '📦 *Tracking window*: no parcel photo reached Loupe in this window.'
-  const lines = [`📦 *Tracking window*${mode === 'shadow' ? ' (trial: nothing was sent to Shopify)' : ''}: ${count(result.photos, 'photo')}.`]
+  const lines = [`📦 *Tracking window*${mode === 'shadow' ? ' (trial: nothing was sent to Shopify)' : ''}: ${count(result.photos, 'parcel photo')}, ${result.filed} filed in Find.`, '']
   // The list is capped so the lines for a person always fit; every decision is also a `parcel.photo` event.
   const shown = result.would.slice(0, WOULD_SHOWN).join(', ') + (result.would.length > WOULD_SHOWN ? ` and ${result.would.length - WOULD_SHOWN} more` : '')
   lines.push(mode === 'on' ? `✅ Fulfilled from the photos: ${count(result.fulfilled, 'order')}` : `🧪 Would fulfil from the photos: ${result.would.length}${result.would.length ? ` (${shown})` : ''}`)
-  lines.push(`☑️ X and Delhivery parcels: ${result.booked} (their scan fulfils them)`)
+  const flag = (title: string, orders: readonly number[]) => { if (orders.length) lines.push(`${title} (${orders.length}): ${names(orders)}`) }
+  flag("⏳ Waiting for the courier's scan", result.waiting)
   if (result.already) lines.push(`✔️ Already fulfilled: ${count(result.already, 'order')}`)
-  lines.push(result.person.length ? `👀 *For a person* (${result.person.length}):` : 'Nothing needs a person.')
-  for (const say of result.person) lines.push(`• ${say}`)
+  flag('⚠️ Fulfilled, but no tracking number', result.noTracking)
+  flag('❌ *Cancelled order, but packed*', result.cancelled)
+  flag('❓ Shopify did not answer for', result.unknown)
+  flag('📷 Photographed twice', result.twice)
+  if (result.person.length) lines.push(`👀 *For a person* (${result.person.length}):`, ...result.person.map(line => `• ${line}`))
+  if (result.check.photos) lines.push(`👀 *To check by hand*: ${count(result.check.photos, 'photo')} at ${parcelsUrl}`, ...result.check.problems.map(([problem, n]) => `• ${problem}${n > 1 ? ` (${n} photos)` : ''}`))
+  if (!result.person.length && !result.check.photos) lines.push('Nothing needs a person.')
   const text = lines.join('\n')
   return text.length > REPORT_MAX ? `${text.slice(0, REPORT_MAX)}…` : text
 }

@@ -425,7 +425,7 @@ export async function finishWindow(windowId: string, note: string | null = null)
   // D218: shadow or on, the photographs are decided and the report is the new one. If that cannot run at all, the
   // sender gets today's report and is told that nothing was fulfilled from the photographs.
   if (mode !== 'off') {
-    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl), mode) }
+    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl), mode, parcelsUrl) }
     catch (cause) {
       console.error('find: the window photos were not checked for fulfilment:', cause instanceof Error ? cause.message : String(cause))
       note = [note, 'Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.'].filter(Boolean).join('\n\n')
@@ -447,7 +447,7 @@ export async function finishWindow(windowId: string, note: string | null = null)
 }
 
 /** The window's photographs with the barcodes decoded when each arrived (`parcel.decoded`); none recorded is null. */
-async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[] }[]): Promise<Shot[]> {
+async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[]; problem: string | null }[]): Promise<Shot[]> {
   const codes = new Map<string, Codes>()
   for (let at = 0; at < photos.length; at += 100) {
     const { data, error } = await supabaseServer().from('events').select('entity_id, detail').eq('entity_type', 'parcel_photo').eq('event', 'parcel.decoded').in('entity_id', photos.slice(at, at + 100).map(photo => photo.id))
@@ -457,7 +457,7 @@ async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orde
       if (Array.isArray(texts)) codes.set(event.entity_id as string, codesOf(texts.filter((text): text is string => typeof text === 'string')))
     }
   }
-  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null }))
+  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null, problem: photo.problem }))
 }
 
 /** The hand list's own engine as its Fulfil button wires it (typed-actions.ts): reads retry, the fulfilment is sent once. */

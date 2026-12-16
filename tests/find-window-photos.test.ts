@@ -1,6 +1,7 @@
 import bwipjs from 'bwip-js/node'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PhotoResult } from '@/lib/find/photos'
 import type { SlipPrintRow } from '@/lib/slips/types'
 
 /** D218 (P5): the TRACKING window's two server steps with PHOTO_FULFIL. Each photograph's barcodes are read as it
@@ -135,7 +136,7 @@ describe('the end of the window (finishWindow)', () => {
     { id: 'aaaaaaaa-0000-4000-8000-000000000001', status: 'matched', order_numbers: [10306, 10307], problem: null },
     { id: 'aaaaaaaa-0000-4000-8000-000000000002', status: 'review', order_numbers: [], problem: 'Claude could not read this photo.' },
   ]
-  const result = { photos: 2, fulfilled: 2, would: [], booked: 0, already: 0, person: ['2 photos could not be matched to an order. Check them at https://loupe.example/find/parcels.'] }
+  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] } }
   const saved = () => db.writes.filter(write => write.table === 'parcel_windows' && write.op === 'update').map(write => write.value as { report: string; report_sent: boolean }).at(-1)
   it('on: decides the photographs from the barcodes recorded as they arrived, and saves the new report', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
@@ -145,8 +146,8 @@ describe('the end of the window (finishWindow)', () => {
     const { report, sent } = await finishWindow(KEY.window)
     const [shots, mode, , url] = mocks.judge.mock.calls[0]
     expect(shots).toEqual([
-      { id: rows[0].id, status: 'matched', orders: [10306, 10307], codes: { orders: [10306], stickers: [{ kind: 'D', number: 'D1029635237' }] } },
-      { id: rows[1].id, status: 'review', orders: [], codes: null },
+      { id: rows[0].id, status: 'matched', orders: [10306, 10307], codes: { orders: [10306], stickers: [{ kind: 'D', number: 'D1029635237' }] }, problem: null },
+      { id: rows[1].id, status: 'review', orders: [], codes: null, problem: 'Claude could not read this photo.' },
     ])
     expect([mode, url]).toEqual(['on', 'https://loupe.example/find/parcels'])
     expect(report).toContain('✅ Fulfilled from the photos: 2 orders')
