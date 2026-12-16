@@ -352,3 +352,28 @@ describe('D215 re-check 3, fix 3: a number proven at release is kept, and no lat
     expect(w.pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_reason: expect.stringContaining('Qimati1\'s parcel is already with DTDC (X1000000001). Loupe changed nothing. Ask the owner.') })
   })
 })
+
+describe('D215 re-check 3, fix 4: a parcel of two boxes settles quietly only when the courier has both', () => {
+  const boxes = async (second: Picked) => {
+    const w = printWorld({ open: [order(1)] })
+    seedRow(w, order(1), { carrier: 'DTDC', tracking: { number: 'X1000000001', addressKey: 'k', ref: 'Qimati1', boxes: [{ number: 'X1000000002' }] } }, T0.toISOString(), 'PACK', { held_at: '2026-12-07T11:15:00Z' })
+    onPaper(w, 1, 'X1000000001')
+    const seed = w.state.pages.get('seedpageQimati1')!
+    w.state.pages.set('boxpageQimati1', { ...seed, id: 'boxpageQimati1', kind: 'box', booked_number: 'X1000000002' }) // its second box, printed with it
+    const proven: Picked = { state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' }
+    w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, n === 'X1000000001' ? proven : second]))
+    w.state.now = new Date('2026-12-08T03:35:00Z')
+    await released(w, 1)
+    return { w, outcome: await print(w).catch((error: Error) => error) }
+  }
+  it('one box proven, the other not: the page waits; nothing settled, cancelled or booked', async () => {
+    const { w } = await boxes({ state: 'unproven' })
+    expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'PROOF_UNREAD' })
+    expect([w.state.cancels, w.dtdc!.calls.book, w.state.reported]).toEqual([[], [], []])
+  })
+  it('both proven: settled quietly, In progress', async () => {
+    const { w, outcome } = await boxes({ state: 'proven', at: Date.parse('2026-12-07T11:41:00Z'), by: 'pickup_completed' })
+    expect(outcome).toMatchObject({ printed: 0, batchId: null })
+    expect([w.state.cancels, w.state.reported]).toEqual([[], ['fo1']])
+  })
+})
