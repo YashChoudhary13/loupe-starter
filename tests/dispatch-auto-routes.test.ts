@@ -74,18 +74,21 @@ describe('the day report (D217)', () => {
       { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X8', reason: 'kept', orders: [10], proof } },
       { event: 'auto.skipped', actor: ACTOR, detail: { number: 'X9', reason: 'late_page', orders: [11], proof } }, { event: 'auto.would_fulfil', actor: ACTOR, detail: { number: 'X9', orders: ['Qimati11'], proof } },
       { event: 'dispatch.pushed', actor: ACTOR, detail: { tracking: 'X10', carrier: 'DTDC', orders: [{ order: 'Qimati12', kind: 'fulfil', status: 'fulfilled' }] } }, // the job's own: not staff
+      // Sent in Shopify admin (no Dispatch event): the job judged it after the fact, so someone sent it (re-check 4, defect 3).
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X12', courier: 'DTDC', orders: [14], proof, verdict: 'send' } },
+      { event: 'auto.after_staff', actor: ACTOR, detail: { number: 'X13', courier: 'DTDC', orders: [15], proof, verdict: 'late_page' } },
       // Numbers the job never covers (hand list D, Tirupati, India Post): never "no courier scan read" (re-check 4, defect 2).
       staff('D1017550054', 'Qimati16'), { event: 'dispatch.pushed', actor: 'desk@example.test', detail: { tracking: 'TIR0012345', carrier: 'Tirupati Courier', orders: [{ order: 'Qimati17', status: 'fulfilled' }] } },
       staff('53190000000099', 'Qimati18'),
     ]
     const trial = trialOf(day, { numbers: { X11: { courier: 'DTDC', orders: [13], booked: '', decision: 'wait', proof } } } as unknown as AutoState)
-    expect(trial).toEqual({ agree: ['X1', 'X2', 'X6'], differ: ['X2 (job Qimati2 Qimati3; staff Qimati2)'], jobOnly: ['X3', 'X9'], refused: { held: ['X4'], late_page: ['X5'] }, nobody: ['X11', 'X3', 'X8', 'X9'], unseen: ['53190000000099', 'X7'] })
+    expect(trial).toEqual({ agree: ['X1', 'X12', 'X2', 'X6'], differ: ['X2 (job Qimati2 Qimati3; staff Qimati2)'], jobOnly: ['X3', 'X9'], refused: { held: ['X4'], late_page: ['X13', 'X5'] }, nobody: ['X11', 'X3', 'X8', 'X9'], unseen: ['53190000000099', 'X7'] })
     const lines = dayReport({ day: '2026-12-07', mode: 'shadow', now: NOW, events: day, state: null, held: null, alerts: [] }).lines
     expect(lines.slice(-6)).toEqual([
-      'Trial: the courier\'s scan would have sent 5; staff sent 3 of them with the same number.',
+      'Trial: the courier\'s scan would have sent 6; staff sent 4 of them with the same number.',
       'With other orders than the job\'s: 1 (X2 (job Qimati2 Qimati3; staff Qimati2)).',
       'Would have sent, staff did not: 2 (X3, X9).',
-      'Staff sent, the courier\'s scan would not: 2 (held 1, late_page 1).',
+      'Staff sent, the courier\'s scan would not: 3 (held 1, late_page 2).',
       'With the courier, sent by nobody: 3 (X3, X8, X9).',
       'Staff sent, no courier scan read by the job yet: 2.',
     ])

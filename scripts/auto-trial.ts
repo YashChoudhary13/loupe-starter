@@ -42,7 +42,7 @@ async function main() {
     for (const number of numbers) console.log(`  ${number}${last.has(number.split(' ')[0]) ? `  [${last.get(number.split(' ')[0])}]` : ''}`)
   }
   console.log(`Courier-scan trial for ${day}: ${events.length} events read; state of ${state?.at ?? 'never'} (${state?.mode ?? 'no mode'}).`)
-  show('1. Would send, staff sent the same number', t.agree)
+  show('1. Would send, staff (or Shopify admin) sent the same number', t.agree)
   show('   of them with other orders than the job\'s', t.differ)
   show('2. Would send, staff did not fulfil', t.jobOnly)
   for (const [reason, numbers] of Object.entries(t.refused).sort(([a], [b]) => a.localeCompare(b))) show(`3. Staff fulfilled, the job would refuse: ${reason}`, numbers)

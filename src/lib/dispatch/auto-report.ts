@@ -19,7 +19,8 @@ const CARRIERS: readonly [string, string][] = [['DTDC', 'DTDC'], ['Delhivery', '
 const WORDS: Record<Source, string> = { courier: 'by the courier\'s scan', photo: 'by photo', hand: 'by hand or scan', would: 'the courier\'s scan would have sent' }
 const listed = (items: readonly string[], most = 8) => `${items.slice(0, most).join(', ')}${items.length > most ? ` and ${items.length - most} more` : ''}`
 
-/** The shadow trial of one day (lead, 16 Dec), by tracking number, order numbers only. `agree`: the job would send it and
+/** The shadow trial of one day (lead, 16 Dec), by tracking number, order numbers only. "Staff" is anyone but the job: the
+ * scan, the list, a photo, or Shopify admin (no Dispatch event; the job saw it sent). `agree`: the job would send it and
  * staff sent the same number (`differ`: with other orders than the job's); `jobOnly`: the job would send it, staff did not;
  * `refused`: staff sent it, the job would not, by reason; `nobody`: the courier has it (a proof) and nobody sent it;
  * `unseen`: staff sent an X or Delhivery number and the job had no decision on it (no proof read yet, or never looked at). */
@@ -30,13 +31,13 @@ const named = (orders: unknown): string[] => (Array.isArray(orders) ? orders : [
 /** The trial, pure, from the day's events and the job's state: the job would send a number when it ever decided so today (a
  * `would_fulfil`, or a clean check of a parcel staff had sent first); else its verdict on it, else its last reason. */
 export function trialOf(events: readonly DayEvent[], state: Partial<AutoState> | null): Trial {
-  const staff = new Map<string, Set<string>>(), job = new Map<string, { send?: string[]; reason?: string; proven: boolean }>()
+  const staff = new Map<string, Set<string>>(), job = new Map<string, { send?: string[]; reason?: string; proven: boolean; after?: true }>()
   const mine = (number: string) => { const one = job.get(number) ?? { proven: false }; job.set(number, one); return one }
   for (const e of events) {
     const number = String(e.detail.number ?? e.detail.tracking ?? '')
     if (!number) continue
     if (e.event === 'auto.would_fulfil') { const one = mine(number); one.send ??= named(e.detail.orders); one.proven = true }
-    else if (e.event === 'auto.after_staff') { const one = mine(number); one.proven = true; if (e.detail.verdict === 'send') one.send ??= named(e.detail.orders); else one.reason = String(e.detail.verdict) }
+    else if (e.event === 'auto.after_staff') { const one = mine(number); one.proven = true; one.after = true; if (e.detail.verdict === 'send') one.send ??= named(e.detail.orders); else one.reason = String(e.detail.verdict) }
     else if (e.event === 'auto.skipped') { const one = mine(number); one.reason = String(e.detail.reason); one.proven ||= !!e.detail.proof }
     else if ((e.event === 'dispatch.pushed' || e.event === 'dispatch.failed') && e.actor !== ACTOR) {
       for (const item of (Array.isArray(e.detail.orders) ? e.detail.orders : []) as { order?: unknown; kind?: unknown; status?: unknown }[]) {
@@ -47,8 +48,9 @@ export function trialOf(events: readonly DayEvent[], state: Partial<AutoState> |
   for (const [number, entry] of Object.entries(state?.numbers ?? {})) if (entry.proof) mine(number).proven = true
   const out: Trial = { agree: [], differ: [], jobOnly: [], refused: {}, nobody: [], unseen: [] }
   for (const number of [...new Set([...job.keys(), ...staff.keys()])].sort()) {
-    const one = job.get(number), sent = staff.get(number)
-    if (one?.send && sent) { out.agree.push(number); if (one.send.join() !== [...sent].sort().join()) out.differ.push(`${number} (job ${one.send.join(' ')}; staff ${[...sent].sort().join(' ')})`) }
+    // Judged after the fact (`after_staff`), someone had sent it: with no Dispatch event, in Shopify admin (re-check 4, defect 3).
+    const one = job.get(number), sent = staff.get(number) ?? (one?.after ? new Set<string>() : undefined)
+    if (one?.send && sent) { out.agree.push(number); if (sent.size && one.send.join() !== [...sent].sort().join()) out.differ.push(`${number} (job ${one.send.join(' ')}; staff ${[...sent].sort().join(' ')})`) }
     else if (one?.send) out.jobOnly.push(number)
     else if (one?.reason && sent) (out.refused[one.reason] ??= []).push(number)
     if (one?.proven && !sent) out.nobody.push(number)
