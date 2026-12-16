@@ -370,7 +370,8 @@ export async function ensurePickup(now: Date, deps: PickupRequestDeps): Promise<
   const day = evening ? nextWorkingDay(today) : today, when = dayLabel(day)
   if (await deps.state(pickupKey(day))) return { day, stored: true }
   const next = evening
-    ? (minutes < 16 * 60 + 55 ? 'Loupe asks again at 5 pm, and tomorrow from 8:30 am for a same-day pickup if they still wait.' : 'Loupe asks tomorrow from 8:30 am for a same-day pickup if they still wait.')
+    // Review 2 (B): the rescue runs on the asked day itself, Monday after a Saturday evening.
+    ? `Loupe asks ${minutes < 16 * 60 + 55 ? 'again at 5 pm, and ' : ''}on ${when} from 8:30 am for a same-day pickup if they still wait.`
     : (minutes < 12 * 60 + 55 ? 'Loupe asks again every 30 minutes until 1 pm; after that, book it on Delhivery One before 2 pm.' : 'Book it on Delhivery One before 2 pm.')
   const failed = async (code: string, headline: string, lines: string[], orders: number[] = [], parcels?: number) => {
     const counted = parcels === undefined ? {} : { parcels }

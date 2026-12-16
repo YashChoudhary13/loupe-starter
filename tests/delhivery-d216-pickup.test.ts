@@ -102,7 +102,7 @@ const today = (order: number, number: string): BookedOn => ({ order, number, day
 const earlier = (order: number, number: string): BookedOn => ({ order, number, day: '2026-12-15' })
 const TODAYS = { 'pickup:delhivery:2026-12-16': { by: 'delhivery-pickup', at: ist('2026-12-15', '16:30').toISOString(), id: 900000100, count: 1 } }
 const QUIET = 'no pickup is asked for at this hour'
-const EVENING = 'Loupe asks again at 5 pm, and tomorrow from 8:30 am for a same-day pickup if they still wait.'
+const EVENING = 'Loupe asks again at 5 pm, and on Thu, 17 Dec from 8:30 am for a same-day pickup if they still wait.'
 
 describe('rule 4 (lead\'s ruling after review 4 and 5): the next working day\'s pickup is asked for from the 16:30 run', () => {
   it('before 16:30 nothing is asked for tomorrow, however much is booked', async () => {
@@ -179,6 +179,15 @@ describe('rule 4 (lead\'s ruling after review 4 and 5): the next working day\'s 
       await ensurePickup(wed('16:30'), w.deps)
       expect(w.alerts[0]!.headline).toBe(`Delhivery put pickup ${answer.id} on ${answer.day || 'a day it did not name'}, not Thu, 17 Dec.`)
     }
+  })
+  it('review 2 (B): a Saturday-evening failure names Monday as the day of the rescue, never "tomorrow"', async () => {
+    const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 1.0 which is less than 500.0', 'WALLET')
+    const w = pickupWorld([{ order: 10500, number: '53190000000010', day: '2026-12-19' }], [refusal(), refusal()])
+    await ensurePickup(ist('2026-12-19', '16:30'), w.deps)
+    expect(w.alerts[0]!.lines!.at(-1)).toBe('Top up the Delhivery wallet. Loupe asks again at 5 pm, and on Mon, 21 Dec from 8:30 am for a same-day pickup if they still wait.')
+    const late = pickupWorld([{ order: 10500, number: '53190000000010', day: '2026-12-19' }], [refusal()])
+    await ensurePickup(ist('2026-12-19', '17:00'), late.deps)
+    expect(late.alerts[0]!.lines!.at(-1)).toBe('Top up the Delhivery wallet. Loupe asks on Mon, 21 Dec from 8:30 am for a same-day pickup if they still wait.')
   })
   it('Saturday evening books Monday; Sunday asks nothing; Monday morning has its pickup already', async () => {
     const w = pickupWorld([{ order: 10500, number: '53190000000010', day: '2026-12-19' }])
