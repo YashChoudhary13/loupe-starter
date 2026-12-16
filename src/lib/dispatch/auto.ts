@@ -51,7 +51,8 @@ const ERRORS_TOLD = 3
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print. */
 export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string }
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string }
-export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'boxes' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed'
+/** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). */
+export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'boxes' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null)
 
@@ -294,8 +295,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       set('unread', { errors, proof }); n.errors++
       if (errors >= ERRORS_TOLD) {
         const say = `Loupe could not check it on ${errors} runs in a row: ${why}`
-        if (errors === ERRORS_TOLD) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason: 'failed', say, proof }, ACTOR)
-        if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'failed', say))]++
+        if (errors === ERRORS_TOLD) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason: 'errors', say, proof }, ACTOR)
+        // Its own key, apart from a failed send's; the scan would hit the same failing read, so the owner looks.
+        if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'errors', say))]++
       }
     }
   }
