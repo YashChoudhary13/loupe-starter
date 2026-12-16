@@ -1,5 +1,5 @@
 import { lines } from './plan'
-import type { SlipOrder } from './types'
+import type { SlipLine, SlipOrder } from './types'
 
 /**
  * R1.11 (owner, 8 Dec 2026): bags are weighed in points, by the sub-category the product title ends with ("Jaipur Bags 001
@@ -12,3 +12,5 @@ const kind = (title: string): string => title.match(/\(([^()]*)\)\s*$/)?.[1]?.tr
 export const bagPoints = (order: Pick<SlipOrder, 'lines'>): number => lines(order as SlipOrder).reduce((sum, line) => sum + (POINTS[kind(line.title)] ?? 0) * line.unfulfilledQuantity, 0)
 /** The orders of one parcel together pass 3 points. */
 export const bulky = (parcel: readonly Pick<SlipOrder, 'lines'>[]): boolean => parcel.reduce((sum, order) => sum + bagPoints(order), 0) > 3
+/** D216 (owner, 16 Dec): a piece of a bag sub-category, a coin pouch too (0 points here, still a bag on the courier's paper). */
+export const isBag = (line: Pick<SlipLine, 'title'>): boolean => Object.hasOwn(POINTS, kind(line.title)) || kind(line.title) === 'coin pouch'

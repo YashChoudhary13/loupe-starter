@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { istDay } from '@/lib/flow/day'
 import type { AlertInput } from '@/lib/flow/types'
-import { parcelGuess } from '@/lib/slips/dtdc'
+import { isBag } from '@/lib/slips/bags'
+import { lines } from '@/lib/slips/plan'
+import type { SlipOrder } from '@/lib/slips/types'
 import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
 
 /**
@@ -19,12 +21,17 @@ const BASE = 'https://track.delhivery.com'
 const TIMEOUT_MS = 30_000
 /** One booking call waits at most 20 s (design 2.4 point 35); a later answer is a lost one (`unknown`). */
 const BOOK_TIMEOUT_MS = 20_000
+/** D216: one label read waits at most 10 s, so the print request's three reads stay well inside its time. */
+const LABEL_TIMEOUT_MS = 10_000
 /** The registered Delhivery One facility (302004), as `delhivery_book.py` books. */
 export const PICKUP_LOCATION = 'Qimati'
 /** Every Loupe booking goes Express, as the Mac books by default. */
 export const MODE = 'Express'
 /** R2.5: below this many rupees the owner and the two team numbers are told. */
 export const WALLET_FLOOR = 1000
+/** D216 (owner, 16 Dec): every Delhivery parcel is booked as 0.5 kg in a 24x17x6 cm box, whatever it holds. The guessed
+ * 30x22x12 box was billed as 1.584 kg, Rs 402 instead of Rs 109. Delhivery weighs again at its hub; DTDC keeps parcelGuess. */
+export const PARCEL = { grams: 500, cm: [24, 17, 6] } as const
 const WAYBILL = /^\d{10,16}$/
 /** What the slip prints from Delhivery's packing slip. Nothing about the customer is kept: the slip reads that from the order. */
 const LABEL_FIELDS = ['sort_code', 'pt', 'weight', 'cd'] as const
@@ -42,6 +49,15 @@ const STATE: Readonly<Record<string, string>> = {
 /** A phone number in Delhivery's words never reaches a reason Loupe stores, shows or logs (R9); the 14-digit waybill stays. */
 const mask = (text: string): string => text.replace(/(?:\+?91[\s-]?)?(?<!\d)(?:\d[\s-]?){9,11}\d(?!\d)/g, '…')
 
+/** D216 (owner, 16 Dec): what a parcel holds, from its pieces still to send, by the bag sub-categories (`isBag`, the bag
+ * rule's titles in slips/bags.ts): bags only "Bags", jewellery only "Artificial jewellery", both "Bags and artificial
+ * jewellery". Any bag makes it HSN 4202, else 7117. The booking sends these words and the slip's label prints them. */
+export function contents(orders: readonly SlipOrder[]): { desc: string; hsn: string } {
+  const pieces = orders.flatMap(order => lines(order)), bags = pieces.filter(isBag).length
+  if (!bags) return { desc: 'Artificial jewellery', hsn: '7117' }
+  return { desc: bags === pieces.length ? 'Bags' : 'Bags and artificial jewellery', hsn: '4202' }
+}
+
 /** One shipment in the shape `delhivery_book.py` books. Our own data missing (no name or address, no ten-digit phone, no
  * six-digit pincode) throws `OUR_DATA` (B's code, as DTDC's adapter) before any call: no courier refused it, so it never moves courier (design 2.4
  * point 34); the print pipeline checks the same first and shows what to correct in Shopify. */
@@ -51,13 +67,13 @@ export function shipment(parcel: ParcelSpec): Record<string, string | number> {
   if (!first || !a?.address1 || !a.name) throw new CourierError('account', 'The order has no name or address. Correct it in Shopify.', 'OUR_DATA')
   if (phone.length !== 10) throw new CourierError('account', 'The order has no ten-digit phone. Correct it in Shopify.', 'OUR_DATA')
   if (pin.length !== 6) throw new CourierError('account', 'The order has no six-digit pincode. Correct it in Shopify.', 'OUR_DATA')
-  const { kg, cm } = parcelGuess(parcel.pieces), names = parcel.orders.map(order => order.name)
+  const names = parcel.orders.map(order => order.name), { desc, hsn } = contents(parcel.orders)
   return {
     name: a.name, add: [a.address1, a.address2].filter(Boolean).join(', '), pin, city: a.city ?? '', state: STATE[(a.provinceCode ?? '').toUpperCase()] ?? a.provinceCode ?? '', country: 'India', phone,
     order: parcel.reference, payment_mode: 'Prepaid', cod_amount: '0', order_date: first.createdAt,
     total_amount: String(Math.round(parcel.orders.reduce((sum, order) => sum + order.total, 0) * 100) / 100),
-    products_desc: names.length > 1 ? `Artificial jewellery (${names.join(', ')})` : 'Artificial jewellery', hsn_code: '7117', quantity: String(parcel.pieces),
-    weight: String(Math.round(kg * 1000)), shipment_length: cm[0], shipment_width: cm[1], shipment_height: cm[2],
+    products_desc: names.length > 1 ? `${desc} (${names.join(', ')})` : desc, hsn_code: hsn, quantity: String(parcel.pieces),
+    weight: String(PARCEL.grams), shipment_length: PARCEL.cm[0], shipment_width: PARCEL.cm[1], shipment_height: PARCEL.cm[2],
     shipping_mode: MODE, address_type: 'home', seller_name: 'Qimati', seller_inv: first.name,
   }
 }
@@ -194,7 +210,7 @@ export function delhiveryCourier(config: DelhiveryConfig, send: typeof fetch = f
       return readBooking(await express('/api/cmu/create.json', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', data }).toString() }, BOOK_TIMEOUT_MS))
     },
     findByReference: async reference => liveByReference(await track(`ref_ids=${encodeURIComponent(reference)}`), reference),
-    label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`), number),
+    label: async number => readLabel(await express(`/api/p/packing_slip?wbns=${encodeURIComponent(number)}`, {}, LABEL_TIMEOUT_MS), number),
     cancel: async number => readCancel(await express('/api/p/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ waybill: number, cancellation: 'true' }) }), number),
     track: async numbers => {
       const out = new Map<string, Tracked>()
