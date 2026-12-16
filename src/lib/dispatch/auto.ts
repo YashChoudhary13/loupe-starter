@@ -1,6 +1,7 @@
 import { delhiveryProof, dtdcProof, PICKUP_SCANS, readStates, type Proof, type Trail, type TrailRead } from '@/lib/couriers/proof'
 import type { CourierId } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
+import { WAITING_STATES } from '@/lib/flow/summary'
 import { numbersOf, type MorningSlip } from '@/lib/flow/morning'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -35,6 +36,16 @@ export const RUN_MS = 270_000
  * to pickup scan took up to 1.5 h and more for 21 parcels; a hub inscan as the first proof came up to 3.44 h after it). */
 export const LATE_PICKUP_MS = 2 * 3_600_000
 export const LATE_HUB_MS = 4 * 3_600_000
+/** When a parcel can first leave the office, IST minutes: DTDC's van from 15:00, Delhivery's from 11:30. P1 is moving its
+ * late-hold cutoff (`PICKUP_FROM`, flow/react.ts) to these two values as named constants; until they land, the same values
+ * live here, and they move to an import from there then (lead, 16 Dec, partner round 4). */
+export const LEAVES_FROM: Readonly<Record<CourierId, number>> = { DTDC: 15 * 60, Delhivery: 11 * 60 + 30 }
+/** The first moment the parcel could have left: its courier's window start on the IST day its slip printed, or the print
+ * itself when it printed inside the window. ponytail: a slip printed after the day's last van counts from its print, so a page
+ * of the next morning is late too (an alert, never a fulfilment); a window end per courier would spare that. */
+export function leftFrom(courier: CourierId, booked: number): number {
+  return Math.max(booked, Date.parse(`${istDay(new Date(booked))}T00:00:00+05:30`) + LEAVES_FROM[courier] * 60_000)
+}
 /** Clubs and boxes (owner, 16 Dec, through the lead: no scanning at hand-over at all, not even for a club or two boxes, "it
  * would increase the chances of errors"). On: a parcel of several orders or boxes goes as a single one does, only when every
  * order in it passes every check (`plainOf`, `latePage`) and every box is proven. Off: every such parcel is an alert, and a
@@ -56,7 +67,9 @@ const ERRORS_TOLD = 3
 /** A number Loupe booked whose parcel the courier may have: the live number of its carrying slip, read from the courier
  * its shape names. `orders`: the carrying order and the orders recorded in its parcel; `printed`: the slip row's print. */
 export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string }
-export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string }
+/** A page of an order, printed (`printed_at`; no batch: settled quietly, no paper) or waiting to print (queued, working, red or
+ * a question: `printed_at` null). */
+export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string | null; state: string }
 /** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). `held`: an order of
  * the parcel is on hold or carries a hold mark; `kept`: a number of it was kept live (D215). `changed`: the parcel the engine
  * would send is not the one the job checked. `club`, `boxes`: CLUBS_BY_JOB off. */
@@ -173,22 +186,26 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
 export const outOfScope = (p: Pick<AutoParcel, 'boxes' | 'orders'>, partners: boolean, clubs: boolean = CLUBS_BY_JOB): Reason | null =>
   clubs ? null : p.boxes.length ? 'boxes' : p.orders.length > 1 || partners ? 'club' : null
 
-/** The late-page rule, pure. An order about to be sent whose latest page printed in another print than the page that booked
- * the number, later than it, and less than 2 hours before the courier's pickup scan (4 hours when the first proof is a later
- * event) may be missing from the box: a rider that joined, a hold released into the parcel, items added. A row printed
- * before the print queue has no pages: its own print stands in. A page settled quietly (no batch: P1's proven release, a
- * quiet ride) put no paper in the office, so it is never a late page (partner round 3, "proven release"). */
-export function latePage(pages: readonly PageFact[], number: string, send: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId): { name: string; say: string } | null {
-  const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS
-  const time = (page: PageFact) => Date.parse(page.printed_at), paper = pages.filter(page => page.batch_id !== null)
-  const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
+/** The late-page rule, pure (partner round 4, failure 2: anchored on when the parcel could leave, not only on the proof). An
+ * order of the parcel with a page waiting to print, or whose latest page printed in another print than the page that booked
+ * the number and later than it: at or after the first moment the parcel could have left (`leftFrom`), or less than 2 hours
+ * before the courier's pickup scan (4 hours when the first proof is a later event), or after the proof. Its pieces may be
+ * missing from the box: a rider that joined, a hold released into the parcel, items added. Every page counts, a quiet one
+ * too. A row printed before the print queue has no pages: its own print stands in. `booked`: when the number was booked. */
+export function latePage(pages: readonly PageFact[], number: string, orders: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId, booked: number): { name: string; say: string } | null {
+  const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS, from = leftFrom(courier, booked)
+  const time = (page: PageFact) => Date.parse(page.printed_at ?? ''), scan = `${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}`
+  const booking = pages.filter(page => page.printed_at && page.batch_id !== null && page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
   const bookedAt = booking ? time(booking) : -Infinity
-  for (const order of send) {
-    const latest = paper.filter(page => page.order_id === order.id).sort((a, b) => time(b) - time(a))[0]
+  for (const order of orders) {
+    const mine = pages.filter(page => page.order_id === order.id)
+    if (mine.some(page => WAITING_STATES.includes(page.state))) return { name: order.name, say: `${order.name} has a page waiting to print; its pieces may not be in the parcel.` }
+    const latest = mine.filter(page => page.printed_at).sort((a, b) => time(b) - time(a))[0]
     const printed = latest ? time(latest) : order.printed ? Date.parse(order.printed) : NaN
     if (Number.isNaN(printed)) return { name: order.name, say: `Loupe cannot tell when ${order.name}'s slip printed.` }
-    const together = !!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id
-    if (!together && printed > bookedAt && printed > proof.at - window) return { name: order.name, say: `${order.name}'s page printed at ${at(printed)}, ${printed > proof.at ? 'after' : `less than ${window / 3_600_000} hours before`} ${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}; its pieces may not be in the parcel.` }
+    if ((!!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id) || printed <= bookedAt) continue
+    const when = printed > proof.at ? `after ${scan}` : printed >= from ? `after the parcel could have left (from ${at(from)})` : printed > proof.at - window ? `less than ${window / 3_600_000} hours before ${scan}` : null
+    if (when) return { name: order.name, say: `${order.name}'s page printed at ${at(printed)}, ${when}; its pieces may not be in the parcel.` }
   }
   return null
 }
@@ -354,7 +371,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (plain.kind === 'alert' && !plain.travels) { await skip(plain.reason, plain.say, proof, plain.next); continue }
       // Every order of the parcel, as the engine put it together.
       const named = members.map(id => ({ id, name: dry.orders?.get(id)?.name ?? (id === p.orderId ? `Qimati${p.order}` : id), printed: printed.get(id) ?? null }))
-      const late = latePage(await deps.pages(members), p.number, named, pre, p.read)
+      const late = latePage(await deps.pages(members), p.number, named, pre, p.read, bookedAt(p))
       if (late) { await skip('late_page', late.say, proof, nextOf('late_page', late.name)); continue }
       // An R7.8 partner is named only when it is the one thing that fails (partner round 4, failure 6).
       if (plain.kind === 'alert') { await skip(plain.reason, plain.say, proof, plain.next); continue }

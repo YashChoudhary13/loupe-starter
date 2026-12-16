@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dtdcTrails } from '@/lib/couriers/proof'
-import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer } from '@/lib/dispatch/auto'
+import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, LEAVES_FROM, leftFrom, parcelsOf, plainOf, RUN_MS, type AutoMode, type AutoParcel, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
 import type { SlipPrintRow } from '@/lib/slips/types'
@@ -188,23 +188,34 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
 })
 
 describe('the carrying order\'s own pages', () => {
-  it('items added on a page printed after its slip, less than 2 hours before the pickup scan: alert; 2 hours or more before: it goes', async () => {
-    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
-    const late = make('2026-12-07T10:00:00Z') // 15:30 IST, pickup_completed 17:24
+  it('a single parcel too: items added on a page printed after 15:00, when DTDC could have taken it, are never sent, however long before the scan (partner round 4, failure 2)', async () => {
+    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_completed', '2026-12-07T13:20:00Z']) }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
+    const late = make('2026-12-07T09:40:00Z') // 15:10 IST; the pickup scan at 18:50, 3 h 40 later
+    expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
+    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: ['Why: Qimati1\'s page printed at 7 Dec, 03:10 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] })
+    expect(await autoFulfil(new Date('2026-12-07T13:30:00Z'), make('2026-12-07T09:20:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 14:50, before the van could come
+  })
+  it('before 15:00, a page under 2 hours before an early pickup scan: alert; 2 hours or more before: it goes', async () => {
+    const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_completed', '2026-12-07T10:24:00Z']) }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
+    const late = make('2026-12-07T08:30:00Z') // 14:00 IST, pickup_completed 15:54
     expect(await autoFulfil(NOW, late.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
-    expect([...late.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan .*its pieces may not be in the parcel\.$/), 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'] })
-    expect(await autoFulfil(NOW, make('2026-12-07T09:54:00Z').deps)).toMatchObject({ fulfilled: 1 }) // exactly 2 hours before
+    expect([...late.raised.values()][0]).toMatchObject({ lines: [expect.stringMatching(/^Why: Qimati1's page printed at 7 Dec, 02:00 pm, less than 2 hours before DTDC's pickup scan at 7 Dec, 03:54 pm; /), expect.any(String)] })
+    expect(await autoFulfil(NOW, make('2026-12-07T08:24:00Z').deps)).toMatchObject({ fulfilled: 1 }) // exactly 2 hours before
   })
   it('the 10 Dec pattern: hand-over 16:10, a page 16:20, the first proof booked_at_hub at 19:25 (no pickup scan): alert, not fulfil', async () => {
-    // X1011864978: DTDC never sent pickup_completed; its hub inscan came 3 h after the hand-over. A first proof that is not a
-    // pickup scan counts back 4 hours, so a page printed after the parcel left is caught.
+    // X1011864978: DTDC never sent pickup_completed; its hub inscan came 3 h after the hand-over.
     const hubFirst = trail(...BOOKED, ['booked_at_hub', '2026-12-07T13:55:00Z'])
     const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: hubFirst }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b7')] })
     const s = make('2026-12-07T10:50:00Z')
     expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 }) // the 19:30 IST run
-    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at .*less than 4 hours before DTDC's first scan at /), expect.any(String)] })
+    expect([...s.raised.values()][0]).toMatchObject({ key: `left_without_scan:auto:1:${X}:late_page`, lines: [expect.stringMatching(/^Why: Qimati1's page printed at 7 Dec, 04:20 pm, after the parcel could have left/), expect.any(String)] })
     expect(s.w.fulfil).not.toHaveBeenCalled()
-    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), make('2026-12-07T09:55:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 4 hours or more before
+    expect(await autoFulfil(new Date('2026-12-07T14:00:00Z'), make('2026-12-07T09:20:00Z').deps)).toMatchObject({ fulfilled: 1 }) // 14:50, more than 4 hours before
+  })
+  it('a page of the parcel still waiting to print (a red page that waits for the courier\'s status, an address page): never automatic', async () => {
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, null, null, null, 'red')] })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+    expect([...s.raised.values()][0].lines).toEqual(['Why: Qimati1 has a page waiting to print; its pieces may not be in the parcel.', 'Check whether Qimati1\'s pieces are still here. If they are, put it on hold, then type the number at the scan in Dispatch.'])
   })
 })
 
@@ -378,24 +389,44 @@ describe('the rules, one by one', () => {
     expect(plainOf(card('Stop', null, [[1, 'ON_HOLD']]), carrying, mark([1], [X]))).toEqual({ ...pending(1), say: 'Qimati1 is on hold (on hold in Shopify).' })
     expect(plainOf(card('Already fulfilled', null), carrying, mark([1]))).toEqual({ kind: 'done' })
   })
-  it('latePage: a page in another, later print than the booking, under 2 hours before a pickup scan or 4 hours before a later first scan', () => {
-    const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, send = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }]
+  it('leftFrom: the first moment the parcel could have left, DTDC from 15:00, Delhivery from 11:30, or its slip printed inside the window', () => {
+    expect([leftFrom('DTDC', ms('2026-12-07T05:00:00Z')), leftFrom('DTDC', ms('2026-12-07T10:30:00Z')), leftFrom('Delhivery', ms('2026-12-07T05:00:00Z')), leftFrom('Delhivery', ms('2026-12-07T06:30:00Z'))].map(t => new Date(t).toISOString()))
+      .toEqual(['2026-12-07T09:30:00.000Z', '2026-12-07T10:30:00.000Z', '2026-12-07T06:00:00.000Z', '2026-12-07T06:30:00.000Z']) // 15:00, 16:00, 11:30, 12:00 IST
+    expect(LEAVES_FROM).toEqual({ DTDC: 900, Delhivery: 690 })
+  })
+  it('latePage: a page waiting, or printed in another, later print than the booking at or after the parcel could have left, near the proof or after it', () => {
+    // Booked at 10:30 IST (05:00Z): DTDC could take it from 15:00 (09:30Z). Pickup scan 17:24 (11:54Z).
+    const at = ms('2026-12-07T11:54:00Z'), proof = { at, by: 'pickup_completed' }, one = [{ id: gid(1), name: 'Qimati1', printed: PRINTED }], booked = ms(PRINTED)
     const booking = page(2, PRINTED, 'b1', X), said = (found: ReturnType<typeof latePage>) => found?.say ?? null
-    expect(latePage([booking, page(1, PRINTED, 'b1')], X, send, proof, 'DTDC')).toBeNull()
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b1')], X, send, proof, 'DTDC')).toBeNull() // the same print
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b2')], X, send, proof, 'DTDC')).toMatchObject({ name: 'Qimati1', say: expect.stringMatching(/^Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan/) })
-    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC')).toBeNull() // a quiet page: no paper
-    expect(latePage([booking, page(1, '2026-12-07T09:55:00Z', 'b2')], X, send, proof, 'DTDC')).not.toBeNull()
-    expect(latePage([booking, page(1, '2026-12-07T09:54:00Z', 'b2')], X, send, proof, 'DTDC')).toBeNull() // 2 hours before
-    expect(latePage([page(1, '2026-12-07T04:00:00Z', 'b0'), booking], X, send, proof, 'DTDC')).toBeNull() // printed before the booking
-    expect(said(latePage([booking], X, [{ ...send[0], printed: null }], proof, 'DTDC'))).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
-    expect(said(latePage([], X, [{ ...send[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC'))).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
-    // Delhivery's pickup scan counts 2 hours; a first proof that is a later scan (DTDC's hub inscan, Delhivery's origin centre) 4.
-    expect(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by: 'UD:X-PPOM' }, 'Delhivery')).toBeNull()
+    const late = (...pages: PageFact[]) => said(latePage([booking, ...pages], X, one, proof, 'DTDC', booked))
+    expect(late(page(1, PRINTED, 'b1'))).toBeNull()
+    expect(late(page(1, '2026-12-07T11:00:00Z', 'b1'))).toBeNull() // printed with the booking
+    expect(late(page(1, '2026-12-07T04:00:00Z', 'b0'))).toBeNull() // before the booking
+    // The partner's round 4, failure 2: 16:45 is more than 2 hours before an 18:50 proof, but after 15:00.
+    expect(said(latePage([booking, page(1, '2026-12-07T11:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T13:20:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/^Qimati1's page printed at 7 Dec, 04:45 pm, after the parcel could have left \(from 7 Dec, 03:00 pm\); its pieces may not be in the parcel\.$/)
+    expect(late(page(1, '2026-12-07T09:31:00Z', 'b2'))).toMatch(/after the parcel could have left/) // 15:01
+    expect(late(page(1, '2026-12-07T11:00:00Z', null))).toMatch(/after the parcel could have left/) // a quiet page counts too
+    expect(late(page(1, '2026-12-07T09:29:00Z', 'b2'))).toBeNull() // 14:59, and more than 2 hours before the scan
+    expect(late(page(1, '2026-12-07T12:00:00Z', 'b2'))).toMatch(/after DTDC's pickup scan at 7 Dec, 05:24 pm/)
+    expect(late(page(1, null, null, null, 'red'))).toBe('Qimati1 has a page waiting to print; its pieces may not be in the parcel.')
+    expect(late(page(1, PRINTED, 'b1'), page(1, null, null, null, 'queued'))).toMatch(/waiting to print/)
+    // Before 15:00, a page under 2 hours before a pickup scan (here 16:00 IST), 4 before a later first scan.
+    expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, one, { at: ms('2026-12-07T10:30:00Z'), by: 'pickup_completed' }, 'DTDC', booked))).toMatch(/at 7 Dec, 02:30 pm, less than 2 hours before DTDC's pickup scan/)
+    expect(latePage([booking, page(1, '2026-12-07T08:29:00Z', 'b2')], X, one, { at: ms('2026-12-07T10:30:00Z'), by: 'pickup_completed' }, 'DTDC', booked)).toBeNull()
     for (const by of ['booked_at_hub', 'intransittohub', 'UD:X-PIOM']) {
-      expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, send, { at, by }, 'DTDC'))).toMatch(/less than 4 hours before DTDC's first scan/)
-      expect(latePage([booking, page(1, '2026-12-07T07:54:00Z', 'b2')], X, send, { at, by }, 'DTDC')).toBeNull()
+      expect(said(latePage([booking, page(1, '2026-12-07T09:00:00Z', 'b2')], X, one, { at, by }, 'DTDC', booked))).toMatch(/less than 4 hours before DTDC's first scan/)
+      expect(latePage([booking, page(1, '2026-12-07T07:50:00Z', 'b2')], X, one, { at, by }, 'DTDC', booked)).toBeNull()
     }
+    // Delhivery from 11:30 (06:00Z).
+    expect(said(latePage([booking, page(1, '2026-12-07T06:15:00Z', 'b2')], X, one, { at: ms('2026-12-07T08:00:00Z'), by: 'UD:X-PPOM' }, 'Delhivery', booked))).toMatch(/after the parcel could have left \(from 7 Dec, 11:30 am\)/)
+    expect(latePage([booking, page(1, '2026-12-07T05:50:00Z', 'b2')], X, one, { at: ms('2026-12-07T08:00:00Z'), by: 'UD:X-PPOM' }, 'Delhivery', booked)).toBeNull()
+    // Booked inside the window (15:30): from its own print. Booked the day before: from that day's 15:00.
+    const inside = page(2, '2026-12-07T10:00:00Z', 'b5', X)
+    expect(latePage([inside, page(1, '2026-12-07T09:50:00Z', 'b4')], X, one, proof, 'DTDC', ms('2026-12-07T10:00:00Z'))).toBeNull()
+    expect(said(latePage([inside, page(1, '2026-12-07T10:10:00Z', 'b6')], X, one, proof, 'DTDC', ms('2026-12-07T10:00:00Z')))).toMatch(/from 7 Dec, 03:30 pm/)
+    expect(said(latePage([page(2, '2026-12-06T05:00:00Z', 'b0', X), page(1, '2026-12-07T04:00:00Z', 'b2')], X, one, proof, 'DTDC', ms('2026-12-06T05:00:00Z')))).toMatch(/from 6 Dec, 03:00 pm/)
+    expect(said(latePage([booking], X, [{ ...one[0], printed: null }], proof, 'DTDC', booked))).toBe('Loupe cannot tell when Qimati1\'s slip printed.')
+    expect(said(latePage([], X, [{ ...one[0], printed: '2026-12-07T11:30:00Z' }], proof, 'DTDC', booked))).toMatch(/^Qimati1's page printed at/) // before the print queue: its row
   })
   it('parcelsOf: the live numbers unsettled rows wait on, read by their shape; never a D number or a cancelled one', () => {
     const row = (r: SlipPrintRow, settled = false): MorningSlip => ({ order_id: r.order_id, order_number: r.order_number, strip: r.strip, printed_at: r.printed_at, window_day: null, settled_at: settled ? PRINTED : null })

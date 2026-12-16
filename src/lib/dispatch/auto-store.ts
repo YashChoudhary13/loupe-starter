@@ -5,6 +5,7 @@ import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
 import { isKept } from '@/lib/flow/cancels'
 import { daySummary } from '@/lib/flow/dispatch-views'
+import { WAITING_STATES } from '@/lib/flow/summary'
 import { supabaseMorningDeps } from '@/lib/flow/morning-store'
 import { sendTelegram, telegramHtml } from '@/lib/flow/telegram'
 import { ALERT_CHANNELS, type AlertKind } from '@/lib/flow/types'
@@ -27,8 +28,10 @@ async function read<T>(query: PromiseLike<{ data: unknown; error: unknown }>): P
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as T[]
 }
+/** Printed pages (by the number they booked), or every page of these orders printed or still waiting to print. */
 const printedPages = async (domain: string, column: 'booked_number' | 'order_id', values: readonly string[]): Promise<PageFact[]> =>
-  (await Promise.all(chunks(values).map(part => read<PageFact>(supabaseServer().from('slip_pages').select('order_id,booked_number,batch_id,printed_at').eq('shop_domain', domain).in(column, part).not('printed_at', 'is', null))))).flat()
+  (await Promise.all(chunks(values).map(part => read<PageFact>(supabaseServer().from('slip_pages').select('order_id,booked_number,batch_id,printed_at,state').eq('shop_domain', domain).in(column, part)
+    .in('state', column === 'booked_number' ? ['printed'] : ['printed', ...WAITING_STATES]))))).flat()
 
 /** The scan screen's engine (scan-server.ts): reads retried as usual, the fulfilment sent once with a 60 s limit. */
 function courierScanDeps(): ScanDeps {
@@ -50,7 +53,7 @@ export function autoDeps(mode: AutoMode): AutoDeps {
       const first = new Map<string, string>()
       for (const page of await printedPages(domain, 'booked_number', numbers)) {
         const was = page.booked_number ? first.get(page.booked_number) : undefined
-        if (page.booked_number && (!was || Date.parse(page.printed_at) < Date.parse(was))) first.set(page.booked_number, page.printed_at)
+        if (page.booked_number && page.printed_at && (!was || Date.parse(page.printed_at) < Date.parse(was))) first.set(page.booked_number, page.printed_at)
       }
       return first
     },
