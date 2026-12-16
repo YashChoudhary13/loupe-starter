@@ -724,6 +724,9 @@ describe('D215 partner round 5, item a: a proof read that decides a parcel asks 
     await print(w).catch(() => null)
     expect(w.pagesOf(7315).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'KEPT', next_try_at: null })
     expect([w.dtdc!.calls.book, w.row(7315).strip.ridesOn?.number]).toEqual([[], 'X1000007314'])
+    // re-check 7, item 4: told once
+    expect(w.state.alerts.filter(alert => alert.key === 'picked_up_while_cancelling:DTDC:7315:rider')).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:7315:rider',
+      headline: 'Qimati7314\'s parcel is already with DTDC (X1000007314), with Qimati7315\'s pieces in it.', lines: ['Qimati7315: its address changed. Its new page waits for a person.', 'Ask the owner.'], orders: [7315, 7314] }])
   })
 })
 
@@ -744,6 +747,9 @@ describe('D215 partner round 5, item d: a quiet release clears its hold mark onl
     const w = await release(false)
     expect(w.pagesOf(1).find(p => p.kind === 'released')).toMatchObject({ state: 'red', red_code: 'KEEP_FAILED', red_reason: 'Qimati1\'s parcel is with the courier (X1000000001), but Loupe could not record it. It tries again in 5 minutes.' })
     expect([w.row(1).held_at, [...w.state.kept], w.state.reported]).toEqual(['2026-12-07T11:15:00Z', [], []])
+    // re-check 7, item 4: told once a day
+    expect(w.state.alerts.filter(alert => alert.key === 'picked_up_while_cancelling:DTDC:1:keep_failed:2026-12-07')).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:1:keep_failed:2026-12-07',
+      headline: 'Qimati1\'s parcel is with DTDC (X1000000001), but Loupe could not record it.', lines: ['Its release waits; Loupe tries again every 5 minutes.'], orders: [1] }])
   })
   it('the save goes through: settled quietly as before, the mark cleared, In progress', async () => {
     const w = await release(true)
