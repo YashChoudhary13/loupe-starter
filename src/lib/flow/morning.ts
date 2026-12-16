@@ -1,4 +1,5 @@
-import type { Courier, CourierId, Couriers, Tracked } from '@/lib/couriers/types'
+import { readStates } from '@/lib/couriers/proof'
+import type { CourierId, Couriers, Tracked } from '@/lib/couriers/types'
 import { istClock, istMinutes } from '@/lib/slips/auto'
 import type { SlipStrip } from '@/lib/slips/types'
 import { istDay } from './day'
@@ -39,11 +40,6 @@ const COUNTED_DAYS = 7
 export const ORDERS_A_MORNING = 400
 /** How long one morning reads the couriers (the call goes through Cloudflare's 100 s); the rest is read the next morning. */
 export const READ_MS = 60_000
-/** DTDC answers one number a call and refuses bursts (live, 7 Dec 2026): two calls at a time, and what it refused once more
- * one by one, at most twice. Delhivery answers up to 50 numbers in one call. */
-const CALLS: Readonly<Record<CourierId, { size: number; atOnce: number }>> = { DTDC: { size: 1, atOnce: 2 }, Delhivery: { size: 50, atOnce: 1 } }
-const PASSES = 3
-const PAUSE_MS = 500
 /** H keeps at most 50 orders on an alert, and an order is told once because it is on one. */
 const ORDERS_AN_ALERT = 50
 
@@ -170,10 +166,10 @@ export function digests(kind: DigestKind, day: string, parcels: readonly Parcel[
     }) }
   })
 }
-/** The orders an alert of this kind already told: every order of a morning message, or the one order staff said had left
- * when Print slips asked (R3.6, key `left_without_scan:<order>`). */
+/** The orders an alert of this kind already told: every order of a morning message or of the courier scan job's alerts
+ * (D217, `<kind>:auto:…`), or the one order staff said had left when Print slips asked (R3.6, key `left_without_scan:<order>`). */
 export const toldOrders = (alerts: readonly { kind: AlertKind; key: string; orders: readonly number[] }[], kind: DigestKind): Set<number> =>
-  new Set(alerts.filter(alert => alert.kind === kind).flatMap(alert => (alert.key.startsWith(`${kind}:morning:`) ? alert.orders : [Number(alert.key.slice(kind.length + 1))])))
+  new Set(alerts.filter(alert => alert.kind === kind).flatMap(alert => (alert.key.startsWith(`${kind}:morning:`) || alert.key.startsWith(`${kind}:auto:`) ? alert.orders : [Number(alert.key.slice(kind.length + 1))])))
 /** R6.6: once per order. The line says the print day, so the age can be read from it on any later day. */
 export const stillAlert = (item: StillHere): AlertInput => ({
   kind: 'still_in_office', key: `still_in_office:${item.order}`, headline: `Qimati${item.order} is booked and still in the office.`, orders: [item.order],
@@ -184,21 +180,8 @@ export const stillAlert = (item: StillHere): AlertInput => ({
 // --- 09:00: the morning check -----------------------------------------------------------------------------------------
 
 interface Clock { clock(): number; sleep(ms: number): Promise<unknown> }
-/** The couriers' answers for these numbers, inside the morning's time (`until`). Nothing here throws: a number that was
- * refused, timed out or not reached has no answer, or `unknown`. */
-export async function readStates(courier: Courier, numbers: readonly string[], until: number, { clock, sleep }: Clock): Promise<Map<string, Tracked>> {
-  const answers = new Map<string, Tracked>(), { size, atOnce } = CALLS[courier.id]
-  const known = (number: string) => (answers.get(number)?.state ?? 'unknown') !== 'unknown'
-  for (let pass = 0; pass < PASSES; pass++) {
-    if (pass && !numbers.some(known)) break // the courier is down, not busy
-    for (const calls of chunks(chunks(numbers.filter(number => !known(number)), size), pass ? 1 : atOnce)) {
-      if (pass) await sleep(PAUSE_MS)
-      if (clock() >= until) return answers
-      for (const answer of await Promise.all(calls.map(part => courier.track(part).catch(() => new Map<string, Tracked>())))) for (const [number, tracked] of answer) answers.set(number, tracked)
-    }
-  }
-  return answers
-}
+/** D217: the couriers' paced reads live beside the couriers, so the order watcher reads proof without importing this file. */
+export { readStates }
 
 export interface MorningDeps extends Partial<Clock> {
   /** Every row with a number that is not settled, or settled since `since`. */

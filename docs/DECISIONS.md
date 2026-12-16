@@ -5342,3 +5342,73 @@ printed at or after it, a parcel with no number of its own, the switch off or `s
 the morning cancel does not look at P3's proof; a parcel the courier did take is then caught by R4.3 (the cancel is refused,
 or its tracking read alerts). A late-held order released before then queues its released page (R4.5), and that page cancels
 the old number when it prints (`book.ts` `REPLACES.released`), whether or not the parcel left: outside this package. Rejected: a new alert kind (needs a migration); deferring without an end (loses R4.1's net).
+
+### D217 — Fulfilment from the courier's scan (2026-12-16, package P3, dormant until AUTO_FULFIL)
+
+Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
+Design brief `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md` (P3); it changes R6.1 and R6.7. New code decides WHEN a
+parcel is fulfilled; the scan engine of D191 (`scanParcel`, unchanged) fulfils it, with the actor `courier scan`. On any
+doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment costs a line, a wrong one tells a customer a lie.
+
+- **Proof (`src/lib/couriers/proof.ts`, pure).** The courier's full trail, read by a new call beside `track` (which stays
+  loose: it only shows and alerts). Exact lists built from the real trails of 8 to 16 Dec (352 DTDC X numbers fulfilled
+  8 to 15 Dec, 67 more of the series, 20 Delhivery waybills, the live watch of 16 Dec); every type found is classified:
+  - DTDC proof: `pickup_completed` (first proof of 336 of 349), `booked_at_hub` (the other 13, which never showed
+    `pickup_completed`), `inscan_at_hub`, `intransittohub`, `reachedathub`, `accept`, `attempted`, `delivered`. Not proof:
+    `softdata_upload`, `pickup_awaited`, `pickup_scheduled`, `assigned_to_hub`, `pickup_accepted`, `pickup_arrival`,
+    `not_picked_up` (all seen on parcels still in the office), and `return_to_branch`, `rtb_manifested`, `Unable to Deliver
+    Today` (the delivery branch after a failed try, always followed by another try; seen only after a proof). Never proof,
+    whatever else the trail says: `cancelled`. `outfordelivery` is seen only as the top-level status and is allowed there.
+  - Delhivery (`ScanType:StatusCode`) proof: `UD:X-PPOM` "Shipment picked up" (first proof of all 20) and every scan after
+    it inside Delhivery: `X-PIOM X-DWS S-XIN X-DBL1F X-DLL2F X-OLL4F X-ILL2F X-ILL1F X-IBD3F CS-CSL X-OLL2F X-UNEX X-DDD3FD
+    ST-114 DLYLH-104 DLYLH-105 DLYLH-126 DLYLH-133 DLYLH-136 DLYLH-152 DLYDC-101 S-MAR S-TAT2` (all UD) and `DL:EOD-38`. Not
+    proof: the Manifested scans `X-UCI`, `FMPUR-101`, `FMEOD-152`, `DTUP-203`. Never proof: scan types `RT`, `PU`, `CN`.
+  - A type on no list is unknown: never proof, flagged. A first proof older than the print of the page that booked the
+    number (the slip row's print before the print queue) is never this parcel's.
+- **The job (`src/lib/dispatch/auto.ts`, `autoFulfil`).** Every live number of a carrying slip that an unsettled slip row
+  still waits on (so a partner that failed after its carrying order went is looked at again), booked in the last 8 days,
+  newest first, 20 at a time: DTDC two calls at a time with the morning check's passes (`readStates`, now in
+  `couriers/proof.ts`), Delhivery 50 a call. DTDC is read from 16:35 IST and at the 08:50 run only (its pickups came 15:54
+  to 20:45), never while the office books and prints on the same key (until 16:30). A run starts nothing after 270 s; what
+  is left keeps its state for the next run. A number is fulfilled
+  only when (1) every number of the parcel, boxes too, is proven; (2) the engine, run on reads only (every write held back,
+  `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other orders are all In progress (`fulfil`)
+  or already sent; (3) no order about to be sent had a page printed in a later print than the page that booked the number
+  and less than 2 hours before the courier's pickup scan (`pickup_completed`, `UD:X-PPOM`), or 4 hours before any later
+  first proof (a hub inscan came up to 3.44 h after the hand-over): a rider joined, items added, a hold released into the
+  box. Then the engine
+  runs live (the confirm handed back as the desk's tap would), with hold releases and re-send changes refused outright.
+- **Never automatic, an alert instead** (kind `left_without_scan`, the owner's bot, key
+  `left_without_scan:auto:<order>:<number>:<reason>`, so one per order, number and reason): any stop of the engine; a
+  partner held, to be released (R7.8), lifted, out or skipped; a cancel or return leg in the trail; a proof older than the
+  booking; boxes not all proven 4 hours after the first; the slip's courier against the number's shape; a late page;
+  Shopify not confirming; a parcel whose checks failed on 3 runs in a row. Each alert's last line says what works: a late
+  page, check the pieces are still here and hold the order first; a doubtful trail, the courier or boxes, ask the owner; a
+  partner or a failure, the scan's Type box; a stop, the engine's own sentence only. An event Loupe does not know, beside
+  a proof or not: the parcel waits, one alert per type a day. A courier that answers none of 10 or more DTDC numbers in a
+  run after 16:35 (3 or more Delhivery after 12:00): one alert a day (`left_without_scan:auto:unread:<courier>:<day>`).
+  No new alert kind: the `flow_alerts` kind check would need a migration. The morning check counts the orders of
+  `left_without_scan:auto:` alerts as told (`toldOrders`), so no order is alerted twice.
+- **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
+  with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
+  `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),
+  `unread` (the courier did not answer, or its checks failed, with the run count), `skipped`, `would_fulfil`, `fulfilled`,
+  `done`. A DTDC answer whose `reference_number` names another number is not read.
+- **AUTO_FULFIL**: off (default; both jobs do nothing), shadow (decides and records, fulfils and alerts nothing), on.
+- **Timed jobs**: `loupe-auto-fulfil` `*/10 6-14 * * *` and `loupe-auto-fulfil-evening` `0-30/10 15 * * *` (every 10
+  minutes 11:30 to 21:00 IST), `loupe-auto-fulfil-morning` `20 3 * * *` (08:50 IST, before the 09:00 morning check),
+  `loupe-day-report` `35 15 * * *` (21:05 IST) and `loupe-day-report-retry` `50 15 * * *` (21:20 IST).
+- **Day report** (`sendDayReport`, shadow or on): to the owner's bot and the team's WhatsApp door (`sendDoor`, now
+  exported); `auto:report:<day>` keeps each channel's outcome after the send, and the 21:20 run sends again only to a
+  channel that did not take it. By courier, orders fulfilled by the courier's scan, by photo (actor `partner photo`, P5),
+  by hand or scan (from the day's `dispatch.pushed/failed/by_hand` events); numbers still waiting for their courier's scan,
+  those picked up and due at the next run, those that could not be read, those over a day; held in the day's window
+  (R8.1); the day's alerts still open.
+- **For the order watcher (P1)**: `pickedUp(courier, numbers, read)` in `couriers/proof.ts` answers `proven` (event and
+  time), `unproven` (also a booking cancelled before any proof event) or `unknown` (not read, an unknown type, a return or
+  cancel after a proof, a proof older than `booked`), at the same pace; `read` is `dtdcTrails(key)` or
+  `delhiveryTrailsOf(key)`. It imports nothing of the order flow, so the morning check and the print queue can call it.
+- **Replay**: `tests/couriers-proof.test.ts` over `tests/fixtures/courier-trails-2026-12.json` (types and times only).
+- Not automatic and left to people: re-sends (R5.6), D series, Tirupati, India Post (P5 photos), parcels booked more than 8
+  days ago. Rejected: trusting `trackedState` (loose on purpose); a second claim scheme (R7.11 is the engine's); the brief's
+  "Fulfil it on the hand list" (the hand list refuses X and Delhivery numbers: the alert says the scan in Dispatch).

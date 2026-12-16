@@ -107,6 +107,43 @@ export const JOBS: readonly CronJob[] = [
     path: '/api/cron/pickup-check',
     timeoutMilliseconds: 60_000,
   },
+  {
+    // D217: fulfilment from the courier's scan, every 10 minutes 11:30 to 20:20 Asia/Kolkata (AUTO_FULFIL off: nothing).
+    // A run stops starting parcels after 270 s, so two runs never meet.
+    name: 'loupe-auto-fulfil',
+    schedule: '*/10 6-14 * * *',
+    path: '/api/cron/auto-fulfil',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D217: the same, 20:30 to 21:00 Asia/Kolkata (cron cannot end the line above at half past).
+    name: 'loupe-auto-fulfil-evening',
+    schedule: '0-30/10 15 * * *',
+    path: '/api/cron/auto-fulfil',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D217: 08:50 Asia/Kolkata, the pickups scanned overnight, before the 09:00 morning check looks for parcels that left
+    // without the fulfilment scan (a run starts nothing after 270 s, so it is done by 08:55).
+    name: 'loupe-auto-fulfil-morning',
+    schedule: '20 3 * * *',
+    path: '/api/cron/auto-fulfil',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D217: 21:05 Asia/Kolkata, the day report to the owner's bot and the team's WhatsApp door (AUTO_FULFIL off: nothing).
+    name: 'loupe-day-report',
+    schedule: '35 15 * * *',
+    path: '/api/cron/day-report',
+    timeoutMilliseconds: 60_000,
+  },
+  {
+    // D217: 21:20 Asia/Kolkata, the day report again to a channel that did not take it at 21:05 (nothing when both did).
+    name: 'loupe-day-report-retry',
+    schedule: '50 15 * * *',
+    path: '/api/cron/day-report',
+    timeoutMilliseconds: 60_000,
+  },
 ]
 
 /** The crontab block for server 3 (user ubuntu): one line per job, each calling scripts/cron-call.sh on this server's
