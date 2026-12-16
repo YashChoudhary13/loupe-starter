@@ -170,6 +170,7 @@ function window(slips: SlipPrintRow[], rows: HandRow[], more: Partial<PhotoDeps>
     handList: async () => rows,
     live: async n => live(n),
     record: async (ids, detail) => { records.push({ ids, detail }) },
+    courierScan: true,
     now: () => 0,
     ...more,
   }
@@ -373,7 +374,7 @@ function realEngine(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]):
 
 describe('through the real engine (fulfilTyped, pushParcel, handPlan) on an in-memory Shopify', () => {
   const slips = [dSlip(10306, [[10307, 'PACK']]), dSlip(10307)]
-  const deps = (typed: TypedDeps, rows: HandRow[]): PhotoDeps => ({ typed, slips: async ns => slips.filter(s => ns.includes(s.order_number)), handList: async () => rows, live: async n => live(n), record: async () => undefined, now: () => 0 })
+  const deps = (typed: TypedDeps, rows: HandRow[]): PhotoDeps => ({ typed, slips: async ns => slips.filter(s => ns.includes(s.order_number)), handList: async () => rows, live: async n => live(n), record: async () => undefined, courierScan: true, now: () => 0 })
   it('fulfils the parcel and its traveller in Shopify with DTDC and the photographed number', async () => {
     const { w, typed } = realEngine([shopOrder(10306), shopOrder(10307)], slips)
     const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', deps(typed, [row(10306, 'D tracking', { travelsWith: ['Qimati10307'] })]), URL)
@@ -409,6 +410,24 @@ describe('the report keeps every check of today\'s report', () => {
     expect(text).toContain('📷 Photographed twice (1): Qimati10600')
     expect(text).toContain(`👀 *To check by hand*: 2 photos at ${URL}\n• Claude could not read this photo. (2 photos)`)
     expect(text).not.toContain('Qimati10201 left') // waiting for the courier's scan is not an alarm
+  })
+})
+
+describe('an X or Delhivery parcel on its booked number (review 2 item 4)', () => {
+  const xs = [xSlip(10201, 'X1011864860'), xSlip(10202, 'X1011864870')]
+  const shots = [shot('a', ['Qimati10201', 'X1011864860']), shot('b', ['Qimati10202'])] // a pair, and one whose label did not decode
+  it('waits for the courier\'s scan only when AUTO_FULFIL is on (the courier\'s scan then fulfils it)', async () => {
+    const text = [photoReport(await judgePhotos(shots, 'on', window(xs, [], { courierScan: true }).deps, URL), 'on', URL)].flat().join('\n')
+    expect(text).toContain("⏳ Waiting for the courier's scan (2): Qimati10201, Qimati10202")
+    expect(text).not.toContain('Not fulfilled in Shopify')
+  })
+  it('otherwise is today\'s "Not fulfilled in Shopify": the desk\'s scan should have fulfilled it before it left', async () => {
+    const text = [photoReport(await judgePhotos(shots, 'on', window(xs, [], { courierScan: false }).deps, URL), 'on', URL)].flat().join('\n')
+    expect(text).toContain('⚠️ *Not fulfilled in Shopify* (2): Qimati10201, Qimati10202')
+    expect(text).not.toContain('Waiting for the courier')
+    // Shopify did not answer: not called unfulfilled, but named as today's report names it.
+    const silent = [photoReport(await judgePhotos(shots, 'on', window(xs, [], { courierScan: false, live: async () => null }).deps, URL), 'on', URL)].flat().join('\n')
+    expect(silent).toContain('❓ Shopify did not answer for (2): Qimati10201, Qimati10202')
   })
 })
 

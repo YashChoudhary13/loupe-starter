@@ -219,6 +219,17 @@ describe('the end of the window (finishWindow)', () => {
     expect(started).toBeGreaterThanOrEqual(before)
     expect(started).toBeLessThanOrEqual(Date.now())
   })
+  it('tells the photo decisions whether the courier\'s scan fulfils X parcels: AUTO_FULFIL exactly on, trimmed', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.rows = [rows[1]]
+    mocks.judge.mockResolvedValue(result)
+    for (const [value, scan] of [[' on ', true], ['on', true], ['shadow', false], ['ON', false], ['', false]] as const) {
+      vi.stubEnv('AUTO_FULFIL', value)
+      mocks.judge.mockClear()
+      await finishWindow(KEY.window)
+      expect((mocks.judge.mock.calls[0][2] as { courierScan: boolean }).courierScan, value).toBe(scan)
+    }
+  })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
     db.rows = [rows[1]]

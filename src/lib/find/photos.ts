@@ -146,6 +146,9 @@ export interface PhotoDeps {
   /** Null when Shopify did not answer. */
   live(number: number): Promise<OrderLive | null>
   record(photoIds: readonly string[], detail: Record<string, unknown>): Promise<void>
+  /** `AUTO_FULFIL` is exactly `on` (D217): the courier's scan fulfils an X or Delhivery parcel, so one not fulfilled yet is
+   * waiting for it. Otherwise the desk's scan should have fulfilled it before it left: today's "Not fulfilled in Shopify". */
+  courierScan: boolean
   now(): number
 }
 
@@ -176,6 +179,9 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   const inRowOf = (n: string) => rows?.find(row => [...row.travelsWith, ...row.waiting, ...row.held, ...row.cancelled].includes(n)) ?? null
 
   const person = new Set<string>(), waiting = new Set<number>(), already = new Set<number>(), would: string[] = []
+  const notFulfilled = new Set<number>(), silent = new Set<number>()
+  /** An X or Delhivery parcel on its booked number that Shopify shows unfulfilled (or did not answer for). */
+  const onItsNumber = (order: number) => (deps.courierScan ? waiting : liveOf.get(order) ? notFulfilled : silent).add(order)
   // A cancelled order is named in today's "Cancelled order, but packed" list, never also as a line.
   const say = (order: number, line: string) => { if (!liveOf.get(order)?.cancelled) person.add(line) }
   const done = new Map<string, string>() // order name -> the number this run fulfilled it with (or would have)
@@ -222,7 +228,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     } catch (cause) {
       plan = { act: 'person', say: `Loupe could not check ${n} (${cause instanceof Error ? cause.message : 'no answer'}), so nothing was sent. Type ${number} for it on the hand list.` }
     }
-    if (plan.act === 'booked') waiting.add(pair.order) // Shopify had no fulfilment with it when asked (or did not answer)
+    if (plan.act === 'booked') onItsNumber(pair.order) // Shopify had no fulfilment with it when asked (or did not answer)
     if (plan.act === 'already') already.add(pair.order)
     if (plan.act === 'person') say(pair.order, plan.say)
     await note(ids, { order: pair.order, kind: pair.kind, number, outcome: plan.act, ...(plan.act === 'person' ? { say: plan.say } : {}) })
@@ -247,16 +253,15 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     if (codes.stickers.length > 1) { if (!live?.cancelled) person.add(`${n}'s photo shows two numbers, ${list(codes.stickers.map(item => item.number))}. Ask the owner which one it left on.`); continue }
     if (decided.has(order) || done.has(n) || live?.cancelled) continue
     if (live?.shippedAt) already.add(order)
-    else if (slip && scannable(slip.strip)) waiting.add(order)
+    else if (slip && scannable(slip.strip)) onItsNumber(order)
     else person.add(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
   }
   if (guesses.length) person.add(`${count(guesses.length, 'photo')} without an order barcode; Claude's guess: ${[...new Set(guesses)].join(', ')}. Check ${guesses.length === 1 ? 'it' : 'them'} in Find.`)
-  const notFulfilled = new Set<number>()
   for (const order of claude) {
     const live = liveOf.get(order), slip = slipOf.get(order)
     if (decided.has(order) || done.has(name(order)) || !live?.found || live.cancelled) continue // the lists below name these
     if (live.shippedAt) { if (live.tracking.length) already.add(order); continue }
-    if (slip && scannable(slip.strip)) waiting.add(order)
+    if (slip && scannable(slip.strip)) onItsNumber(order)
     else notFulfilled.add(order)
   }
   // Today's report's checks, on every order a photograph shows or was filed under. A pair decided above speaks for itself.
@@ -269,7 +274,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     readerOff: shots.length > 0 && shots.every(shot => !shot.codes), notFulfilled: [...notFulfilled].sort((a, b) => a - b),
     noTracking: sorted(order => own(order) && !!liveOf.get(order)?.shippedAt && !liveOf.get(order)?.tracking.length),
     cancelled: sorted(order => !!liveOf.get(order)?.cancelled),
-    unknown: sorted(order => own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found)),
+    unknown: sorted(order => silent.has(order) || (own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found))),
     twice: sorted(order => matched.filter(shot => shot.orders[0] === order).length > 1),
     person: [...person], check: { photos: shots.filter(shot => shot.status === 'review').length, problems: [...problems] },
   }
