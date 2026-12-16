@@ -5497,7 +5497,7 @@ items out" (not this package's words); today's hold list may still list an older
 
 Owner, 16 Dec 2026, for the 17 Dec launch: fulfilment without the staff scan, "as less human input needed as possible".
 Design brief `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md` (P3); it changes R6.1 and R6.7. New code decides WHEN a
-parcel is fulfilled; the scan engine of D191 (`scanParcel`, unchanged) fulfils it, with the actor `courier scan`. On any
+parcel is fulfilled; the scan engine of D191 (`scanParcel`) fulfils it, with the actor `courier scan`. On any
 doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment costs a line, a wrong one tells a customer a lie.
 
 - **Proof (`src/lib/couriers/proof.ts`, pure).** The courier's full trail, read by a new call beside `track` (which stays
@@ -5528,7 +5528,7 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   parcel, the carrying order too, with one alert that names the parcel, the order, the reason and what to do. A number is
   fulfilled only when (1) every number of the parcel, boxes too, is proven (one box proven, it waits); (2) the engine, run
   on reads only (every write held back, `dryScan`), would fulfil the carrying order at once, or confirm a parcel whose other
-  orders are all In progress (`fulfil`), older and held at print (R7.8: `release`, `lifted`) or already sent with this
+  orders are all In progress (`fulfil`), older and held at or after print (`release`, `lifted`) or already sent with this
   number; (3) the parcel's newest order is not on hold and carries no hold mark (`held_at`: on hold, or its release page has
   not printed yet, the partner's failure 1) and no hold noticed after its slip (owner, 16 Dec 22:30: the newest order
   decides; see below), and no number of the parcel was kept live by the late-hold guard (a `picked_up` cancel row); (4) no order about to be sent had a page printed
@@ -5537,7 +5537,7 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   hand-over), or after it: a rider joined, items added, a hold released into the box; a page settled quietly with no paper
   (no batch: P1's proven release) never counts. Then the engine runs live (the confirm handed back as the desk's tap
   would), with re-send changes refused outright and hold releases let through only for the fulfilment orders the job
-  checked (an older order held at print). Named first when several orders fail: the newest order's hold, then a kept
+  checked (an older order). Named first when several orders fail: the newest order's hold, then a kept
   number, then the other reasons in the engine's own words. `CLUBS_BY_JOB = false` would make every club or parcel of boxes
   an alert for the Type box.
 - **The newest order decides (owner, 16 Dec 22:30, from how the floor works: pieces are never taken out of a clubbed
@@ -5550,12 +5550,12 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   hold notice stops nothing. Newest on hold, or with a hold mark or a hold noticed after its slip (at the check, or read
   again just before the send): nothing is fulfilled, and a club gets one alert to the owner and the team: "QimatiB is on
   hold and is packed in QimatiA's parcel (<number>). Keep the whole parcel back." (B carrying the number: "QimatiB is on
-  hold, and QimatiC is packed in its parcel (<number>)."); one order alone keeps its words. Not automatic still: an older
-  order on hold whose line the engine leaves (a hold placed after print and still on, a hold of a reason other than Other,
-  edited while held: `out`; the carrying order's own hold: `stop`): "QimatiB is on hold (...), and the courier's scan
-  cannot release this hold. Ask the owner." The engine (`scan.ts`, not this package's) releases only an R7.8 partner's
-  hold. Shadow records the holds it would release (`auto.would_fulfil.released`) and releases nothing; the trial judges a
-  parcel staff sent by its newest order's marks only.
+  hold, and QimatiC is packed in its parcel (<number>)."); one order alone keeps its words.
+- **Held after print (owner, 16 Dec).** With the newest free, an older order goes even when it carries the number.
+  Only the courier job asks for `releaseOlder`. The engine releases its named Other holds as for R7.8, reads it again
+  and fulfils it with the parcel's number. A note or tag alone on an older order In progress needs no release.
+  One failure alert names what went and what did not. Staff scans keep R7.8. Shadow records `send` and the orders
+  it would release, and sends nothing.
 - **Never automatic, an alert instead** (kind `left_without_scan`, the owner's bot, key
   `left_without_scan:auto:<order>:<number>:<reason>`, so one per parcel, number and reason): any stop of the engine; the
   newest order on hold, with a hold mark or a hold notice, or a number kept live; an older order on hold the engine cannot

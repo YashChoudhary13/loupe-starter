@@ -1,6 +1,8 @@
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
+import { PAID } from '@/lib/slips/plan'
+import { slipLines } from '@/lib/flow/react'
 import { againLine, bookedNumbers, leftWith } from '@/lib/flow/parcel-actions'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
@@ -13,8 +15,8 @@ import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type Par
  * Scan to fulfil (D191). One scan of the tracking barcode on a packing slip: the slip row whose live number it is names
  * the carrying order, its `with` names the partners, every order is read fresh from Shopify and classified
  * (`scan-plan.ts`), and the parcel is fulfilled through the Dispatch machinery (`pushRow`: row claim, one mutation, a
- * re-read decides). The one hold Loupe lifts is an older partner's recorded as held at print, at the tap, after the carrying
- * order went (R7.8). All I/O is behind `deps`, so the sequence is testable without Shopify or a database.
+ * re-read decides). Staff lift an older partner's hold recorded at print (R7.8). The courier job also lifts an older
+ * member's hold placed since (D217), through the same sendLine.
  */
 export type ScanTone = 'green' | 'amber' | 'red'
 export interface ScanOutcomeLine { orderName: string; tone: ScanTone | 'plain'; say: string }
@@ -35,6 +37,8 @@ export interface ScanParcelRow extends ParcelOrderRow { tracking_number: string 
 /** A row a scan wrote, and its history row being written alongside; the scan awaits `recorded` before it answers. */
 export interface WrittenRow { row: ParcelOrderRow; recorded?: Promise<void> }
 export interface ScanDeps extends PushDeps {
+  /** D217 only, on both the job's read and its confirm. Never supplied by a staff scan or its confirm sheet. */
+  releaseOlder?: boolean
   readOrder(orderId: string): Promise<DispatchOrderDetail>
   /** Slip rows whose live number is this one, with their stored lines (ED2). */
   liveSlips(number: string): Promise<LinedSlipRow[]>
@@ -242,11 +246,14 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const fresh = new Map([await carryingReadP, ...await partnerReadsP].map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
-  const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '')]
+  // A newer HOLD listed at print keeps its own slip unless it joined as a rider (above). The job will
+  // confirm only if the newest is free and every line goes with this number.
+  const newest = deps.releaseOlder ? Math.max(slip.order_number, ...partners.filter(item => !item.heldAtPrint).map(item => item.number)) : 0
   // ED, ED2: the orders edited since their slip printed, by the flag or by their lines as just read against the lines
   // their slip row stored, both off what is already in hand (no read of its own).
   const edited = new Map<string, { order: DispatchOrderDetail; heldAtPrint: boolean }>()
   if (editedNow(slip.strip.edited === true, slip.lines, carryingOrder)) edited.set(carryingOrder.id, { order: carryingOrder, heldAtPrint: false })
+  const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '', slip.order_number < newest, edited.has(carryingOrder.id))]
   const parcelAddress = addressKey(carryingOrder)
   for (const item of partners) {
     const found = item.rows
@@ -275,7 +282,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const ridesHere = !!rides && rides.order === slip.order_number && rides.number === number
     const itsCourier = ridesHere ? null : handCourier(partner.strip)
     const ownCourier = itsCourier && family(itsCourier) !== (carrier === 'Delhivery' ? 'Delhivery' : 'DTDC') ? itsCourier : undefined
-    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, edited: flagged, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
+    lines.push(partnerLine(order, number, carrier, { heldAtPrint: item.heldAtPrint, older: item.number < slip.order_number, olderInParcel: item.number < newest, parcelAddress, rider: item.rider, takenOut: !!partner.strip.takenOut, edited: flagged, ...(ownCourier ? { ownCourier } : {}), ...(own && own !== number ? { ownNumber: own } : {}) }))
   }
   const here = new Map<string, ScanParcelRow>()
   if (anchorId) for (const row of rows.filter(item => item.parcel_id === anchorId).sort((a, b) => Number(a.status === 'fulfilled') - Number(b.status === 'fulfilled'))) if (!here.has(row.order_id)) here.set(row.order_id, row)
@@ -372,7 +379,7 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   }
   // An already-fulfilled carrying order goes through too, so its row in this parcel is settled (sendPlan: done) and the
   // list never shows a shipped order as staged.
-  results.set(carrying.orderId, await sendLine(carrying, carryingRow, null, p, by, deps, recorded, beside))
+  results.set(carrying.orderId, await sendLine(carrying, carryingRow, carrying.kind === 'release' ? LIFTED : null, p, by, deps, recorded, beside))
   const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
   if (carried && going.length) await sendPartners()
   // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
@@ -440,8 +447,15 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
     recorded.push(audit(deps, parcelId, 'dispatch.hold_released', { origin: 'scan', order_id: line.orderId, order: name, tracking: p.number, fulfillment_orders: held }, by))
   }
   // Released, but not sent: say so, so the line never reads as sent and the rescan (the order now reads lifted) finishes it.
-  const unsent = (outcome: PushResult): PushResult => (releasedNow && outcome.status === 'failed'
-    ? { ...outcome, message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
+  // A job that lost the claim after release must alert too: the next run may see only OPEN.
+  const unsent = (outcome: PushResult): PushResult => (releasedNow && (outcome.status === 'failed' || (deps.releaseOlder && outcome.status === 'busy'))
+    ? { ...outcome, status: 'failed', message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
+  if (releasedNow && deps.releaseOlder) {
+    const before = p.orders.get(line.orderId)!
+    if (!PAID.has(order.financialStatus)) return unsent(await failRow(`${name} is no longer fully paid.`))
+    if (addressKey(order) !== addressKey(before)) return unsent(await failRow(`${name}'s address changed.`))
+    if (before.linesComplete && before.lines && editedNow(false, slipLines({ lines: before.lines }), order)) return unsent(await failRow(editedSay(name)))
+  }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
   return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside, p.boxes))

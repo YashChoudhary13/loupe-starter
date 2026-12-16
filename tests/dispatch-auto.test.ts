@@ -76,7 +76,7 @@ describe('a plain parcel the courier proved picked up', () => {
   it('shadow, the trial: a parcel whose older order was held at print is recorded as would-fulfil with every order and the hold the engine would release; nothing is released or sent', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ wouldFulfil: 1, fulfilled: 0, skipped: 0 })
-    expect(s.named('auto.would_fulfil').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: ['Qimati2', 'Qimati1'], released: ['Qimati1'], proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' } }])
+    expect(s.named('auto.would_fulfil').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: ['Qimati2', 'Qimati1'], released: ['Qimati1'], verdict: 'send', proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' } }])
     expect([s.w.calls, s.alertCalls]).toEqual([[], []])
   })
   it('shadow, the trial: a parcel staff sent with a page after the parcel could have left is judged "late_page"', async () => {

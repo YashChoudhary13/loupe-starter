@@ -8,9 +8,6 @@ import type { AutoParcel, Reason } from './auto'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 /** An order the engine leaves, in the engine's own words. */
 export const oddSay = (name: string, say: string) => `${name}: ${say}`
-/** An older order of the parcel on hold whose line the engine leaves (a hold placed after print, or of a reason other than
- * Other): the engine releases only the hold the slip recorded at print (R7.8), at a confirm. */
-export const cannotRelease = (name: string, hold: string) => `${name} is on hold (${hold}), and the courier's scan cannot release this hold.`
 /** A hold Shopify reported (partner item 2) and what a person does about any hold on an order of a parcel that left. */
 export const noticedSay = (name: string, time: number) => `${name} was put on hold at ${at(time)}, after its slip printed; Shopify shows no hold now.`
 export const holdNext = (name: string) => [`Check whether ${name}'s pieces went in the parcel. Ask the owner.`]
@@ -29,9 +26,10 @@ export const nextOf = (reason: Reason, late: readonly string[] = []): string[] =
   : reason === 'late_page' ? (late.length > 1 ? [`Check whether these orders' pieces went in the parcel: ${late.join(', ')}. Ask the owner.`] : holdNext(late[0] ?? 'its orders'))
     : ['Ask the owner.'])
 /** One alert per parcel, number and reason (H's key), named by its carrying order. */
-export const alertOf = (p: AutoParcel, reason: Reason, say: string, next = nextOf(reason)): AlertInput => ({
+export const alertOf = (p: AutoParcel, reason: Reason, say: string, next = nextOf(reason), sent?: string): AlertInput => ({
   kind: 'left_without_scan', key: `left_without_scan:auto:${p.order}:${p.number}:${reason}`, orders: p.orders,
-  headline: TRAIL_REASONS.includes(reason) ? `${p.read}'s tracking of ${p.number} needs a look; Qimati${p.order} was not fulfilled.` : `${p.read} has parcel ${p.number}; Qimati${p.order} was not fulfilled.`,
+  headline: sent ? `${p.read} has parcel ${p.number}. ${sent}`
+    : TRAIL_REASONS.includes(reason) ? `${p.read}'s tracking of ${p.number} needs a look; Qimati${p.order} was not fulfilled.` : `${p.read} has parcel ${p.number}; Qimati${p.order} was not fulfilled.`,
   lines: [`Why: ${say}`, ...next],
 })
 
