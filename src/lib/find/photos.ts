@@ -18,9 +18,10 @@ import type { OrderLive, ParcelStatus } from './query'
 export type PhotoMode = 'off' | 'shadow' | 'on'
 export const photoMode = (value: string | undefined = process.env.PHOTO_FULFIL): PhotoMode => (value === 'on' || value === 'shadow' ? value : 'off')
 export const PHOTO_ACTOR = 'partner photo'
-/** ponytail: the fulfilments run inside the runner's `done` request (about 2.5 s an order, two at a time); past this
- * budget the rest go to the hand list as lines. Move them to a timed job if windows grow past ~60 D and Tirupati parcels. */
-export const BUDGET_MS = 80_000
+/** ponytail: the fulfilments run inside the runner's `done` request (about 2.5 s an order, two at a time); no new one starts
+ * this long after `finishWindow` began, so the report goes before Cloudflare's 100 s; the rest go to the hand list as
+ * lines. Move them to a timed job if windows grow past ~40 D and Tirupati parcels. */
+export const BUDGET_MS = 60_000
 
 /** One photograph of the window: its row (`orders` as filed, by barcode or Claude), and what its barcodes said (null: not
  * decoded). */
@@ -135,9 +136,9 @@ export interface PhotoDeps {
   now(): number
 }
 
-/** The window's photographs, decided. `on` fulfils through `fulfilTyped`; `shadow` sends nothing and lists what it would. */
-export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string): Promise<PhotoResult> {
-  const start = deps.now()
+/** The window's photographs, decided. `on` fulfils through `fulfilTyped`; `shadow` sends nothing and lists what it would.
+ * `started`: when `finishWindow` began, for the time budget. */
+export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string, started = deps.now()): Promise<PhotoResult> {
   const single = shots.filter(shot => shot.codes?.orders.length === 1), numbers = [...new Set(single.map(shot => shot.codes!.orders[0]))]
   const slipOf = new Map<number, SlipPrintRow>()
   for (const slip of [...await deps.slips(numbers)].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
@@ -176,7 +177,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         const use = hand(pair) ? await numberUse(deps.typed, number) : NO_USE
         plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use }, shots)
       }
-      if (plan.act === 'fulfil' && deps.now() - start > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
+      if (plan.act === 'fulfil' && deps.now() - started > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
       // A held order of the parcel stays behind, as the hand list says; the report names it.
       const stays = (held: readonly string[]) => { for (const other of held) person.add(`${other} is on hold. It does not go with ${number} (${n}'s parcel).`) }
       if (plan.act === 'fulfil' && mode === 'shadow') {

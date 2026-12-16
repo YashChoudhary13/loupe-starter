@@ -80,9 +80,9 @@ async function orderFacts(numbers: readonly number[]): Promise<OrderFacts[]> {
 }
 
 /** The tracking Shopify holds now. The sticker in a photograph can be out of date (a parcel booked again with another courier); this cannot. */
-export async function orderLive(number: number): Promise<OrderLive> {
+export async function orderLive(number: number, client: ShopifyClient = new ShopifyClient()): Promise<OrderLive> {
   let order: RawOrder | null
-  try { order = await readOrder(new ShopifyClient(), number) }
+  try { order = await readOrder(client, number) }
   catch (cause) { throw new ConsoleError('Shopify did not answer, so the tracking number is not shown. Try again.', cause instanceof Error ? cause.message : null, true) }
   if (!order) return { number, found: false, cancelled: false, tracking: [], shippedAt: null }
   const active = order.fulfillments.filter(item => item.status !== 'CANCELLED')
@@ -358,13 +358,15 @@ export async function claimWindow(runner: string): Promise<ClaimedWindow | null>
     (row.ended_at ? Date.parse(row.ended_at) < now - END_GRACE_MS : Date.parse(row.created_at) < now - OPEN_MAX_MS)
     && (!row.claimed_at || Date.parse(row.claimed_at) < now - LEASE_MS))
   if (!due) return null
+  // The window is taken (its lease) before anything else, the last try too: a finish that outlives the runner's request
+  // must not meet a second one a minute later.
+  const { data: mine, error: claimError } = await db.from('parcel_windows').update({ claimed_at: new Date(now).toISOString(), claims: due.claims + 1, runner }).eq('id', due.id).eq('claims', due.claims).is('reported_at', null).select('id')
+  if (claimError) throw new ConsoleError('The tracking window could not be claimed.', claimError.message, true)
+  if (!mine?.length) return null
   if (due.claims >= MAX_CLAIMS) {
     await finishWindow(due.id, 'Claude on the server could not read this window after several tries, so its photos wait for a person.')
     return null
   }
-  const { data: mine, error: claimError } = await db.from('parcel_windows').update({ claimed_at: new Date(now).toISOString(), claims: due.claims + 1, runner }).eq('id', due.id).eq('claims', due.claims).is('reported_at', null).select('id')
-  if (claimError) throw new ConsoleError('The tracking window could not be claimed.', claimError.message, true)
-  if (!mine?.length) return null
   const { data: photos, error: photosError } = await db.from('parcel_photos').select('id, filename, storage_key').eq('window_id', due.id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE).order('created_at', { ascending: true })
   if (photosError) throw new ConsoleError('The window photos could not be listed.', photosError.message, true)
   const store = consoleObjectStore()
@@ -409,6 +411,7 @@ export async function sendWindowReport(to: string, phoneNumberId: string, text: 
 
 /** The window is read: whatever Claude left unread goes to a person, every filed order is asked of Shopify, and the sender gets one report. Safe to call twice. */
 export async function finishWindow(windowId: string, note: string | null = null): Promise<{ report: string; sent: boolean }> {
+  const started = Date.now() // D218: the photo decisions' time budget counts from here, before any wait
   if (!WINDOW_ID.test(windowId)) throw new ConsoleError('That tracking window is not valid.', null, false)
   const db = supabaseServer()
   const { data: window, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('id', windowId).maybeSingle<WindowDb>()
@@ -425,7 +428,7 @@ export async function finishWindow(windowId: string, note: string | null = null)
   // D218: shadow or on, the photographs are decided and the report is the new one. If that cannot run at all, the
   // sender gets today's report and is told that nothing was fulfilled from the photographs.
   if (mode !== 'off') {
-    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl), mode, parcelsUrl) }
+    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl, started), mode, parcelsUrl) }
     catch (cause) {
       console.error('find: the window photos were not checked for fulfilment:', cause instanceof Error ? cause.message : String(cause))
       note = [note, 'Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.'].filter(Boolean).join('\n\n')
@@ -440,9 +443,19 @@ export async function finishWindow(windowId: string, note: string | null = null)
     body = windowReport(photos, states, parcelsUrl)
   }
   const report = `${note ? `${note}\n\n` : ''}${body}`
-  const sent = await sendWindowReport(window.reply_to, window.phone_number_id, report)
-  const { error: saveError } = await db.from('parcel_windows').update({ reported_at: new Date().toISOString(), report, report_sent: sent }).eq('id', windowId)
+  // One report a window: the finish that records it first sends it; one that raced it sends nothing and answers with the
+  // first one's. (A crash between the two leaves the report saved with report_sent false, never sent twice.)
+  const { data: won, error: saveError } = await db.from('parcel_windows').update({ reported_at: new Date().toISOString(), report, report_sent: false }).eq('id', windowId).is('reported_at', null).select('id')
   if (saveError) throw new ConsoleError('The report could not be saved.', saveError.message, true)
+  if (!won?.length) {
+    const { data: first } = await db.from('parcel_windows').select('report, report_sent').eq('id', windowId).maybeSingle<{ report: string | null; report_sent: boolean | null }>()
+    return { report: first?.report ?? report, sent: first?.report_sent === true }
+  }
+  const sent = await sendWindowReport(window.reply_to, window.phone_number_id, report)
+  if (sent) {
+    const { error: sentError } = await db.from('parcel_windows').update({ report_sent: true }).eq('id', windowId)
+    if (sentError) console.error('find: the report was sent, but that was not recorded:', sentError.message)
+  }
   return { report, sent }
 }
 
@@ -462,13 +475,14 @@ async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orde
 
 /** The hand list's own engine as its Fulfil button wires it (typed-actions.ts): reads retry, the fulfilment is sent once. */
 function photoDeps(): PhotoDeps {
-  const reader = new ShopifyClient()
+  // Reads stop after 20 s each (the run lives inside the runner's request); the fulfilment is sent once, 60 s at most.
+  const reader = new ShopifyClient({ fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }) })
   const writer = new ShopifyClient({ retryDelaysMs: [0], tokens: reader.tokens, fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(60_000) }) })
   return {
     typed: typedDeps((parcelId, actor, expected) => pushParcel(parcelId, actor, { store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: one => createFulfillment(writer, one), now: () => new Date(), newId: randomUUID, marksOf: slipMarks }, expected)),
     slips: loadRowsByNumbers,
     handList: () => handList(),
-    live: number => orderLive(number).catch(() => null),
+    live: number => orderLive(number, reader).catch(() => null),
     record: async (ids, detail) => {
       const { error } = await supabaseServer().from('events').insert(ids.map(id => ({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.photo', detail, actor: PHOTO_ACTOR })))
       if (error) throw new Error(error.message)

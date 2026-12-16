@@ -231,12 +231,13 @@ describe('a window of photographs (judgePhotos)', () => {
     expect(result.person).toEqual(['Qimati10306, D1029635237: Qimati10306 is on hold (Other). Do not send it. If its parcel has already left, tell the owner.'])
     expect(w.parcels).toHaveLength(0) // the engine took its staged number back
   })
-  it('stops starting fulfilments past the time budget; the rest go to the hand list', async () => {
-    let clock = 0
-    const w = window(slips, rows, { now: () => (clock += BUDGET_MS + 1) })
-    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL)
+  it('starts no fulfilment past the time budget, counted from when the window\'s finish began', async () => {
+    const w = window(slips, rows, { now: () => 0 })
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL, -BUDGET_MS - 1)
     expect(w.push).not.toHaveBeenCalled()
     expect(result.person).toEqual(['Not fulfilled in time: type D1029635237 for Qimati10306 on the hand list.'])
+    expect((await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL, -BUDGET_MS + 1000)).fulfilled).toBe(1)
+    expect(BUDGET_MS).toBeLessThanOrEqual(60_000) // the report goes before Cloudflare's 100 s
   })
   it('fulfils nothing when the hand list cannot be read, or a check throws', async () => {
     const w = window(slips, rows, { handList: async () => { throw new Error('Shopify did not answer') } })

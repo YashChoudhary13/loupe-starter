@@ -27,7 +27,7 @@ vi.mock('@/lib/supabase/server', () => ({
         const has = (op: string) => ops.some(item => item.op === op)
         if (has('update') && has('select')) return { data: db.updateHits ? [{ id: 'row' }] : [], error: null } // a conditional update
         if (has('insert') || has('update') || has('upsert')) return { error: null }
-        if (table === 'parcel_windows') return { data: db.window, error: null }
+        if (table === 'parcel_windows') return { data: has('maybeSingle') || has('single') ? db.window : [db.window], error: null } // one row, or the list
         if (table === 'events') return { data: db.events, error: null }
         return { data: has('limit') ? [] : db.rows, error: null } // the twin check, or the window's photographs
       }
@@ -46,7 +46,7 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 
-import { decodedSoFar, finishWindow, storeWindowPhoto } from '@/lib/find/server'
+import { claimWindow, decodedSoFar, finishWindow, storeWindowPhoto } from '@/lib/find/server'
 import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
 
 const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
@@ -172,6 +172,42 @@ describe('the end of the window (finishWindow)', () => {
     const { report } = await finishWindow(KEY.window)
     expect(report).toContain('Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.')
     expect(report).toContain('1 parcel photo, 0 filed in Find')
+  })
+  it('takes the window (its lease) before the last try finishes it, so a minute later no second finish starts', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'off')
+    db.window = { ...db.window, claims: 6, created_at: new Date(Date.now() - 3_600_000).toISOString(), ended_at: new Date(Date.now() - 1_800_000).toISOString() } // over, past its last lease
+    expect(await claimWindow('canada-1')).toBeNull()
+    const windowWrites = db.writes.filter(write => write.table === 'parcel_windows')
+    expect(windowWrites[0].value).toMatchObject({ claims: 7, runner: 'canada-1' })
+    expect(windowWrites.at(-1)!.value).toMatchObject({ report: expect.stringContaining('could not read this window after several tries') })
+    db.writes = []; db.updateHits = false // another claim took it first: nothing is finished here
+    expect(await claimWindow('canada-1')).toBeNull()
+    expect(db.writes.filter(write => write.table === 'parcel_windows').map(write => write.value)).toEqual([expect.objectContaining({ claims: 7 })])
+  })
+  it('sends one report: a finish that meets one which already recorded its report sends nothing', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'off')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    const posts = vi.fn(async () => new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', posts)
+    db.rows = [rows[1]]
+    const first = await finishWindow(KEY.window)
+    expect(first.sent).toBe(true)
+    db.updateHits = false // both read the window before either recorded its report
+    const second = await finishWindow(KEY.window)
+    expect(posts).toHaveBeenCalledTimes(1)
+    expect(second.sent).toBe(false)
+    vi.unstubAllGlobals()
+  })
+  it('hands the photo decisions the moment the finish began, for their time budget', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.rows = [rows[1]]
+    mocks.judge.mockResolvedValue(result)
+    const before = Date.now()
+    await finishWindow(KEY.window)
+    const started = mocks.judge.mock.calls[0][4] as number
+    expect(started).toBeGreaterThanOrEqual(before)
+    expect(started).toBeLessThanOrEqual(Date.now())
   })
   it('off: today\'s report, and the photographs are not decided', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
