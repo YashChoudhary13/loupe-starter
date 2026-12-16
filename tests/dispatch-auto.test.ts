@@ -57,6 +57,28 @@ describe('a plain parcel the courier proved picked up', () => {
     // On, a settled row is not read at all.
     expect(await autoFulfil(NOW, setup({ orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1] }).deps)).toMatchObject({ parcels: 0 })
   })
+  it('shadow, the trial: a club staff sent judged "send" only if every member went with this number; else "partner" (re-check 4, trial defect 1)', async () => {
+    const sent = (n: number) => shopOrder(n, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: `fo${n}`, status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: `f${n}`, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    // The reviewer's probe: Qimati1's address differs, the live job sends nothing, staff sent Qimati2 alone.
+    const other = { ...shopOrder(1).shippingAddress!, address1: '9 Johari Bazaar' }
+    const alone = setup({ mode: 'shadow', orders: [sent(2), shopOrder(1, 'IN_PROGRESS', { shippingAddress: other })], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [2] })
+    await autoFulfil(NOW, alone.deps)
+    expect(alone.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['partner', `Qimati1 is not fulfilled with ${X}.`]])
+    // Both sent, but Qimati1 was on hold when the slip printed (R7.8): the live job leaves that to a person.
+    const travelled = setup({ mode: 'shadow', orders: [sent(2), sent(1)], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED }, settled: [1, 2] })
+    await autoFulfil(NOW, travelled.deps)
+    expect(travelled.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['partner', 'Qimati1 was on hold when the slip printed; only a person sends it with this parcel.']])
+    // Every member sent with this number: "send".
+    const both = setup({ mode: 'shadow', orders: [sent(2), sent(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED }, settled: [1, 2] })
+    await autoFulfil(NOW, both.deps)
+    expect(both.named('auto.after_staff').map(e => e.detail.verdict)).toEqual(['send'])
+  })
+  it('shadow, the trial: a parcel staff sent with a page after the parcel could have left is judged "late_page"', async () => {
+    const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
+    const s = setup({ mode: 'shadow', orders: [sent], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, settled: [1], pages: [page(1, PRINTED, 'b1', X), page(1, '2026-12-07T10:00:00Z', 'b2')] })
+    await autoFulfil(NOW, s.deps)
+    expect(s.named('auto.after_staff').map(e => [e.detail.verdict, e.detail.say])).toEqual([['late_page', 'Qimati1\'s page printed at 7 Dec, 03:30 pm, after the parcel could have left (from 7 Dec, 03:00 pm); its pieces may not be in the parcel.']])
+  })
   it('two runs at once send one fulfilment (the engine\'s one per order per number)', async () => {
     const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     await Promise.all([autoFulfil(NOW, s.deps), autoFulfil(NOW, s.deps)])
