@@ -258,7 +258,19 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
   // Only an order that goes travels (`goesIn`: one in this box held since its slip printed never does, item E). One that does
   // not, but whose pieces printed paper already put in this order's box, is never hidden (B2): it keeps riding, adds no pieces.
   const all = () => travellers(self, group, answers, decision).map(byNumber).filter((o): o is SlipOrder => !!o)
-  return { orders, answers, decision, byNumber, named: () => all().filter(o => goesIn(ctx, o, order) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !goesIn(ctx, o, order) && ctx.strips.get(o.id)?.ridesOn?.order === self.number) }
+  return { orders, answers, decision, byNumber, named: () => all().filter(o => goesIn(ctx, o, order) && !ctx.strips.get(o.id)?.takenOut), boxed: () => all().filter(o => !goesIn(ctx, o, order) && ctx.strips.get(o.id)?.ridesOn?.order === self.number), shut: same.filter(o => frozen(ctx, o)) }
+}
+/** D215 (the lead's ruling after re-check 5): an order booked alone only because the customer's other parcel on its courier is
+ * frozen is its own parcel: PACK, never a CLUB mark with no partner (the desk would look for a parcel to club it with); the line
+ * under the mark (`words`) says why when it is free. With AUTO_FULFIL not on nothing is frozen, so nothing changes. */
+async function alone(ctx: Ctx, order: SlipOrder, courier: CourierId, shut: readonly SlipOrder[]): Promise<void> {
+  if (ctx.strips.get(order.id)?.with.length) return
+  const of: number[] = []
+  for (const o of shut) if (await sameCourier(ctx, o, courier)) of.push(parcelOf(ctx, o)!.of)
+  const names = [...new Set(of)].sort((a, b) => a - b).map(n => `Qimati${n}`), planned = ctx.planned.get(order.id)
+  if (!names.length) return
+  if (planned) ctx.planned.set(order.id, { ...planned, mark: 'PACK' })
+  if (!ctx.strips.get(order.id)?.words) await patch(ctx, order, { words: `Same customer as ${names.join(' and ')}: ${names.length > 1 ? 'those parcels' : 'that parcel'} may have left. Pack this one separately.` })
 }
 /** What a booking found under a page's reference carries (review-b N4): a courier page's riders, else the club rules'
  * travellers for a parcel that books now (its paper written for them); none when they would not book it. */
@@ -280,7 +292,7 @@ async function carry(ctx: Ctx, order: SlipOrder, orders: readonly SlipOrder[], n
 }
 
 async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: CourierId): Promise<{ kind: 'settled'; ready: Ready | null } | { kind: 'book'; pieces: number; packed: SlipOrder[]; travellers: SlipOrder[] }> {
-  const { orders, answers, decision, byNumber, named: travellersNamed, boxed: boxedNow } = await club(ctx, page, order, courier)
+  const { orders, answers, decision, byNumber, named: travellersNamed, boxed: boxedNow, shut } = await club(ctx, page, order, courier)
   if (decision.kind === 'ask') return { kind: 'settled', ready: await ask(ctx, page, decision.older, answers) }
   if (decision.kind === 'wait') return { kind: 'settled', ready: await red(ctx, page, 'wait', `Travels with Qimati${decision.on}, whose booking has not gone through; it is decided again when Qimati${decision.on} books.`, `WAIT:${decision.on}`) }
   const named = travellersNamed(), boxed = boxedNow()
@@ -307,6 +319,7 @@ async function decide(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Couri
     return { kind: 'settled', ready: { page, order, mark: ctx.planned.get(order.id)?.mark ?? 'CLUB', strip: ctx.strips.get(order.id)!, booked: null, ...(quiet ? { quiet: true as const } : {}) } }
   }
   const packed = await carry(ctx, order, orders, named, boxed)
+  await alone(ctx, order, courier, shut)
   return { kind: 'book', pieces: packed.reduce((sum, o) => sum + units(o), 0), packed, travellers: [...named, ...boxed] }
 }
 

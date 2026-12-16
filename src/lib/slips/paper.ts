@@ -403,9 +403,9 @@ export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open' | 'now
 }
 /** The parcel an order is in for the club rules: its own live number or the number it rides on, that number's courier, its
  * carrying order if open here, and the carrier's stored row (its booking times and kept numbers). */
-export function parcelOf(ctx: Pick<Ctx, 'rows' | 'strips' | 'open'>, o: SlipOrder): { number: string; courier: CourierId; carrier?: SlipOrder; row?: StoredRow } | null {
+export function parcelOf(ctx: Pick<Ctx, 'rows' | 'strips' | 'open'>, o: SlipOrder): { number: string; courier: CourierId; of: number; carrier?: SlipOrder; row?: StoredRow } | null {
   const strip = ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip, on = strip?.ridesOn, number = on?.number ?? strip?.tracking?.number, of = on?.order ?? num(o.name)
-  return number ? { number, courier: on?.courier ?? strip?.tracking?.courier ?? 'DTDC', carrier: on ? [...ctx.open.values()].find(c => num(c.name) === of) : o, row: [...ctx.rows.values()].find(r => r.order_number === of) } : null
+  return number ? { number, courier: on?.courier ?? strip?.tracking?.courier ?? 'DTDC', of, carrier: on ? [...ctx.open.values()].find(c => num(c.name) === of) : o, row: [...ctx.rows.values()].find(r => r.order_number === of) } : null
 }
 /** S3 for a first page numbered by hand (R1.11): it rides on no number. The orders riding on a number it carried stop riding and
  * take its courier, as do those of the dead number a `club` page takes over (R3.12): F's rule then reads the box from its

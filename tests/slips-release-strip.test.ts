@@ -622,3 +622,35 @@ describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen
     expect([off.w.row(7316).strip.ridesOn, off.asked]).toEqual([ride, []])
   })
 })
+
+describe('D215, the lead\'s ruling after re-check 5: an order alone only because the customer\'s other parcel is frozen prints PACK', () => {
+  // A (7314) printed PACK at 10:30 IST with X1000007314; its customer's new order C (7316) prints at 15:30 (inside the window).
+  const LINE = 'Same customer as Qimati7314: that parcel may have left. Pack this one separately.'
+  const run = async (open: SlipOrder[], on = true, rider = false) => {
+    const w = printWorld({ open, decide: decideParcel })
+    seedRow(w, as(7314), { carrier: 'DTDC', tracking: { number: 'X1000007314', addressKey: 'k', ref: 'Qimati7314' } }, T0.toISOString(), 'PACK')
+    onPaper(w, 7314, 'X1000007314')
+    if (rider) seedRow(w, as(7315), { carrier: 'DTDC', ridesOn: { order: 7314, number: 'X1000007314', courier: 'DTDC' } }, new Date(T0.getTime() + 3_600_000).toISOString(), 'CLUB')
+    if (on) w.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'unproven' } as Picked]))
+    w.state.now = new Date('2026-12-07T10:00:00Z')
+    const outcome = await print(w)
+    return { w, outcome }
+  }
+  it('PACK, never CLUB with no partner; the line under the mark says why; the print counts it as PACK', async () => {
+    const { w, outcome } = await run([as(7314), as(7316)])
+    expect([w.row(7316).mark, w.row(7316).strip.words, w.row(7316).strip.with, w.row(7316).strip.tracking?.number]).toEqual(['PACK', LINE, [], 'X9000000001'])
+    expect([outcome.marks.PACK, outcome.marks.CLUB]).toEqual([1, 0])
+    expect(docOf(outcome)).toContain(`<div class=l><b>PACK</b></div>`)
+    expect(docOf(outcome)).toContain(`<div class=say>${LINE}</div>`)
+  })
+  it('a frozen parcel with a rider is named once, by its carrier', async () => {
+    const { w } = await run([as(7314), as(7315), as(7316)], true, true)
+    expect([w.row(7316).mark, w.row(7316).strip.words]).toEqual(['PACK', LINE])
+  })
+  it('not alone (a new order of the customer prints with it, R3.5): CLUB with its partner and the club\'s own words; the switch not on: main\'s ride', async () => {
+    const together = await run([as(7314), as(7316), as(7318)])
+    expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316])
+    const off = await run([as(7314), as(7316)], false)
+    expect([off.w.row(7316).mark, off.w.row(7316).strip.ridesOn?.order, off.w.row(7316).strip.words]).toEqual(['CLUB', 7314, 'Goes in 7314\'s parcel, under 7314\'s number.'])
+  })
+})
