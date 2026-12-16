@@ -5432,8 +5432,10 @@ unread is told, and a printed rider cancelled before it left is told at once ("T
 Known limits: a number the executor keeps was already moved off its slip by the request (`flow_request_cancel`), so the slip
 reads it as cancelled and a replacement page may already have booked; moving it back needs a guarded SQL write (a
 migration). Until then the executor's alert tells the owner what to do (re-check 7): "Qimati<N>'s parcel is already with
-<courier> on <X> (the label that left)." / "Its cancel was not sent." / "Fulfil Qimati<N> in Shopify with <X>, and cancel the
-unused booking <Y>." (Y only when the slip carries another live number, `liveOf`). After re-check 7 a cancel the window
+<courier> on <X> (the label that left)." / "Its cancel was not sent." / "Why it was to be cancelled: <reason>." / then, for an
+address or courier change only, "Fulfil Qimati<N> in Shopify with <X>, and cancel the unused booking <Y>." (Y only when the
+slip carries another live number, `liveOf`); for an order cancelled in Shopify, put on hold or moved by a club rule, "Ask
+the owner." (final look). After re-check 7 a cancel the window
 held starts its 2 hours of refusals at the 09:00 that released it (`lastMorning`: every attempt inside a window is held,
 so a row requested before the last 09:00 and still due after it was released then). The owner's own Change courier and
 Send again cancels are still held by the executor's window like any other: the row carries no `deliberate` mark (the

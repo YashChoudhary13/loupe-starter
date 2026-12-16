@@ -186,7 +186,10 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
         const left = [...new Set([...rows.filter(row => row.state === 'picked_up').map(row => row.number), ...numbers])], many = left.length > 1
         const unused = (deps.liveOf ? await deps.liveOf(cancel.order_id).catch(() => []) : []).filter(n => !left.includes(n))
         await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.order_number}:not_sent`, headline: `Qimati${cancel.order_number}'s parcel is already with ${cancel.courier} on ${left.join(', ')} (${many ? 'the labels that left' : 'the label that left'}).`,
-          lines: [`${many ? 'Their cancels were' : 'Its cancel was'} not sent.`, `Fulfil Qimati${cancel.order_number} in Shopify with ${left.join(', ')}${unused.length ? `, and cancel the unused booking${unused.length > 1 ? 's' : ''} ${unused.join(', ')}` : ''}.`], orders: [cancel.order_number] })
+          // Final look: the reason stays, and only an address or courier change (the parcel still goes to the customer) gets the fulfil
+          // instruction; an order cancelled in Shopify, put on hold or moved by a club rule asks the owner.
+          lines: [`${many ? 'Their cancels were' : 'Its cancel was'} not sent.`, `Why it was to be cancelled: ${WHY[cancel.reason]}.`,
+            cancel.reason === 'address' || cancel.reason === 'courier' ? `Fulfil Qimati${cancel.order_number} in Shopify with ${left.join(', ')}${unused.length ? `, and cancel the unused booking${unused.length > 1 ? 's' : ''} ${unused.join(', ')}` : ''}.` : 'Ask the owner.'], orders: [cancel.order_number] })
         return
       }
     }
