@@ -52,7 +52,7 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 
-import { claimWindow, decodedSoFar, finishWindow, storeWindowPhoto } from '@/lib/find/server'
+import { claimWindow, decodedSoFar, finishWindow, gateWindow, storeWindowPhoto } from '@/lib/find/server'
 import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
 
 const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
@@ -225,5 +225,20 @@ describe('the end of the window (finishWindow)', () => {
     expect(mocks.judge).not.toHaveBeenCalled()
     expect(report).toContain('1 parcel photo, 0 filed in Find')
     expect(report).not.toContain('could not check')
+  })
+})
+
+describe('what the bot says during a window (gateWindow): no questions, no tasks', () => {
+  const ask = (word: string, media = false) => gateWindow({ to: KEY.to, phoneNumberId: KEY.phoneNumberId, word, media })
+  it('says only that the window opened, is open, or closed; photos are taken without a word', async () => {
+    db.window = { ...db.window, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(), ended_at: new Date(Date.now() - 3 * 3_600_000).toISOString() } // the last window is long over
+    expect(await ask('tracking')).toEqual({ handled: true, say: '📦 Tracking window open.' })
+    db.window = { ...db.window, created_at: new Date(Date.now() - 60_000).toISOString(), ended_at: null } // open
+    expect(await ask('tracking')).toEqual({ handled: true, say: '📦 Tracking window is open.' })
+    expect(await ask('', true)).toEqual({ handled: true, take: true, window: KEY.window })
+    // Any other message (an album's unsupported event too) stays in the window with one short sentence: the bot sends an
+    // answer with no words on to its normal chat routes (track_gate.js returns the message untouched), which is worse.
+    expect(await ask('')).toEqual({ handled: true, say: '📦 Only photos, then END.' })
+    expect(await ask('end')).toEqual({ handled: true, say: '📦 Tracking window closed. Report follows.' })
   })
 })

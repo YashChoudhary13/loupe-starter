@@ -322,6 +322,8 @@ const OPEN_MS = 60 * 60_000, LATE_MS = 120_000
  * should happen to this message? The window lives in this table, not in the bot: on 1 Dec 2026 the bot's own memory
  * (n8n static data, last writer wins) lost an open window after 21 of 98 photos and the rest reached the chat agent.
  * `word` is the whole text when it is TRACKING or END, else empty; `media` says the message is a photo.
+ * D218 (owner, 16 Dec: "it asked me a lot of things, asked me to do stuff"): each sentence only says what happened; the one
+ * report after END is where anything is asked.
  */
 export async function gateWindow(input: { to: string; phoneNumberId: string; word: string; media: boolean }): Promise<WindowGate> {
   if (!/^[0-9]{8,15}$/.test(input.to) || !/^[0-9]{6,20}$/.test(input.phoneNumberId)) throw new ConsoleError('That sender is not valid.', null, false)
@@ -332,17 +334,18 @@ export async function gateWindow(input: { to: string; phoneNumberId: string; wor
   const open = !!last && !last.ended_at && now - Date.parse(last.created_at) < OPEN_MS
   const late = !!last && !!last.ended_at && now - Date.parse(last.ended_at) < LATE_MS
   if (input.word === 'tracking') {
-    if (open) return { handled: true, say: 'The tracking window is already open. Send the parcel photos, then type END.' }
+    if (open) return { handled: true, say: '📦 Tracking window is open.' }
     const { error: openError } = await db.from('parcel_windows').insert({ id: `${input.to}-${now}`, reply_to: input.to, phone_number_id: input.phoneNumberId })
     if (openError) throw new ConsoleError('The tracking window could not be opened.', openError.message, true)
-    return { handled: true, say: '📦 Tracking window open. Send or forward the parcel photos now, then type END. You get one report after END; a photo that could not be saved gets a reply at once.' }
+    return { handled: true, say: '📦 Tracking window open.' }
   }
   if (last && (open || late) && input.media) return { handled: true, take: true, window: last.id }
   if (!last || !open) return { handled: false }
-  if (input.word !== 'end') return { handled: true, say: 'The tracking window is open: only parcel photos are filed. Type END to close it.' }
+  // Never an answer without words: the bot sends such a message on to its normal chat routes (track_gate.js).
+  if (input.word !== 'end') return { handled: true, say: '📦 Only photos, then END.' }
   const { error: endError } = await db.from('parcel_windows').update({ ended_at: new Date(now).toISOString() }).eq('id', last.id).is('ended_at', null)
   if (endError) throw new ConsoleError('The tracking window could not be closed.', endError.message, true)
-  return { handled: true, say: 'Tracking window closed. Claude is reading the photos now; the report comes here in a few minutes and says how many photos arrived. Photos still arriving in the next 2 minutes are included.' }
+  return { handled: true, say: '📦 Tracking window closed. Report follows.' }
 }
 
 export interface ClaimedWindow { id: string; photos: { id: string; filename: string; url: string }[] }
