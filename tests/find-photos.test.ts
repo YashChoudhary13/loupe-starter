@@ -1,0 +1,281 @@
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('server-only', () => ({}))
+import { codesOf } from '@/lib/find/decode'
+import { BUDGET_MS, judgePhotos, PHOTO_ACTOR, photoMode, photoReport, planPair, sightings, type PairFacts, type PhotoDeps, type Shot } from '@/lib/find/photos'
+import type { OrderLive } from '@/lib/find/query'
+import type { PushResult } from '@/lib/dispatch/push'
+import type { TypedDeps } from '@/lib/dispatch/typed'
+import type { ParcelOrderRow, ParcelRow } from '@/lib/dispatch/types'
+import type { HandCourier, HandRow } from '@/lib/flow/summary'
+import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
+import { gid, slip } from './helpers/scan-world'
+
+/** D218 (P5): exact pairs of decoded barcodes fulfil D and Tirupati parcels through the hand list's engine; everything
+ * else is a line for a person. Invented order and sticker numbers only. */
+
+const with_ = (row: SlipPrintRow, strip: Partial<SlipStrip>): SlipPrintRow => ({ ...row, strip: { ...row.strip, ...strip } })
+const dSlip = (n: number, going: [number, string][] = []) => with_(slip(n, null, going), { dTracking: true })
+const tSlip = (n: number) => slip(n, null, [], 'Tirupati')
+const xSlip = (n: number, number: string, more: Partial<NonNullable<SlipStrip['tracking']>> = {}) => slip(n, { number, ...more })
+const rollSlip = (n: number) => with_(slip(n, null), { roll: true })
+const row = (n: number, courier: HandCourier, more: Partial<HandRow> = {}): HandRow => ({ orderId: gid(n), orderName: `Qimati${n}`, courier, windowDay: '2026-12-16', ageDays: 0, travelsWith: [], waiting: [], held: [], cancelled: [], inProgress: true, byHand: courier === 'D tracking', ...more })
+const live = (n: number, more: Partial<OrderLive> = {}): OrderLive => ({ number: n, found: true, cancelled: false, tracking: [], shippedAt: null, ...more })
+const shot = (id: string, texts: string[], status: Shot['status'] = 'matched', orders: number[] = []): Shot => ({ id, status, orders, codes: codesOf(texts) })
+const pair = (order: number, number: string) => codesOf([`Qimati${order}`, number])
+const facts = (more: Partial<PairFacts>): PairFacts => ({ slip: null, live: live(0), row: null, inRow: null, use: { orders: [], slips: [], cancelled: [] }, ...more })
+const noSeen = sightings([])
+const plan = (order: number, number: string, more: Partial<PairFacts>, seen = noSeen) => {
+  const p = pair(order, number)
+  return planPair({ order: p.orders[0], ...p.stickers[0] }, facts({ live: live(order), ...more }), seen)
+}
+
+describe('the switch', () => {
+  it('is on or shadow only for exactly those words; anything else is off (today\'s behaviour)', () => {
+    expect(photoMode('on')).toBe('on')
+    expect(photoMode('shadow')).toBe('shadow')
+    for (const value of [undefined, '', 'off', 'ON', ' on', 'yes', 'true']) expect(photoMode(value), String(value)).toBe('off')
+  })
+})
+
+describe('one exact pair (planPair)', () => {
+  it('fulfils a D sticker on a D slip that is In progress on the hand list, with the orders its row sends', () => {
+    const r = row(10306, 'D tracking', { travelsWith: ['Qimati10307'] })
+    expect(plan(10306, 'D1029635237', { slip: dSlip(10306, [[10307, 'PACK']]), row: r })).toEqual({ act: 'fulfil', orderId: gid(10306), travelsWith: ['Qimati10307'] })
+  })
+  it('fulfils a Tirupati sticker on a Tirupati slip', () => {
+    expect(plan(10299, '241600516470', { slip: tSlip(10299), row: row(10299, 'Tirupati') })).toMatchObject({ act: 'fulfil', orderId: gid(10299) })
+  })
+  it('confirms an X or Delhivery sticker that is the booked number, a box\'s or a re-send\'s, and sends nothing', () => {
+    expect(plan(10200, 'X1011864850', { slip: xSlip(10200, 'X1011864850') })).toEqual({ act: 'booked' })
+    expect(plan(10200, 'X1011864851', { slip: xSlip(10200, 'X1011864850', { boxes: [{ number: 'X1011864851' }] }) })).toEqual({ act: 'booked' })
+    expect(plan(10200, 'X1011864852', { slip: xSlip(10200, 'X1011864850', { resent: [{ number: 'X1011864852', at: 'now' }] }) })).toEqual({ act: 'booked' })
+    expect(plan(10210, '53192010000722', { slip: slip(10210, { number: '53192010000722', courier: 'Delhivery' }, [], 'Delhivery') })).toEqual({ act: 'booked' })
+  })
+  it('never fulfils a V sticker on an X slip: the booked X number is unused (the lead\'s example)', () => {
+    expect(plan(10200, 'V1005407418', { slip: xSlip(10200, 'X1011864850') })).toEqual({ act: 'person', say: 'Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.' })
+    expect(plan(10200, 'D1029635235', { slip: xSlip(10200, 'X1011864850') })).toMatchObject({ act: 'person', say: expect.stringContaining('not on its booked X1011864850') })
+    expect(plan(10200, 'X1011864859', { slip: xSlip(10200, 'X1011864850') })).toMatchObject({ act: 'person', say: expect.stringContaining('left on X1011864859, not on its booked X1011864850') })
+  })
+  it('stops on a sticker that was cancelled on this slip, or a slip whose number was cancelled', () => {
+    expect(plan(10200, 'X1011864850', { slip: slip(10200, { number: '', cancelled: ['X1011864850'] }) })).toMatchObject({ say: 'Qimati10200 left on X1011864850, which was cancelled. Ask the owner.' })
+    expect(plan(10200, 'D1029635235', { slip: slip(10200, { number: '', cancelled: ['X1011864850'] }) })).toMatchObject({ say: expect.stringContaining('its number was cancelled and its new slip has not printed') })
+  })
+  it('sends a sticker of another shape to the hand list only where the row takes exactly that shape', () => {
+    // An X or D roll sticker on a roll-sticker slip: staff type it, as today.
+    expect(plan(10220, 'X1011864870', { slip: rollSlip(10220), row: row(10220, 'Roll sticker') })).toMatchObject({ say: 'Type X1011864870 for Qimati10220 on the hand list.' })
+    expect(plan(10220, 'D1029635299', { slip: rollSlip(10220), row: row(10220, 'Roll sticker') })).toMatchObject({ say: 'Type D1029635299 for Qimati10220 on the hand list.' })
+    // A D sticker on a Tirupati slip, or an X on a D slip: the hand list would only warn or refuse, so the owner decides.
+    expect(plan(10230, 'D1029635298', { slip: tSlip(10230), row: row(10230, 'Tirupati') })).toMatchObject({ say: "Qimati10230's photo shows D1029635298, but its slip says Tirupati. Ask the owner." })
+    expect(plan(10231, 'X1011864871', { slip: dSlip(10231), row: row(10231, 'D tracking') })).toMatchObject({ say: "Qimati10231's photo shows X1011864871, but its slip says D tracking · DTDC. Ask the owner." })
+    expect(plan(10232, 'V1005407400', { slip: rollSlip(10232), row: row(10232, 'Roll sticker') })).toMatchObject({ act: 'person', say: expect.stringContaining('Ask the owner.') })
+  })
+  it('follows Shopify: cancelled, already fulfilled with this number, with another, or no such order', () => {
+    const d = { slip: dSlip(10291), row: row(10291, 'D tracking') }
+    expect(plan(10291, 'D1029635239', { ...d, live: live(10291, { cancelled: true }) })).toMatchObject({ act: 'person', say: expect.stringContaining('is cancelled') })
+    expect(plan(10291, 'D1029635239', { ...d, live: live(10291, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: 'D1029635239', url: null }] }) })).toEqual({ act: 'already' })
+    expect(plan(10291, 'D1029635239', { ...d, live: live(10291, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: 'D1029635000', url: null }] }) })).toMatchObject({ say: 'Qimati10291 is already fulfilled with D1029635000, but its photo shows D1029635239. Ask the owner.' })
+    expect(plan(10291, 'D1029635239', { ...d, live: live(10291, { shippedAt: 'now' }) })).toMatchObject({ say: expect.stringContaining('no number (By hand)') })
+    expect(plan(10291, 'D1029635239', { ...d, live: live(10291, { found: false }) })).toMatchObject({ say: expect.stringContaining('not an order in Shopify') })
+    // Shopify did not answer: the engine reads again before it sends.
+    expect(plan(10291, 'D1029635239', { ...d, live: null })).toMatchObject({ act: 'fulfil' })
+  })
+  it('needs a slip, a row of its own, and In progress', () => {
+    expect(plan(10291, 'D1029635239', {})).toMatchObject({ say: expect.stringContaining('has no slip from Loupe') })
+    expect(plan(10292, 'D1029635250', { slip: dSlip(10292), inRow: row(10291, 'D tracking', { travelsWith: ['Qimati10292'] }) })).toMatchObject({ say: 'Qimati10292 travels in Qimati10291\'s parcel. Check it, then type D1029635250 for Qimati10291 on the hand list.' })
+    expect(plan(10292, 'D1029635250', { slip: dSlip(10292), inRow: row(10291, 'D tracking', { held: ['Qimati10292'] }) })).toMatchObject({ say: expect.stringContaining('is on hold') })
+    expect(plan(10292, 'D1029635250', { slip: dSlip(10292) })).toMatchObject({ say: expect.stringContaining('is not on the hand list') })
+    expect(plan(10292, 'D1029635250', { slip: dSlip(10292), row: row(10292, 'D tracking', { inProgress: false }) })).toMatchObject({ say: expect.stringContaining('is not In progress') })
+  })
+  it('never takes a number another order holds, or one that was cancelled; its own parcel\'s orders may share it', () => {
+    const d = { slip: dSlip(10294, [[10295, 'PACK']]), row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'] }) }
+    expect(plan(10294, 'D1029635242', { ...d, use: { orders: ['Qimati10100'], slips: [], cancelled: [] } })).toMatchObject({ say: 'D1029635242 is already on Qimati10100. Check the sticker on Qimati10294\'s parcel.' })
+    expect(plan(10294, 'D1029635242', { ...d, use: { orders: [], slips: ['Qimati10101'], cancelled: [] } })).toMatchObject({ say: expect.stringContaining('already on Qimati10101') })
+    expect(plan(10294, 'D1029635242', { ...d, use: { orders: [], slips: [], cancelled: ['Qimati10102'] } })).toMatchObject({ say: expect.stringContaining('was cancelled (Qimati10102)') })
+    expect(plan(10294, 'D1029635242', { ...d, use: { orders: ['Qimati10295', 'Qimati10294'], slips: [], cancelled: [] } })).toMatchObject({ act: 'fulfil' })
+  })
+  it('stops when the window\'s photos tie the sticker to another parcel, or the parcel to another sticker', () => {
+    const d = { slip: dSlip(10294, [[10295, 'PACK']]), row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'] }) }
+    const twice = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10400', 'D1029635242'])])
+    expect(plan(10294, 'D1029635242', d, twice)).toMatchObject({ say: 'D1029635242 is on the photos of Qimati10294 and Qimati10400. Check them, then type the number on the hand list.' })
+    const two = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635243'])])
+    expect(plan(10294, 'D1029635242', d, two)).toMatchObject({ say: "The photos of Qimati10294's parcel show D1029635242 and D1029635243. Check them, then type the right number on the hand list." })
+    const held = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10296', 'Qimati10294', 'D1029635242'])])
+    expect(plan(10294, 'D1029635242', { ...d, row: row(10294, 'D tracking', { travelsWith: ['Qimati10295'], held: ['Qimati10296'] }) }, held)).toMatchObject({ act: 'person' })
+    // Its own traveller photographed with the same sticker is the same parcel.
+    const same = sightings([shot('a', ['Qimati10294', 'D1029635242']), shot('b', ['Qimati10295', 'D1029635242'])])
+    expect(plan(10294, 'D1029635242', d, same)).toMatchObject({ act: 'fulfil' })
+  })
+})
+
+/** Dispatch's parcels in memory and a push that answers as told, as in dispatch-typed.test.ts: the real `fulfilTyped`
+ * runs on top of them. */
+function engine(slips: SlipPrintRow[], answer: (parcel: ParcelRow) => PushResult['status'] = () => 'fulfilled') {
+  const parcels: ParcelRow[] = []
+  let next = 0
+  const row = (parcelId: string, orderId: string, orderName: string, position: number): ParcelOrderRow =>
+    ({ id: `r${++next}`, parcel_id: parcelId, order_id: orderId, order_name: orderName, position, status: 'staged', fulfillment_id: null, error: null, push_started_at: null, finished_at: null })
+  const open = (orderId: string) => parcels.find(p => p.orders.some(o => o.order_id === orderId && o.status !== 'fulfilled'))
+  const push = vi.fn(async (parcelId: string, by: string, expected: { carrier: string; tracking: string; orderIds: string[] }): Promise<PushResult[]> => {
+    const parcel = parcels.find(p => p.id === parcelId)!, how = answer(parcel)
+    return parcel.orders.filter(o => expected.orderIds.includes(o.order_id)).map(o => {
+      if (how === 'fulfilled') Object.assign(o, { status: 'fulfilled', push_started_at: 'now' })
+      return { orderId: o.order_id, orderName: o.order_name, status: how, message: how === 'fulfilled' ? `Fulfilled by ${by}.` : `${o.order_name} is on hold (Other). Do not send it. If its parcel has already left, tell the owner.` }
+    })
+  })
+  const stage = vi.fn(async (input: { orderId: string; orderName: string; tracking: string; carrier: string; by: string }) => {
+    const p = open(input.orderId)
+    if (p) { p.tracking_number = input.tracking; p.carrier = input.carrier as ParcelRow['carrier']; return }
+    const id = `p${++next}`
+    parcels.push({ id, tracking_number: input.tracking, carrier: input.carrier as ParcelRow['carrier'], carrier_source: 'manual', staged_by: input.by, staged_at: 'now', pushed_by: null, pushed_at: null, orders: [row(id, input.orderId, input.orderName, 0)] })
+  })
+  const typed: TypedDeps = {
+    slipsOf: async ids => slips.filter(s => ids.includes(s.order_id)),
+    slipsByNumbers: async ns => slips.filter(s => ns.includes(s.order_number)),
+    liveSlips: async () => [], cancelledSlips: async () => [],
+    ordersWith: async number => parcels.filter(p => p.tracking_number === number).flatMap(p => p.orders),
+    samePerson: async () => [],
+    parcelRowsOf: async ids => parcels.flatMap(p => p.orders.filter(o => ids.includes(o.order_id)).map(o => ({ ...o, tracking_number: p.tracking_number, carrier: p.carrier }))),
+    loadParcel: async id => parcels.find(p => p.id === id) ?? null,
+    stage,
+    group: vi.fn(async input => { const p = open(input.primaryOrderId)!; p.orders.push(row(p.id, input.orderId, input.orderName, p.orders.length)) }),
+    discard: vi.fn(async ({ parcelId }) => { parcels.splice(parcels.findIndex(p => p.id === parcelId), 1) }),
+    push,
+  }
+  return { typed, push, stage, parcels }
+}
+
+function window(slips: SlipPrintRow[], rows: HandRow[], more: Partial<PhotoDeps> & { answer?: (parcel: ParcelRow) => PushResult['status'] } = {}) {
+  const e = engine(slips, more.answer)
+  const records: { ids: readonly string[]; detail: Record<string, unknown> }[] = []
+  const deps: PhotoDeps = {
+    typed: e.typed,
+    slips: async numbers => slips.filter(s => numbers.includes(s.order_number)),
+    handList: async () => rows,
+    live: async n => live(n),
+    record: async (ids, detail) => { records.push({ ids, detail }) },
+    now: () => 0,
+    ...more,
+  }
+  return { deps, records, ...e }
+}
+const URL = 'https://loupe.example/find/parcels'
+
+describe('a window of photographs (judgePhotos)', () => {
+  const slips = [dSlip(10306), dSlip(10291, [[10292, 'PACK']]), dSlip(10292), tSlip(10299), xSlip(10200, 'X1011864850'), xSlip(10201, 'X1011864860')]
+  const rows = [row(10306, 'D tracking'), row(10291, 'D tracking', { travelsWith: ['Qimati10292'] }), row(10299, 'Tirupati')]
+  const shots = [
+    shot('s1', ['Qimati10306', 'D1029635237']), shot('s2', ['D1029635239', 'Qimati10291']), shot('s3', ['Qimati10299', '241600516470']),
+    shot('s4', ['Qimati10200', 'V1005407418']), shot('s5', ['Qimati10201', 'X1011864860']),
+  ]
+  it('on: fulfils each D and Tirupati pair through the hand list\'s engine as "partner photo", confirms X, and lists the rest', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos(shots, 'on', w.deps, URL)
+    expect(w.push).toHaveBeenCalledTimes(3)
+    expect(w.push.mock.calls.map(([, by, expected]) => [by, expected])).toEqual(expect.arrayContaining([
+      [PHOTO_ACTOR, { carrier: 'DTDC', tracking: 'D1029635237', orderIds: [gid(10306)] }],
+      [PHOTO_ACTOR, { carrier: 'DTDC', tracking: 'D1029635239', orderIds: [gid(10291), gid(10292)] }],
+      [PHOTO_ACTOR, { carrier: 'Tirupati Courier', tracking: '241600516470', orderIds: [gid(10299)] }],
+    ]))
+    expect(PHOTO_ACTOR).toBe('partner photo')
+    expect(result).toEqual({ photos: 5, fulfilled: 4, would: [], booked: 1, already: 0, person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'] })
+    expect(w.records.find(r => r.ids.includes('s2'))?.detail).toMatchObject({ mode: 'on', order: 10291, number: 'D1029635239', outcome: 'fulfilled', fulfilled: 2 })
+    expect(w.records.find(r => r.ids.includes('s5'))?.detail).toMatchObject({ outcome: 'booked' })
+  })
+  it('shadow: the same decisions, nothing staged and nothing sent, and the report names what it would fulfil', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos(shots, 'shadow', w.deps, URL)
+    expect(w.push).not.toHaveBeenCalled()
+    expect(w.stage).not.toHaveBeenCalled()
+    expect(result.would).toEqual(expect.arrayContaining(['Qimati10306 D1029635237', 'Qimati10291 + Qimati10292 D1029635239', 'Qimati10299 241600516470']))
+    expect(result.fulfilled).toBe(0)
+    const text = photoReport(result, 'shadow')
+    expect(text).toContain('(trial: nothing was sent to Shopify)')
+    expect(text).toContain('🧪 Would fulfil from the photos: 3 (')
+    expect(w.records.every(r => r.detail.mode === 'shadow')).toBe(true)
+  })
+  it('fulfils a parcel once when it is photographed twice, or its traveller is photographed with the same sticker', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos([shot('a', ['Qimati10291', 'D1029635239']), shot('b', ['Qimati10291', 'D1029635239']), shot('c', ['Qimati10292', 'D1029635239'])], 'on', w.deps, URL)
+    expect(w.push).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ fulfilled: 2, person: [] })
+    expect(w.records.find(r => r.ids.includes('a'))?.ids).toEqual(['a', 'b'])
+  })
+  it('sends nothing for a sticker seen on two parcels\' photos, and says so for both', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237']), shot('b', ['Qimati10291', 'D1029635237'])], 'on', w.deps, URL)
+    expect(w.push).not.toHaveBeenCalled()
+    expect(result.person).toHaveLength(2)
+    expect(result.person[0]).toContain('D1029635237 is on the photos of')
+  })
+  it('reports the engine\'s refusal as the line, and counts nothing', async () => {
+    const w = window(slips, rows, { answer: () => 'failed' })
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL)
+    expect(result.fulfilled).toBe(0)
+    expect(result.person).toEqual(['Qimati10306, D1029635237: Qimati10306 is on hold (Other). Do not send it. If its parcel has already left, tell the owner.'])
+    expect(w.parcels).toHaveLength(0) // the engine took its staged number back
+  })
+  it('stops starting fulfilments past the time budget; the rest go to the hand list', async () => {
+    let clock = 0
+    const w = window(slips, rows, { now: () => (clock += BUDGET_MS + 1) })
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL)
+    expect(w.push).not.toHaveBeenCalled()
+    expect(result.person).toEqual(['Not fulfilled in time: type D1029635237 for Qimati10306 on the hand list.'])
+  })
+  it('fulfils nothing when the hand list cannot be read, or a check throws', async () => {
+    const w = window(slips, rows, { handList: async () => { throw new Error('Shopify did not answer') } })
+    expect((await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', w.deps, URL)).person).toEqual(['Loupe could not read the hand list, so Qimati10306 was not fulfilled. Type D1029635237 for it on the hand list.'])
+    const v = window(slips, rows)
+    v.typed.ordersWith = async () => { throw new Error('Dispatch could not be read.') }
+    expect((await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], 'on', v.deps, URL)).person).toEqual(['Loupe could not check Qimati10306 (Dispatch could not be read.), so nothing was sent. Type D1029635237 for it on the hand list.'])
+    expect(w.push).not.toHaveBeenCalled()
+    expect(v.push).not.toHaveBeenCalled()
+  })
+  it('turns photographs that are not a pair into lines, and never fulfils from what Claude read', async () => {
+    const w = window(slips, rows)
+    const result = await judgePhotos([
+      shot('g', ['D1029635235'], 'matched', [10286]), // no order barcode: Claude's reading is a guess, never fulfilled
+      shot('u', [], 'review'), shot('n', [], 'review'), { id: 'x', status: 'review', orders: [], codes: null },
+      shot('two', ['Qimati10306', 'Qimati10307', 'D1029635237']),
+      shot('bare', ['Qimati10306']), // a D order whose sticker did not decode
+      shot('xbare', ['Qimati10201']), // an X order: the courier's scan fulfils it
+      shot('dbl', ['Qimati10299', '241600516470', '241600516471']),
+    ], 'on', w.deps, URL)
+    expect(w.push).not.toHaveBeenCalled()
+    expect(result.booked).toBe(1)
+    expect(result.person).toEqual([
+      `One photo shows Qimati10306 and Qimati10307 with D1029635237. Check it at ${URL}.`,
+      'Qimati10306: its sticker could not be read. Read the number on its photo in Find, then type it on the hand list.',
+      "Qimati10299's photo shows two numbers, 241600516470 and 241600516471. Ask the owner which one it left on.",
+      "1 photo without an order barcode; Claude's guess: Qimati10286 with D1029635235. Check it in Find.",
+      `3 photos could not be matched to an order. Check them at ${URL}.`,
+    ])
+  })
+  it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
+    const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })
+    const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237']), shot('b', ['Qimati10291'])], 'on', w.deps, URL)
+    expect(w.push).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ already: 2, person: [] })
+  })
+})
+
+describe('the report after END (photoReport)', () => {
+  const base = { photos: 42, fulfilled: 18, would: [], booked: 15, already: 4, person: ['Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.'] }
+  it('gives the counts first, then only the lines for a person', () => {
+    expect(photoReport(base, 'on')).toBe([
+      '📦 *Tracking window*: 42 photos.',
+      '✅ Fulfilled from the photos: 18 orders',
+      '☑️ X and Delhivery parcels: 15 (their scan fulfils them)',
+      '✔️ Already fulfilled: 4 orders',
+      '👀 *For a person* (1):',
+      '• Qimati10200 left on V1005407418, not on its booked X1011864850, which is unused. Ask the owner.',
+    ].join('\n'))
+  })
+  it('says so when nothing needs a person, and when nothing arrived', () => {
+    expect(photoReport({ ...base, already: 0, person: [] }, 'on')).toContain('Nothing needs a person.')
+    expect(photoReport({ ...base, already: 0, person: [] }, 'on')).not.toContain('Already fulfilled')
+    expect(photoReport({ ...base, photos: 0 }, 'on')).toBe('📦 *Tracking window*: no parcel photo reached Loupe in this window.')
+  })
+  it('fits one WhatsApp message', () => {
+    expect(photoReport({ ...base, person: Array.from({ length: 300 }, (_, n) => `Qimati${10000 + n}: its sticker could not be read. Read the number on its photo in Find, then type it on the hand list.`) }, 'on').length).toBeLessThanOrEqual(3901)
+  })
+})

@@ -6,11 +6,20 @@ import { thumbKeyFor } from '@/lib/agent-jobs/server'
 import { actorFor, type Operator } from '@/lib/auth/authorize'
 import { consoleObjectStore, signKeys } from '@/lib/console/images'
 import { ConsoleError } from '@/lib/console/mutations'
+import { pushParcel } from '@/lib/dispatch/push'
+import { slipMarks } from '@/lib/dispatch/scan-slips'
+import { supabasePushStore } from '@/lib/dispatch/store'
+import { typedDeps } from '@/lib/dispatch/typed'
+import { handList } from '@/lib/flow/dispatch-views'
 import { makeThumbnail } from '@/lib/images/image'
 import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-orders'
+import { loadRowsByNumbers } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
 
+import { codesOf, decodeBarcodes, pairOf, type Codes } from './decode'
+import { judgePhotos, PHOTO_ACTOR, photoMode, photoReport, type PhotoDeps, type Shot } from './photos'
 import { judgeRead, shipState, trackingUrl, WAITING_FOR_CLAUDE, WINDOW_ID, windowReport, type BeginParcel, type FindQuery, type FindResult, type OrderFacts, type OrderLive, type ParcelLists, type ParcelRow, type ParcelStatus, type PhotoKind, type ShipState, type SlipRead, type Tracking, type Verdict, type WindowPhoto } from './query'
 import { READER_MIME, readParcelPhoto, type ReaderMime } from './reader'
 
@@ -267,7 +276,44 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   })
   if (error?.code === '23505') return { duplicate: true } // the same WhatsApp message delivered twice at once
   if (error) throw new ConsoleError('The photo could not be recorded.', error.message, true)
+  if (photoMode() !== 'off' && !window.reported_at) decodeLater(id, input.bytes)
   return { duplicate: false }
+}
+
+let decoding: Promise<void> = Promise.resolve()
+/** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it). */
+export const decodedSoFar = (): Promise<void> => decoding
+
+/**
+ * D218: with PHOTO_FULFIL shadow or on, a window photograph's barcodes are read after the bot has its answer, one
+ * photograph at a time (a pass holds a few megabytes; a forwarded album is a hundred at once). An exact pair is filed
+ * under its order at once (and the orders its strip names, as Claude reads them) unless Claude has read it meanwhile, so
+ * it is not given to Claude. What was decoded is kept as a `parcel.decoded` event for the end of the window. A restart
+ * loses the photographs still queued: they count as photographs without barcodes (Claude's reading, a line for a person).
+ */
+function decodeLater(id: string, bytes: Buffer): void {
+  decoding = decoding.then(async () => {
+    const codes = codesOf(await decodeBarcodes(bytes)), pair = pairOf(codes), db = supabaseServer()
+    let filed = false
+    if (pair) {
+      const { data, error } = await db.from('parcel_photos')
+        .update({ status: 'matched', order_numbers: [pair.order, ...await stripOrders(pair.order)], sticker: pair.number, problem: null, confirmed_by: 'barcode', confirmed_at: new Date().toISOString() })
+        .eq('id', id).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE).select('id')
+      if (error) console.error('find: a decoded photo was not filed:', error.message)
+      filed = !!data?.length
+    }
+    const detail = { codes: [...codes.orders.map(n => `Qimati${n}`), ...codes.stickers.map(item => item.number)], filed }
+    const { error } = await db.from('events').insert({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.decoded', detail, actor: 'agent:barcode' })
+    if (error) console.error('find: the decoded barcodes were not recorded:', error.message)
+  }).catch(cause => console.error('find: a window photo was not decoded:', cause instanceof Error ? cause.message : String(cause)))
+}
+
+/** The other orders the slip's strip names after CLUB, as Claude reads them off the photograph. None when unreadable. */
+async function stripOrders(order: number): Promise<number[]> {
+  try {
+    const [slip] = (await loadRowsByNumbers([order])).sort((a, b) => b.printed_at.localeCompare(a.printed_at))
+    return [...new Set((slip?.strip.with ?? []).map(item => item.number))].filter(n => n !== order).slice(0, MAX_ORDERS_PER_PARCEL - 1)
+  } catch { return [] }
 }
 
 export interface WindowGate { handled: boolean; say?: string; window?: string; take?: boolean }
@@ -368,21 +414,67 @@ export async function finishWindow(windowId: string, note: string | null = null)
   const { data: window, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).eq('id', windowId).maybeSingle<WindowDb>()
   if (error || !window) throw new ConsoleError('That tracking window was not found.', error?.message ?? null, false)
   if (window.reported_at) return { report: window.report ?? '', sent: window.report_sent === true }
+  await decodedSoFar() // D218: the window's photographs handed in to this process are decoded before anything is decided
   const { error: unreadError } = await db.from('parcel_photos').update({ problem: UNREAD }).eq('window_id', windowId).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
   if (unreadError) throw new ConsoleError('The unread photos could not be marked.', unreadError.message, true)
-  const { data: rows, error: rowsError } = await db.from('parcel_photos').select('status, order_numbers, problem').eq('window_id', windowId).in('status', ['review', 'matched'])
+  const { data: rows, error: rowsError } = await db.from('parcel_photos').select('id, status, order_numbers, problem').eq('window_id', windowId).in('status', ['review', 'matched'])
   if (rowsError) throw new ConsoleError('The window photos could not be listed.', rowsError.message, true)
-  const photos: WindowPhoto[] = (rows ?? []).map(row => ({ status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null }))
-  const orders = [...new Set(photos.filter(photo => photo.status === 'matched').flatMap(photo => photo.orders))]
-  const states = new Map<number, ShipState>()
-  for (let at = 0; at < orders.length; at += 5) { // five orders at a time: a day of parcels must not trip Shopify's rate limit
-    await Promise.all(orders.slice(at, at + 5).map(async number => states.set(number, shipState(await orderLive(number).catch(() => null)))))
+  const photos: (WindowPhoto & { id: string })[] = (rows ?? []).map(row => ({ id: row.id as string, status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null }))
+  const mode = photoMode(), parcelsUrl = `${serverEnv.authBaseUrl}/find/parcels`
+  let body: string | null = null
+  // D218: shadow or on, the photographs are decided and the report is the new one. If that cannot run at all, the
+  // sender gets today's report and is told that nothing was fulfilled from the photographs.
+  if (mode !== 'off') {
+    try { body = photoReport(await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl), mode) }
+    catch (cause) {
+      console.error('find: the window photos were not checked for fulfilment:', cause instanceof Error ? cause.message : String(cause))
+      note = [note, 'Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.'].filter(Boolean).join('\n\n')
+    }
   }
-  const report = `${note ? `${note}\n\n` : ''}${windowReport(photos, states, `${serverEnv.authBaseUrl}/find/parcels`)}`
+  if (body === null) {
+    const orders = [...new Set(photos.filter(photo => photo.status === 'matched').flatMap(photo => photo.orders))]
+    const states = new Map<number, ShipState>()
+    for (let at = 0; at < orders.length; at += 5) { // five orders at a time: a day of parcels must not trip Shopify's rate limit
+      await Promise.all(orders.slice(at, at + 5).map(async number => states.set(number, shipState(await orderLive(number).catch(() => null)))))
+    }
+    body = windowReport(photos, states, parcelsUrl)
+  }
+  const report = `${note ? `${note}\n\n` : ''}${body}`
   const sent = await sendWindowReport(window.reply_to, window.phone_number_id, report)
   const { error: saveError } = await db.from('parcel_windows').update({ reported_at: new Date().toISOString(), report, report_sent: sent }).eq('id', windowId)
   if (saveError) throw new ConsoleError('The report could not be saved.', saveError.message, true)
   return { report, sent }
+}
+
+/** The window's photographs with the barcodes decoded when each arrived (`parcel.decoded`); none recorded is null. */
+async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[] }[]): Promise<Shot[]> {
+  const codes = new Map<string, Codes>()
+  for (let at = 0; at < photos.length; at += 100) {
+    const { data, error } = await supabaseServer().from('events').select('entity_id, detail').eq('entity_type', 'parcel_photo').eq('event', 'parcel.decoded').in('entity_id', photos.slice(at, at + 100).map(photo => photo.id))
+    if (error) throw new ConsoleError('The decoded barcodes could not be read.', error.message, true)
+    for (const event of data ?? []) {
+      const texts = (event.detail as { codes?: unknown } | null)?.codes
+      if (Array.isArray(texts)) codes.set(event.entity_id as string, codesOf(texts.filter((text): text is string => typeof text === 'string')))
+    }
+  }
+  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null }))
+}
+
+/** The hand list's own engine as its Fulfil button wires it (typed-actions.ts): reads retry, the fulfilment is sent once. */
+function photoDeps(): PhotoDeps {
+  const reader = new ShopifyClient()
+  const writer = new ShopifyClient({ retryDelaysMs: [0], tokens: reader.tokens, fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(60_000) }) })
+  return {
+    typed: typedDeps((parcelId, actor, expected) => pushParcel(parcelId, actor, { store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: one => createFulfillment(writer, one), now: () => new Date(), newId: randomUUID, marksOf: slipMarks }, expected)),
+    slips: loadRowsByNumbers,
+    handList: () => handList(),
+    live: number => orderLive(number).catch(() => null),
+    record: async (ids, detail) => {
+      const { error } = await supabaseServer().from('events').insert(ids.map(id => ({ entity_type: 'parcel_photo', entity_id: id, event: 'parcel.photo', detail, actor: PHOTO_ACTOR })))
+      if (error) throw new Error(error.message)
+    },
+    now: () => Date.now(),
+  }
 }
 
 // --- one full photograph, by row id (never by storage key) --------------------------------------------------------

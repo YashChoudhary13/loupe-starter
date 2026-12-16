@@ -1,0 +1,183 @@
+import bwipjs from 'bwip-js/node'
+import sharp from 'sharp'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SlipPrintRow } from '@/lib/slips/types'
+
+/** D218 (P5): the TRACKING window's two server steps with PHOTO_FULFIL. Each photograph's barcodes are read as it
+ * arrives (an exact pair is filed under its order at once, without Claude); at the end the photographs are decided and
+ * the one report is saved. Supabase, storage and the slips are stand-ins; nothing reaches Shopify, a courier or the bot.
+ * Every picture is drawn with bwip-js; invented order and sticker numbers only. */
+
+const mocks = vi.hoisted(() => ({ slips: vi.fn(), judge: vi.fn() }))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/console/images', () => ({ consoleObjectStore: () => ({ putImmutable: async () => undefined, presignGet: async () => 'https://storage.example/x' }), signKeys: async () => new Map() }))
+vi.mock('@/lib/slips/store', async original => ({ ...await original<typeof import('@/lib/slips/store')>(), loadRowsByNumbers: mocks.slips }))
+vi.mock('@/lib/find/photos', async original => ({ ...await original<typeof import('@/lib/find/photos')>(), judgePhotos: mocks.judge }))
+// A client that cannot reach Shopify: any read through it fails, as with Shopify down.
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = {}; config = { storeDomain: 'test.myshopify.com' }; async graphql() { throw new Error('No Shopify in this test.') } } }))
+
+interface Op { op: string; args: unknown[] }
+const db = vi.hoisted(() => ({ window: {} as Record<string, unknown>, rows: [] as unknown[], events: [] as unknown[], writes: [] as { table: string; op: string; value: unknown; ops: Op[] }[], updateHits: true }))
+vi.mock('@/lib/supabase/server', () => ({
+  supabaseServer: () => ({
+    from(table: string) {
+      const ops: Op[] = []
+      const answer = () => {
+        const has = (op: string) => ops.some(item => item.op === op)
+        if (has('update') && has('select')) return { data: db.updateHits ? [{ id: 'row' }] : [], error: null } // a conditional update
+        if (has('insert') || has('update') || has('upsert')) return { error: null }
+        if (table === 'parcel_windows') return { data: db.window, error: null }
+        if (table === 'events') return { data: db.events, error: null }
+        return { data: has('limit') ? [] : db.rows, error: null } // the twin check, or the window's photographs
+      }
+      const chain: Record<string, unknown> = new Proxy({}, {
+        get(_, prop) {
+          if (prop === 'then') return (resolve: (value: unknown) => void) => resolve(answer())
+          return (...args: unknown[]) => {
+            ops.push({ op: String(prop), args })
+            if (['insert', 'update', 'upsert'].includes(String(prop))) db.writes.push({ table, op: String(prop), value: args[0], ops })
+            return chain
+          }
+        },
+      })
+      return chain
+    },
+  }),
+}))
+
+import { decodedSoFar, finishWindow, storeWindowPhoto } from '@/lib/find/server'
+import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
+
+const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
+const bar = (text: string) => bwipjs.toBuffer({ bcid: 'code128', text, scale: 2, height: 10, includetext: true, paddingwidth: 6, paddingheight: 4 })
+async function photo(texts: string[]): Promise<Buffer> {
+  const layers = await Promise.all(texts.map(async (text, at) => ({ input: await bar(text), left: 150 + at * 650, top: 200 + at * 250 })))
+  return sharp({ create: { width: 1600, height: 900, channels: 3, background: '#c9b28f' } }).composite(layers).jpeg({ quality: 80 }).toBuffer()
+}
+const clubSlip = { order_number: 10306, printed_at: '2026-12-16T05:00:00Z', strip: { with: [{ number: 10307, status: 'PACK' }, { number: 10301, status: 'HOLD' }] } } as unknown as SlipPrintRow
+const inserted = (table: string) => db.writes.filter(write => write.table === table && write.op === 'insert').map(write => write.value as Record<string, unknown>)
+const updated = () => db.writes.filter(write => write.table === 'parcel_photos' && write.op === 'update')
+/** The bot's request, then the decoding that follows its answer. */
+async function store(texts: string[], filename = 'wa-1.jpg') {
+  const answer = await storeWindowPhoto(KEY, { filename, by: 'WhatsApp Partner', mimeType: 'image/jpeg', bytes: await photo(texts) })
+  expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', window_id: KEY.window })]) // the answer never waits for the barcodes
+  await decodedSoFar()
+  return answer
+}
+
+beforeEach(() => {
+  db.window = { id: KEY.window, reply_to: KEY.to, phone_number_id: KEY.phoneNumberId, created_at: '2026-12-16T11:00:00Z', ended_at: '2026-12-16T11:30:00Z', claimed_at: null, claims: 1, reported_at: null, report: null, report_sent: null }
+  db.rows = []; db.events = []; db.writes = []; db.updateHits = true
+  mocks.slips.mockReset().mockResolvedValue([clubSlip])
+  mocks.judge.mockReset()
+  vi.stubEnv('AUTH_BASE_URL', 'https://loupe.example')
+})
+afterEach(() => { vi.unstubAllEnvs() })
+
+describe('a window photograph as it arrives (storeWindowPhoto)', () => {
+  it('off: waits for Claude exactly as today, and nothing is decoded', async () => {
+    vi.stubEnv('PHOTO_FULFIL', '')
+    expect(await store(['Qimati10306', 'D1029635237'])).toEqual({ duplicate: false })
+    expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: WAITING_FOR_CLAUDE })])
+    expect(updated()).toEqual([])
+    expect(inserted('events')).toEqual([])
+  })
+  for (const mode of ['on', 'shadow']) {
+    it(`${mode}: an exact pair is filed under its order (and the orders its strip names) right after the answer, without Claude`, async () => {
+      vi.stubEnv('PHOTO_FULFIL', mode)
+      await store(['Qimati10306', 'D1029635237'])
+      const [update] = updated()
+      expect(update.value).toMatchObject({ status: 'matched', order_numbers: [10306, 10307, 10301], sticker: 'D1029635237', problem: null, confirmed_by: 'barcode' })
+      // Only a photograph still waiting for Claude: a reading Claude already filed is never overwritten.
+      expect(update.ops.filter(op => op.op === 'eq').map(op => op.args)).toEqual([['id', inserted('parcel_photos')[0].id], ['status', 'review'], ['problem', WAITING_FOR_CLAUDE]])
+      expect(inserted('events')).toEqual([expect.objectContaining({ entity_type: 'parcel_photo', entity_id: inserted('parcel_photos')[0].id, event: 'parcel.decoded', actor: 'agent:barcode', detail: { codes: ['Qimati10306', 'D1029635237'], filed: true } })])
+      expect(mocks.slips).toHaveBeenCalledWith([10306])
+    })
+  }
+  it('on: a photograph that is not a pair waits for Claude, its barcodes kept for the end', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    await store(['Qimati10306'])
+    expect(updated()).toEqual([])
+    expect(inserted('events')[0]).toMatchObject({ event: 'parcel.decoded', detail: { codes: ['Qimati10306'], filed: false } })
+  })
+  it('on: a pair Claude read first keeps Claude\'s filing; its barcodes still count at the end', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.updateHits = false
+    await store(['Qimati10306', 'D1029635237'])
+    expect(inserted('events')[0]).toMatchObject({ detail: { codes: ['Qimati10306', 'D1029635237'], filed: false } })
+  })
+  it('on: a photograph that arrives after its window was read is left for a person and not decoded', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.window = { ...db.window, reported_at: '2026-12-16T11:40:00Z' }
+    await store(['Qimati10306', 'D1029635237'])
+    expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: 'Arrived after its tracking window was read.' })])
+    expect(updated()).toEqual([])
+    expect(inserted('events')).toEqual([])
+  })
+  it('on: a pair whose slip cannot be read is filed under its order alone', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    mocks.slips.mockRejectedValue(new Error('Printed slips could not be read.'))
+    await store(['Qimati10306', 'D1029635237'])
+    expect(updated()[0].value).toMatchObject({ status: 'matched', order_numbers: [10306] })
+  })
+  it('on: bytes that are not a picture wait for Claude, with nothing decoded', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    await storeWindowPhoto(KEY, { filename: 'wa-2.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: Buffer.from('not a picture') })
+    await decodedSoFar()
+    expect(inserted('parcel_photos')).toEqual([expect.objectContaining({ status: 'review', problem: WAITING_FOR_CLAUDE })])
+    expect(updated()).toEqual([])
+    expect(inserted('events')).toEqual([])
+  })
+})
+
+describe('the end of the window (finishWindow)', () => {
+  const rows = [
+    { id: 'aaaaaaaa-0000-4000-8000-000000000001', status: 'matched', order_numbers: [10306, 10307], problem: null },
+    { id: 'aaaaaaaa-0000-4000-8000-000000000002', status: 'review', order_numbers: [], problem: 'Claude could not read this photo.' },
+  ]
+  const result = { photos: 2, fulfilled: 2, would: [], booked: 0, already: 0, person: ['2 photos could not be matched to an order. Check them at https://loupe.example/find/parcels.'] }
+  const saved = () => db.writes.filter(write => write.table === 'parcel_windows' && write.op === 'update').map(write => write.value as { report: string; report_sent: boolean }).at(-1)
+  it('on: decides the photographs from the barcodes recorded as they arrived, and saves the new report', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.rows = rows
+    db.events = [{ entity_id: rows[0].id, detail: { codes: ['Qimati10306', 'D1029635237'] } }]
+    mocks.judge.mockResolvedValue(result)
+    const { report, sent } = await finishWindow(KEY.window)
+    const [shots, mode, , url] = mocks.judge.mock.calls[0]
+    expect(shots).toEqual([
+      { id: rows[0].id, status: 'matched', orders: [10306, 10307], codes: { orders: [10306], stickers: [{ kind: 'D', number: 'D1029635237' }] } },
+      { id: rows[1].id, status: 'review', orders: [], codes: null },
+    ])
+    expect([mode, url]).toEqual(['on', 'https://loupe.example/find/parcels'])
+    expect(report).toContain('✅ Fulfilled from the photos: 2 orders')
+    expect(saved()).toMatchObject({ report, report_sent: false })
+    expect(sent).toBe(false) // no bot address in this test
+  })
+  it('on: waits for the photographs still being decoded before it decides anything', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    mocks.judge.mockResolvedValue({ ...result, photos: 1, person: [] })
+    await storeWindowPhoto(KEY, { filename: 'wa-9.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: await photo(['Qimati10306', 'D1029635237']) })
+    await finishWindow(KEY.window) // no wait for the decoding here
+    const at = (match: (write: (typeof db.writes)[number]) => boolean) => db.writes.findIndex(match)
+    const decoded = at(write => write.table === 'events' && (write.value as { event: string }).event === 'parcel.decoded')
+    const unread = at(write => write.table === 'parcel_photos' && write.op === 'update' && (write.value as { problem?: string }).problem === 'Claude could not read this photo.')
+    expect(decoded).toBeGreaterThanOrEqual(0)
+    expect(decoded).toBeLessThan(unread)
+  })
+  it('on: if the photographs cannot be decided at all, the sender gets today\'s report and is told nothing was fulfilled', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.rows = [rows[1]]
+    mocks.judge.mockRejectedValue(new Error('Dispatch could not be read.'))
+    const { report } = await finishWindow(KEY.window)
+    expect(report).toContain('Loupe could not check these photos for fulfilment, so nothing was fulfilled from them.')
+    expect(report).toContain('1 parcel photo, 0 filed in Find')
+  })
+  it('off: today\'s report, and the photographs are not decided', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'off')
+    db.rows = [rows[1]]
+    const { report } = await finishWindow(KEY.window)
+    expect(mocks.judge).not.toHaveBeenCalled()
+    expect(report).toContain('1 parcel photo, 0 filed in Find')
+    expect(report).not.toContain('could not check')
+  })
+})
