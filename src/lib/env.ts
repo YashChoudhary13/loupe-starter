@@ -58,6 +58,11 @@ export const serverEnv = {
   get printRelayToken(): string {
     return (process.env.PRINT_RELAY_TOKEN ?? '').trim()
   },
+  /** D219: whole minutes before auto print takes a new order. */
+  get printBufferMin(): number {
+    const value = (process.env.PRINT_BUFFER_MIN ?? '').trim()
+    return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0
+  },
   /** D212: on only for exactly `on` (and the relay above set): a batch is printed, and its orders In progress, once the
    * office PC's watcher says the printer printed it, not when the page hands it to the browser's print. */
   get paperWatch(): boolean {

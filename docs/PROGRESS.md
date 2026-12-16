@@ -27,6 +27,8 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-16 — D219 — Auto print waits for new orders together (`PRINT_BUFFER_MIN=10`, off by default), lists them on Print slips and clears the delay at 16:20 IST. Verified 843 tests in 53 files, tsc and ESLint.
+
 ## 2026-12-16 — D215: released page as order + label; late-hold guard (package P1, dormant)
 
 **Goal this session:** package P1 of `Qimati SHIPPING/fulfil-auto-2026-12-16/DESIGN.md`: the released page without items

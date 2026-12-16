@@ -60,6 +60,7 @@ export async function POST(request: Request) {
     if (fromNumber !== null && (fromNumber < 1 || fromNumber > 99_999_999)) return text('That order number does not look right.', 400)
     const client = new ShopifyClient()
     const outcome = await printSlips(by, fromNumber, {
+      ...(onlyNumber === null && request.headers.get('x-loupe-auto') === '1' ? { autoBufferMin: serverEnv.printBufferMin } : {}),
       store: supabasePrintStore(), listOpenOrders: () => listOpenOrders(client), readOrders: ids => readOrders(client, ids),
       reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined),
       carrierFor: carrierLookup(serverEnv.delhiveryApiKey), delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey),

@@ -84,6 +84,13 @@ describe('the page waits for the printer\'s word after a hand-off (paper watch o
     await person.run.printBatch('b') // a person's Print now carries no flag: the server applies the person's rule
     expect(person.sent[0]!.headers['x-loupe-auto']).toBeUndefined()
   })
+  it('marks every automatic bulk post, and neither button on the same office PC', async () => {
+    const p = page({ '/api/slips': [doc('a', 1), doc('b'), doc('c'), doc('d')] }, { office: true })
+    await p.run.read({ batches: [], fresh: true }, '')
+    await p.run.printAll('')
+    await p.run.printOne('1')
+    expect(p.sent.filter(call => call.path === '/api/slips').map(call => call.headers['x-loupe-auto'])).toEqual(['1', '1', undefined, undefined])
+  })
   it('never two jobs handed back to back: the next pages of a run are asked for only after the printer spoke', async () => {
     const p = page({ '/api/slips': [doc('b1', 1), doc('b2', 0)], '/api/slips/b1/ack': [HANDED], '/api/slips/b1/paper': [word('waiting'), word('printed')], '/api/slips/b2/ack': [HANDED], '/api/slips/b2/paper': [word('printed')] })
     await p.run.printAll('')

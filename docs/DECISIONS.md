@@ -5682,3 +5682,11 @@ rows (`parcel.decoded`, `parcel.photo`, `parcel.to_check`). Amended the same day
 
 Go-live: push; `PHOTO_FULFIL=shadow` in `~/loupe/shared/.env` (and `.env.railway`) before a window opens; restart; after
 the shadow reports agree with the hand list, `on` and restart. No cron, no runner or bot change.
+
+### D219 — Give new orders ten minutes before auto print (2026-12-16)
+
+Owner, 16 Dec 2026. With `PRINT_BUFFER_MIN=10`, the office PC still reads every 3 minutes but waits ten full minutes
+from Shopify’s `createdAt` before starting a first slip, so a hold, another order or an address fix can arrive. New orders
+that would club wait together for the youngest. From 16:20 IST (the 16:30 cutoff less the buffer), every read takes
+everything due. A person’s print and pages already in the queue go through as before. Print slips lists the waiting
+order numbers. The switch takes whole minutes and defaults to off when unset, blank, zero or invalid.

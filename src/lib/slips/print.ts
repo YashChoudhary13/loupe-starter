@@ -2,22 +2,24 @@ import { createHash } from 'node:crypto'
 import type { ProofRead } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
 import type { CancelAnswer, CancelInput } from '@/lib/flow/cancels'
-import { windowDay } from '@/lib/flow/day'
-import { istDay } from '@/lib/flow/day'
+import { istDay, windowDay } from '@/lib/flow/day'
 import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
+import { firstSlips } from './auto'
 import { drop, FIRST, patch, red, stopped, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
 import { personKey, type DecideParcel } from './club'
 import { addressKey } from './dtdc'
 import { boxWas, handPaper, restate, taken, unbookedPaper } from './paper'
 import { customers, heldNow, holdReason, isHeld, num, paid, plan } from './plan'
+import { MARK_AT_ONCE, markInProgress } from './progress'
 import { parseSingleOrder, singleDeps, singleSelection, SinglePrintError } from './single'
 import { type Mark, type Progress, type SlipDocumentRow, type SlipOrder, type SlipPrintRow, type SlipRow, type SlipStrip } from './types'
 
 export { HEALTHY, RED_RETRY_MS, RETRY_AFTER_MS, type CourierHealth } from './book'
+export { markInProgress, markRecovered, retryProgress } from './progress'
 /**
  * The print queue (D192, design §2.3, §2.4). One print request (the button, or the office PC's page every 3 minutes) turns
  * new orders into slip rows with a first page, claims every page that is due, and works each person's pages under that
@@ -126,6 +128,7 @@ export interface PrintStore {
   record(batchId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void>
 }
 export interface PrintDeps {
+  autoBufferMin?: number
   store: PrintStore
   listOpenOrders(): Promise<{ orders: SlipOrder[]; truncated: boolean }>
   readOrders(ids: readonly string[]): Promise<SlipOrder[]>
@@ -170,9 +173,8 @@ export interface PrintOutcome {
 }
 export class NothingToPrint extends Error { constructor(message = 'Nothing new to print.') { super(message); this.name = 'NothingToPrint' } }
 
-/** Eight Shopify writes at a time (2026-10-16); three people booked at a time (point 36), each person's pages one by one
+/** Three people booked at a time (point 36), each person's pages one by one
  * in order number, so the club rules see what was booked a moment before (point 1). */
-const MARK_AT_ONCE = 8
 const GROUPS_AT_ONCE = 3
 export const WORK_MS = 60_000
 /** E's write rule: `address_key` is rewritten when one of these prints (an `added`, `box` or `resend` page keeps it). */
@@ -219,18 +221,6 @@ const countMarks = (marks: readonly Mark[]): Record<Mark, number> => {
   return out
 }
 
-/** Tells Shopify one order is being packed. Only the fulfilment orders still OPEN are touched; a held order is never marked. */
-export async function markInProgress(order: SlipOrder, mark: Mark | 'BASELINE', note: string, report: PrintDeps['reportProgress']): Promise<{ progress: Progress; error: string | null }> {
-  if (mark === 'BASELINE' || isHeld(mark)) return { progress: 'not_needed', error: null }
-  const open = order.fulfillmentOrders.filter(fo => fo.status === 'OPEN')
-  if (!open.length) return { progress: order.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS') ? 'already' : 'not_needed', error: null }
-  for (const fo of open) {
-    try { await report(fo.id, note) }
-    catch (cause) { return { progress: 'failed', error: cause instanceof Error ? cause.message : 'Shopify did not answer.' } }
-  }
-  return { progress: 'marked', error: null }
-}
-
 export async function printSlips(by: string, fromNumber: number | null, deps: PrintDeps, onlyNumber: number | null = null): Promise<PrintOutcome> {
   const started = Date.now(), now = deps.now(), token = deps.newToken()
   if (onlyNumber !== null) { parseSingleOrder(String(onlyNumber)); if (fromNumber !== null) throw new SinglePrintError('Use Print one or Print from, not both.') }
@@ -238,6 +228,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
   if (selection.truncated) throw new Error('Shopify has more open orders than Loupe read in one go, so the list is incomplete and nothing was printed. Archive old fulfilled orders in Shopify and try again.')
   const one = onlyNumber === null ? null : await singleSelection(selection, onlyNumber, deps.store)
   if (one) { selection = one.selection; deps = singleDeps(deps, selection.orders.find(o => o.id === one.orderId)!) }
+  else if (deps.autoBufferMin) selection.rows = firstSlips(selection.rows, deps.autoBufferMin, now).ready
   const store = deps.store
   // 1. New orders become slip rows with a queued first page, in one call; orders below "from" become baseline rows.
   const wanted: NewPrintRow[] = [
@@ -486,50 +477,8 @@ async function again(ctx: Ctx, same: readonly string[], lock: string | null, rea
   }
 }
 
-/** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
-const MARKING = new Set(['slip', 'released', 'added'])
 /** The pages that decide where their order goes: a first page (R4.5, R5.1, R3.12) and the owner's courier change. */
 const DECIDES: ReadonlySet<string> = new Set([...FIRST, 'courier'])
-/** The lead, after the twin's restart proof: the office PC's print of a batch that was never on paper (the recovery print)
- * also marks In progress the orders its first print did not get to, by the first print's rules, since a slip on paper
- * whose order is not In progress is refused at the scan. Never a held or unpaid order (read now); a fulfilment order In
- * progress already is left as it is; a failed mark is stored for the batch's Retry, as at the first print. */
-/** `every` (D212, a confirmation on paper, lead's ruling 4): a page of any other kind marks its order too, but only an order
- * not In progress at all yet (its first slip's mark never happened), so an edit's added part stays OPEN until its own page. */
-export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_id' | 'order_name' | 'mark' | 'page'>[], orders: readonly SlipOrder[], by: string,
-  deps: { reportProgress: PrintDeps['reportProgress']; setProgress: PrintStore['setProgress'] }, every = false): Promise<{ marked: string[]; failed: { name: string; error: string }[] }> {
-  const byId = new Map(orders.map(order => [order.id, order])), note = `Packing slip printed from Loupe by ${by}`
-  const marked: string[] = [], failed: { name: string; error: string }[] = []
-  const unmarked = (id: string) => !byId.get(id)?.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
-  const todo = rows.filter(row => (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
-  for (let start = 0; start < todo.length; start += MARK_AT_ONCE) {
-    await Promise.all(todo.slice(start, start + MARK_AT_ONCE).map(async row => {
-      const result = await markInProgress(byId.get(row.order_id)!, row.mark, note, deps.reportProgress)
-      if (result.progress === 'not_needed') return
-      await deps.setProgress(row.order_id, result.progress, result.error)
-      if (result.error) failed.push({ name: row.order_name, error: result.error }); else if (result.progress === 'marked') marked.push(row.order_name)
-    }))
-  }
-  return { marked, failed }
-}
-
-/** Marks again every order whose In-progress write failed. */
-export async function retryProgress(batchId: string, rows: readonly { order_id: string; order_name: string; mark: Mark | 'BASELINE'; progress: Progress }[], by: string, deps: { readOrders: PrintDeps['readOrders']; reportProgress: PrintDeps['reportProgress']; store: Pick<PrintStore, 'setProgress' | 'record'> }): Promise<{ fixed: number; failed: { name: string; error: string }[] }> {
-  const pending = rows.filter(row => row.progress === 'failed')
-  if (!pending.length) return { fixed: 0, failed: [] }
-  const orders = new Map((await deps.readOrders(pending.map(row => row.order_id))).map(order => [order.id, order]))
-  const failed: { name: string; error: string }[] = []
-  let fixed = 0
-  for (const row of pending) {
-    const order = orders.get(row.order_id)
-    const result = order ? await markInProgress(order, row.mark, `Packing slip printed from Loupe by ${by}`, deps.reportProgress) : { progress: 'failed' as const, error: 'Shopify could not return this order.' }
-    await deps.store.setProgress(row.order_id, result.progress, result.error)
-    if (result.error) failed.push({ name: row.order_name, error: result.error }); else fixed++
-  }
-  await deps.store.record(batchId, 'slips.progress_retried', { fixed, failed: failed.map(item => item.name) }, by)
-  return { fixed, failed }
-}
-
 /** Design 2.4 point 37: why a stored slip must not be printed again, or null when it may. A reprint never books, so an
  * order with a new slip waiting (`waiting`, see `waitingOrders`) prints with that slip, and a slip whose number is gone
  * (cancelled since, or its answer lost) is not reprinted without one. A slip printed before the print queue, with no
