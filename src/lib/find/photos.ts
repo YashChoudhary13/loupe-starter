@@ -37,8 +37,9 @@ export interface PairFacts {
   /** Other photographed orders whose slips travel on this number (an X carrier's riders). */
   sharing?: readonly string[]
 }
-/** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. */
-export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
+/** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. `waiting`: its orders not
+ * In progress yet, not held; they get the same number later, on their own rows. */
+export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[]; waiting: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
 /** `waiting`: X and Delhivery orders on their booked number, not fulfilled yet (the courier's scan fulfils them: normal, not
  * an alarm). `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks, kept. */
 export interface PhotoResult {
@@ -133,7 +134,7 @@ export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan
   if (f.use.cancelled.length) return person(`${number} was cancelled (${list(f.use.cancelled)}). Check the sticker on ${n}'s parcel.`)
   const holders = [...new Set([...f.use.orders, ...f.use.slips])].filter(other => !box.includes(other))
   if (holders.length) return person(`${number} is already on ${list(holders)}. Check the sticker on ${n}'s parcel.`)
-  return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith], held: [...f.row.held] }
+  return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith], held: [...f.row.held], waiting: [...f.row.waiting] }
 }
 
 export interface PhotoDeps {
@@ -191,10 +192,14 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         plan = planPair(pair, { slip: slipOf.get(pair.order) ?? null, live: liveOf.get(pair.order) ?? null, row: rowOf(n), inRow: inRowOf(n), use, sharing }, shots)
       }
       if (plan.act === 'fulfil' && deps.now() - started > BUDGET_MS) plan = { act: 'person', say: `Not fulfilled in time: type ${number} for ${n} on the hand list.` }
-      // A held order of the parcel stays behind, as the hand list says; the report names it.
-      const stays = (held: readonly string[]) => { for (const other of held) person.add(`${other} is on hold. It does not go with ${number} (${n}'s parcel).`) }
+      // A held order of the parcel stays behind, as the hand list says; one not In progress yet gets the number later, on its
+      // own row. The report names each.
+      const stays = (fulfil: { held: readonly string[]; waiting: readonly string[] }) => {
+        for (const other of fulfil.held) person.add(`${other} is on hold. It does not go with ${number} (${n}'s parcel).`)
+        for (const other of fulfil.waiting) person.add(`Type ${number} for ${other} on the hand list once it is In progress.`)
+      }
       if (plan.act === 'fulfil' && mode === 'shadow') {
-        stays(plan.held)
+        stays(plan)
         would.push(`${[n, ...plan.travelsWith].join(' + ')} ${number}`)
         for (const other of [n, ...plan.travelsWith]) done.set(other, number)
         await note(ids, { order: pair.order, kind: pair.kind, number, outcome: 'would_fulfil', travelsWith: plan.travelsWith })
@@ -203,7 +208,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
       if (plan.act === 'fulfil') {
         const outcome = await fulfilTyped({ orderId: plan.orderId, number, travelsWith: plan.travelsWith }, PHOTO_ACTOR, deps.typed)
         fulfilled += outcome.fulfilled
-        if (outcome.fulfilled) stays(plan.held)
+        if (outcome.fulfilled) stays(plan)
         if (outcome.ok) for (const other of [n, ...plan.travelsWith]) done.set(other, number)
         if (outcome.ok && !outcome.fulfilled) already.add(pair.order)
         const left = outcome.lines.filter(line => !line.sent).map(line => line.say)

@@ -39,7 +39,7 @@ describe('the switch', () => {
 describe('one exact pair (planPair)', () => {
   it('fulfils a D sticker on a D slip that is In progress on the hand list, with the orders its row sends', () => {
     const r = row(10306, 'D tracking', { travelsWith: ['Qimati10307'] })
-    expect(plan(10306, 'D1029635237', { slip: dSlip(10306, [[10307, 'PACK']]), row: r })).toEqual({ act: 'fulfil', orderId: gid(10306), travelsWith: ['Qimati10307'], held: [] })
+    expect(plan(10306, 'D1029635237', { slip: dSlip(10306, [[10307, 'PACK']]), row: r })).toEqual({ act: 'fulfil', orderId: gid(10306), travelsWith: ['Qimati10307'], held: [], waiting: [] })
   })
   it('fulfils a Tirupati sticker on a Tirupati slip', () => {
     expect(plan(10299, '241600516470', { slip: tSlip(10299), row: row(10299, 'Tirupati') })).toMatchObject({ act: 'fulfil', orderId: gid(10299) })
@@ -325,6 +325,13 @@ describe('a window of photographs (judgePhotos)', () => {
     const boxes = [slip(10210, { number: 'X1011864880', boxes: [{ number: 'X1011864881' }] })]
     const both = await judgePhotos([shot('a', ['Qimati10210', 'X1011864880']), shot('b', ['Qimati10210', 'X1011864881'])], 'on', window(boxes, []).deps, URL)
     expect(both).toMatchObject({ waiting: [10210], person: [] })
+  })
+  it('gives each order of the parcel not In progress yet its line, to type the number once it is (review 2 item 5)', async () => {
+    for (const mode of ['on', 'shadow'] as const) {
+      const w = window(slips, [row(10306, 'D tracking', { waiting: ['Qimati10305'] })])
+      const result = await judgePhotos([shot('a', ['Qimati10306', 'D1029635237'])], mode, w.deps, URL)
+      expect(result.person, mode).toEqual(['Type D1029635237 for Qimati10305 on the hand list once it is In progress.'])
+    }
   })
   it('counts an order Shopify already holds as fulfilled, from a pair or a bare order barcode', async () => {
     const w = window(slips, rows, { live: async n => live(n, { shippedAt: 'now', tracking: [{ carrier: 'DTDC', number: n === 10306 ? 'D1029635237' : 'D1', url: null }] }) })
