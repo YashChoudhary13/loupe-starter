@@ -67,8 +67,9 @@ behind `RELEASE_STRIP=on`, and a hold seen after the courier's pickup time that 
   alerts once). Full suite after: 2774 passed, the same 23 files failing; tsc, eslint and next build clean.
   Re-check 5, after merging auto-main 1b434fd: 2043f1d (a parcel exposed to last night's window stays frozen until a morning read
   says unproven), ca29d7c (a mixed answer sends one alert; LateProof's comment), 8909b64 (an order booked alone because the
-  customer's other parcel is frozen prints PACK with its line). Full suite after: 2793 passed, the same 23 files failing; tsc,
-  eslint and next build clean.
+  customer's other parcel is frozen prints PACK with its line), 7487f09 (QC's club pill follows the printed slip), b8b8adf (a
+  rider's page riding on a parcel this request booked is never held back). Full suite after: 2797 passed, the same 23 files
+  failing; tsc, eslint and next build clean. Branch frozen for its reviewer.
 
 **Verified:** `npx tsc --noEmit` and `npx eslint` on the changed files clean. Full `npx vitest run`: 2441 passed, 2 failed,
 69 skipped; the 23 failing files are the same 23 as on main f2cdd69 before the change (database tests without a database,
