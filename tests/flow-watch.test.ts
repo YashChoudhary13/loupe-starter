@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { liveNumbers } from '@/lib/flow/numbers'
 import { addressHash, slipLines, type FlowOrder, type WatchRow } from '@/lib/flow/react'
+import type { Picked } from '@/lib/couriers/proof'
 import type { AlertInput } from '@/lib/flow/types'
 import { KEYS, watch, type WatchDeps } from '@/lib/flow/watch'
 import type { ShopifyClient } from '@/lib/shopify/client'
@@ -37,6 +38,8 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
   const lease = { token: '', until: '' }, print = { at: '2026-12-07T04:00:00Z' as string | null }, printed = new Map<string, string>()
   const copy = <T>(value: T): T => structuredClone(value)
   const fail = { queue: 0, read: 0, cancel: 0, alert: 0 }
+  /** D215 (defect 1b): P3's answers by number; every number asked; the numbers kept as picked up (a `picked_up` cancel row). */
+  const proof = { answers: new Map<string, Picked>(), asked: [] as string[], kept: new Set<string>() }
   const unsettled = () => [...slips.values()].filter(r => !r.settled_at)
   const complete = (r: WatchRow): WatchRow => {
     const on = r.strip.ridesOn?.order
@@ -82,11 +85,16 @@ function world(orders: FlowOrder[], rows: WatchRow[], at = t(-60)) {
     addedPages: async () => ({ waiting: [...pages].filter(key => key.endsWith(':added')).map(key => gid(Number(key.split(':')[0]))), printed: [] }),
     editedRows: async ids => unsettled().filter(r => r.strip.edited === true || ids.includes(r.order_id)).map(complete),
     markEdited: async (id, on) => { const r = slips.get(id)!, strip = { ...r.strip }; if (on) strip.edited = true; else delete strip.edited; r.strip = strip },
+    proof: {
+      read: async (_courier, numbers) => { proof.asked.push(...numbers); return new Map(numbers.map(n => [n, proof.answers.get(n) ?? { state: 'unknown', why: 'not read' }])) },
+      kept: async (_courier, number) => proof.kept.has(number),
+      keep: async input => { proof.kept.add(input.number) },
+    },
   }
   const change = (n: number, at: Date, edit: (o: FlowOrder) => FlowOrder, touch = true) => { const s = shop.get(gid(n))!; s.order = edit(s.order); if (touch) s.updatedAt = at.toISOString() }
   /** What B does when it prints a page: the page leaves the queue, held_at is cleared, a new number may be booked. */
   const printPage = (n: number, kind: string, patch: Partial<WatchRow> = {}, at = t(0)) => { pages.delete(`${n}:${kind}`); printed.set(gid(n), at.toISOString()); Object.assign(slips.get(gid(n))!, { held_at: null }, patch) }
-  return { deps, slips, pages, cancels, alerts, state, events, reads, fail, lease, print, change, printPage }
+  return { deps, slips, pages, cancels, alerts, state, events, reads, fail, lease, print, change, printPage, proof }
 }
 
 describe('watch: the loop around react', () => {
@@ -397,6 +405,7 @@ describe('D215: the late-hold guard in the loop', () => {
     vi.stubEnv('AUTO_FULFIL', autoFulfil)
     try {
       const w = world([order(9801)], [row(9801, 'X9801', booked)])
+      w.proof.answers.set('X9801', { state: 'unproven' }) // DTDC never scanned it (defect 1b: asked first)
       await watch(t(0), w.deps)
       w.change(9801, t(190), hold)
       const seen = [...(await watch(t(195), w.deps)).failed, ...w.cancels]
@@ -406,7 +415,7 @@ describe('D215: the late-hold guard in the loop', () => {
       return { w, seen, night }
     } finally { vi.unstubAllEnvs() }
   }
-  it('AUTO_FULFIL=on: a hold seen at 16:45 keeps its number overnight; the sweep cancels it from 09:00 the next morning', async () => {
+  it('AUTO_FULFIL=on: a hold seen at 16:45 keeps its number overnight; the sweep cancels it from 09:00 the next morning, the courier not having it', async () => {
     const { w, seen, night } = await run(' on ') // serverEnv.autoFulfil trims it
     expect([seen, night]).toEqual([[], []])
     expect([...w.alerts.values()].map(alert => alert.headline)).toEqual(['Qimati9801 was put on hold after 4:30 pm.'])
@@ -432,6 +441,50 @@ describe('D215: the late-hold guard in the loop', () => {
       expect(w.cancels).toEqual([{ number: 'X9810', reason: 'hold' }])
       expect([...w.alerts.keys()]).toEqual(['hold_after_cutoff:9801:2026-12-08:X9801', 'hold_after_cutoff:9801:2026-12-08'])
     } finally { vi.unstubAllEnvs() }
+  })
+})
+
+describe('D215 review, defect 1b: when a late hold\'s wait ends, the courier is asked before its number is cancelled', () => {
+  // The slip printed at 11:30 IST; held at 16:45 (t(195)); the wait ends at 09:00 the next day; the sweep reads it at 09:30 (t(1200)).
+  const late = async (answer: Picked | null, autoFulfil = ' on ') => {
+    vi.stubEnv('AUTO_FULFIL', autoFulfil)
+    try {
+      const w = world([order(9801)], [row(9801, 'X9801', { booked: { X9801: t(-120).toISOString() } })])
+      if (answer) w.proof.answers.set('X9801', answer)
+      await watch(t(0), w.deps)
+      w.change(9801, t(190), hold); await watch(t(195), w.deps)
+      await watch(t(1200), w.deps)
+      return w
+    } finally { vi.unstubAllEnvs() }
+  }
+  it('proven: not cancelled; kept as picked up; the owner and the team are told, once; the next sweep asks nobody', async () => {
+    const at = Date.parse('2026-12-07T11:40:00Z'), w = await late({ state: 'proven', at, by: 'pickup_completed' }) // 17:10 IST
+    expect([w.cancels, w.proof.asked, [...w.proof.kept]]).toEqual([[], ['X9801'], ['X9801']])
+    expect(w.alerts.get('picked_up_while_cancelling:DTDC:X9801')).toEqual({ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:X9801',
+      headline: 'Qimati9801 was put on hold after the pickup time, but DTDC has the parcel (pickup_completed, 5:10 pm on 7 Dec).', lines: ['Its number X9801 is not cancelled.', 'Ask the owner.'], orders: [9801] })
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try { await watch(t(1240), w.deps) } finally { vi.unstubAllEnvs() } // the next sweep
+    expect([w.cancels, w.proof.asked, w.slips.get(gid(9801))!.strip.tracking!.number]).toEqual([[], ['X9801'], 'X9801']) // still live for P3
+  })
+  it('unknown (not read, an unknown event): not cancelled, asked again at the next sweep; "could not be read" once a day', async () => {
+    const w = await late({ state: 'unknown', why: 'an event Loupe does not know: lost_in_hub' })
+    expect([w.cancels, w.proof.asked]).toEqual([[], ['X9801']])
+    expect(w.alerts.get('cancel_failed:DTDC:X9801:unread:2026-12-08')).toEqual({ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X9801:unread:2026-12-08',
+      headline: 'Qimati9801\'s DTDC number X9801 is not cancelled: DTDC could not be read (an event Loupe does not know: lost_in_hub).',
+      lines: ['It was put on hold after the pickup time. Loupe asks DTDC again at the next sweep, every 30 minutes.'], orders: [9801] })
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try { await watch(t(1240), w.deps) } finally { vi.unstubAllEnvs() }
+    expect([w.cancels, w.proof.asked, w.alerts.size]).toEqual([[], ['X9801', 'X9801'], 2]) // the hold's alert and one "could not be read"
+  })
+  it('unproven: cancelled as today, after one read', async () => {
+    const w = await late({ state: 'unproven' })
+    expect([w.cancels, w.proof.asked, [...w.proof.kept]]).toEqual([[{ number: 'X9801', reason: 'hold' }], ['X9801'], []])
+  })
+  it('switch not on: the courier is never asked; the hold cancels at once, as before', async () => {
+    for (const value of ['', 'off', 'shadow']) {
+      const w = await late({ state: 'proven', at: 0, by: 'pickup_completed' }, value)
+      expect([w.cancels, w.proof.asked]).toEqual([[{ number: 'X9801', reason: 'hold' }], []])
+    }
   })
 })
 

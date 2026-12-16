@@ -79,7 +79,7 @@ const doorKey = (alert: Pick<AlertRow, 'kind' | 'key'>): string => `${alert.kind
 
 /** D215: with AUTO_FULFIL on, a late hold's parcel may still be in the office and only the team can take it out: these kinds go
  * to the team as well as to their own channels. */
-const WITH_TEAM: ReadonlySet<AlertKind> = new Set<AlertKind>(['hold_after_cutoff'])
+const WITH_TEAM: ReadonlySet<AlertKind> = new Set<AlertKind>(['hold_after_cutoff', 'picked_up_while_cancelling'])
 const channelsOf = (kind: AlertKind): AlertChannel[] => [...new Set([...ALERT_CHANNELS[kind], ...(WITH_TEAM.has(kind) && serverEnv.autoFulfil === 'on' ? ['team' as const] : [])])]
 
 function newAlert(input: AlertInput, now: Date): NewAlert | null {

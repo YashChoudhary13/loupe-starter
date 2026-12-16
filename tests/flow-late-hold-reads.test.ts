@@ -5,7 +5,7 @@ import type { ShopifyClient } from '@/lib/shopify/client'
  * read against a stand-in that answers like PostgREST (a select returns only the columns it names, `a:b->c->>d` included),
  * so a read that forgets a column fails here. Invented orders and numbers. */
 type Row = Record<string, unknown>
-const db = vi.hoisted(() => ({ tables: { slip_prints: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, reads: [] as string[] }))
+const db = vi.hoisted(() => ({ tables: { slip_prints: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[], number_cancels: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, reads: [] as string[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const path = (row: Row, col: string): unknown => col.split(/->>?/).reduce<unknown>((value, key) => (value && typeof value === 'object' ? (value as Row)[key] : undefined), row)
@@ -18,6 +18,9 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   b.is = (col: string) => { q.filters.push(row => path(row, col) == null); return b }
   b.not = (col: string) => { q.filters.push(row => path(row, col) != null); return b }
   b.in = (col: string, values: unknown[]) => { q.filters.push(row => values.map(String).includes(String(path(row, col)))); return b }
+  b.limit = () => b
+  // number_cancels' unique (shop_domain, courier, number), as `ignoreDuplicates` meets it
+  b.upsert = (row: Row) => { if (!db.tables[table]!.some(other => other.shop_domain === row.shop_domain && other.courier === row.courier && other.number === row.number)) db.tables[table]!.push(row); db.reads.push(`${table}:upsert`); return Promise.resolve({ data: null, error: null }) }
   b.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: db.tables[table]!.filter(row => q.filters.every(test => test(row))).map(pick), error: null }).then(resolve)
   return b
 } }) }))
@@ -28,6 +31,7 @@ const client = { config: { storeDomain: 'shop' } } as unknown as ShopifyClient
 const deps = () => supabaseWatchDeps(client, async () => 'raised')
 beforeEach(() => {
   db.reads.length = 0
+  db.tables.number_cancels = []
   // Printed PACK at 10:30 IST with X100; held, released and printed again by the button at 17:00 IST with X200 (X100 cancelled).
   db.tables.slip_prints = [{ id: 'r1', shop_domain: 'shop', order_id: gid(9801), order_name: 'Qimati9801', order_number: 9801, mark: 'PACK', printed_at: '2026-12-07T05:00:00Z', window_day: '2026-12-07', held_at: null, address_key: 'k', lines: [], settled_at: null,
     strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number: 'X200', addressKey: 'k', cancelled: ['X100'], boxes: [{ number: 'X201' }] } } }]
@@ -37,7 +41,7 @@ beforeEach(() => {
     { shop_domain: 'shop', order_id: gid(9801), kind: 'box', booked_number: 'X201', printed_at: null }, // booked, not printed yet
   ]
 })
-afterEach(() => { vi.unstubAllEnvs() })
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('D215: the watcher reads when each live number\'s page printed', () => {
   it('AUTO_FULFIL=on: each live number with the print time of the page that booked it; one not printed is left out', async () => {
@@ -49,5 +53,26 @@ describe('D215: the watcher reads when each live number\'s page printed', () => 
     const [row] = await deps().rowsOf([gid(9801)])
     expect(row!.booked).toBeUndefined()
     expect(db.reads.some(read => read.startsWith('slip_pages:'))).toBe(false)
+  })
+})
+
+describe('D215 review, defect 1b: the watcher\'s proof, given only with AUTO_FULFIL on', () => {
+  it('off or shadow: no proof at all, so no courier is ever read', () => {
+    for (const value of ['', 'off', 'shadow']) { vi.stubEnv('AUTO_FULFIL', value); expect(deps().proof).toBeUndefined() }
+  })
+  it('on: P3\'s strict proof read with the DTDC key (a pretend DTDC here), and the number kept as a picked_up cancel, once', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on'); vi.stubEnv('DTDC_API_KEY', 'test-key')
+    const asked: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => { asked.push(String(url)); return new Response(JSON.stringify({ status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.parse('2026-12-07T11:40:00Z') }] }), { status: 200 }) })
+    const proof = deps().proof!
+    expect((await proof.read('DTDC', ['X200'], new Map([['X200', Date.parse('2026-12-07T05:00:00Z')]]))).get('X200')).toEqual({ state: 'proven', at: Date.parse('2026-12-07T11:40:00Z'), by: 'pickup_completed' })
+    expect(asked).toHaveLength(1); expect(asked[0]).toContain('reference_number=X200')
+    expect((await proof.read('Delhivery', ['53190000000001'], new Map())).get('53190000000001')).toEqual({ state: 'unknown', why: 'Delhivery is not set up in Loupe' }) // no key: never read
+    expect(await proof.kept('DTDC', 'X200')).toBe(false)
+    const keep = { orderId: gid(9801), orderNumber: 9801, courier: 'DTDC' as const, number: 'X200', reason: 'hold' as const, by: 'order-watch' }
+    await proof.keep(keep); await proof.keep(keep)
+    expect(db.tables.number_cancels).toEqual([expect.objectContaining({ number: 'X200', state: 'picked_up', reason: 'hold', order_number: 9801 })])
+    expect(await proof.kept('DTDC', 'X200')).toBe(true)
+    expect(db.tables.slip_prints[0]!.strip).toMatchObject({ tracking: { number: 'X200' } }) // kept live on the slip
   })
 })

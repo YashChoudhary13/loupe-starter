@@ -511,4 +511,11 @@ describe('D215: the late-hold alert reaches the team with AUTO_FULFIL=on', () =>
     expect(store.rows[1]!.channels).toEqual(['owner'])
     expect(doorPosts()).toHaveLength(1)
   })
+  it('review, defect 1b: a late hold\'s parcel found with the courier is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
+    const found = { kind: 'picked_up_while_cancelling' as const, key: 'picked_up_while_cancelling:DTDC:X1011849386', headline: 'Qimati9801 was put on hold after the pickup time, but DTDC has the parcel (pickup_completed, 5:10 pm on 7 Dec).', lines: ['Its number X1011849386 is not cancelled.', 'Ask the owner.'], orders: [9801] }
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    try { await raise(found, deps()) } finally { vi.unstubAllEnvs() }
+    await raise({ ...found, key: 'picked_up_while_cancelling:DTDC:X1011849387' }, deps())
+    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner']])
+  })
 })
