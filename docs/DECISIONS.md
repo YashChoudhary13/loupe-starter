@@ -5327,7 +5327,8 @@ migration.
     the day's whole (Delhivery has no call to change a count).
   - the morning rescue, on a pickup day (not Sunday), runs 08:30 up to and including 13:00: earlier days' parcels still
     wait and today has no pickup id (the evening request was refused or never ran) → today's 14:00 pickup. The only time
-    today is asked for.
+    today is asked for. The 12:00 minutes (11:55 to 12:05) belong to the 12:00 check's own rescue; the wallet job's run then
+    asks nothing, so the two never send today's request together.
   - in the office: Delhivery numbers booked by pages printed in the last 7 days that their slips still carry (the booking
     record), minus those Delhivery's track shows picked up, delivered, returned or cancelled; a number its answer leaves out
     still waits. A read that fails, or names none of them, counts nothing: no request, alert reason TRACK. Not Shopify's

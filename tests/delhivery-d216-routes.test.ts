@@ -75,6 +75,17 @@ describe('the 12:00 route hands the check Delhivery\'s track only with DELHIVERY
     await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_API_KEY: 'k' })
     expect(mocks.pickupDeps).toHaveBeenLastCalledWith(true, undefined)
   })
+  it('final look 1: at 12:00 one request in all from the wallet job and the 12:00 check together; at 11:30 and 12:30 the wallet job still rescues', async () => {
+    const env = { DELHIVERY_BOOKING: 'on', DELHIVERY_PICKUP: 'on', DELHIVERY_API_KEY: 'k' }
+    vi.setSystemTime(new Date('2026-12-17T12:00:00+05:30')) // yesterday's parcel waits, no pickup stored for today
+    await Promise.all([call(WALLET, 'delhivery-wallet', env), call(PICKUP, 'pickup-check', env)])
+    expect(mocks.requests).toEqual([['2026-12-17', 1]])
+    for (const time of ['11:30', '12:30']) {
+      mocks.requests.length = 0; vi.setSystemTime(new Date(`2026-12-17T${time}:00+05:30`))
+      expect(await (await call(WALLET, 'delhivery-wallet', env)).json()).toMatchObject({ pickup: { day: '2026-12-17', parcels: 1, id: 900000101 } })
+      expect(mocks.requests).toEqual([['2026-12-17', 1]])
+    }
+  })
   it('review 2 (C): at 12:00 with the switch on, the check runs the morning rescue first; off, it never asks Delhivery', async () => {
     vi.setSystemTime(new Date('2026-12-17T12:00:00+05:30')) // yesterday's parcel waits, no pickup stored for today
     await call(PICKUP, 'pickup-check', { DELHIVERY_BOOKING: 'on', DELHIVERY_API_KEY: 'k' })

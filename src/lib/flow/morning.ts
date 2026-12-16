@@ -352,6 +352,16 @@ export const EVENING_FROM = 16 * 60 + 25
 export const RESCUE_FROM = 8 * 60 + 25
 export const RESCUE_UNTIL = 13 * 60 + 5
 export const PICKUP_ACTOR = 'delhivery-pickup'
+/** Final look 1: the minutes the 12:00 check owns (its cron and the wallet job's 12:00 run fire together). The wallet job asks
+ * no rescue in them; the check runs its own (`check`). */
+const CHECK_FROM = PICKUP_BY - 5, CHECK_UNTIL = PICKUP_BY + 5
+/** The day `ensurePickup` asks for at this moment: from the 16:30 run the next working day's; on a pickup day from 08:30 up
+ * to and including 13:00 today's (in the 12:00 minutes only for the check); otherwise none. */
+export function pickupAskedFor(now: Date, check = false): string | null {
+  const today = istDay(now), minutes = istMinutes(now)
+  if (minutes >= EVENING_FROM) return nextWorkingDay(today)
+  return minutes >= RESCUE_FROM && minutes <= RESCUE_UNTIL && pickupDay(today) && (check || minutes < CHECK_FROM || minutes >= CHECK_UNTIL) ? today : null
+}
 const dayLabel = (day: string) => new Date(`${day}T12:00:00+05:30`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
 export interface PickupRequestDeps extends Pick<PickupMarkDeps, 'state' | 'saveOnce' | 'record'> {
   waiting: NonNullable<PickupDeps['waiting']>
@@ -365,13 +375,14 @@ export interface PickupRequestDeps extends Pick<PickupMarkDeps, 'state' | 'saveO
  *   and not shown picked up; before 16:30 nothing is asked for tomorrow, so the count is the day's whole;
  * - the morning rescue, on a pickup day, from 08:30 up to and including 13:00: earlier days' parcels still wait and today has
  *   no pickup id (the evening request was refused or never ran) → today's 14:00 pickup. The only time today is asked for.
+ *   In the 12:00 minutes only when the 12:00 check calls it (`check`), so the two jobs never both send today's request.
  * An id is stored under `pickup:delhivery:<day>` only for the day Delhivery's answer names, and never asked again for a day
  * that has one. A failed track read counts nothing (TRACK). Every failure is one alert a day per reason, asked again at the
  * next run (Delhivery answers a repeat with the same pickup). */
-export async function ensurePickup(now: Date, deps: PickupRequestDeps): Promise<Record<string, unknown>> {
-  const today = istDay(now), minutes = istMinutes(now), evening = minutes >= EVENING_FROM
-  if (!evening && !(minutes >= RESCUE_FROM && minutes <= RESCUE_UNTIL && pickupDay(today))) return { day: today, skipped: 'no pickup is asked for at this hour' }
-  const day = evening ? nextWorkingDay(today) : today, when = dayLabel(day)
+export async function ensurePickup(now: Date, deps: PickupRequestDeps, { check = false }: { check?: boolean } = {}): Promise<Record<string, unknown>> {
+  const today = istDay(now), minutes = istMinutes(now), day = pickupAskedFor(now, check)
+  if (!day) return { day: today, skipped: minutes >= CHECK_FROM && minutes < CHECK_UNTIL && pickupDay(today) ? 'the 12:00 check asks for today at this minute' : 'no pickup is asked for at this hour' }
+  const evening = day !== today, when = dayLabel(day)
   if (await deps.state(pickupKey(day))) return { day, stored: true }
   const next = evening
     // Review 2 (B): the rescue runs on the asked day itself, Monday after a Saturday evening.

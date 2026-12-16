@@ -219,6 +219,14 @@ describe('rule 4 (lead\'s ruling): the morning rescue asks for today\'s 14:00 pi
     expect(await ensurePickup(wed('09:00'), none.deps)).toEqual({ day: '2026-12-16', parcels: 0 })
     expect([late.requests, sunday.requests, stored.requests, none.requests]).toEqual([[['2026-12-16', 1]], [], [], []])
   })
+  it('final look 1: the 12:00 minute is the 12:00 check\'s: the wallet job\'s run asks nothing then, the check\'s own rescue does', async () => {
+    const w = pickupWorld([earlier(10300, '53190000000009')])
+    for (const time of ['11:55', '12:00', '12:04']) expect(await ensurePickup(wed(time), w.deps)).toEqual({ day: '2026-12-16', skipped: 'the 12:00 check asks for today at this minute' })
+    expect(w.requests).toEqual([])
+    expect(await ensurePickup(wed('12:00'), w.deps, { check: true })).toMatchObject({ day: '2026-12-16', parcels: 1 })
+    const half = pickupWorld([earlier(10300, '53190000000009')]), later = pickupWorld([earlier(10300, '53190000000009')])
+    expect([await ensurePickup(wed('11:30'), half.deps), await ensurePickup(wed('12:30'), later.deps)]).toMatchObject([{ parcels: 1 }, { parcels: 1 }])
+  })
   it('a refusal says what comes next: every 30 minutes until 1 pm, then Delhivery One before 2 pm', async () => {
     const refusal = () => new CourierError('account', 'Delhivery refused the pickup: Client wallet balance is 1.0 which is less than 500.0', 'WALLET')
     const w = pickupWorld([earlier(10300, '53190000000009')], [refusal(), refusal()], {}, 0)
