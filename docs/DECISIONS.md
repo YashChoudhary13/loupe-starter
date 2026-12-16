@@ -5440,6 +5440,33 @@ doubt nothing is fulfilled and the owner gets an alert: a missed fulfilment cost
   run after 16:35 (3 or more Delhivery after 12:00): one alert a day (`left_without_scan:auto:unread:<courier>:<day>`).
   No new alert kind: the `flow_alerts` kind check would need a migration. The morning check counts the orders of
   `left_without_scan:auto:` alerts as told (`toldOrders`), so no order is alerted twice.
+- **Partner round 4 (16 Dec evening, lead's rulings; AUTO stays shadow on 17 Dec).**
+  - *Late page anchored on departure (failure 2).* The 2 h / 4 h window stays, and any page of any order of the parcel
+    printed at or after the first moment the parcel could have left is late: DTDC from 15:00 IST, Delhivery from 11:30
+    (`LEAVES_FROM`, `leftFrom`: that window start on the day the number's slip printed, or the print itself when later). The
+    values are P1's coming cutoff constants, kept in auto.ts until they land in flow/react.ts and are imported. A page still
+    waiting to print (queued, working, red, a question: a held release, a `PROOF_*` page) is late too, and a quiet page counts.
+    The alert is the late page's.
+  - *The checked parcel is the sent parcel (failure 6).* The read-only run reports the orders the engine put in the parcel
+    (its row reads) and the carrying slip's boxes. Boxes other than those whose scans were read stop the parcel at the check
+    and again at the send (`heldTo`: the live engine's first read, before any write), and every live send carries the parcel
+    as checked, a direct send too, so the engine answers `Changed` and sends nothing when an order joined or left: one alert,
+    reason `changed`. A partner already fulfilled with another number is not "already": the whole parcel is the owner's.
+  - *The Type box only for an R7.8 partner (failure 6).* Typed and confirmed, the scan has none of the job's checks, so the
+    alert names it only when an R7.8 partner is the one thing that fails (checked after the late-page rule too); every other
+    alert ends "Ask the owner." (a partner, a failed send, a changed parcel, a club with the switch off, a silent courier),
+    a late page keeps its own line (check the pieces, hold the order, then type), a stop its own sentence.
+  - *Starvation (failure 7).* A number counts as asked only when the courier was really sent it, and its `askedAt` moves
+    only when the courier answered for it. A parcel waiting on a box (one proven, one not) keeps those boxes (`boxes`), has
+    its own day-report line and one alert at the 08:50 run while it waits (reason `box_waits`).
+  - *Shadow is the trial beside the staff's scan.* In shadow a parcel whose row was settled today is still read; once its
+    courier proves it, a parcel someone else fulfilled gets the job's own checks once (`auto.after_staff`: `send`, `held`,
+    `kept`, `late_page`), then is read no more. The 21:05 note in shadow adds the trial (`trialOf`): would send and staff sent
+    the same number (and with other orders), would send and staff did not, staff sent and the job would not (by reason), with
+    the courier and sent by nobody, staff sent with no courier scan read. `scripts/auto-trial.ts <day>` prints the lists in
+    full, read only. The day report lives in `auto-report.ts` now (auto.ts under 500 lines).
+  - *Not covered here:* a hold placed and lifted between two watcher reads leaves no mark and no page, so neither the job nor
+    the scan sees it (P1's watcher, or Shopify's hold history, would have to).
 - **Events** (entity `order_flow`, actor `courier scan`): `auto.fulfilled` with the proof event and time, `auto.skipped`
   with the reason (when a number's decision changes), `auto.would_fulfil` in shadow, `auto.run` per run. `auto:last` in
   `order_flow_state` keeps each looked-at number's decision: `wait` (no proof yet; with a proof, the run had no time),
