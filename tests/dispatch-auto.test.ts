@@ -37,7 +37,7 @@ function setup({ orders, slips, trails = {}, pages, mode = 'on', settled = [] }:
     state: async key => state.get(key) ?? null, save: async (key, value) => { state.set(key, structuredClone(value)) },
     alert: async input => { alertCalls.push(input); if (raised.has(input.key)) return 'already'; raised.set(input.key, input); return 'raised' },
     record: async (event, detail, by) => { events.push({ event, detail, by }) },
-    clock: () => 0, sleep: async () => {},
+    guard: vi.fn(async () => null), clock: () => 0, sleep: async () => {},
   }
   return { w, deps, events, raised, alertCalls, last: () => (state.get(STATE_KEY) as AutoState).numbers, named: (event: string) => events.filter(item => item.event === event) }
 }
@@ -249,6 +249,27 @@ describe('launch scope (17 Dec): only a plain single parcel goes; clubs and parc
   it('shadow: a club is recorded as skipped, nobody is alerted', async () => {
     const s = club(shopOrder(1), 'In progress', { mode: 'shadow' })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1 }); expect(s.alertCalls).toEqual([])
+  })
+})
+
+describe('the late-hold guard\'s marks (D215): never automatic', () => {
+  it('a hold mark still pending (its release page waits) or a number the guard kept: one alert that sends staff to the owner, even with Shopify In progress', async () => {
+    for (const [mark, why] of [['held', /^Why: Qimati1 was put on hold and its release page has not printed yet, though Shopify shows it In progress\.$/], ['kept', /^Why: Its number X1000000001 was kept live after a late hold\.$/]] as const) {
+      const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
+      s.deps.guard = vi.fn(async () => mark)
+      expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, fulfilled: 0 })
+      expect([...s.raised.values()]).toEqual([{ kind: 'left_without_scan', key: `left_without_scan:auto:1:${X}:${mark}`, orders: [1], headline: `DTDC has parcel ${X}; Qimati1 was not fulfilled.`, lines: [expect.stringMatching(why), OWNER] }])
+      expect(s.deps.guard).toHaveBeenCalledWith({ orderId: gid(1), courier: 'DTDC', number: X }); expect(s.w.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('shadow: recorded, nobody alerted; a guard read that fails decides nothing', async () => {
+    const quiet = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
+    quiet.deps.guard = async () => 'held'
+    await autoFulfil(NOW, quiet.deps)
+    expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(quiet.alertCalls).toEqual([])
+    const failing = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
+    failing.deps.guard = async () => { throw new Error('The courier scan job could not read its rows.') }
+    expect(await autoFulfil(NOW, failing.deps)).toMatchObject({ errors: 1, fulfilled: 0 }); expect(failing.last()[X]).toMatchObject({ decision: 'error' })
   })
 })
 

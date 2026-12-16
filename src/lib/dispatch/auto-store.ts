@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { delhiveryTrailsOf, dtdcTrails } from '@/lib/couriers/proof'
 import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
+import { isKept } from '@/lib/flow/cancels'
 import { daySummary } from '@/lib/flow/dispatch-views'
 import { supabaseMorningDeps } from '@/lib/flow/morning-store'
 import { sendTelegram, telegramHtml } from '@/lib/flow/telegram'
@@ -53,6 +54,11 @@ export function autoDeps(mode: AutoMode): AutoDeps {
       return first
     },
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
+    guard: async ({ orderId, courier, number }) => {
+      const [row] = await read<{ held_at: string | null }>(supabaseServer().from('slip_prints').select('held_at').eq('shop_domain', domain).eq('order_id', orderId).limit(1))
+      if (row?.held_at) return 'held'
+      return (await isKept(courier, number)) ? 'kept' : null
+    },
     trails: { ...(apiKey ? { DTDC: dtdcTrails(apiKey) } : {}), ...(delhiveryKey ? { Delhivery: delhiveryTrailsOf(delhiveryKey) } : {}) },
   }
 }

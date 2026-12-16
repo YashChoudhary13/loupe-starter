@@ -56,7 +56,8 @@ const ERRORS_TOLD = 3
 export interface AutoParcel { number: string; courier: CourierId; read: CourierId; mismatch: boolean; boxes: string[]; order: number; orderId: string; orders: number[]; printed: string }
 export interface PageFact { order_id: string; booked_number: string | null; batch_id: string | null; printed_at: string }
 /** `errors`: its checks failed on 3 runs in a row (a read of Loupe's or Shopify's, never the courier's). */
-export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors'
+/** `held`, `kept`: the late-hold guard's marks on the carrying order (D215): a release page waits, or a number kept live. */
+export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors'
 const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null)
 
@@ -188,6 +189,9 @@ export interface AutoDeps {
   trails: Partial<Record<CourierId, TrailRead>>
   /** The scan engine's live deps; the read-only run wraps them. */
   scan: ScanDeps
+  /** The late-hold guard's marks on the carrying order (D215), read fresh: its slip row's pending hold mark (`held_at`: a
+   * release page waits), or its number kept live (a `picked_up` cancel row); null for neither. */
+  guard(parcel: { orderId: string; courier: CourierId; number: string }): Promise<'held' | 'kept' | null>
   state(key: string): Promise<unknown>
   save(key: string, value: unknown): Promise<void>
   alert(input: AlertInput): Promise<'raised' | 'already' | 'failed'>
@@ -280,6 +284,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     // Proven, but the run's time is used up: picked up, decided at the next run.
     if (clock() >= start + RUN_MS) { set('wait', { proof }); n.later++; continue }
     try {
+      // The guard's marks: Shopify may show it In progress while its release page still waits, or its number was kept live.
+      const mark = await deps.guard({ orderId: p.orderId, courier: p.read, number: p.number })
+      if (mark) { await skip(mark, mark === 'held' ? `Qimati${p.order} was put on hold and its release page has not printed yet, though Shopify shows it In progress.` : `Its number ${p.number} was kept live after a late hold.`, proof); continue }
       const dry = await dryScan(p.number, deps.scan)
       // A partner the engine finds that the booking record did not show: a club too, never confirmed by the job.
       if (!CLUBS_BY_JOB && dry.outcome.confirm) { await skip('club', clubSay(), proof); continue }
