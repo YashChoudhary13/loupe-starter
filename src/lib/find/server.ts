@@ -281,8 +281,11 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   return { duplicate: false }
 }
 
-/** How long the end of a window waits for the decoding queue, and a decode for its photograph from storage. */
-export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000 }
+/** How long the end of a window waits for the decoding queue, and a decode for its photograph from storage; `pauseMs`
+ * between the report's messages (the bot answers Loupe before it sends to WhatsApp, so back-to-back messages can arrive
+ * out of order). Five messages add 8 s after the decisions, inside the time the 60 s budget leaves before Cloudflare's
+ * 100 s. */
+export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000, pauseMs: 2_000 }
 let decoding: Promise<void> = Promise.resolve()
 const decodingNow = new Set<string>() // photographs handed in and not decoded yet
 /** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it, a while at most). */
@@ -478,8 +481,11 @@ export async function finishWindow(windowId: string, note: string | null = null)
     const { data: first } = await db.from('parcel_windows').select('report, report_sent').eq('id', windowId).maybeSingle<{ report: string | null; report_sent: boolean | null }>()
     return { report: first?.report ?? report, sent: first?.report_sent === true }
   }
-  let sent = true // every message, in order; one that fails does not stop the rest
-  for (const part of parts) sent = (await sendWindowReport(window.reply_to, window.phone_number_id, part)) && sent
+  let sent = true // every message, in order, a pause between them; one that fails does not stop the rest
+  for (const [at, part] of parts.entries()) {
+    if (at) await after(WINDOW_WAITS.pauseMs)
+    sent = (await sendWindowReport(window.reply_to, window.phone_number_id, part)) && sent
+  }
   if (sent) {
     const { error: sentError } = await db.from('parcel_windows').update({ report_sent: true }).eq('id', windowId)
     if (sentError) console.error('find: the report was sent, but that was not recorded:', sentError.message)

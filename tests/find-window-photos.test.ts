@@ -64,6 +64,7 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 
 import { claimWindow, decodedSoFar, finishWindow, gateWindow, storeWindowPhoto, WINDOW_WAITS } from '@/lib/find/server'
+const PAUSE_AS_SHIPPED = (WINDOW_WAITS as { pauseMs?: number }).pauseMs
 import { WAITING_FOR_CLAUDE } from '@/lib/find/query'
 
 const KEY = { window: '919800000001-1765880000000', to: '919800000001', phoneNumberId: '1234567890' }
@@ -87,6 +88,7 @@ async function store(texts: string[], filename = 'wa-1.jpg') {
 beforeEach(() => {
   db.window = { id: KEY.window, reply_to: KEY.to, phone_number_id: KEY.phoneNumberId, created_at: '2026-12-16T11:00:00Z', ended_at: '2026-12-16T11:30:00Z', claimed_at: null, claims: 1, reported_at: null, report: null, report_sent: null }
   db.staleWindow = null; db.rows = []; db.events = []; db.writes = []; db.eventFails = false; mocks.objects.clear(); mocks.reads = []
+  Object.assign(WINDOW_WAITS, { pauseMs: 0 }) // no pause between a test's messages, unless the test says so
   mocks.slips.mockReset().mockResolvedValue([clubSlip])
   mocks.judge.mockReset()
   vi.stubEnv('AUTH_BASE_URL', 'https://loupe.example')
@@ -305,6 +307,21 @@ describe('the end of the window (finishWindow)', () => {
     expect(texts.join('\n\n')).toBe(report) // every message tried, in order, the third after the failed second
     expect(sent).toBe(false)
     expect(db.writes.some(write => write.table === 'parcel_windows' && (write.value as { report_sent?: boolean }).report_sent === true)).toBe(false)
+    vi.unstubAllGlobals()
+  })
+  it('pauses 2 s between the report\'s messages: the bot answers Loupe before it sends, so they would cross', async () => {
+    expect(PAUSE_AS_SHIPPED).toBe(2_000)
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    vi.stubEnv('BOT_TRACKING_WEBHOOK_URL', 'https://bot.example/webhook/tracking-report')
+    vi.stubEnv('BOT_WEBHOOK_SECRET', 'secret')
+    Object.assign(WINDOW_WAITS, { pauseMs: 120 })
+    const at: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async () => { at.push(Date.now()); return new Response(null, { status: 200 }) }))
+    db.rows = rows
+    mocks.judge.mockResolvedValue({ ...result, person: Array.from({ length: 60 }, (_, n) => `Qimati${10000 + n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`) })
+    await finishWindow(KEY.window)
+    expect(at.length).toBeGreaterThan(1)
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(110)
     vi.unstubAllGlobals()
   })
   it('off: today\'s report, and the photographs are not decided', async () => {
