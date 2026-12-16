@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { dtdcTrails, type Trail } from '@/lib/couriers/proof'
+import { dtdcTrails, type Picked, type Trail } from '@/lib/couriers/proof'
+import { printSlips } from '@/lib/slips/print'
+import { order as slipOrder, printWorld, seedRow, T0 as SEEDED } from './helpers/print-world'
 import { ACTOR, autoFulfil, beforeScan, courierScan, dryScan, latePage, parcelsOf, plainOf, RUN_MS, STATE_KEY, type AutoDeps, type AutoMode, type AutoParcel, type AutoState, type DryAnswer, type PageFact } from '@/lib/dispatch/auto'
 import { OrderUnavailableError, type DispatchOrderDetail } from '@/lib/dispatch/types'
 import { digests, toldOrders, type MorningSlip } from '@/lib/flow/morning'
@@ -273,6 +275,25 @@ describe('the late-hold guard\'s marks (D215): never automatic', () => {
   })
 })
 
+describe('P1\'s proven release (D215, the partner\'s "proven release" seam)', () => {
+  it('a release P1 settles quietly, with no paper, is never a late page: the parcel goes', async () => {
+    // P1's own print run: Qimati1 printed with X1000000001 at 10:30 IST, held at 16:50, lifted; at 17:40 its released page
+    // asks the courier, which has the parcel, so it settles quietly: printed, in no batch, nothing for the desk.
+    const pw = printWorld({ open: [slipOrder(1)] })
+    seedRow(pw, slipOrder(1), { carrier: 'DTDC', tracking: { number: X, addressKey: 'k', ref: 'Qimati1' } }, SEEDED.toISOString(), 'PACK', { held_at: '2026-12-07T11:20:00Z' })
+    pw.state.pages.get('seedpageQimati1')!.booked_number = X
+    pw.deps.pickedUp = async (_courier, numbers) => new Map(numbers.map(n => [n, { state: 'proven', at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' } as Picked]))
+    pw.state.now = new Date('2026-12-07T12:10:00Z')
+    await pw.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'released', by: 'order-watch' })
+    expect(await printSlips('staff', null, pw.deps)).toMatchObject({ printed: 0, batchId: null })
+    const pages: PageFact[] = pw.pagesOf(1).filter(p => p.printed_at).map(p => ({ order_id: p.order_id, booked_number: p.booked_number, batch_id: p.batch_id, printed_at: p.printed_at! }))
+    expect(pages).toContainEqual({ order_id: gid(1), booked_number: null, batch_id: null, printed_at: '2026-12-07T12:10:00.000Z' })
+    expect(latePage(pages, X, [{ id: gid(1), name: 'Qimati1', printed: SEEDED.toISOString() }], { at: ms('2026-12-07T11:40:00Z'), by: 'pickup_completed' }, 'DTDC')).toBeNull()
+    const s = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages })
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1, skipped: 0 })
+  })
+})
+
 describe('the carrying order\'s own pages', () => {
   it('items added on a page printed after its slip, less than 2 hours before the pickup scan: alert; 2 hours or more before: it goes', async () => {
     const make = (printed: string) => setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED }, pages: [page(1, PRINTED, 'b1', X), page(1, printed, 'b2')] })
@@ -427,7 +448,7 @@ describe('the rules, one by one', () => {
     expect(latePage([booking, page(1, PRINTED, 'b1')], X, send, proof, 'DTDC')).toBeNull()
     expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b1')], X, send, proof, 'DTDC')).toBeNull() // the same print
     expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', 'b2')], X, send, proof, 'DTDC')).toMatchObject({ name: 'Qimati1', say: expect.stringMatching(/^Qimati1's page printed at .*less than 2 hours before DTDC's pickup scan/) })
-    expect(said(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC'))).toMatch(/^Qimati1's page printed at/) // a quiet page
+    expect(latePage([booking, page(1, '2026-12-07T11:00:00Z', null)], X, send, proof, 'DTDC')).toBeNull() // a quiet page: no paper
     expect(latePage([booking, page(1, '2026-12-07T09:55:00Z', 'b2')], X, send, proof, 'DTDC')).not.toBeNull()
     expect(latePage([booking, page(1, '2026-12-07T09:54:00Z', 'b2')], X, send, proof, 'DTDC')).toBeNull() // 2 hours before
     expect(latePage([page(1, '2026-12-07T04:00:00Z', 'b0'), booking], X, send, proof, 'DTDC')).toBeNull() // printed before the booking

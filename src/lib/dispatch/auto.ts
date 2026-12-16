@@ -136,14 +136,15 @@ export function plainOf({ outcome, wrote }: DryAnswer, carrying: { id: string; n
 /** The late-page rule, pure. An order about to be sent whose latest page printed in another print than the page that booked
  * the number, later than it, and less than 2 hours before the courier's pickup scan (4 hours when the first proof is a later
  * event) may be missing from the box: a rider that joined, a hold released into the parcel, items added. A row printed
- * before the print queue has no pages: its own print stands in. */
+ * before the print queue has no pages: its own print stands in. A page settled quietly (no batch: P1's proven release, a
+ * quiet ride) put no paper in the office, so it is never a late page (partner round 3, "proven release"). */
 export function latePage(pages: readonly PageFact[], number: string, send: readonly { id: string; name: string; printed: string | null }[], proof: { at: number; by: string }, courier: CourierId): { name: string; say: string } | null {
   const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS
-  const time = (page: PageFact) => Date.parse(page.printed_at)
-  const booking = pages.filter(page => page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
+  const time = (page: PageFact) => Date.parse(page.printed_at), paper = pages.filter(page => page.batch_id !== null)
+  const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(a) - time(b))[0]
   const bookedAt = booking ? time(booking) : -Infinity
   for (const order of send) {
-    const latest = pages.filter(page => page.order_id === order.id).sort((a, b) => time(b) - time(a))[0]
+    const latest = paper.filter(page => page.order_id === order.id).sort((a, b) => time(b) - time(a))[0]
     const printed = latest ? time(latest) : order.printed ? Date.parse(order.printed) : NaN
     if (Number.isNaN(printed)) return { name: order.name, say: `Loupe cannot tell when ${order.name}'s slip printed.` }
     const together = !!latest && !!booking && latest.batch_id !== null && latest.batch_id === booking.batch_id
