@@ -208,7 +208,7 @@ export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null
 /** ED2 (lead, 8 Dec), the watcher's own rule at every door: edited when the slip row carries `edited: true`, or the order's
  * lines as just read differ from the lines its slip stored (`lineChanges` over `slipLines`, as the watcher compares them).
  * This closes the gap before the watcher's pass, and holds when the watcher is down. Never compared: a row without stored
- * lines (old code), lines not read or not on one page (the flag alone decides). A cancelled order's own rule ranks first at
+ * lines (old code), lines not read or incomplete (the page cap separately stops fulfilment). A cancelled order's own rule ranks first at
  * every door (the scan's cancelled line, `planPush` at the typed push), so what this says about it is never used. */
 export function editedNow(flag: boolean, stored: readonly StoredLine[] | null | undefined, fresh: DispatchOrderDetail): boolean {
   if (flag) return true

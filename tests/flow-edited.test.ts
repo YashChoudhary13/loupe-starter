@@ -251,8 +251,7 @@ async function hand() {
   await print(w)
   return { w, e: watcher(w) }
 }
-/** By hand over the slips as they stand, the orders as Shopify has them (their lines as `readDispatchOrder` reads them, all on
- * one page unless `complete` is false) and the pages waiting in Print slips. */
+/** By hand over the slips as they stand, the Shopify lines (complete unless capped) and the pages waiting in Print slips. */
 function byHand(w: World, n: number, travelsWith: number[], held: number[] = [], cancelled: number[] = [], complete = true) {
   const lines = (m: number) => [...w.state.open, ...w.state.other].find(o => num(o.name) === m)!.lines
   const s = scanWorld([7401, 7402, 7403].map(m => shopOrder(m, held.includes(m) ? 'ON_HOLD' : 'IN_PROGRESS', { ...(cancelled.includes(m) ? { cancelledAt: T0.toISOString() } : {}), lines: lines(m), linesComplete: complete })), rows(w))
@@ -307,12 +306,14 @@ describe('ED2 (lead): By hand also compares the lines itself, as the watcher doe
     own.e.change(7401, o => added(o)); own.e.cancel(7401)
     expect((await byHand(own.w, 7401, [7402, 7403], [], [7401])).say).toBe('Qimati7401 is cancelled. Do not send it.')
   })
-  it('a row printed by the old code (no lines), or lines that did not all arrive: the flag alone decides', async () => {
-    for (const old of [true, false]) { // the old code's rows; or Shopify's lines on more than one page (`linesComplete` false)
+  it('refuses a read at the page cap and uses the flag alone for legacy slips without lines', async () => {
+    for (const old of [true, false]) {
       const { w, e } = await hand()
       e.change(7401, o => added(o)); e.change(7403, o => added(o, 2))
       if (old) for (const m of [7401, 7403]) w.state.rows.get(gid(m))!.lines = null
-      expect((await byHand(w, 7401, [7402, 7403], [], [], old)).sent).toEqual(['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403'])
+      const result = await byHand(w, 7401, [7402, 7403], [], [], old)
+      if (old) expect(result.sent).toEqual(['fulfil fo7401', 'fulfil fo7402', 'fulfil fo7403'])
+      else expect(result).toMatchObject({ sent: [], say: expect.stringContaining('too large') })
     }
     const { w, e } = await hand(), r = w.state.rows.get(gid(7401))!
     e.change(7401, o => added(o)); r.lines = null; r.strip = { ...r.strip, edited: true } // a flag on a row without lines

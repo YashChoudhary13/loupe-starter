@@ -2,12 +2,15 @@ import type { Carrier, DispatchOrderSnapshot, PushPlan } from './types'
 
 const refuse = (reason: string): PushPlan => ({ kind: 'refuse', reason })
 
+export const incompleteOrder = (order: DispatchOrderSnapshot) =>
+  order.linesComplete === false || !order.fulfillmentOrdersComplete || order.fulfillmentOrders.some(item => !item.complete)
+
 /** What one order needs, decided from a fresh Shopify read. Pure: no I/O, no clock. `statuses` are the fulfilment-order
  * statuses it may fulfil: In progress only, except a partner whose hold a scan released (D191), which is open. */
 export function planPush(order: DispatchOrderSnapshot, carrier: Carrier, number: string, statuses: readonly string[] = ['IN_PROGRESS']): PushPlan {
   if (order.cancelledAt) return refuse(`${order.name} is cancelled. Do not ship it.`)
   if (order.closed) return refuse(`${order.name} is archived in Shopify.`)
-  if (!order.fulfillmentOrdersComplete || order.fulfillmentOrders.some(item => !item.complete)) return refuse(`${order.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`)
+  if (incompleteOrder(order)) return refuse(`${order.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`)
   const eligible = order.fulfillmentOrders.filter(item => statuses.includes(item.status) && item.canFulfil && item.remaining > 0)
   if (eligible.length === 0) {
     const active = order.fulfillments.filter(item => item.status !== 'CANCELLED')

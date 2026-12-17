@@ -187,13 +187,14 @@ describe('ED2: the scan compares the lines itself, with the watcher\'s own rule'
     const w = world([reads(shopOrder(7401), [piece('RS1', 1), piece('RS1', 1)])], [stored(slip(7401, { number: X }))])
     expect(await scanParcel(X, by, w.deps)).toMatchObject({ title: 'Fulfilled' }); expect(w.calls).toEqual(['fulfil fo7401'])
   })
-  it('a row printed by the old code (no stored lines), or lines cut at one page: the flag alone decides', async () => {
+  it('allows a legacy slip with no stored lines but stops incomplete Shopify reads at the page cap', async () => {
     const old = world([reads(shopOrder(7401), ADDED)], [slip(7401, { number: X })])
     expect(await scanParcel(X, by, old.deps)).toMatchObject({ title: 'Fulfilled' })
     const cut = world([reads(shopOrder(7401), ADDED, false)], [stored(slip(7401, { number: X }))])
-    expect(await scanParcel(X, by, cut.deps)).toMatchObject({ title: 'Fulfilled' })
+    expect((await scanParcel(X, by, cut.deps)).say).toMatch(/too large/)
+    expect(cut.fulfil).not.toHaveBeenCalled()
     const cutFlagged = world([reads(shopOrder(7401), PRINTED, false)], [edited(stored(slip(7401, { number: X })))])
-    expect((await scanParcel(X, by, cutFlagged.deps)).say).toBe(STOP(7401))
+    expect((await scanParcel(X, by, cutFlagged.deps)).say).toMatch(/too large/)
   })
   it('a carrier already fulfilled with this number reads no unfulfilled lines: not an edit, its partner still goes', async () => {
     const sent = reads(shopOrder(7400, 'CLOSED', { fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] }), [{ ...piece('RS1', 2), unfulfilledQuantity: 0 }])

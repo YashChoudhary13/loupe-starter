@@ -162,8 +162,13 @@ describe('pushParcel', () => {
       expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: 'Qimati2 was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then push again. If nothing prints, wait 3 minutes and press Print again.' })
       expect(h.fulfil).not.toHaveBeenCalled()
     })
-    it('lines that match, a row with no stored lines (old code), or lines cut at one page: pushed (the flag alone decides)', async () => {
-      const cases: [ReturnType<typeof now>, typeof PRINTED | null][] = [[now([ring('RS2', 2)]), PRINTED], [now([ring('RS2', 3)]), null], [now([ring('RS2', 3)], false), PRINTED]]
+    it('refuses lines still incomplete at the page cap', async () => {
+      const h = harness(parcelOf([row(2)]), now([ring('RS2', 3)], false))
+      expect((await pushParcel('p1', 'op', h.deps, expectedOf(h.parcel)))[0]).toMatchObject({ status: 'failed', message: expect.stringContaining('too large') })
+      expect(h.fulfil).not.toHaveBeenCalled()
+    })
+    it('pushes when lines match or the row has no stored lines (old code)', async () => {
+      const cases: [ReturnType<typeof now>, typeof PRINTED | null][] = [[now([ring('RS2', 2)]), PRINTED], [now([ring('RS2', 3)]), null]]
       for (const [shopify, lines] of cases) {
         const h = harness(parcelOf([row(2)]), shopify)
         h.marks.set('gid://shopify/Order/2', { takenOut: null, edited: false, lines })

@@ -6,11 +6,13 @@ import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type Dis
 import type { SlipAddress, SlipLine } from '@/lib/slips/types'
 
 const MAX_PAGES = 10
+const MAX_LINE_PAGES = 20
 interface PageInfo { hasNextPage: boolean; endCursor: string | null }
 interface RawAddress { name: string | null; zip: string | null; address1: string | null }
 interface RawListed { id: string; name: string; createdAt: string; shippingAddress: RawAddress | null; fulfillmentOrders: { nodes: { id: string; status: string }[] } }
-interface RawFulfillmentOrder { id: string; status: string; fulfillmentHolds?: { id: string; reason: string }[] | null; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: { nodes: { remainingQuantity: number }[]; pageInfo: { hasNextPage: boolean } } }
-interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } }; lineItems?: { nodes: Omit<SlipLine, 'imageUrl'>[]; pageInfo: { hasNextPage: boolean } } }
+interface Lines<T> { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor?: string | null } }
+interface RawFulfillmentOrder { id: string; status: string; fulfillmentHolds?: { id: string; reason: string }[] | null; supportedActions: { action: string }[]; assignedLocation: { location: { id: string } | null } | null; lineItems: Lines<{ remainingQuantity: number }> }
+interface RawOrder { id: string; name: string; closed: boolean; cancelledAt: string | null; displayFinancialStatus?: string; displayFulfillmentStatus?: string; note?: string | null; tags?: string[]; phone?: string | null; shippingAddress?: SlipAddress | null; fulfillments: { id: string; status: string; trackingInfo: { company: string | null; number: string | null }[] }[]; fulfillmentOrders: { nodes: RawFulfillmentOrder[]; pageInfo: { hasNextPage: boolean } }; lineItems?: Lines<Omit<SlipLine, 'imageUrl'>> }
 
 export function dispatchShopifyError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Shopify did not answer.'
@@ -52,6 +54,7 @@ export async function listDispatchOrders(client: ShopifyClient): Promise<{ order
   return { orders, truncated: true }
 }
 
+const ORDER_LINE = 'sku title variantTitle quantity requiresShipping unfulfilledQuantity'
 /** One order as a push or a scan reads it (D191): fulfilment orders (with their holds' reasons, R7.8) and fulfilments, and
  * what a scan also checks — payment, what the packing list's hold rule reads (status, note, tags), and the delivery address
  * the DTDC number was booked for. One fragment for one order and for many (`readDispatchOrders`). */
@@ -59,12 +62,41 @@ const DISPATCH_ORDER = `
         id name closed cancelledAt displayFinancialStatus displayFulfillmentStatus note tags phone
         shippingAddress { name phone address1 address2 city provinceCode zip country }
         fulfillments(first: 50) { id status trackingInfo { company number } }
-        lineItems(first: 100) { nodes { sku title variantTitle quantity requiresShipping unfulfilledQuantity } pageInfo { hasNextPage } }
+        lineItems(first: 100) { nodes { ${ORDER_LINE} } pageInfo { hasNextPage } }
         fulfillmentOrders(first: 10) {
           nodes { id status fulfillmentHolds { id reason } supportedActions { action } assignedLocation { location { id } } lineItems(first: 100) { nodes { remainingQuantity } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage }
         }`
-function toDetail(order: RawOrder): DispatchOrderDetail {
+
+/** D221. The unchanged first read has no cursor. Replace just a cut connection, starting at the beginning.
+ * One node per call keeps the 250 lines out of the nested query. A vanished node mid-read is a failed read. */
+async function readLines<T>(client: ShopifyClient, owner: 'order' | 'fulfillmentOrder', id: string): Promise<Lines<T>> {
+  const fields = owner === 'order' ? ORDER_LINE : 'remainingQuantity'
+  const query = `query LoupeDispatchLines($id: ID!, $after: String) {
+    ${owner}(id: $id) { lineItems(first: 250, after: $after) { nodes { ${fields} } pageInfo { hasNextPage endCursor } } }
+  }`
+  const nodes: T[] = []
+  const seen = new Set<string>()
+  let after: string | null = null
+  for (let page = 0; page < MAX_LINE_PAGES; page++) {
+    const data: Record<string, { lineItems: Lines<T> } | null> = await client.graphql(query, { id, after })
+    const lines = data[owner]?.lineItems
+    if (!lines) throw new Error('Shopify returned an incomplete order. Check the order and try again.')
+    nodes.push(...lines.nodes)
+    const { hasNextPage, endCursor } = lines.pageInfo
+    if (hasNextPage === false) return { nodes, pageInfo: lines.pageInfo }
+    if (!endCursor || seen.has(endCursor)) throw new Error('Shopify returned an incomplete line page. Check the order and try again.')
+    seen.add(endCursor)
+    after = endCursor
+  }
+  return { nodes, pageInfo: { hasNextPage: true } }
+}
+
+async function toDetail(client: ShopifyClient, order: RawOrder): Promise<DispatchOrderDetail> {
+  if (order.lineItems?.pageInfo.hasNextPage) order.lineItems = await readLines(client, 'order', order.id)
+  for (const item of order.fulfillmentOrders.nodes) {
+    if (item.lineItems.pageInfo.hasNextPage) item.lineItems = await readLines(client, 'fulfillmentOrder', item.id)
+  }
   return {
     id: order.id, name: order.name, closed: order.closed, cancelledAt: order.cancelledAt,
     financialStatus: order.displayFinancialStatus ?? '', fulfillmentStatus: order.displayFulfillmentStatus ?? '', note: order.note ?? null, tags: order.tags ?? [], phone: order.phone ?? null, shippingAddress: order.shippingAddress ?? null,
@@ -88,7 +120,7 @@ export async function readDispatchOrder(client: ShopifyClient, id: string): Prom
       }
     }`, { id: orderGid(id) })
   if (!data.order) throw new OrderUnavailableError()
-  return toDetail(data.order)
+  return toDetail(client, data.order)
 }
 
 /** D215 (the last check on paper): these orders, `size` a call through `nodes`, each as `readDispatchOrder` reads it, by
@@ -102,7 +134,7 @@ export async function readDispatchOrders(client: ShopifyClient, ids: readonly st
       nodes(ids: $ids) { ... on Order {${DISPATCH_ORDER}
       } }
     }`, { ids: ids.slice(start, start + size).map(orderGid) })
-    for (const raw of data.nodes) if (raw?.id) orders.set(raw.id, toDetail(raw))
+    for (const raw of data.nodes) if (raw?.id) orders.set(raw.id, await toDetail(client, raw))
   }
   return orders
 }

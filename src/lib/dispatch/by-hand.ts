@@ -9,6 +9,7 @@ import { holdReason, num, PAID } from '@/lib/slips/plan'
 import { loadRowsByNumbers } from '@/lib/slips/store'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { supabaseServer } from '@/lib/supabase/server'
+import { incompleteOrder } from './plan'
 import { guard, type PushStore } from './push'
 import type { ScanParcelRow } from './scan'
 import { editedNow, editedSay, type LinedSlipRow } from './scan-plan'
@@ -58,7 +59,7 @@ const gone = (o: DispatchOrderDetail) => `${o.name} is ${o.cancelledAt ? 'cancel
 
 /** The In progress fulfilment orders to send, or a sentence. */
 function fulfillable(o: DispatchOrderDetail, notReady: string): string[] | string {
-  if (!o.fulfillmentOrdersComplete || o.fulfillmentOrders.some(item => !item.complete)) return `${o.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`
+  if (incompleteOrder(o)) return `${o.name} is too large to fulfil from Loupe. Fulfil it in Shopify.`
   const eligible = o.fulfillmentOrders.filter(item => item.status === 'IN_PROGRESS' && item.canFulfil && item.remaining > 0)
   if (!eligible.length) return notReady
   // Items outside the In progress part (an edit after print can put them in a new, open part): R7.12 sends none of them.

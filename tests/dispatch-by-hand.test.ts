@@ -3,6 +3,8 @@ vi.mock('server-only', () => ({}))
 import { fulfilByHand, refuseByHand, type ByHandDeps } from '@/lib/dispatch/by-hand'
 import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
 import { gid, shopOrder, slip, world } from './helpers/scan-world'
+import { wholesale } from './helpers/wholesale'
+import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 
 /** By hand (D196, R6.5) on the scan's in-memory Dispatch + slips + Shopify: one open row per order, a claim only one
  * request wins. Invented order and tracking numbers only. */
@@ -31,6 +33,11 @@ function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
 const byHand = () => ({ status: 'SUCCESS', tracking: [{ company: 'By hand', number: null }] })
 
 describe('fulfilling an order by hand (R6.5)', () => {
+  it('fulfils a 130-line order by hand', async () => {
+    const w = setup([await readDispatchOrder(wholesale().client, '1')], [d(1)])
+    expect(await fulfilByHand(gid(1), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })
+    expect(w.fulfil).toHaveBeenCalledWith({ fulfillmentOrderIds: ['fo1'], company: 'By hand', number: null })
+  })
   it('fulfils an In progress D order with company By hand and no number, records who and when, and an events row', async () => {
     const w = setup([shopOrder(9801)], [d(9801)])
     const outcome = await fulfilByHand(gid(9801), 'desk@example.test', w.deps, [])

@@ -83,8 +83,19 @@ describe('the order\'s lines, for the doors to compare with the slip (ED2)', () 
     expect(slipLines({ lines: read.lines! })).toEqual(slipLines(slip))
     expect(slipLines(slip).map(line => [line.key, line.title, line.quantity])).toEqual([['RS1|Ring|Gold', 'Ring / Gold', 3], ['|Chain|Default Title', 'Chain', 1]])
   })
-  it('more lines than one page: marked incomplete, so they are never compared', async () => {
-    expect((await readDispatchOrder(client(vi.fn().mockResolvedValue(order([], true))), '1')).linesComplete).toBe(false)
+  it('fails the read if a continuation has no cursor or the order disappears mid-read', async () => {
+    for (const next of [order([], true), { order: null }]) {
+      const graphql = vi.fn().mockResolvedValueOnce(order(scalars, true)).mockResolvedValueOnce(next)
+      await expect(readDispatchOrder(client(graphql), '1')).rejects.toThrow(/incomplete/)
+      expect(graphql).toHaveBeenCalledTimes(2)
+    }
+  })
+  it('rejects a cycle of cursors before it can count any lines twice', async () => {
+    const page = (endCursor: string) => ({ order: { lineItems: { nodes: scalars, pageInfo: { hasNextPage: true, endCursor } } } })
+    const graphql = vi.fn().mockResolvedValueOnce(order(scalars, true))
+      .mockResolvedValueOnce(page('a')).mockResolvedValueOnce(page('b')).mockResolvedValueOnce(page('a')).mockResolvedValueOnce(order(scalars))
+    await expect(readDispatchOrder(client(graphql), '1')).rejects.toThrow(/incomplete/)
+    expect(graphql).toHaveBeenCalledTimes(4)
   })
 })
 
