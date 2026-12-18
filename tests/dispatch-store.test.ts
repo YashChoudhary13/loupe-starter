@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
+const db = vi.hoisted(() => ({ rpc: vi.fn(), queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'dispatch-test.myshopify.com' } } }))
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: db.rpc, from: (table: string) => {
   const next = () => Promise.resolve(db.queue.shift() ?? { data: null, error: null })
   const builder: Record<string, unknown> = {}
   for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'in', 'is', 'or', 'gte', 'gt', 'order', 'limit']) builder[method] = (...args: unknown[]) => { db.calls.push({ table, method, args }); return builder }
@@ -10,6 +10,8 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
   builder.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => next().then(resolve, reject)
   return builder
 } }) }))
+import { pushParcel } from '@/lib/dispatch/push'
+import { shopOrder } from './helpers/scan-world'
 import { discardParcel, groupOrder, listParcels, stageTracking, supabasePushStore, ungroupOrder } from '@/lib/dispatch/store'
 
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
@@ -17,6 +19,21 @@ const solo = { id: 'p1', tracking_number: 'X1234567', carrier: 'DTDC', carrier_s
 beforeEach(() => { db.queue.length = 0; db.calls.length = 0 })
 
 describe('staging', () => {
+  it('D222: staging a normalised X cannot bypass the locked check on Push', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'on')
+    try {
+      db.queue.push({ data: null }, { data: { id: solo.id } }, { error: null }, { error: null }, { data: solo }, { error: null })
+      await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: ' x1234 567 ', by: 'desk' })
+      db.rpc.mockResolvedValueOnce({ data: 'blocked' })
+      const fulfil = vi.fn()
+      const results = await pushParcel(solo.id, 'desk', { store: supabasePushStore(), readOrder: async () => shopOrder(1),
+        marksOf: async () => new Map(), fulfil, now: () => new Date(), newId: () => 'request' },
+        { carrier: 'DTDC', tracking: solo.tracking_number, orderIds: [solo.orders[0].order_id] })
+      expect(results[0].status).toBe('failed')
+      expect(db.rpc).toHaveBeenCalledWith('flow_claim_tracking', expect.objectContaining({ p_number: solo.tracking_number, p_source: null }))
+      expect(fulfil).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
   it('rejects a bad number before touching the database', async () => {
     await expect(stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: 'x1-2', by: 'op' })).rejects.toThrow(/6 to 30|letters and digits/)
     expect(db.calls).toEqual([])

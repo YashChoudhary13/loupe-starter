@@ -7,6 +7,7 @@ import { addressHash, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import { cancelledUnsent, goneSlips } from '@/lib/flow/summary'
 import type { QueuePageInput, RedKind, SlipPage } from '@/lib/flow/pages'
 import type { AlertInput, PageDetail } from '@/lib/flow/types'
+import { refreshCancelled, separateCancelled } from './owner-print'
 import { firstSlips } from './auto'
 import { drop, FIRST, patch, red, stopped, why, work, type CourierHealth, type Ctx, type Ready } from './book'
 import type { CarrierCheck } from './carrier'
@@ -64,7 +65,7 @@ export const paperNumberOf = (pages: readonly { state: string; printed_at: strin
  * row's cancelled list with its cancel queued, so it never stays live). */
 export interface BookInput {
   pageId: string; token: string; orderId: string; orderNumber: number; courier: CourierId; number: string
-  tracking: Record<string, unknown>; patch: Record<string, unknown>; riders: readonly string[]; rides: { order: number; number: string; courier: CourierId } | null; by: string
+  tracking: Record<string, unknown>; patch: Record<string, unknown>; packed?: readonly number[]; riders: readonly string[]; rides: { order: number; number: string; courier: CourierId } | null; by: string
 }
 export type PageOutcome =
   /** `mark`: what the page printed with (R3.6 counts from the first page that is not a HOLD slip); `detail`: recomputed at print (an `added` page). */
@@ -344,6 +345,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     }))
   }
   const failed = written.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
+  if (process.env.OWNER_CANCEL === 'on') await refreshCancelled(ctx, printed)
   const outcome: PrintOutcome = {
     batchId, printed: printed.length, baseline, marks: countMarks(printed.filter(done => done.page.kind === 'slip').map(done => done.mark)),
     booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped, failed, left: unstarted.length, leftOut: selection.leftOut, printedAt,
@@ -387,12 +389,14 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       const closed = await store.rowsByNumbers(named), gone = closed.length ? await ctx.deps.readOrders(closed.map(row => row.order_id)) : []
       return gone.filter(cancelledUnsent).map(o => { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip); return row })
     })
+    if (process.env.OWNER_CANCEL === 'on') ctx = separateCancelled(ctx, same, list)
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
     // The lead, 8 Dec (twin item 7): a courier change prints every slip of its parcel again. Each order riding on the changed
     // one gets a page that follows it, worked last: its own courier page when the owner asked on it too (R5.4: the change is
     // the parcel's), else one made and claimed now. Not one whose own first page prints here: that page places it.
     const leads = list.filter(page => page.kind === 'courier' && !page.detail.follows).map(page => page.order_number)
     for (const id of same) {
+      if (ctx.separate?.has(id)) continue
       const k = ctx.strips.get(id)?.ridesOn?.order, own = list.find(page => page.order_id === id && page.kind === 'courier')
       if (k === undefined || !leads.includes(k)) continue
       if (own) { own.detail = { ...own.detail, follows: k }; continue }
@@ -438,7 +442,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     }
     // H3 (review-c): a first page numbered by hand words its parcel by F's rule once every page of the person is worked;
     // NA (lead): then a page that decides nothing names its order's parcel as this request leaves it (by hand too, H3).
-    const decides = (d: Ready) => DECIDES.has(d.page.kind) && !d.page.detail.follows, mine = ready.filter(d => personKey(d.order) === key)
+    const decides = (d: Ready) => DECIDES.has(d.page.kind) && !d.page.detail.follows, mine = ready.filter(d => personKey(d.order) === key && !ctx.separate?.has(d.order.id))
     // HM: once a page states an order's parcel, that statement is read again (the order no longer counts as deciding)
     const write = async (patches: ReturnType<typeof restate>) => { for (const [o, fields] of patches) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields); if ('parcelOf' in fields) ctx.deciding.delete(o.id) } }
     // HM (lead): an order whose page that decides its parcel prints now is read without its old statement: that page decides

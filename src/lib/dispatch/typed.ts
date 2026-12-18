@@ -75,6 +75,7 @@ export async function fulfilTyped(input: { orderId: string; number: string; trav
       : live ? `${name} has its own number ${live.number}. Scan its parcel instead.` : `${name}'s slip names no courier. Ask the owner.`)
   }
   const rule = HAND_RULES[courier], carrier = rule.pick ? parseCarrier(input.carrier ?? rule.carrier) : rule.carrier
+  if (courier === 'Replacement' && carrier === 'DTDC') return refused('Choose a courier other than DTDC.')
   const wrong = wrongNumber(courier, number)
   if (wrong) return refused(wrong)
 

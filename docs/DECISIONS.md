@@ -5773,7 +5773,20 @@ order numbers. The switch takes whole minutes and defaults to off when unset, bl
 
 ### D222 — Keep owner-cancelled DTDC bookings out of hand-over (2026-12-18)
 
-Owner, 18 Dec 2026. With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` takes the current window's DTDC X
-number off the slip and queues its cancel with the owner's short reason. Either barcode stops the parcel and shows
-the reason. The hold list prints the old number and reason once, even for an order also held. Staff can enter the
-replacement courier and number on the Hand list. Unset keeps the route closed and the lists and scans as before.
+Owner, 18 Dec 2026. With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` stops an unsettled, unfulfilled
+Loupe DTDC X booking of any age. Send `order`, `note` and preferably `number`. Only a retry with the original X
+is bound to that booking. Replays report the actual queue state. Reasons take 1–40 ASCII letters, spaces,
+hyphens, apostrophes, commas or periods after trimming spaces. Use operational reasons only, never customer details.
+
+The slip stores `ownerCancel` alongside the permanent cancelled-number history. Automatic pages print
+“DTDC booking cancelled (<reason>). Do not book.” The order stays outside clubs. Only an admin choosing
+Change courier clears the instruction, in the transaction that queues that page. The cancelled X stays blocked.
+Cancellation, rider changes, booking writes and final tracking claims lock the slip. A pushing or fulfilled claim,
+riders, other listed orders or multiple boxes prevent cancellation. A late courier answer goes to stale cancellation.
+A replacement Hand receipt must use another courier and is refused once DTDC pickup is known.
+
+The hold list shows the reason and old X once, retaining any ordinary hold for a switch-off reprint. Open orders
+keep the instruction on later lists. After the day's snapshot or from 16:31 IST, the team gets one alert per X
+to pull the parcel. Stored lists stay unchanged. Apply the migration with db-push and verify the RPCs on a copy
+before enabling. Unset closes the route and uses the original booking and claim paths. Disabling after use leaves
+the queue and history intact and suspends the protection against automatic booking.

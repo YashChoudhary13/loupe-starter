@@ -6,15 +6,15 @@ import { order, sameAs } from './helpers/print-world'
 
 /** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
 const m = vi.hoisted(() => ({
-  operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
+  env: { ownerCancel: false }, rpc: vi.fn(), record: vi.fn(), operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
   orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: m.operator, actorFor: (operator: { email: string }) => operator.email }))
 vi.mock('@/lib/couriers', () => ({ canBook: () => true, couriers: () => ({ DTDC: {}, Delhivery: {} }) }))
-vi.mock('@/lib/env', () => ({ serverEnv: {} }))
+vi.mock('@/lib/env', () => ({ serverEnv: m.env }))
 vi.mock('@/lib/flow/cancels', () => ({ requestCancel: m.cancel }))
-vi.mock('@/lib/flow/pages', () => ({ queuePage: m.queue }))
+vi.mock('@/lib/flow/pages', () => ({ queuePage: m.queue, recordPage: m.record }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/flow-orders', () => ({ readFlowOrders: async (_: unknown, ids: string[]) => ids.map(id => m.orders.get(id)).filter(Boolean) }))
 vi.mock('@/lib/shopify/slip-orders', () => ({ listOpenOrders: async () => ({ orders: m.open, truncated: false }), slipShopifyError: (e: unknown) => (e instanceof Error ? e.message : 'Shopify did not answer.') }))
@@ -28,6 +28,7 @@ vi.mock('@/lib/slips/store', () => {
 })
 vi.mock('@/lib/supabase/server', () => ({
   supabaseServer: () => ({
+    rpc: m.rpc,
     from: (table: string) => {
       const chain: Record<string, unknown> = {}
       for (const name of ['select', 'eq', 'in', 'limit']) chain[name] = () => chain
@@ -50,6 +51,7 @@ function put(o: FlowOrder, strip: Partial<SlipStrip>) {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  m.env.ownerCancel = false
   m.orders.clear(); m.rows.clear(); m.open = []; m.pages = []; m.riders = []; m.calls.length = 0
   m.operator.mockResolvedValue(OWNER)
   m.cancel.mockImplementation(async (input: { number: string }) => { m.calls.push(`cancel ${input.number}`); return 'requested' })
@@ -72,6 +74,21 @@ describe('owner only', () => {
 })
 
 describe('Change courier (R5.4)', () => {
+  it('only the admin choosing a courier can clear the matching owner instruction and queue its page together', async () => {
+    m.env.ownerCancel = true
+    put(flow(inProgress(9801)), { ownerCancel: { number: X1, note: 'Porter' }, tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
+    m.operator.mockResolvedValueOnce({ ...OWNER, role: 'operator' })
+    expect((await changeCourierAction(9801, 'DTDC')).ok).toBe(false)
+    await lookUpParcelAction(9801)
+    expect(m.rpc).not.toHaveBeenCalled()
+    m.rpc.mockResolvedValueOnce({ data: 'page' })
+    expect((await changeCourierAction(9801, 'DTDC')).ok).toBe(true)
+    expect(m.rpc).toHaveBeenCalledExactlyOnceWith('flow_owner_change', expect.objectContaining({ p_number: X1, p_order_number: 9801, p_courier: 'DTDC' }))
+    expect(m.queue).not.toHaveBeenCalled()
+    expect(m.record).toHaveBeenCalledWith('page', 'page.queued', expect.any(Object), OWNER.email)
+    m.rpc.mockResolvedValueOnce({ error: { code: '23505' } })
+    expect((await changeCourierAction(9801, 'Delhivery')).ok).toBe(false)
+  })
   it('cancels every live number of the parcel at the click, then queues the courier page with the owner', async () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k', boxes: [{ number: B2 }] } })
     expect(await changeCourierAction(9801, 'Speed Post')).toEqual({ ok: true, message: `${X1} and ${B2} are cancelled. Qimati9801's new slip with India Post prints with the next print.` })

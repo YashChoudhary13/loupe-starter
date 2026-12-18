@@ -17,7 +17,7 @@ const toList = (raw: Raw): HoldList => ({ id: raw.id, day: raw.day, rows: raw.ro
 /** D215, AUTO_FULFIL on: the list with its last check's gap, when that check could not be completed. A failed read of it says
  * nothing (the check's own alert went to the owner and the team). Off: the list as it always was. */
 async function withGap(list: HoldList): Promise<HoldList> {
-  if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.filter(row => row.section !== 'owner') }
+  if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.flatMap(row => row.section !== 'owner' ? [row] : row.held ? [row.held] : []) }
   if (serverEnv.autoFulfil !== 'on') return list
   const gap = gapOf(await loadCheck('all', list.day).catch(cause => { console.error('hold list: last check not read', cause instanceof Error ? cause.message : String(cause)); return null }))
   return gap ? { ...list, check: gap } : list

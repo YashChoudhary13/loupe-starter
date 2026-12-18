@@ -39,6 +39,7 @@ export function orderBarcode(name: string): string {
  * ROLL STICKER, nothing for DTDC X or a slip without a courier; right Need Address. Every other flag stays off the strip
  * (owner, 2026-10-05 and 2026-10-07). Under them, across the strip, the club words written at print (`paper.ts`). */
 export function strip(mark: string, strip: SlipStrip, roll = false): string {
+  if (process.env.OWNER_CANCEL === 'on' && strip.ownerCancel) return `<div class=l><b>${mark.includes('HOLD') ? 'HOLD' : 'PACK'}</b></div><div class=say>DTDC booking cancelled (${esc(strip.ownerCancel.note)}). Do not book.</div>`
   const orders = strip.with.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
   const flag = strip.flags.includes(NEED_ADDRESS) ? `<em>${NEED_ADDRESS}</em>` : ''
   const courier = roll || strip.roll ? ROLL_STICKER : !strip.carrier ? '' : strip.carrier === 'DTDC' && strip.dTracking ? D_TRACKING : CARRIER_LABEL[strip.carrier]
@@ -54,6 +55,7 @@ function address(a: SlipAddress | null, phone = true): string {
  * other page the order's live number. */
 export interface PrintedNumber { number: string; courier: CourierId; label: SlipLabel | CourierLabel | undefined; rides: number | null }
 export function printedNumber(strip: SlipStrip, page?: DocumentPage): PrintedNumber | null {
+  if (process.env.OWNER_CANCEL === 'on' && strip.ownerCancel) return null
   const tracking = strip.tracking, courier = tracking?.courier ?? 'DTDC'
   if (page?.kind === 'box' || page?.kind === 'resend') {
     const sent = page.kind === 'resend' ? tracking?.resent?.find(item => item.number === page.number) : undefined, own = sent ?? tracking?.boxes?.find(box => box.number === page.number)

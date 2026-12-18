@@ -1,4 +1,5 @@
 import 'server-only'
+import { serverEnv } from '@/lib/env'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { orderGid } from '@/lib/qc/validation'
@@ -248,6 +249,12 @@ export function supabasePushStore(): PushStore {
   const db = supabaseServer()
   return {
     loadParcel, record,
+    claimTracking: !serverEnv.ownerCancel ? undefined : async (item, requestId, now, number, carrier, boxes, source) => {
+      const { data, error } = await db.rpc('flow_claim_tracking', { p_shop: shop(), p_row: item.id, p_request: requestId,
+        p_now: now.toISOString(), p_order_id: item.order_id, p_source: source ?? null, p_number: number, p_carrier: carrier, p_boxes: [...boxes] })
+      if (error || !['claimed', 'blocked', 'busy'].includes(data)) throw new Error('The push could not be started. Try again.')
+      return data
+    },
     async claim(rowId, requestId, now) {
       const stale = new Date(now.getTime() - STALE_PUSH_MS).toISOString()
       const { data, error } = await db.from('dispatch_parcel_orders').update({ status: 'pushing', request_id: requestId, push_started_at: now.toISOString(), error: null })

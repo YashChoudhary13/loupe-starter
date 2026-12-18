@@ -149,7 +149,7 @@ export async function dryScan(number: string, live: ScanDeps, releaseOlder = fal
   const orders = new Map<string, DispatchOrderDetail>(), members: string[] = []
   let boxes: string[] | undefined
   const deps: ScanDeps = {
-    releaseOlder,
+    releaseOlder, ownerCancelNote: live.ownerCancelNote,
     readOrder: async id => { const order = await live.readOrder(id); orders.set(id, order); return order },
     liveSlips: async n => { const rows = await live.liveSlips(n); if (n === number && rows.length === 1) boxes = boxesOf(rows[0]); return rows },
     cancelledSlips: n => live.cancelledSlips(n), extraSlips: n => live.extraSlips(n),

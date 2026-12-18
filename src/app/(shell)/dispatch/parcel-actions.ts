@@ -7,7 +7,7 @@ import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { liveNumbers } from '@/lib/flow/numbers'
 import { COURIER_NAME, courierChoices, leftInParcel, parcelView, resendCourier, whyNot, type ParcelAction, type ParcelFacts, type ParcelView } from '@/lib/flow/parcel-actions'
-import { queuePage } from '@/lib/flow/pages'
+import { queuePage, recordPage } from '@/lib/flow/pages'
 import type { PageKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
@@ -108,8 +108,14 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
         if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by, deliberate: true }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
         cancelled.push(live.number)
       }
-      const queued = await page(f, 'courier', by, { courier })
-      if (queued === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }
+      const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
+      if (stop) {
+        const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_shop: shop(), p_order_id: f.order.id,
+          p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by })
+        if (error || !data) throw new Error('The courier could not be changed. Reload and try again.')
+        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier } }, by)
+        revalidatePath('/dispatch/print')
+      } else if (await page(f, 'courier', by, { courier }) === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }
     } catch (cause) {
       if (!cancelled.length) throw cause
       return { ok: false, message: `${listed(cancelled)}, but the new slip could not be queued. Press Change courier again.` }

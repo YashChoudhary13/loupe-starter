@@ -8,6 +8,8 @@ export interface PushStore {
   loadParcel(parcelId: string): Promise<ParcelRow | null>
   /** staged | failed | a `pushing` row older than two minutes → pushing. False when another push holds the row. */
   claim(rowId: string, requestId: string, now: Date): Promise<boolean>
+  /** D222. Scans name the carrying slip. A hand receipt can have no booking. */
+  claimTracking?(item: ParcelOrderRow, requestId: string, now: Date, number: string, carrier: Carrier, boxes: readonly string[], source?: string): Promise<'claimed' | 'blocked' | 'busy'>
   /** Pre-check refusal; only touches a row nobody is pushing. */
   fail(rowId: string, message: string): Promise<void>
   /** Settles the row this push claimed; a row claimed by a different request is left alone. */
@@ -103,12 +105,18 @@ export type SendPlan = Exclude<PushPlan, { kind: 'refuse' }>
 /** One order of a parcel, already checked: claim its row, send the fulfilment at most once, and let only a re-read
  * decide the outcome. Never throws. Shared by the push and the scan (D191). `beside`: the caller's own writes that depend
  * only on the outcome, sent together with the row's result (the scan's parcel mark and history row). */
-export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP, beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>, boxes: readonly string[] = []): Promise<PushResult> {
+export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP, beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>, boxes: readonly string[] = [], source?: string): Promise<PushResult> {
   const requestId = deps.newId()
   // A claim that throws is the one store call before anything is sent, so saying nothing went out is true —
   // and skipping to the next order keeps an earlier order's fulfilment, markPushed and audit event.
   let claimed: boolean
-  try { claimed = await deps.store.claim(item.id, requestId, deps.now()) }
+  try {
+    if (deps.store.claimTracking) {
+      const answer = await deps.store.claimTracking(item, requestId, deps.now(), number, carrier, boxes, source)
+      if (answer === 'blocked') return { orderId: item.order_id, orderName: item.order_name, status: 'failed', message: 'This booking was cancelled or changed. Do not send this parcel. Check Dispatch.' }
+      claimed = answer === 'claimed'
+    } else claimed = await deps.store.claim(item.id, requestId, deps.now())
+  }
   catch (cause) { console.error('dispatch claim failed', cause); return { orderId: item.order_id, orderName: item.order_name, status: 'failed', message: `Loupe could not start this order, so nothing was sent for it. ${step.again}` } }
   if (!claimed) return { orderId: item.order_id, orderName: item.order_name, status: 'busy', message: 'Another push is handling this order.' }
   let fulfillmentId = plan.kind === 'done' ? plan.fulfillmentId : null

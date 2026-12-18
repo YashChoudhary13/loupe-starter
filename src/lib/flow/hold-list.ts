@@ -3,7 +3,6 @@ import { personKey } from '@/lib/slips/club'
 import { BRINGS_HELD, holdReason, num, paid } from '@/lib/slips/plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
-import { assignedNumber, liveNumbers } from './numbers'
 import type { OwnerCancel } from './owner-cancel'
 import { handCourier } from './summary'
 import type { AlertInput } from './types'
@@ -19,7 +18,7 @@ export type HoldSection = CheckSection | 'owner' | 'brought' | 'window' | 'older
 /** No customer details. Only an owner cancellation carries the owner's reason in place of fixed words. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
  * tracking number on the parcel's label, to find it in the packed stack. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string }
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; held?: HoldRow }
 /** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
  * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
  * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
@@ -89,7 +88,7 @@ const HELD_AT_MARGIN = 15 * 60_000
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
  * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
  * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
-export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels: readonly OwnerCancel[] = []): HoldRow[] {
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'number' | 'note'>[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
   const orderOf = new Map(orders.map(order => [order.id, order]))
@@ -107,25 +106,32 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
   const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
     && (BRINGS_HELD.hand || !handCourier(other.strip)))
   const rows: HoldRow[] = []
-  const cancelled = new Set<string>()
-  for (const { order_id, number, note } of cancels) {
+  const cancelled = new Map<string, HoldRow>()
+  // Keep earlier stops while the order is open. This window's requests also cover orders no longer open.
+  const active = cancels ? slips.flatMap(({ orderId, strip }) => strip.ownerCancel?.at && Date.parse(strip.ownerCancel.at) < opens && orderOf.has(orderId)
+    ? [{ order_id: orderId, ...strip.ownerCancel }] : []) : []
+  for (const { order_id, number, note } of [...(cancels ?? []), ...active]) {
     const slip = slipOf.get(order_id)
-    if (!slip || cancelled.has(order_id)) continue
-    const assigned = assignedNumber(slip.strip)
-    if (liveNumbers(slip.strip).some(n => n.courier === 'DTDC') || (assigned?.courier === 'DTDC' && !slip.strip.tracking?.cancelled?.includes(assigned.number))) continue
-    rows.push({ orderName: `Qimati${slip.orderNumber}`, courier: 'DTDC', section: 'owner', number, reason: note })
-    cancelled.add(order_id)
+    if (!slip || slip.strip.ownerCancel?.number !== number || cancelled.has(order_id)) continue
+    const row: HoldRow = { orderName: `Qimati${slip.orderNumber}`, courier: 'DTDC', section: 'owner', number, reason: note }
+    rows.push(row)
+    cancelled.set(order_id, row)
   }
   for (const o of orders) {
-    if (cancelled.has(o.id)) continue
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
     const brought = held(o) || !paid(o) ? broughtInto(o) : undefined
     const section: HoldSection | null = brought ? 'brought' : placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
       : placed < day && (held(o) || !paid(o)) && slip?.heldAt && Date.parse(slip.heldAt) >= opens - HELD_AT_MARGIN ? 'older' : null
-    if (!section || (!brought && travels(o))) continue
+    const owner = cancelled.get(o.id)
+    if (!section || (!brought && travels(o))) {
+      if (owner && (held(o) || !paid(o))) owner.held = { orderName: o.name, courier: courierWord(slip), reason: reasonWord(o), section: section ?? 'older' }
+      continue
+    }
     const inside = brought ?? (slip?.strip.ridesOn ? undefined : host(o))
     const parcel = slip?.strip.ridesOn?.order ?? inside?.orderNumber
-    rows.push({ orderName: o.name, courier: courierWord(inside ?? slip), reason: reasonWord(o), section, ...(parcel ? { parcel } : {}) })
+    const row = { orderName: o.name, courier: courierWord(inside ?? slip), reason: reasonWord(o), section, ...(parcel ? { parcel } : {}) }
+    if (owner) owner.held = row
+    else rows.push(row)
   }
   const rank = (row: HoldRow) => { const known = COURIER_ORDER.indexOf(row.courier); return known < 0 ? COURIER_ORDER.length : known }
   return rows.sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section) || rank(a) - rank(b) || num(a.orderName) - num(b.orderName))
@@ -190,7 +196,7 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   if (truncated) throw new Error('Shopify has more open orders than Loupe reads in one go, so the hold list would be incomplete. Archive old fulfilled orders in Shopify.')
   const cancels = await deps.ownerCancels?.(day) ?? []
   const ids = orders.map(order => order.id)
-  const held = holdList(day, orders, await deps.slips(cancels.length ? [...new Set([...ids, ...cancels.map(c => c.order_id)])] : ids), cancels)
+  const held = holdList(day, orders, await deps.slips(cancels.length ? [...new Set([...ids, ...cancels.map(c => c.order_id)])] : ids), deps.ownerCancels ? cancels : undefined)
   // D215: the last check's lines on top; an order already on today's sections stays there, once (lead: one list).
   const check = deps.check ? await deps.check(day) : null
   const rows = check ? [...check.rows.filter(row => !held.some(other => other.orderName === row.orderName)), ...held] : held

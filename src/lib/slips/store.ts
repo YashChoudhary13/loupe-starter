@@ -305,9 +305,11 @@ export function supabasePrintStore(): PrintStore {
       if (error) throw new Error('The page could not be updated. Try again.')
       return (data ?? []).length === 1
     },
-    setTracking: (orderId, tracking, patch = {}) => rpcStrip('flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
-    patchStrip: (orderId, patch) => rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
-    book: input => rpcStrip('flow_book', { p_page: input.pageId, p_token: input.token, p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number,
+    setTracking: (orderId, tracking, patch = {}) => rpcStrip(serverEnv.ownerCancel ? 'flow_owner_patch' : 'flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
+    patchStrip: (orderId, patch) => serverEnv.ownerCancel && !('edited' in patch && Object.keys(patch).length === 1)
+      ? rpcStrip('flow_owner_patch', { p_order_id: orderId, p_patch: patch, p_tracking: null })
+      : rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
+    book: input => rpcStrip(serverEnv.ownerCancel ? 'flow_owner_book' : 'flow_book', { ...(serverEnv.ownerCancel ? { p_packed: input.packed ?? [] } : {}), p_page: input.pageId, p_token: input.token, p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number,
       p_tracking: input.tracking, p_patch: input.patch, p_riders: [...input.riders], p_rides: input.rides, p_by: input.by }),
     settle: async (page, token, outcome) => {
       const fields = outcome.state === 'printed' ? { state: 'printed', batch_id: outcome.batchId, printed_by: outcome.by, printed_at: new Date().toISOString(), printed_mark: outcome.mark, ...(outcome.detail ? { detail: outcome.detail } : {}) }

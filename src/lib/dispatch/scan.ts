@@ -186,6 +186,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   }
   if (live.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${live.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
   const slip = live[0], tracking = slip.strip.tracking!, name = slip.order_name
+  if (deps.ownerCancelNote && slip.strip.ownerCancel) return cancelled(slip, slip.strip.ownerCancel.note)
   // R5.6: a parcel that came back leaves only on its re-send's number; its old label never reads "already fulfilled".
   if (tracking.resent?.length) {
     const again = tracking.resent.filter(item => !tracking.cancelled?.includes(item.number)).at(-1)
@@ -279,6 +280,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       continue
     }
     const partner = found[0], order = fresh.get(partner.order_id)!
+    if (deps.ownerCancelNote && partner.strip.ownerCancel) return cancelled(partner, partner.strip.ownerCancel.note)
     const flagged = editedNow(partner.strip.edited === true, partner.lines, order)
     if (flagged) edited.set(order.id, { order, heldAtPrint: item.heldAtPrint })
     const elsewhere = typed(partner.order_id, anchorId)
@@ -317,6 +319,8 @@ async function resent(slip: LinedSlipRow, number: string, deps: ScanDeps): Promi
   const went = bookedNumbers(slip.strip).filter(item => item !== number), listed = (slip.strip.with ?? []).map(item => item.number)
   const [carryingOrder, listedRows, riderRows] = await Promise.all([deps.readOrder(slip.order_id), listed.length ? deps.slipsByNumbers(listed) : Promise.resolve([]), deps.ridersOf(number, slip.order_number)])
   const partners = [...listedRows, ...riderRows].filter((row, i, all) => row.order_id !== slip.order_id && all.findIndex(other => other.order_id === row.order_id) === i)
+  const stopped = deps.ownerCancelNote && [slip, ...partners].find(row => row.strip.ownerCancel)
+  if (stopped) return { code: 'cancelled_number', outcome: stop(`${stopped.order_name}: DTDC booking cancelled (${stopped.strip.ownerCancel!.note}). Do not give it to DTDC.`, number, stopped.order_name) }
   const reads = await Promise.all(partners.map(row => deps.readOrder(row.order_id).catch(cause => { if (cause instanceof OrderUnavailableError) return null; throw cause })))
   const others = reads.filter((order): order is DispatchOrderDetail => !!order)
   // R7.8: an older order the slip recorded as held left with the parcel on the hold word the scan let go; it goes again.
@@ -475,5 +479,5 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
-  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside, p.boxes))
+  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside, p.boxes, p.lines[0].orderId))
 }

@@ -154,7 +154,7 @@ export async function handList(now = new Date()): Promise<HandRow[]> {
 }
 
 /** Every alert but the good news is red until someone marks it. */
-const RED_ALERTS = (Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => kind !== 'hold_list_none')
+const RED_ALERTS = (Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => kind !== 'hold_list_none' && (kind !== 'owner_cancel_late' || serverEnv.ownerCancel))
 /** Every red source in one list. */
 export async function redLists(): Promise<RedRow[]> {
   const [open, red, address, cancels, alerts] = await Promise.all([

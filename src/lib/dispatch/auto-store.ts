@@ -4,6 +4,7 @@ import { delhiveryTrailsOf, dtdcTrails } from '@/lib/couriers/proof'
 import { serverEnv } from '@/lib/env'
 import { openAlerts, raiseAlert, sendDoor, whatsappText } from '@/lib/flow/alerts'
 import { isKept } from '@/lib/flow/cancels'
+import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { istDay } from '@/lib/flow/day'
 import { daySummary } from '@/lib/flow/dispatch-views'
 import { WAITING_STATES } from '@/lib/flow/summary'
@@ -41,6 +42,7 @@ function courierScanDeps(): ScanDeps {
   const reader = new ShopifyClient()
   const writer = new ShopifyClient({ retryDelaysMs: [0], tokens: reader.tokens, fetchImpl: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(60_000) }) })
   return {
+    ...(serverEnv.ownerCancel ? { ownerCancelNote } : {}),
     store: supabasePushStore(), readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: holds => releaseHolds(writer, holds),
     updateTracking: input => updateFulfilmentTracking(writer, input), now: () => new Date(), newId: randomUUID,
     liveSlips: scanLiveSlips, cancelledSlips, extraSlips, slipsListing, slipsByNumbers: scanRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
@@ -73,7 +75,7 @@ export function reportDeps(mode: AutoMode): ReportDeps {
     mode, state: morning.state, save: morning.save, record: morning.record,
     events: since => read<DayEvent>(supabaseServer().from('events').select('event,actor,detail').in('event', [...DAY_EVENTS]).gte('created_at', since).limit(5000)),
     held: async day => { try { return (await daySummary(day)).held } catch (cause) { console.error('day report: held not read', cause instanceof Error ? cause.message : String(cause)); return null } },
-    alerts: async since => (await openAlerts(Object.keys(ALERT_CHANNELS) as AlertKind[])).filter(alert => Date.parse(alert.created_at) >= Date.parse(since)).map(alert => ({ headline: alert.headline, orders: alert.orders })),
+    alerts: async since => (await openAlerts((Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => kind !== 'owner_cancel_late' || serverEnv.ownerCancel))).filter(alert => Date.parse(alert.created_at) >= Date.parse(since)).map(alert => ({ headline: alert.headline, orders: alert.orders })),
     send: async (report, key, channels) => Object.fromEntries(await Promise.all(channels.map(async channel =>
       [channel, (channel === 'owner' ? await sendTelegram(telegramHtml(report), process.env, fetch) : await sendDoor('team', whatsappText(report), key, process.env, fetch)).state] as const))),
   }
