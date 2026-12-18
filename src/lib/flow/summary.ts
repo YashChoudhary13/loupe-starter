@@ -36,6 +36,7 @@ const STALE_CLAIM_MS = 5 * 60_000
  * hand list; `needAddressOrders` and `names` are order names, so the screen can say which.
  */
 export interface DaySummary {
+  stopped?: string[]
   day: string; watchLastRun: string | null; watchStale: boolean; orders: number; complete: boolean
   dtdc: { booked: number; notBooked: number; x: number; d: number; roll: number; fulfilled: number; notFulfilled: number; pickedUp: PickedUp | null }
   /** `pickedUp` and `pickupToday` are the courier checks' answers (package J, `order_flow_state`): null while there is none. */
@@ -128,7 +129,7 @@ function packable(slip: Pick<DaySlip, 'mark'>, first: readonly DayPage[]): boole
 
 type CourierPlace = { place: 'dtdc'; series: 'x' | 'd' | 'roll'; booked: boolean } | { place: 'delhivery'; booked: boolean } | { place: 'indiaPost' | 'tirupati' | 'international' }
 type OtherPlace = { place: 'cancelled' | 'byHand' | 'held' | 'needAddress' | 'redBooking' | 'redAddress' | 'waiting' | 'noCourier' }
-export type Placed = (CourierPlace | OtherPlace) & { fulfilled?: boolean; markFailed?: boolean }
+export type Placed = (CourierPlace | OtherPlace | { place: 'stopped'; line: string }) & { fulfilled?: boolean; markFailed?: boolean }
 
 /** The courier the slip sent the parcel by. A rider counts under its parcel's courier as booked; a D number booked before
  * D186 is D series; null when the slip names none (Need Address, rows before D162 without a number). */
@@ -158,15 +159,22 @@ function companyCourier(sent: DayOrder['fulfillments']): CourierPlace | null {
   }
 }
 
+export function stopLine(slip: DaySlip): string | null {
+  const stop = guardStops() && slip.strip.ownerCancel
+  return stop ? `${slip.order_name} · DTDC booking cancelled (${stop.note}): ask the owner. Change courier, or fulfilled by the owner.` : null
+}
+
 /** The one place of an order (see `DaySummary`); first match wins. `handed`: Loupe's own By hand record (R6.5). */
 export function placeOf(o: DayOrder, slip: DaySlip | undefined, pages: readonly DayPage[], handed: boolean, now: Date): Placed {
   if (cancelledOrRefunded(o)) return { place: 'cancelled' }
-  const sent = o.fulfillments.filter(item => item.status !== 'CANCELLED')
+  const stopped = slip && stopLine(slip)
+  const sent = o.fulfillments.filter(item => item.status !== 'CANCELLED' && (!stopped || !['ERROR', 'FAILURE'].includes(item.status)))
   const printed = slip && slip.mark !== 'BASELINE' ? slip : undefined
   if (sent.length || o.fulfillmentStatus === 'FULFILLED') {
     if (handed || sent.some(item => item.tracking.some(info => info.company === BY_HAND))) return { place: 'byHand' }
-    return { ...((printed && slipCourier(printed.strip)) ?? companyCourier(sent) ?? { place: 'noCourier' }), fulfilled: true }
+    return { ...((stopped ? null : printed && slipCourier(printed.strip)) ?? companyCourier(sent) ?? { place: 'noCourier' }), fulfilled: true }
   }
+  if (stopped) return { place: 'stopped', line: stopped }
   if (held(o)) return { place: 'held' }
   if (!o.shippingAddress?.address1) return { place: 'needAddress' }
   const first = pages.filter(page => FIRST.has(page.kind))
@@ -213,6 +221,7 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
     switch (p.place) {
       case 'dtdc': s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'delhivery': s.delhivery[p.booked ? 'booked' : 'notBooked']++; s.delhivery[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
+      case 'stopped': (s.stopped ??= []).push(p.line); break
       case 'redBooking': s.red.booking++; break
       case 'redAddress': s.red.address++; break
       default: s[p.place]++

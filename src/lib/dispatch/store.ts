@@ -52,8 +52,7 @@ async function createParcelWithRow(order: { id: string; name: string }, fields: 
   }
   return { id: parcel.data.id, row: (row.data ?? null) as unknown as ParcelOrderRow | null }
 }
-/** One order, never pushed, not being pushed. A `failed` row counts: a refused or failed push sent nothing that Loupe
- * keeps, and the deletes this guards are limited to staged and failed rows anyway (F3, 8 Dec). */
+/** One order, never pushed, not being pushed. An uncertain send survives deletion in dispatch_send_attempts. */
 const lone = (parcel: ParcelRow) => parcel.orders.length === 1 && !parcel.pushed_at && ['staged', 'failed'].includes(parcel.orders[0].status)
 /** A pushed parcel's number is what a customer was told, so it is frozen: only a discard clears what is left. */
 const frozen = (parcel: ParcelRow) => `Part of this parcel was already pushed with ${parcel.carrier} ${parcel.tracking_number}, so its number can no longer change. Discard the remaining order and stage it again.`
@@ -258,6 +257,10 @@ export async function addScanRow(parcelId: string, order: { id: string; name: st
 
 export function supabasePushStore(): PushStore {
   const db = supabaseServer()
+  const finishAttempt = async (row: string, request: string, fulfillment: string | null) => {
+    const { error } = await db.rpc('flow_finish_tracking', { p_shop: shop(), p_row: row, p_request: request, p_fulfillment: fulfillment })
+    if (error) throw new Error('The push result could not be saved. Reload Dispatch.')
+  }
   return {
     loadParcel, record,
     claimTracking: !serverEnv.ownerCancel ? undefined : async ({ item, requestId, now, number, carrier, boxes, source, members }) => {
@@ -267,6 +270,8 @@ export function supabasePushStore(): PushStore {
       if (!error && data === 'blocked') return { blocked: 'This booking was cancelled or changed. Do not send this parcel. Check Dispatch.' }
       const stopped = !error && typeof data === 'string' && /^(stop|label):(\d+):(.+)$/.exec(data)
       if (stopped) return { blocked: stopWords(Number(stopped[2]), stopped[3], stopped[1] === 'label') }
+      // No mutation follows an unconfirmed claim. If the RPC committed, release just that request.
+      if (item && requestId) await finishAttempt(item.id, requestId, null)
       throw new Error('The push could not be started. Try again.')
     },
     async claim(rowId, requestId, now) {
@@ -281,6 +286,7 @@ export function supabasePushStore(): PushStore {
       if (error) throw new Error('The refusal could not be saved. Reload Dispatch.')
     },
     async finish(rowId, requestId, result, now) {
+      if (serverEnv.ownerCancel && 'fulfillmentId' in result) return finishAttempt(rowId, requestId, result.fulfillmentId)
       const values = 'fulfillmentId' in result ? { status: 'fulfilled', fulfillment_id: result.fulfillmentId, error: null } : { status: 'failed', error: result.error.slice(0, 500) }
       const { error } = await db.from('dispatch_parcel_orders').update({ ...values, finished_at: now.toISOString() }).eq('id', rowId).eq('request_id', requestId)
       if (error) throw new Error('The push result could not be saved. Reload Dispatch; the Shopify order is the truth.')

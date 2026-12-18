@@ -169,7 +169,7 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
   const other = otherNumber(order, number)
   if (other && !unsent(order)) return line('already', `${n} is already fulfilled with ${other}.`)
   const hold = held(order), paid = PAID.has(order.financialStatus)
-  if (facts.heldAtPrint && !facts.older) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
+  if (heldApart(facts.heldAtPrint, facts.older)) return skip(`${n} was on hold when this slip printed and is newer than this parcel; it has its own slip. ${LEFT}.`)
   // A partner the slip recorded as not held was put on hold after it printed. A rider's hold may be older than this slip
   // (it rode on a number since cancelled, or on a carrier that now rides itself), and its pieces may not be in the box.
   if (hold && !facts.heldAtPrint && !(facts.olderInParcel && goesAlong(order))) return line('out', facts.rider
@@ -204,7 +204,23 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
 }
 
 /** A slip row as the doors read it: with the lines its last first slip or Order edited page wrote (absent on old rows). */
-export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null }
+export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null; settled_at?: string | null }
+
+const heldApart = (heldAtPrint: boolean, older: boolean) => heldAtPrint && !older
+
+/** Old packing lists also named orders that stayed out. A ride or a box stated on
+ * the partner's own paper takes precedence over its earlier cancelled numbers. */
+export function separateStop(row: LinedSlipRow, carrier: number, number: string, heldAtPrint: boolean): boolean {
+  const { strip } = row
+  if (!strip.ownerCancel) return false
+  const ride = ridesOnOf(row)
+  if (strip.ridesOn) return !!ride && ride.order !== carrier && ride.number !== number
+  if (strip.parcelOf === carrier) return false
+  if (row.settled_at) return true
+  const own = strip.tracking
+  return !!(own?.number && own.number !== number) || !!own?.cancelled?.some(n => n !== number && n === strip.ownerCancel?.number)
+    || heldApart(heldAtPrint, row.order_number < carrier) || (heldAtPrint && (!!strip.apart?.includes(carrier) || strip.parcelOf === row.order_number))
+}
 /** ED2 (lead, 8 Dec), the watcher's own rule at every door: edited when the slip row carries `edited: true`, or the order's
  * lines as just read differ from the lines its slip stored (`lineChanges` over `slipLines`, as the watcher compares them).
  * This closes the gap before the watcher's pass, and holds when the watcher is down. Never compared: a row without stored

@@ -14,7 +14,7 @@ import { holdListFor } from './hold-list-store'
 import { nextWorkingDay } from './morning'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
-import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
+import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, stopLine, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
 import { ALERT_CHANNELS, type AlertKind } from './types'
 
 /**
@@ -134,6 +134,9 @@ const openFacts = cache(async () => {
 
 /** R6.4: the parcels whose number is typed by hand, oldest first. */
 export async function handList(now = new Date()): Promise<HandRow[]> {
+  return (await handWork(now)).rows
+}
+async function handWork(now: Date) {
   const { orders, slips, pages } = await openFacts()
   // GAP3 (lead): the slips of cancelled orders the open slips name, read as orders that may not travel: F hands a cancelled
   // carrier's parcel to the oldest of it that may travel at once, one row (an order whose parcel left is not read, ASK 1).
@@ -149,13 +152,20 @@ export async function handList(now = new Date()): Promise<HandRow[]> {
     const unsent = new Set((closed.length ? await readFlowOrders(new ShopifyClient(), closed.map(slip => slip.order_id)) : []).filter(cancelledUnsent).map(o => o.id))
     return closed.filter(slip => unsent.has(slip.order_id))
   })
-  return handRows(orders, [...slips, ...gone], pages, now)
+  return { rows: handRows(orders, [...slips, ...gone], pages, now), ...stopLines(slips) }
+}
+
+function stopLines(slips: DaySlip[]) {
+  return serverEnv.ownerCancel ? { stopped: slips.flatMap(slip => stopLine(slip) ?? []) } : {}
 }
 
 /** Every alert but the good news is red until someone marks it. */
 const RED_ALERTS = (Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => kind !== 'hold_list_none' && (kind !== 'owner_cancel_late' || serverEnv.ownerCancel))
 /** Every red source in one list. */
 export async function redLists(): Promise<RedRow[]> {
+  return (await redWork()).red
+}
+async function redWork() {
   const [open, red, address, cancels, alerts] = await Promise.all([
     openFacts(), openPages(),
     // A page being printed this moment is out in seconds; a stuck one comes from openPages.
@@ -166,18 +176,18 @@ export async function redLists(): Promise<RedRow[]> {
   ])
   if (address.error || cancels.error) throw new Error(READ_FAILED)
   const pages = [...red, ...((address.data ?? []) as unknown as SlipPage[]).filter(page => !red.some(other => other.id === page.id))]
-  return redRows({ pages, cancels: (cancels.data ?? []) as NumberCancel[], alerts, open: open.orders, slips: open.slips })
+  return { red: redRows({ pages, cancels: (cancels.data ?? []) as NumberCancel[], alerts, open: open.orders, slips: open.slips }), ...stopLines(open.slips) }
 }
 
 // --- what GET /api/dispatch/view answers, one tab at a time ------------------------------------------------------------
 
 /** The hand list, and every number on a Dispatch parcel of the last week with its orders, so the field can name a number
  * already used while staff type (the press checks again, on every parcel). */
-export async function handView(): Promise<{ rows: HandRow[]; used: Record<string, string[]> }> {
-  const [rows, { open, recent }] = await Promise.all([handList(), listParcels(7)])
+export async function handView(): Promise<{ rows: HandRow[]; stopped?: string[]; used: Record<string, string[]> }> {
+  const [work, { open, recent }] = await Promise.all([handWork(new Date()), listParcels(7)])
   const used: Record<string, string[]> = {}
   for (const parcel of [...open, ...recent]) if (parcel.tracking_number) used[parcel.tracking_number] = [...new Set([...(used[parcel.tracking_number] ?? []), ...parcel.orders.map(item => item.order_name)])]
-  return { rows, used }
+  return { ...work, used }
 }
 /** Today's hold list (G, D197) and where the day is: `due` from 4:31 pm, `late` from 5:00 pm. */
 export async function holdView(now = new Date()): Promise<{ day: string; list: HoldList | null; due: boolean; late: boolean }> {
@@ -187,6 +197,7 @@ export async function holdView(now = new Date()): Promise<{ day: string; list: H
 /** The Day tab: the summary of a window day and, for today, every red item. `owner` (role admin) gets the Resolved / Not
  * resolved buttons; staff read the same list with no button (lead, 8 Dec). */
 export async function dayView(day: string, owner: boolean, now = new Date()): Promise<{ summary: DaySummary; red: RedRow[] | null }> {
-  const [summary, red] = await Promise.all([daySummary(day, now), day === istDay(now) ? redLists() : Promise.resolve(null)])
-  return { summary, red: red && forRole(red, owner) }
+  const [summary, work] = await Promise.all([daySummary(day, now), day === istDay(now) ? redWork() : Promise.resolve(null)])
+  if (work?.stopped) summary.stopped = [...new Set([...(summary.stopped ?? []), ...work.stopped])]
+  return { summary, red: work && forRole(work.red, owner) }
 }

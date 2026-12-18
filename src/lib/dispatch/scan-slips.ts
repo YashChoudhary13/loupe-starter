@@ -24,7 +24,7 @@ export async function scanLiveSlips(number: string): Promise<LinedSlipRow[]> {
 }
 export async function scanRowsByNumbers(orderNumbers: readonly number[]): Promise<LinedSlipRow[]> {
   if (!orderNumbers.length) return []
-  const { data, error } = await supabaseServer().from('slip_prints').select(ROW_FIELDS).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_number', [...orderNumbers])
+  const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? ROW_FIELDS + ',settled_at' : ROW_FIELDS).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_number', [...orderNumbers])
   if (error) throw new Error(READ_FAILED)
   return (data ?? []) as unknown as LinedSlipRow[]
 }

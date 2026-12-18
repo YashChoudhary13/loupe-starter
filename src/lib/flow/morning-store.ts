@@ -5,6 +5,7 @@ import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts, raiseAlert, resolveAlert } from './alerts'
+import { guardStops } from './owner-stop'
 import { istDay } from './day'
 import { bookedOn, MORNING_ACTOR, numbersOf, pickupKey, stillHere, type BookedOn, type MorningDeps, type MorningSlip, type PickupDeps, type PickupMark, type PickupMarkDeps, type PickupRequestDeps, type PickupToday } from './morning'
 
@@ -37,7 +38,7 @@ export function supabaseMorningDeps(client: ShopifyClient, couriers: Couriers): 
       const rows: MorningSlip[] = []
       for (let from = 0; ; from += 1000) {
         const page = await read<MorningSlip>(db().from('slip_prints').select(ROW).eq('shop_domain', domain).neq('mark', 'BASELINE').or(`settled_at.is.null,settled_at.gte.${since}`).order('printed_at').range(from, from + 999))
-        rows.push(...page.filter(row => numbersOf(row.strip).length))
+        rows.push(...page.filter(row => numbersOf(row.strip).length || (guardStops() && row.strip.ownerCancel)))
         if (page.length < 1000) return rows
       }
     },

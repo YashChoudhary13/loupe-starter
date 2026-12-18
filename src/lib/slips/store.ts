@@ -301,7 +301,9 @@ export function supabasePrintStore(): PrintStore {
       if (error) console.error('held_at not set', orderId, error.message)
     },
     markPage: async (pageId, token, fields) => {
-      const { data, error } = await db().from('slip_pages').update(fields).eq('id', pageId).eq('claim_token', token).select('id')
+      const { data, error } = await db().from('slip_pages')
+        .update(serverEnv.ownerCancel && fields.booking_ref ? { ...fields, booking_asked_at: new Date().toISOString() } : fields)
+        .eq('id', pageId).eq('claim_token', token).select('id')
       if (error) throw new Error('The page could not be updated. Try again.')
       return (data ?? []).length === 1
     },

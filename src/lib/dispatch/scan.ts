@@ -1,4 +1,4 @@
-import { stoppedOrder, stopWords } from '@/lib/flow/owner-stop'
+import { guardStops, stoppedOrder, stopWords } from '@/lib/flow/owner-stop'
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
@@ -8,7 +8,7 @@ import { againLine, bookedNumbers, leftWith } from '@/lib/flow/parcel-actions'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, separateStop, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
@@ -100,7 +100,7 @@ function early<T>(work: Promise<T>): Promise<T> { work.catch(() => undefined); r
  * or too old to read: it cannot still be in the office). Read only when such a slip exists, side by side; a read that
  * fails (network, Shopify down) fails the scan before anything is written ("nothing was sent"), never a guess. */
 async function claiming(rows: readonly SlipPrintRow[], deps: ScanDeps): Promise<SlipPrintRow[]> {
-  const live = rows.filter(row => !row.strip.tracking?.cancelled?.includes(row.strip.tracking.number))
+  const live = rows.filter(row => !(guardStops() && row.strip.ownerCancel) && !row.strip.tracking?.cancelled?.includes(row.strip.tracking.number))
   const orders = await Promise.all(live.map(row => deps.readOrder(row.order_id).catch(cause => { if (cause instanceof OrderUnavailableError) return null; throw cause })))
   return live.filter((_, i) => { const order = orders[i]; return !!order && canStillLeave(order) })
 }
@@ -225,7 +225,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     // Every row the database says rides on this number or on this order, readable or not: a rider is never dropped
     // silently, because its items are in the box. One that does not fit this parcel exactly is shown amber below.
     const riders = riderRows.filter((row, i, all) => row.order_id !== slip.order_id && !listed.some(item => item.number === row.order_number) && all.findIndex(other => other.order_id === row.order_id) === i)
-    const partners: { number: number; rows: LinedSlipRow[]; heldAtPrint: boolean; rider: boolean }[] = [
+    const named = [
       ...listed.map(item => {
         const rows = listedSlips.filter(row => row.order_number === item.number), own = rows.length === 1 ? ridesOnOf(rows[0]) : null
         // A newer order the slip recorded (held, at print) whose own row now rides on exactly this number joined the parcel
@@ -236,6 +236,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       }),
       ...riders.map(row => ({ number: row.order_number, rows: [row], heldAtPrint: false, rider: true })),
     ]
+    const partners = guardStops() ? named.filter(p => p.rider || p.rows.length !== 1 || !separateStop(p.rows[0], slip.order_number, number, p.heldAtPrint)) : named
     const ids = partners.flatMap(item => (item.rows.length === 1 ? [item.rows[0].order_id] : []))
     return {
       partners, ids,
@@ -250,9 +251,6 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (ridingElsewhere) return { code: 'two_parcels', outcome: stop(`${name}'s slip says it rides on order ${ridingElsewhere.order}'s parcel (${ridingElsewhere.number}), yet it carries this number. Do not send this parcel; ask the owner.`, number, name) }
   const { partners, ids: partnerIds, rows: partnerRowsP, reads: partnerReadsP, riderListings } = await partnersP
   const ids = [slip.order_id, ...partnerIds]
-  const blocked = stoppedOrder(partners.flatMap(item => item.rows))
-  if (blocked) return { code: 'cancelled_number', outcome: bookingStop(blocked, number, name) }
-
   // A number typed by hand in the list below is never pushed over or overwritten: the scan stops until it is cleared.
   const rows = [...await carryingRowsP, ...await partnerRowsP]
   const typed = (orderId: string, anchor: string | null) => rows.find(row => row.order_id === orderId && row.status !== 'fulfilled' && (row.parcel_id !== anchor || row.tracking_number !== number || row.carrier !== carrier))
@@ -273,8 +271,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const fresh = new Map([await carryingReadP, ...await partnerReadsP].map(order => [order.id, order]))
 
   const carryingOrder = fresh.get(slip.order_id)!
-  // A newer HOLD listed at print keeps its own slip unless it joined as a rider (above). The job will
-  // confirm only if the newest is free and every line goes with this number.
+  // A newer HOLD stays out unless it joined as a rider.
   const newest = deps.releaseOlder ? Math.max(slip.order_number, ...partners.filter(item => !item.heldAtPrint).map(item => item.number)) : 0
   // ED, ED2: the orders edited since their slip printed, by the flag or by their lines as just read against the lines
   // their slip row stored, both off what is already in hand (no read of its own).
@@ -283,12 +280,15 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   const lines: ScanLine[] = [carryingLine(carryingOrder, number, carrier, tracking.addressKey ?? '', slip.order_number < newest, edited.has(carryingOrder.id))]
   const parcelAddress = addressKey(carryingOrder)
   for (const item of partners) {
-    const found = item.rows
+    const found = item.rows, blocked = stoppedOrder(found)
     if (found.length !== 1) {
+      if (blocked) return { code: 'cancelled_number', outcome: bookingStop(blocked, number, name) }
       lines.push({ orderId: `missing:${item.number}`, orderName: `Order ${item.number}`, carrying: false, kind: 'skip', say: `Order ${item.number} is on the slip, but Loupe has ${found.length ? 'two slips' : 'no slip'} for it. Loupe leaves it unfulfilled; ask the owner.` })
       continue
     }
     const partner = found[0], order = fresh.get(partner.order_id)!
+    if (blocked && !item.rider && !partner.strip.ridesOn && partner.strip.parcelOf !== slip.order_number && order.fulfillmentStatus === 'FULFILLED' && !sameNumber(order, number)) continue
+    if (blocked) return { code: 'cancelled_number', outcome: bookingStop(blocked, number, name) }
     const flagged = editedNow(partner.strip.edited === true, partner.lines, order)
     if (flagged) edited.set(order.id, { order, heldAtPrint: item.heldAtPrint })
     const elsewhere = typed(partner.order_id, anchorId)

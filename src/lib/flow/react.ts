@@ -4,6 +4,7 @@ import { bulky } from '@/lib/slips/bags'
 import { personKey } from '@/lib/slips/club'
 import { holdReason, mayTravel, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { Mark, SlipOrder, SlipStrip } from '@/lib/slips/types'
+import { guardStops } from './owner-stop'
 import { istDay, windowDay } from './day'
 import { addressHash, assignedNumber, lineChanges, liveNumbers, slipLines, type HeldNumber, type StoredLine } from './numbers'
 import { cancelledUnsent, handCourier, openOrder, paperTravellers } from './summary'
@@ -171,7 +172,9 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
   if (fresh.fulfillmentStatus === 'FULFILLED' || sentSince(fresh, printed).length) {
     const alerts = compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom)))
-    return fresh.fulfillmentStatus === 'FULFILLED' ? [...alerts, { do: 'settle', at }] : alerts
+    if (fresh.fulfillmentStatus !== 'FULFILLED') return alerts
+    if (guardStops() && row.strip.ownerCancel) alerts.unshift({ do: 'drop', reason: 'fulfilled' })
+    return [...alerts, { do: 'settle', at }]
   }
   const live = liveNumbers(row.strip), riders = row.riders ?? []
   // A rider already fulfilled with this parcel's number (the Shopify app, one order at a time): the parcel has left too.

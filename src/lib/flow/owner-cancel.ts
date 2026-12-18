@@ -8,10 +8,10 @@ import { istDay } from './day'
 import { ownerNote, type CancelState } from './cancels'
 import { listDue, windowOpens } from './hold-list'
 
-export interface OwnerCancel { order_id: string; number: string; note: string; state: CancelState; created_at: string }
+export interface OwnerCancel { order_id: string; order_number: number; number: string; note: string; state: CancelState; created_at: string }
 const shop = () => new ShopifyClient().config.storeDomain
 const failed = 'The cancelled bookings could not be read. Try again.'
-const cancels = () => supabaseServer().from('number_cancels').select('order_id,courier,number,reason,note,state,created_at')
+const cancels = () => supabaseServer().from('number_cancels').select('order_id,order_number,courier,number,reason,note,state,created_at')
   .eq('shop_domain', shop()).order('created_at', { ascending: false })
 
 /** D222: the request takes the label out of use immediately, including while the courier call is due. */

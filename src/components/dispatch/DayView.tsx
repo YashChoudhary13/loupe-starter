@@ -66,6 +66,7 @@ export function DayBody({ data, today, onMarked }: { data: DayData; today: strin
   return <div className="grid gap-4">
     {!s.complete && <p role="alert" className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">More than 150 orders were placed in this window, so these counts are short.</p>}
     {s.watchStale && <p role="alert" className="rounded-panel bg-[#f6dcd9] p-3 text-[15px] text-[#9a1f18]">The order watcher has not run since {s.watchLastRun ? when(s.watchLastRun) : 'it was set up'}. New holds and changes are not being seen. Tell the owner.</p>}
+    {s.stopped?.map(line => <p key={line} className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
     <div aria-label="The day in numbers" className="flex flex-wrap gap-2">
       {([[s.orders, 'orders', ''], [s.fulfilled, 'sent', 'bg-ink text-white'], [s.left.scan, 'booked, not sent', ''], [s.left.type, 'to type', ''], [isToday ? red.length : counted, 'need action', red.length || counted ? 'text-[#9a1f18]' : '']] as const).map(([n, label, tone]) =>
         <span key={label} className={`inline-flex min-h-10 items-center gap-1.5 rounded-pill bg-surface px-4 text-[14px] ${tone}`}><b className="text-[17px] tabular-nums">{n}</b>{label}</span>)}

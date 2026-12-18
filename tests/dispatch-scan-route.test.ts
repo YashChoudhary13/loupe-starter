@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ operator: vi.fn(), cookie: vi.fn(), scan: vi.fn(), clientOptions: [] as unknown[] }))
+const mocks = vi.hoisted(() => ({ claim: vi.fn(), note: vi.fn(), operator: vi.fn(), cookie: vi.fn(), scan: vi.fn(), clientOptions: [] as unknown[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: mocks.operator, requireOperatorIdForAction: mocks.cookie, actorFor: (operator: { email: string }) => operator.email }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { tokens = 'shared-tokens'; constructor(options: unknown) { mocks.clientOptions.push(options) } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: vi.fn(), createFulfillment: vi.fn(), releaseHolds: vi.fn(), updateFulfilmentTracking: vi.fn(), dispatchShopifyError: (cause: unknown) => (cause instanceof Error ? cause.message : 'x') }))
-vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({}), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
+vi.mock('@/lib/flow/owner-cancel', () => ({ ownerCancelNote: mocks.note }))
+vi.mock('@/lib/dispatch/store', () => ({ supabasePushStore: () => ({ claimTracking: mocks.claim }), addScanRow: vi.fn(), openScanParcel: vi.fn(), parcelRowsOf: vi.fn(), openRowsWithNumber: vi.fn() }))
 vi.mock('@/lib/slips/store', () => ({ cancelledSlips: vi.fn(), slipsListing: vi.fn() }))
 vi.mock('@/lib/dispatch/scan', () => ({ scanParcel: mocks.scan }))
 vi.mock('@/lib/dispatch/scan-slips', () => ({ extraSlips: vi.fn(), ridersOf: vi.fn(), scanLiveSlips: vi.fn(), scanRowsByNumbers: vi.fn() }))
@@ -48,6 +49,22 @@ describe('POST /api/dispatch/scan (D191)', () => {
     for (const bad of [{ ...sheet, number: 5 }, { ...sheet, lines: [] }, { ...sheet, lines: [{ orderId: '1; drop', kind: 'fulfil' }] }, { ...sheet, lines: [{ orderId: 'gid://shopify/Order/1', kind: 'finish' }] }])
       expect((await (await post({ code: 'X1234567', confirm: bad })).json()).tone).toBe('red')
     expect(mocks.scan).not.toHaveBeenCalled()
+  })
+  it('D222 times the owner lookup and guarded claim under lookup and save', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    let clock = 0
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      mocks.note.mockImplementation(async () => { clock += 7 })
+      mocks.claim.mockImplementation(async () => { clock += 11 })
+      mocks.scan.mockImplementationOnce(async (_, by, deps) => {
+        await by
+        await deps.ownerCancelNote()
+        await deps.store.claimTracking()
+        return { fulfilled: 0 }
+      })
+      expect((await (await post({ code: 'X1234567' })).json()).ms).toMatchObject({ lookup: 7, save: 11 })
+    } finally { spy.mockRestore(); vi.unstubAllEnvs() }
   })
   it('reports the server\'s milliseconds per stage in the answer and as Server-Timing', async () => {
     mocks.scan.mockResolvedValue({ tone: 'green', title: 'Fulfilled', say: '', number: 'X1234567', order: 'Qimati2', lines: [], fulfilled: 1 })

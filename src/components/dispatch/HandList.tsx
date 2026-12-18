@@ -15,7 +15,7 @@ import { useView } from './useView'
  * A D row also offers By hand, smaller, so it is never hit instead of Fulfil. A scanner's Enter in the field presses
  * nothing: a number is sent only by the button. The old list stays closed at the foot (ruling 4).
  */
-export interface HandData { owner: boolean; rows: HandRow[]; used: Record<string, string[]> }
+export interface HandData { stopped?: string[]; owner: boolean; rows: HandRow[]; used: Record<string, string[]> }
 interface Result { ok: boolean; message: string; lines: { orderName: string; say: string; ok: boolean }[] }
 interface Done { orderName: string; how: string; at: string }
 
@@ -93,7 +93,8 @@ export function HandList({ shown, list, onCount }: { shown: boolean; list: React
         <p className="mt-1 max-w-[60ch] text-[15px] text-ink-soft">Parcels that left without a Loupe number, yesterday and older. Type the number from the courier receipt, then fulfil.</p></div>
       {error && <p role="alert" className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{error} <button type="button" onClick={reload} className="underline">Try again</button></p>}
       {!data && !error && <p className="text-[15px] text-ink-soft">{loading ? 'Reading the hand list…' : ''}</p>}
-      {data && due.length === 0 && <p className="rounded-card bg-surface p-6 text-center text-[15px] text-ink-soft">All done. Nothing waits for a number.</p>}
+      {data?.stopped?.map(line => <p key={line} className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
+      {data && !data.stopped?.length && due.length === 0 && <p className="rounded-card bg-surface p-6 text-center text-[15px] text-ink-soft">All done. Nothing waits for a number.</p>}
       {COURIERS.map(courier => [courier, due.filter(row => row.courier === courier)] as const).filter(([, rows]) => rows.length).map(([courier, rows]) =>
         <section key={courier} aria-label={HAND_RULES[courier].name} className="grid gap-2">
           <h3 className="flex items-center gap-2 text-[16px] font-semibold"><Mark courier={courier} />{HAND_RULES[courier].name}<span className="text-[14px] font-normal text-ink-soft">{rows.length} {rows.length === 1 ? 'parcel' : 'parcels'}</span></h3>

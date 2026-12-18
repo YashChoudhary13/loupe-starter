@@ -9,8 +9,12 @@ vi.mock('@/lib/env', () => ({ serverEnv: mocks.env }))
 // qc_sessions answers `.in()`, qc_events answers `.limit()`.
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
   const chain: Record<string, unknown> = {}
-  for (const method of ['select', 'eq']) chain[method] = (...args: unknown[]) => { mocks.filters.push([table, method, ...args]); return chain }
+  for (const method of ['select', 'eq', 'is']) chain[method] = (...args: unknown[]) => { mocks.filters.push([table, method, ...args]); return chain }
   chain.in = (...args: unknown[]) => { mocks.filters.push([table, 'in', ...args]); return table === 'qc_sessions' ? mocks.sessions() : table === 'slip_prints' ? Promise.resolve({ data: mocks.slips, error: null }) : chain }
+  chain.not = (...args: unknown[]) => {
+    mocks.filters.push([table, 'not', ...args])
+    return Promise.resolve({ data: mocks.slips.filter(row => (row.strip as { ownerCancel?: unknown }).ownerCancel), error: null })
+  }
   chain.limit = () => mocks.prior()
   return chain
 } }) }))
@@ -208,7 +212,13 @@ describe('D215, the lead\'s ruling: an order printed PACK because its customer\'
     mocks.list.mockResolvedValue([same(7314), same(7316), same(7318)])
     expect((await loadClubs()).size).toBe(3)
     mocks.slips = [{ order_id: gid(7314), order_number: 7314, strip: { ownerCancel: { note: 'Porter' } } }]
+    mocks.filters.length = 0
     const clubs = await loadClubs(60_000)
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(mocks.filters.filter(f => f[1] === 'select')).toEqual([['slip_prints', 'select', 'order_id', { count: 'exact' }]])
+    mocks.slips = []
+    expect((await loadClubs(60_000)).size).toBe(3)
+    expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(clubs.has(gid(7314))).toBe(false)
     expect(clubs.get(gid(7316))?.numbers).toEqual([7316, 7318])
   })

@@ -6,7 +6,8 @@ import { react } from '@/lib/flow/react'
 import { decideParcel } from '@/lib/slips/club'
 import { printSlips } from '@/lib/slips/print'
 import { slip } from '@/lib/slips/render'
-import { order, printWorld, sameAs, seedRow, T0 } from './helpers/print-world'
+import { as, before, cancelled, onHold, print, rows, scan, X1, X2, type Lists } from './helpers/club-world'
+import { gid, order, printWorld, sameAs, seedRow, T0 } from './helpers/print-world'
 
 const stop = { number: 'X1000010377', note: 'own pickup' }
 const stopped = { carrier: 'DTDC' as const, tracking: { number: '', ref: 'Qimati10377', addressKey: 'old', cancelled: [stop.number] }, ownerCancel: stop }
@@ -83,10 +84,58 @@ describe('D222 print queue', () => {
     const fresh = { ...own, closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED', fulfillments: [
       { id: 'f', status: 'SUCCESS', createdAt: T0.toISOString(), tracking: [{ company: 'Other', number: 'A1234567' }] },
     ] }
-    expect(react(w.row(n), fresh, T0, { compareFrom: T0.toISOString(), officeClosed: false })).toEqual([{ do: 'settle', at: T0.toISOString() }])
+    expect(react(w.row(n), fresh, T0, { compareFrom: T0.toISOString(), officeClosed: false })).toEqual([{ do: 'drop', reason: 'fulfilled' }, { do: 'settle', at: T0.toISOString() }])
     const slips = [{ orderId: own.id, orderNumber: n, mark: w.row(n).mark, strip: w.row(n).strip, heldAt: null }]
-    expect(holdList('2026-12-07', [], slips, [{ order_id: own.id, ...stop }])).toHaveLength(1)
+    expect(holdList('2026-12-07', [], slips, [{ order_id: own.id, order_number: n, ...stop }])).toHaveLength(1)
     expect(holdList('2026-12-08', [], slips, [])).toEqual([])
+  })
+  it('retains every label in the window and carries only an active open stop forward', () => {
+    const w = printWorld({ open: [own] })
+    seedRow(w, own, stopped)
+    const strip = w.row(n).strip
+    const first = { order_id: own.id, order_number: n, ...stop }, next = { ...first, number: X2 }
+    const slips = [{ orderId: own.id, orderNumber: n, mark: 'PACK' as const, strip, heldAt: null }]
+    expect(holdList('2026-12-07', [], [], [first])).toMatchObject([{ orderName: own.name, number: stop.number }])
+    const later = () => holdList('2026-12-09', [own], slips, [])
+    strip.ownerCancel = { ...stop, number: X2, at: T0.toISOString() }
+    expect(holdList('2026-12-07', [], slips, [next, first, next])).toMatchObject([
+      { number: X2, reason: stop.note }, { number: stop.number, reason: stop.note + ' · Booked again as ' + X2 + ': take off the old label only.' },
+    ])
+    expect(later()).toMatchObject([{ number: X2, reason: stop.note }])
+    expect(holdList('2026-12-09', [], slips, [])).toEqual([])
+    delete strip.ownerCancel
+    expect(holdList('2026-12-07', [], slips, [first])[0].reason).toMatch(/Courier changed: take off the old label[.]$/)
+    expect(later()).toEqual([])
+  })
+  it('uses the paper decision for a held partner released apart, even on the original packing list', async () => {
+    const w = printWorld({ open: [as(7319), onHold(as(7328))], decide: decideParcel }), old = new Map<number, Lists>()
+    await print(w, old)
+    const carrying = w.state.open.find(o => o.id === gid(7319))!
+    w.state.open = [as(7328)]
+    await w.store.queuePage({ orderId: gid(7328), orderNumber: 7328, kind: 'released', by: 'watcher' })
+    w.advance(86_400_000)
+    await print(w, old)
+    expect(w.row(7328).strip.tracking?.number).toBe(X2)
+    expect(old.get(7319)?.with).toEqual([{ number: 7328, status: 'HOLD' }])
+    w.state.open.push(carrying)
+    cancelled(w, 7328)
+    w.row(7328).strip.ownerCancel = { ...stop, number: X2 }
+    for (const stored of [before(w, old), rows(w)]) expect((await scan(w, X1, stored, true)).sent).toEqual([7319])
+  })
+  it('keeps a genuinely packed rider blocked and excludes a later separate booking or settlement', async () => {
+    const w = printWorld({ open: [as(7321), as(7322)], decide: decideParcel })
+    await print(w)
+    const partner = w.row(7322)
+    expect(partner.strip.ridesOn?.number).toBe(X1)
+    partner.strip.ownerCancel = { ...stop, number: X2 }
+    partner.strip.tracking = { number: '', addressKey: '', cancelled: [X2] }
+    expect((await scan(w, X1, rows(w), true)).out.bookingStopped).toBe(true)
+    delete partner.strip.ridesOn
+    for (const tracking of [{ number: X2, addressKey: '' }, { number: '', addressKey: '', cancelled: [X2] }, undefined]) {
+      partner.strip.tracking = tracking
+      if (!tracking) Object.assign(partner, { settled_at: T0.toISOString() })
+      expect((await scan(w, X1, rows(w), true)).sent).toEqual([7321])
+    }
   })
   it('intercepts an interrupted booking before redo and ignores an automatic courier page', async () => {
     const w = printWorld({ open: [own], decide: decideParcel })
@@ -137,14 +186,31 @@ it('leaves the transaction to db-push and constrains the same note alphabet and 
 it('checks working claims and unresolved references before clearing a live booking', () => {
   const cancel = sql.slice(sql.indexOf('create function public.flow_request_cancel'), sql.indexOf('insert into public.number_cancels'))
   expect(cancel).toContain('order by id for update')
-  expect(cancel).toContain("v_page.state = 'working' or (v_page.booking_ref is not null and v_page.booked_number is null)")
+  expect(cancel).toContain("v_page.state = 'working'")
+  expect(cancel).toContain("v_page.asked > clock_timestamp() - interval '30 minutes'")
+  expect(cancel).toContain("p_resolved is not true then return 'reference:'")
+  expect(sql).toContain("'cancel.reference_resolved'")
+  expect(sql).toContain("'reference', booking_ref), p_by, v_at")
   expect(cancel).toContain("return 'printing'")
 })
 it('protects attempted failures and the whole claimed parcel after edits', () => {
-  expect(sql).toContain("d.status = 'failed' and d.push_started_at is not null")
-  expect(sql).toContain('d.order_id = p_order_id or p_order_id = any(d.claimed_members) or coalesce(d.claimed_number, p.tracking_number) = p_number')
-  expect(sql).toContain('claimed_number = p_number, claimed_members = p_members')
+  const table = sql.split('create table public.dispatch_send_attempts')[1].split(');')[0]
+  expect(table).toContain('request_id uuid primary key')
+  expect(table).not.toMatch(/references|cascade/i)
+  expect(sql).toContain('values (p_request, p_shop, p_order_id, p_members, p_number)')
+  expect(sql).toContain('order_id = p_order_id or number = p_number or p_order_id = any(members)')
+  expect(sql).toContain("d.push_started_at < p_now - interval '120 seconds'")
+  expect(sql).toContain("on conflict (request_id) do nothing")
+  expect(sql).toContain("v_attempt.started_at > clock_timestamp() - interval '10 minutes'")
+  expect(sql).toContain("if v_verify <> '{}' then return 'verify:'")
+  expect(sql).toContain("where shop_domain = p_shop and request_id = p_request and outcome is null")
+  expect(sql).toContain("coalesce(request_id, id) = any(v_checked) and status = 'pushing'")
   expect(sql).toMatch(/order_id = any\(p_members\)[^;]*order by order_id for update[^;]*ownerCancel/)
+})
+it('requires acknowledgement of the exact picked-up label under lock, even after cancel.left', () => {
+  expect(sql).toContain("c.state = 'picked_up' or exists")
+  expect(sql).toContain("e.entity_id = c.id and e.event = 'cancel.left'")
+  expect(sql).toMatch(/reason = 'owner' for update;\s*if p_acknowledged is distinct from p_number and public.flow_owner_pickup/)
 })
 it('looks for missing alerts on the original IST day independently of courier state', () => {
   const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]

@@ -6,7 +6,7 @@ import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { liveNumbers } from '@/lib/flow/numbers'
-import { COURIER_NAME, courierChoices, leftInParcel, parcelView, resendCourier, whyNot, type ParcelAction, type ParcelFacts, type ParcelView } from '@/lib/flow/parcel-actions'
+import { pickupWarning, COURIER_NAME, courierChoices, leftInParcel, parcelView, resendCourier, whyNot, type ParcelAction, type ParcelFacts, type ParcelView } from '@/lib/flow/parcel-actions'
 import { queuePage, recordPage } from '@/lib/flow/pages'
 import type { PageKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -25,7 +25,7 @@ import { supabaseServer } from '@/lib/supabase/server'
  * numbers first (`requestCancel`, a `cancel.requested` event each), as the watcher does; a second Send again cancels the
  * re-send's number not used yet.
  */
-export type ParcelCard = ParcelView & { alsoGoes: string[] }
+export type ParcelCard = ParcelView & { alsoGoes: string[]; pickup?: string }
 type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: slipShopifyError(cause) })
@@ -67,8 +67,17 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
   const live = couriers(serverEnv)
   return { order, row, waiting, person, books: id => canBook(id, serverEnv) && !!live[id] }
 }
+async function pickupOf(f: ParcelFacts) {
+  const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
+  if (!stop) return
+  const { data, error } = await supabaseServer().rpc('flow_owner_pickup', { p_shop: shop(), p_order_id: f.order.id, p_number: stop.number })
+  if (error || typeof data !== 'boolean') throw new Error('The DTDC pickup could not be checked. Reload and try again.')
+  if (data) return stop.number
+}
 async function cardOf(f: ParcelFacts): Promise<ParcelCard> {
   const view = parcelView(f)
+  const pickup = await pickupOf(f)
+  if (pickup) return { ...view, pickup, stranded: pickupWarning(pickup), alsoGoes: [] }
   if (view.why.resend) return { ...view, alsoGoes: [] }
   const others = await partnerNumbers(num(f.order.name), (f.row.strip.with ?? []).map(item => item.number))
   const rows = others.length ? await loadRowsByNumbers(others) : []
@@ -94,7 +103,7 @@ export async function lookUpParcelAction(orderNumber: number): Promise<Answer> {
 
 /** R5.4: every live number of the parcel is cancelled now, then the courier page is queued; it books and prints with the
  * next print. A queue that fails after the cancel says so, and a second press queues it (no live number is left to cancel). */
-export async function changeCourierAction(orderNumber: number, courier: SlipCarrier): Promise<Answer> {
+export async function changeCourierAction(orderNumber: number, courier: SlipCarrier, acknowledged?: string): Promise<Answer> {
   try {
     const by = await owner(), n = orderNumberOf(orderNumber)
     if (!SLIP_CARRIERS.includes(courier)) throw new Error('Pick a courier.')
@@ -110,10 +119,12 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
       }
       const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
       if (stop) {
+        const pickup = await pickupOf(f)
+        if (pickup && acknowledged !== pickup) return { ok: false, message: pickupWarning(pickup) }
         const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_shop: shop(), p_order_id: f.order.id,
-          p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by })
+          p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by, p_acknowledged: acknowledged ?? null })
         if (error || !data) throw new Error('The courier could not be changed. Reload and try again.')
-        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier } }, by)
+        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier, ...(pickup ? { acknowledged: pickup } : {}) } }, by)
         revalidatePath('/dispatch/print')
       } else if (await page(f, 'courier', by, { courier }) === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }
     } catch (cause) {

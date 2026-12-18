@@ -3,7 +3,7 @@ const m = vi.hoisted(() => ({ graphql: vi.fn(), tables: {} as Record<string, { d
 vi.mock('server-only', () => ({}))
 vi.mock('react', () => ({ cache: <T>(fn: T) => fn }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'views-test.myshopify.com' }; graphql = m.graphql } }))
-vi.mock('@/lib/dispatch/store', () => ({ parcelRowsOf: m.parcels }))
+vi.mock('@/lib/dispatch/store', () => ({ parcelRowsOf: m.parcels, listParcels: async () => ({ open: [], recent: [] }) }))
 vi.mock('@/lib/flow/alerts', () => ({ openAlerts: vi.fn(async () => []) }))
 vi.mock('@/lib/flow/pages', () => ({ openPages: vi.fn(async () => []), PAGE_FIELDS: 'id' }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
@@ -18,7 +18,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table:
 } }) }))
 import { windowDay } from '@/lib/flow/day'
 import { openAlerts } from '@/lib/flow/alerts'
-import { daySummary, handList, redLists, windowBounds } from '@/lib/flow/dispatch-views'
+import { daySummary, dayView, handList, handView, redLists, windowBounds } from '@/lib/flow/dispatch-views'
 import { decideParcel } from '@/lib/slips/club'
 import { print, rows } from './helpers/club-world'
 import { order, printWorld } from './helpers/print-world'
@@ -60,6 +60,22 @@ describe('daySummary', () => {
     expect(summary).toMatchObject({ complete: true, orders: 1, byHand: 1, resent: 2, watchLastRun: '2026-12-07T08:55:00Z', watchStale: false })
     expect(m.calls).toContainEqual({ table: 'order_flow_state', method: 'eq', args: ['key', 'watch:cursor'] })
     expect(m.calls).toContainEqual({ table: 'slip_pages', method: 'eq', args: ['kind', 'resend'] })
+  })
+  it('D222 shows stops apart from receipts and counts an outside fulfilment under Shopify’s courier', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const at = '2026-12-07T05:00:00Z', day = at.slice(0, 10)
+      const current = raw(1, at, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [] })
+      const stopped = { order_id: current.id, order_name: current.name, order_number: 1, mark: 'PACK', strip: {
+        with: [], heldWith: [], carrier: 'DTDC', tracking: { number: '', cancelled: ['X100001'] }, ownerCancel: { number: 'X100001', note: 'Porter' } } }
+      m.tables.slip_prints = { data: [stopped] }
+      m.graphql.mockResolvedValue(page([current], null))
+      const line = 'Qimati1 · DTDC booking cancelled (Porter): ask the owner. Change courier, or fulfilled by the owner.'
+      expect(await handView()).toMatchObject({ rows: [], stopped: [line] })
+      expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, dtdc: { x: 0 }, stopped: [line] })
+      m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'Delhivery', number: '12345678901234' }] }] })], null))
+      expect(await daySummary(day)).toMatchObject({ fulfilled: 1, sent: { x: 0, delhivery: 1 } })
+    } finally { vi.unstubAllEnvs() }
   })
   it('refuses a day that is not a date before any read', async () => {
     for (const day of ['2026-02-30', '07-12-2026', '', 'today']) await expect(daySummary(day)).rejects.toThrow('Pick a day.')

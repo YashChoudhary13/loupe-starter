@@ -11,8 +11,24 @@ alter table public.number_cancels
         and note collate "C" ~ '^[A-Za-z ''.,-]{1,40}$')
   ) not valid;
 
--- The parcel can be edited. Keep the actual number claimed on the order.
-alter table public.dispatch_parcel_orders add column claimed_number text, add column claimed_members text[];
+-- No FK to staging: a clear, discard, regroup or takeover cannot erase a send.
+create table public.dispatch_send_attempts (
+  request_id uuid primary key,
+  shop_domain text not null,
+  order_id text not null,
+  members text[] not null,
+  number text,
+  started_at timestamptz not null default clock_timestamp(),
+  outcome text check (outcome in ('fulfilled','refused','unfulfilled')),
+  closed_at timestamptz,
+  check ((outcome is null) = (closed_at is null))
+);
+alter table public.dispatch_send_attempts enable row level security;
+revoke all on public.dispatch_send_attempts from public, anon, authenticated, service_role;
+grant select, insert, update (outcome, closed_at) on public.dispatch_send_attempts to service_role;
+
+-- A retry can ask again long after the original page was created.
+alter table public.slip_pages add column booking_asked_at timestamptz;
 
 alter table public.flow_alerts drop constraint flow_alerts_kind_check,
   add constraint flow_alerts_kind_check check (kind in ('courier_down', 'wallet_low', 'cancel_failed',
@@ -20,13 +36,18 @@ alter table public.flow_alerts drop constraint flow_alerts_kind_check,
   'left_without_scan', 'fulfilled_still_here', 'no_pickup', 'not_on_paper', 'owner_cancel_late')) not valid;
 
 create function public.flow_request_cancel(p_shop text, p_order_id text, p_order_number integer,
-  p_courier text, p_number text, p_reason text, p_by text, p_note text)
+  p_courier text, p_number text, p_reason text, p_by text, p_note text,
+  p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}')
 returns text language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare
   v_strip jsonb;
   v_partners text;
   v_page record;
+  v_refs text[] := '{}';
+  v_attempt record;
+  v_verify jsonb := '{}';
+  v_checked uuid[] := '{}';
   v_at timestamptz;
 begin
   if p_reason is distinct from 'owner' then return 'unknown'; end if;
@@ -42,19 +63,46 @@ begin
   if not found then return 'unknown'; end if;
 
   -- Lock even queued pages: a concurrent claim must either win first or read the stopped slip.
-  for v_page in select state, booking_ref, booked_number from public.slip_pages
-    where shop_domain = p_shop and order_id = p_order_id
+  for v_page in select state, booking_ref, booked_number, coalesce(booking_asked_at, claimed_at, created_at) as asked
+    from public.slip_pages where shop_domain = p_shop and order_id = p_order_id
       and (state in ('queued','working','red','question') or (booking_ref is not null and booked_number is null))
     order by id for update
   loop
-    if v_page.state = 'working' or (v_page.booking_ref is not null and v_page.booked_number is null)
-    then return 'printing'; end if;
+    if v_page.state = 'working' then return 'printing'; end if;
+    if v_page.booking_ref is not null and v_page.booked_number is null then
+      if v_page.asked > clock_timestamp() - interval '30 minutes' then return 'printing'; end if;
+      v_refs := array_append(v_refs, v_page.booking_ref);
+    end if;
   end loop;
+  if cardinality(v_refs) > 0 and p_resolved is not true then return 'reference:' || array_to_string(v_refs, ', '); end if;
 
-  if exists (select 1 from public.dispatch_parcel_orders d join public.dispatch_parcels p on p.id = d.parcel_id
-      where d.shop_domain = p_shop and (d.status in ('pushing','fulfilled') or (d.status = 'failed' and d.push_started_at is not null))
-        and (d.order_id = p_order_id or p_order_id = any(d.claimed_members) or coalesce(d.claimed_number, p.tracking_number) = p_number))
-  then return 'busy'; end if;
+  -- Guarded sends already have an attempt. Also protect a push in progress at activation.
+  -- Legacy rows can lack a request token. Use the row UUID only for those orphaned pushes.
+  insert into public.dispatch_send_attempts (request_id, shop_domain, order_id, members, number, started_at)
+    select coalesce(d.request_id, d.id), p_shop, d.order_id, array[d.order_id], p.tracking_number,
+      coalesce(d.push_started_at, clock_timestamp())
+    from public.dispatch_parcel_orders d join public.dispatch_parcels p on p.id = d.parcel_id
+    where d.shop_domain = p_shop and d.status = 'pushing' and (d.order_id = p_order_id or p.tracking_number = p_number)
+  on conflict (request_id) do nothing;
+
+  -- A finished send reserves no former partners. A read of B cannot settle A's uncertain send.
+  for v_attempt in select * from public.dispatch_send_attempts
+    where shop_domain = p_shop and (order_id = p_order_id or number = p_number or p_order_id = any(members))
+      and (outcome is null or (outcome = 'fulfilled' and
+        ((order_id = p_order_id and closed_at >= p_read_at) or (number = p_number and order_id <> p_order_id))))
+    order by request_id for update
+  loop
+    if v_attempt.outcome = 'fulfilled' then return 'sent'; end if;
+    if v_attempt.started_at > clock_timestamp() - interval '10 minutes' then return 'busy'; end if;
+    if (p_checks->>v_attempt.request_id::text in ('unfulfilled','fulfilled')) is not true then
+      v_verify := v_verify || jsonb_build_object(v_attempt.request_id, v_attempt.order_id);
+    elsif p_checks->>v_attempt.request_id::text = 'fulfilled'
+      and (v_attempt.order_id = p_order_id or v_attempt.number = p_number) then return 'sent';
+    else
+      v_checked := array_append(v_checked, v_attempt.request_id);
+    end if;
+  end loop;
+  if v_verify <> '{}' then return 'verify:' || v_verify::text; end if;
 
   select string_agg(n::text, ',' order by n) into v_partners from (
     select order_number as n from public.slip_prints where shop_domain = p_shop
@@ -71,18 +119,42 @@ begin
   on conflict (shop_domain, courier, number) do nothing;
   if not found then return 'already'; end if;
 
+  if cardinality(v_refs) > 0 then
+    insert into public.events (entity_type, entity_id, event, detail, actor, created_at)
+      select 'slip_page', id, 'cancel.reference_resolved',
+        jsonb_build_object('order', p_order_number, 'number', p_number, 'reference', booking_ref), p_by, v_at
+      from public.slip_pages where shop_domain = p_shop and order_id = p_order_id
+        and booking_ref = any(v_refs) and booked_number is null;
+    update public.slip_pages set booking_ref = null, booking_asked_at = null
+      where shop_domain = p_shop and order_id = p_order_id and booking_ref = any(v_refs) and booked_number is null;
+  end if;
+  if cardinality(v_checked) > 0 then
+    update public.dispatch_send_attempts set outcome = p_checks->>request_id::text, closed_at = v_at
+      where request_id = any(v_checked);
+    update public.dispatch_parcel_orders set status = 'failed', finished_at = v_at, error = 'Interrupted push checked in Shopify. Reload Dispatch.'
+      where shop_domain = p_shop and coalesce(request_id, id) = any(v_checked) and status = 'pushing';
+  end if;
   if public.flow_set_tracking(p_shop, p_order_id,
     jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number)),
     jsonb_build_object('ownerCancel', jsonb_build_object('number', p_number, 'note', p_note, 'at', v_at))) is null then
     raise exception 'The slip could not be updated';
   end if;
-  return 'requested';
+  return case when cardinality(v_checked) > 0 then 'reconciled' else 'requested' end;
 end;
+$$;
+
+create function public.flow_owner_pickup(p_shop text, p_order_id text, p_number text)
+returns boolean language sql stable security invoker set search_path = public, pg_temp
+as $$
+  select exists (select 1 from public.number_cancels c
+    where c.shop_domain = p_shop and c.order_id = p_order_id and c.number = p_number and c.reason = 'owner'
+      and (c.state = 'picked_up' or exists (select 1 from public.events e
+        where e.entity_type = 'number_cancel' and e.entity_id = c.id and e.event = 'cancel.left')));
 $$;
 
 -- Only the admin Change courier action calls this. A failed insert rolls back the reversal.
 create function public.flow_owner_change(p_shop text, p_order_id text, p_order_number integer,
-  p_number text, p_courier text, p_by text)
+  p_number text, p_courier text, p_by text, p_acknowledged text default null)
 returns uuid language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare v_page uuid;
@@ -91,6 +163,10 @@ begin
    where shop_domain = p_shop and order_id = p_order_id and order_number = p_order_number
      and strip->'ownerCancel'->>'number' = p_number;
   if not found then raise exception 'The cancellation changed'; end if;
+  perform 1 from public.number_cancels where shop_domain = p_shop and order_id = p_order_id
+    and number = p_number and reason = 'owner' for update;
+  if p_acknowledged is distinct from p_number and public.flow_owner_pickup(p_shop, p_order_id, p_number)
+  then raise exception 'Confirm pickup before booking again'; end if;
   insert into public.slip_pages (shop_domain, order_id, order_number, kind, detail, created_by)
     values (p_shop, p_order_id, p_order_number, 'courier', jsonb_build_object('courier', p_courier), p_by)
     returning id into v_page;
@@ -188,10 +264,30 @@ begin
     and status <> 'fulfilled' and not (order_id = any(p_members))) then return 'blocked'; end if;
 
   update public.dispatch_parcel_orders d set status = 'pushing', request_id = p_request,
-    push_started_at = p_now, claimed_number = p_number, claimed_members = p_members, error = null
+    push_started_at = p_now, error = null
     where d.id = p_row and d.shop_domain = p_shop and d.order_id = p_order_id and d.parcel_id = v_parcel
       and (d.status in ('staged','failed') or (d.status = 'pushing' and d.push_started_at < p_now - interval '120 seconds'));
-  return case when found then 'claimed' else 'busy' end;
+  if not found then return 'busy'; end if;
+  insert into public.dispatch_send_attempts (request_id, shop_domain, order_id, members, number)
+    values (p_request, p_shop, p_order_id, p_members, p_number);
+  return 'claimed';
+end;
+$$;
+
+-- A lost claim response is a definite pre-send refusal. A lost Shopify response is not.
+-- A late result closes only its own attempt, even if the editable row was taken over.
+create function public.flow_finish_tracking(p_shop text, p_row uuid, p_request uuid, p_fulfillment text)
+returns void language plpgsql volatile security invoker set search_path = public, pg_temp
+as $$
+begin
+  update public.dispatch_send_attempts
+    set outcome = case when p_fulfillment is null then 'refused' else 'fulfilled' end, closed_at = clock_timestamp()
+    where shop_domain = p_shop and request_id = p_request and outcome is null;
+  update public.dispatch_parcel_orders
+    set status = case when p_fulfillment is null then 'failed' else 'fulfilled' end,
+        fulfillment_id = p_fulfillment, finished_at = clock_timestamp(),
+        error = case when p_fulfillment is null then 'Claim not confirmed. Nothing sent.' end
+    where shop_domain = p_shop and id = p_row and request_id = p_request and status = 'pushing';
 end;
 $$;
 
@@ -213,14 +309,18 @@ as $$
 $$;
 
 revoke all on function public.flow_missing_owner_alerts(text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text),
-  public.flow_owner_change(text,text,integer,text,text,text),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb),
+  public.flow_finish_tracking(text,uuid,uuid,text),
+  public.flow_owner_pickup(text,text,text),
+  public.flow_owner_change(text,text,integer,text,text,text,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
 grant execute on function public.flow_missing_owner_alerts(text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text),
-  public.flow_owner_change(text,text,integer,text,text,text),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb),
+  public.flow_finish_tracking(text,uuid,uuid,text),
+  public.flow_owner_pickup(text,text,text),
+  public.flow_owner_change(text,text,integer,text,text,text,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) to service_role;

@@ -50,6 +50,14 @@ describe('fulfilling an order by hand (R6.5)', () => {
       expect(w.fulfil).not.toHaveBeenCalled()
     } finally { vi.unstubAllEnvs() }
   })
+  it('D222: an unconfirmed By hand answer cannot close a guarded send', async () => {
+    const w = setup([shopOrder(1)], [d(1)])
+    w.deps.store.claimTracking = async () => 'claimed'
+    w.deps.fulfil = async () => { w.shop.get(gid(1))!.fulfillments.push({ id: 'pending', ...byHand(), status: 'PENDING' }); return { id: 'pending' } }
+    const finish = vi.spyOn(w.deps.store, 'finish')
+    expect(await fulfilByHand(gid(1), 'desk', w.deps, [])).toMatchObject({ fulfilled: 0 })
+    expect(finish.mock.calls[0][2]).toHaveProperty('error')
+  })
   it('fulfils a 130-line order by hand', async () => {
     const w = setup([await readDispatchOrder(wholesale().client, '1')], [d(1)])
     expect(await fulfilByHand(gid(1), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })

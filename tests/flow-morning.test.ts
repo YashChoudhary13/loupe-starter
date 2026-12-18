@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fakeCourier } from '@/lib/couriers/fake'
 import type { Courier, Tracked } from '@/lib/couriers/types'
 import type { FlowOrder } from '@/lib/flow/react'
@@ -109,6 +109,16 @@ function world(courier: Courier, slips: MorningSlip[], orders: FlowOrder[]) {
 }
 
 describe('morningCheck (D200)', () => {
+  it('D222 closes a numberless stop’s office alert on outside fulfilment, before or after watcher settlement', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const stopped = (n: number, settled_at: string | null = null) => slip(n, '', TWO_DAYS, { settled_at, strip: strip('', { ownerCancel: { number: 'X100001', note: 'Porter' } }) })
+      const w = world(fakeCourier('DTDC'), [stopped(1), stopped(2, YESTERDAY), stopped(3)], [fulfilled(1, 'OTHER'), order(3)])
+      w.setOpen([1, 2, 3].map(n => ({ id: String(n), orders: [n] })))
+      expect(await morningCheck(MORNING, w.deps)).toMatchObject({ closed: 2, still: 0, read: { DTDC: { asked: 0 } } })
+      expect(w.closed).toEqual(['1', '2'])
+    } finally { vi.unstubAllEnvs() }
+  })
   it('raises each alert once: a second run of the same morning raises nothing new', async () => {
     const w = world(fakeCourier('DTDC', { track: { X1: 'picked_up', X2: 'booked' } }), [slip(1, 'X1'), slip(2, 'X2', TWO_DAYS)], [order(1), order(2)])
     const first = await morningCheck(MORNING, w.deps), second = await morningCheck(MORNING, w.deps)

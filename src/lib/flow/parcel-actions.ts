@@ -121,6 +121,8 @@ function whyNotAgain(f: ParcelFacts): string | null {
   return notBooking(f, courier)
 }
 
+export const pickupWarning = (number: string) => `DTDC already has this parcel (${number}). Booking again makes a second parcel.`
+
 export function parcelView(f: ParcelFacts): ParcelView {
   const strip = f.row.strip, t = strip.tracking, rides = strip.ridesOn
   return {

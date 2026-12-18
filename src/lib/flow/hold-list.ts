@@ -88,7 +88,7 @@ const HELD_AT_MARGIN = 15 * 60_000
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
  * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
  * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
-export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'number' | 'note'>[]): HoldRow[] {
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'order_number' | 'number' | 'note'>[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
   const orderOf = new Map(orders.map(order => [order.id, order]))
@@ -106,16 +106,21 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
   const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
     && (BRINGS_HELD.hand || !handCourier(other.strip)))
   const rows: HoldRow[] = []
-  const cancelled = new Map<string, HoldRow>()
+  const labels = new Set<string>(), cancelled = new Map<string, HoldRow>()
   // Keep earlier stops while the order is open. This window's requests also cover orders no longer open.
-  const active = cancels ? slips.flatMap(({ orderId, strip }) => strip.ownerCancel?.at && Date.parse(strip.ownerCancel.at) < opens && orderOf.has(orderId)
-    ? [{ order_id: orderId, ...strip.ownerCancel }] : []) : []
-  for (const { order_id, number, note } of [...(cancels ?? []), ...active]) {
-    const slip = slipOf.get(order_id)
-    if (!slip || slip.strip.ownerCancel?.number !== number || cancelled.has(order_id)) continue
-    const row: HoldRow = { orderName: `Qimati${slip.orderNumber}`, courier: 'DTDC', section: 'owner', number, reason: note }
+  const active = cancels ? slips.flatMap(({ orderId, orderNumber, strip }) => strip.ownerCancel?.at && Date.parse(strip.ownerCancel.at) < opens && orderOf.has(orderId)
+    ? [{ order_id: orderId, order_number: orderNumber, ...strip.ownerCancel }] : []) : []
+  for (const { order_id, order_number, number, note } of [...(cancels ?? []), ...active]) {
+    if (labels.has(number)) continue
+    const strip = slipOf.get(order_id)?.strip
+    labels.add(number)
+    const current = strip?.ownerCancel?.number === number
+    const replacement = strip?.tracking?.number || strip?.ownerCancel?.number
+    const reason = !strip || current ? note : note + (replacement
+      ? ` · Booked again as ${replacement}: take off the old label only.` : ' · Courier changed: take off the old label.')
+    const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason }
     rows.push(row)
-    cancelled.set(order_id, row)
+    if (current) cancelled.set(order_id, row)
   }
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)

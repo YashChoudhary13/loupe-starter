@@ -45,13 +45,13 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
     signedIn.catch(() => undefined) // answered inside scanParcel, before anything else
     const expected = confirmed === undefined || confirmed === null ? undefined : scanExpectation(confirmed)
     const { reader, writer } = shopifyClients()
-    const store = timed(supabasePushStore(), timer, { loadParcel: 'lookup', claim: 'save', fail: 'save', finish: 'save', markPushed: 'save', record: 'save' })
+    const store = timed(supabasePushStore(), timer, { loadParcel: 'lookup', claim: 'save', claimTracking: 'save', fail: 'save', finish: 'save', markPushed: 'save', record: 'save' })
     const deps: ScanDeps = timed<ScanDeps>({
       store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: holds => releaseHolds(writer, holds), updateTracking: input => updateFulfilmentTracking(writer, input), now: () => new Date(), newId: randomUUID,
       liveSlips: scanLiveSlips, cancelledSlips, extraSlips, slipsListing, slipsByNumbers: scanRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
       timing: () => timer.snapshot(),
       ...(serverEnv.ownerCancel ? { ownerCancelNote } : {}),
-    }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', updateTracking: 'fulfil', liveSlips: 'lookup', cancelledSlips: 'lookup', extraSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })
+    }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', updateTracking: 'fulfil', ownerCancelNote: 'lookup', liveSlips: 'lookup', cancelledSlips: 'lookup', extraSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })
     const outcome = await scanParcel(raw, signedIn, deps, expected)
     if (outcome.fulfilled) revalidatePath('/dispatch')
     return { ...outcome, ms: timer.snapshot() }

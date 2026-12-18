@@ -3,6 +3,7 @@ import { readStates } from '@/lib/couriers/proof'
 import { CourierError, type CourierId, type Couriers, type Tracked } from '@/lib/couriers/types'
 import { istClock, istMinutes } from '@/lib/slips/auto'
 import type { SlipStrip } from '@/lib/slips/types'
+import { guardStops } from './owner-stop'
 import { istDay } from './day'
 import { assignedNumber, liveNumbers, type HeldNumber } from './numbers'
 import { heldReason, type FlowFulfilment, type FlowOrder } from './react'
@@ -221,7 +222,7 @@ export async function morningCheck(now: Date, deps: MorningDeps): Promise<Mornin
   const [rows, stored] = await Promise.all([deps.slips(since), deps.state(PICKED_KEY)])
   const slips = [...rows].sort((a, b) => Date.parse(b.printed_at) - Date.parse(a.printed_at))
   const parcels = (stored as { parcels?: unknown } | null)?.parcels, picked = new Set(Array.isArray(parcels) ? parcels.map(String) : [])
-  const open = slips.filter(slip => { const parcel = assignedNumber(slip.strip); return !!parcel && (!slip.settled_at || !picked.has(entryOf(slip.order_number, parcel.number))) })
+  const open = slips.filter(slip => { const parcel = assignedNumber(slip.strip); return parcel ? !slip.settled_at || !picked.has(entryOf(slip.order_number, parcel.number)) : guardStops() && slip.strip.ownerCancel && !slip.settled_at })
   const asked = open.slice(0, ORDERS_A_MORNING)
   const orders = new Map((await deps.orders(asked.map(slip => slip.order_id))).map(order => [order.id, order]))
   const seen = new Set([...picked].map(entry => entry.slice(entry.indexOf(':') + 1))), wanted = new Map<string, CourierId>()

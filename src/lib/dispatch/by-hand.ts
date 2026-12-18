@@ -111,7 +111,11 @@ async function send(parcelId: string, parcelOf: string, o: DispatchOrderDetail, 
   if (!claimed) return line('busy', `Someone is fulfilling ${o.name} right now. Wait a moment, then reload.`)
   let failure: string | null = null, fulfillmentId: string | null = null
   try { await deps.fulfil({ fulfillmentOrderIds: ids, company: BY_HAND, number: null }) } catch (cause) { failure = cause instanceof Error ? cause.message : 'Shopify did not answer.' }
-  try { fulfillmentId = handedOver(await deps.readOrder(o.id)) } catch { failure ??= 'Shopify could not be re-read after the fulfilment.' }
+  try {
+    const fresh = await deps.readOrder(o.id)
+    fulfillmentId = handedOver(fresh)
+    if (deps.store.claimTracking && !fresh.fulfillments.some(f => f.id === fulfillmentId && f.status === 'SUCCESS')) fulfillmentId = null
+  } catch { failure ??= 'Shopify could not be re-read after the fulfilment.' }
   const target = row
   if (fulfillmentId) {
     const id = fulfillmentId

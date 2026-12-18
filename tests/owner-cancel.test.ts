@@ -35,7 +35,7 @@ const post = (input: unknown = body, auth = secret) => POST(new Request('https:/
 const blocked = 'Qimati10377: DTDC booking cancelled (own pickup). Ask the owner.'
 const success = { ok: true, order: n, number, state: 'requested' }
 const now = new Date('2026-12-18T09:00:00Z'), cutoff = new Date('2026-12-18T11:01:00Z')
-const owner = { shop_domain: 'test', order_id: gid(n), courier: 'DTDC', number, reason: 'owner', note: 'own pickup', state: 'due' as 'due' | 'done' | 'picked_up', created_at: now.toISOString() }
+const owner = { shop_domain: 'test', order_id: gid(n), order_number: n, courier: 'DTDC', number, reason: 'owner', note: 'own pickup', state: 'due' as 'due' | 'done' | 'picked_up', created_at: now.toISOString() }
 let row: SlipPrintRow, cancels: typeof owner[], stored: HoldRow[] | null
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now)
@@ -92,9 +92,40 @@ describe('D222 agent cancellation', () => {
     expect(db.alert).not.toHaveBeenCalled()
     expect((await post({ order: n, number, note: 'Porter' })).status).toBe(409)
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
-      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent',
+      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
     })
     expect(db.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'cancel.requested', actor: 'agent', detail: { order: n, courier: 'DTDC', number, reason: 'owner' } }))
+  })
+  it('replays only the exact old request even when another courier has replaced the X', async () => {
+    await post()
+    cancels[0].state = 'done'
+    row = slip(n, { number: '12345678901234', courier: 'Delhivery' })
+    expect(await (await post()).json()).toEqual({ ...success, state: 'done' })
+    expect((await post({ ...body, note: 'Different' })).status).toBe(409)
+    expect(db.read).toHaveBeenCalledTimes(1)
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+  })
+  it('reports a historical reference and accepts only an explicit boolean acknowledgement', async () => {
+    db.rpc.mockResolvedValueOnce({ data: 'reference:Qimati10377-2' })
+    expect((await (await post()).json()).error).toBe('An earlier booking request for this order never got its answer (Qimati10377-2). Check DTDC for it, then cancel again with `resolved: true`.')
+    expect((await post({ ...body, resolved: 'true' })).status).toBe(400)
+    expect((await post({ ...body, resolved: true })).status).toBe(200)
+    expect(db.rpc).toHaveBeenLastCalledWith('flow_request_cancel', expect.objectContaining({ p_resolved: true, p_by: 'agent' }))
+  })
+  it('reconciles only the exact aged attempts after checking every actual send target', async () => {
+    db.rpc.mockResolvedValueOnce({ data: 'verify:' + JSON.stringify({ a: gid(n), b: gid(n + 1), c: gid(n) }) }).mockResolvedValueOnce({ data: 'reconciled' })
+    db.read.mockImplementation(async (_, id) => shopOrder(id === gid(n) ? n : n + 1))
+    expect(await (await post()).json()).toMatchObject({ ...success, reconciled: true, message: expect.stringContaining('10 minutes') })
+    expect(db.read.mock.calls.map(c => c[1])).toEqual([gid(n), gid(n), gid(n + 1)])
+    expect(db.rpc.mock.calls[1][1].p_checks).toEqual({ a: 'unfulfilled', b: 'unfulfilled', c: 'unfulfilled' })
+    expect(db.insert).toHaveBeenCalledTimes(1)
+  })
+  it('never reconciles on a failed read or a newly fulfilled order', async () => {
+    db.rpc.mockResolvedValue({ data: 'verify:' + JSON.stringify({ a: gid(n) }) })
+    db.read.mockResolvedValueOnce(shopOrder(n)).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(shopOrder(n)).mockResolvedValueOnce(shopOrder(n, 'FULFILLED'))
+    expect((await post()).status).toBe(503)
+    expect((await post()).status).toBe(409)
+    expect(db.rpc).toHaveBeenCalledTimes(2)
   })
   it('accepts yesterday’s unsettled parcel and warns the team once per label at or after cutoff', async () => {
     expect((await post({ ...body, order: n + 1 })).status).toBe(409)
@@ -266,16 +297,10 @@ describe('D222 after the number leaves the row', () => {
     stored = holdList(day, held, slips, [owner])
     expect(stored.map(r => r.section)).toEqual(['owner', 'window'])
     delete row.strip.ownerCancel
-    expect(holdList(day, held, slips, [owner]).map(r => r.section)).toEqual(['window', 'window'])
+    expect(holdList(day, held, slips, [owner]).map(r => r.section)).toEqual(['owner', 'window', 'window'])
+    expect(holdList(day, held, slips, [owner])[0].reason).toMatch(/Booked again as X1000010378: take off the old label only[.]$/)
     vi.stubEnv('OWNER_CANCEL', undefined)
     expect((await holdListFor(day))?.rows).toEqual(holdList(day, held, slips))
-  })
-  it('keeps the instruction on later lists for open orders until the admin reverses it', () => {
-    const slips = [{ orderId: gid(n), orderNumber: n, mark: row.mark, strip: row.strip, heldAt: null }]
-    const later = () => holdList('2026-12-21', [order(n)], slips, [])
-    expect(later()).toMatchObject([{ number, section: 'owner', reason: owner.note }])
-    delete row.strip.ownerCancel
-    expect(later()).toEqual([])
   })
   it('guard closes intake and preserves all protections and stored keep-back rows', async () => {
     vi.stubEnv('OWNER_CANCEL', 'guard')
@@ -434,8 +459,9 @@ describe('D222 final writes', () => {
     vi.stubEnv('OWNER_CANCEL', undefined)
     expect(supabasePushStore().claimTracking).toBeUndefined()
   })
-  it('stops a parcel with a cancelled partner, leaving an ordinary rider barcode amber', async () => {
+  it('stops a parcel with a stopped rider, leaving an ordinary rider barcode amber', async () => {
     await post()
+    row.strip.ridesOn = { order: n + 1, number: 'X1000010378', courier: 'DTDC' }
     const carrier = slip(n + 1, { number: 'X1000010378' }, [[n, 'In progress']])
     const w = world([shopOrder(n), shopOrder(n + 1), shopOrder(n + 2)], [row, carrier, rider(n + 2, n + 1, 'X1000010378')])
     const deps = { ...w.deps, ownerCancelNote }

@@ -19,6 +19,22 @@ const solo = { id: 'p1', tracking_number: 'X1234567', carrier: 'DTDC', carrier_s
 beforeEach(() => { db.queue.length = 0; db.calls.length = 0 })
 
 describe('staging', () => {
+  it('D222: timeout leaves an independent attempt open, a Shopify confirmation closes only its request', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const store = supabasePushStore(), now = new Date()
+      db.rpc.mockClear().mockResolvedValue({ error: null })
+      await store.finish('r1', 'first', { error: 'No answer' }, now)
+      expect(db.rpc).not.toHaveBeenCalled()
+      expect(did('dispatch_parcel_orders', 'update')[0].args[0]).toMatchObject({ status: 'failed' })
+      await store.finish('r1', 'second', { fulfillmentId: 'confirmed' }, now)
+      expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_finish_tracking', expect.objectContaining({ p_request: 'second', p_fulfillment: 'confirmed' }))
+      db.rpc.mockResolvedValueOnce({ error: { message: 'claim response lost' } })
+      await expect(store.claimTracking!({ item: { ...solo.orders[0], status: 'staged' }, now, requestId: 'third', number: solo.tracking_number,
+        carrier: 'DTDC', members: [solo.orders[0].order_id], boxes: [] })).rejects.toThrow()
+      expect(db.rpc).toHaveBeenLastCalledWith('flow_finish_tracking', expect.objectContaining({ p_request: 'third', p_fulfillment: null }))
+    } finally { vi.unstubAllEnvs() }
+  })
   it('D222: staging a normalised X cannot bypass the locked check on Push', async () => {
     vi.stubEnv('OWNER_CANCEL', 'on')
     try {

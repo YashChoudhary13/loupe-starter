@@ -5778,16 +5778,32 @@ booking of any age. Read the slip first. Send `order`, the exact `number` and `n
 values to read the queue state. Never substitute a later booking. Use an operational reason of 1–40 ASCII
 letters, spaces, hyphens, apostrophes, commas or periods after trimming spaces. Never include customer details.
 
-Loupe never fulfils a stopped order. Every dispatch path checks the whole parcel before sending and under
-lock, including the orders a scan will add later. QC leaves the order separate. A working page, unanswered
-booking reference, club, extra box, active or completed push, or failed send attempt prevents cancellation.
-Check uncertain sends in Shopify. A pre-send refusal alone does not count as an attempt.
+Retrying the exact request reads that label’s saved state even after a replacement prints. A working page or
+an unanswered booking request less than 30 minutes old prevents cancellation. For an older unanswered
+reference check DTDC first, then retry with `resolved: true`. The stop transaction records the reference,
+page, authenticated actor (`agent`) and time in `cancel.reference_resolved`.
+
+Loupe never fulfils a stopped order. Every dispatch path checks the parcel under lock, including riders
+a scan will add later. A separate booking, settlement or release apart can make an old paper listing
+irrelevant. A packed rider still blocks the scan. QC reuses its open-order cache and reads stops afresh.
+
+Each guarded send claim saves its request, order, members, number and time independently of staging.
+Clear, discard, regroup and the 120-second takeover leave that history intact. A confirmed fulfilment or
+definite pre-send refusal closes only its own attempt. Finished groups release unsent former partners.
+After ten minutes the cancel route can reconcile open attempts. It reads Shopify again for the order and
+each actual send target, checks the same requests under lock and reports reconciliation in the response.
+A failed read or ambiguous fulfilment leaves the attempt open. A club or extra box still prevents a stop.
 
 The stop and permanent cancelled-number history are saved together. Pages and reprints show the instruction
-without a label and follow the usual paper and In progress rules. Only an admin using Change courier clears
-the stop and queues a new page atomically. The old X stays cancelled. Alternatively the owner can fulfil
-outside Loupe. The watcher settles a fully fulfilled slip as usual. The cancellation stays on its window’s
-safety list. Only open orders carry forward. Stored lists preserve ordinary holds and Keep back instructions.
+without a label and follow the usual paper and In progress rules. Day and Hand list show the stop separately
+from work to type. Only an admin using Change courier clears the stop and queues a new page atomically.
+If DTDC has or had the parcel, the admin must confirm the second parcel for that exact X. Alternatively
+the owner can fulfil outside Loupe. Day counts Shopify’s courier, the watcher drops waiting pages and
+settles the slip, and the morning job closes its office alert.
+
+The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
+tells staff to remove the old label only. Later lists carry only active stops on open orders. Stored lists
+preserve ordinary holds and Keep back instructions.
 
 From 16:31 IST or after the day’s snapshot, the team gets one alert per X to pull the parcel. The route tries
 immediately. The three-minute number-cancels job recovers missing alerts across days, even for settled cancels.
