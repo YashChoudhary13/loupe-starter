@@ -5808,20 +5808,26 @@ without a label and follow the usual paper and In progress rules. Day and Hand l
 from work to type. Only an admin using Change courier clears the stop and queues a new page atomically.
 The cancel row keeps pickup evidence for that exact order and X from the morning check and the worker's
 settlement. Change courier requires confirmation for that X if DTDC has or had the parcel or the cancel
-is still due, working or tracking. The owner can also fulfil outside Loupe. Day counts the outside
-fulfilment under Shopify’s courier and lists active stops under Needs action. The watcher drops waiting
-pages and settles the slip, and the morning job closes its office alert.
+is still due, working or tracking. It also requires confirmation if retries run out or DTDC tracking
+never reports the number as cancelled. This includes a number still shown as booked.
+The owner can also fulfil outside Loupe. Day counts the outside fulfilment under Shopify’s courier
+and lists active stops under Needs action. The watcher drops waiting pages and settles the slip,
+and the morning job closes its office alert.
 
 The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
 counts as one old label to remove. Count each held parcel or active stop once, separately from labels.
 Later lists carry only active stops on open orders. Keep the snapshot, including ordinary holds and
 Keep back instructions. On each display and print, read the current stop, replacement number or courier
-change for each owner line.
+change for each owner line. A stopped carrier cannot host another hold. Ignore historical packing
+lists when the scan evidence or the cancel's recorded `separate` orders show the parcels travel apart.
+With protections enabled, compare the rows shown in Dispatch with the same read used for the check.
+If any instruction changed, record nothing and show the fresh list for another confirmation.
 
 From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
 applies. The route tries immediately. The three-minute number-cancels job recovers missing alerts across
-days, even for settled cancels. For a reversal after printing, it sends one correction per X. Without a
-new number, check the new slip. Any other hold or newer stop still applies.
+days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
+or a late alert exists, even if delivery is pending. Without a new number, check the new slip.
+Any other hold or newer stop still applies.
 
 Run [the rollback checks](D222-checks.sql) and verify races on a database copy before rollout. Use one setting across all workers.
 `on` opens the route and enforces stops. `guard` returns 404 and keeps all protections, alerts and displays.

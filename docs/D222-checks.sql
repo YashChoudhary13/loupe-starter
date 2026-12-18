@@ -1,23 +1,23 @@
 -- PostgreSQL 17, synthetic shops on a fresh test copy after 20261218090000_owner_cancel.sql.
 -- Each block rolls back. Use psql -X -v ON_ERROR_STOP=1 with the lead's local test database.
--- Review 19, section 4. Expect four zero counts and no permission, overload or row-type error.
+-- Review 19, section 4. Expect four true results and no permission, overload or row-type error.
 begin;
 set local role service_role;
 
-select count(*) from public.slip_claim_due(
+select count(*) = 0 from public.slip_claim_due(
   'd222-empty', gen_random_uuid()
 );
 
-select count(*) from public.slip_claim_one(
+select count(*) = 0 from public.slip_claim_one(
   'd222-empty', gen_random_uuid(), 'gid://shopify/Order/1'
 );
 
-select count(*) from public.slip_claim_waiting(
+select count(*) = 0 from public.slip_claim_waiting(
   'd222-empty', gen_random_uuid(),
   array['gid://shopify/Order/1']
 );
 
-select count(*) from public.flow_claim_cancels(
+select count(*) = 0 from public.flow_claim_cancels(
   'd222-empty', gen_random_uuid()
 );
 
@@ -81,7 +81,7 @@ select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X1
   p_separate => array[1]) = 'requested' as confirmed_apart;
 select count(*) = 1 as audited from public.events e join public.number_cancels c on e.entity_id = c.id
 where c.shop_domain = 'd222-r5' and e.event = 'cancel.requested' and e.actor = 'agent'
-  and e.detail->'separate' = '[1]'::jsonb;
+  and e.detail->'separate' = '[1]'::jsonb and c.separate = array[1];
 rollback to apart;
 -- Each proven separation should work without an override. Restore the live booking after each try.
 update public.slip_prints set strip = '{"apart":[2]}' where shop_domain = 'd222-r5' and order_number = 1;
@@ -112,8 +112,9 @@ from public.number_cancels where shop_domain = 'd222-r5' and order_number = 2;
 do $$
 declare phase text;
 begin
-  foreach phase in array array['due','working','tracking','done'] loop
-    update public.number_cancels set state = phase, had_parcel = (phase = 'done')
+  foreach phase in array array['due','working','tracking','gave_up','done','pickup'] loop
+    update public.number_cancels set state = case when phase = 'pickup' then 'done' else phase end,
+      had_parcel = (phase = 'pickup'), cancel_confirmed = (phase = 'pickup')
       where shop_domain = 'd222-r5' and order_number = 3;
     begin
       perform public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test','X123456');
@@ -139,9 +140,39 @@ select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','D
 select headline like '%X123456 superseded%' as retry_safe from public.flow_alerts where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(number = 'X123456' and not keep_back) as one_printed_correction
 from public.flow_missing_owner_alerts('d222-r5') where correction;
+savepoint paper_only;
+update public.flow_alerts set key = 'owner_cancel_late:X000000' where shop_domain = 'd222-r5' and key = 'owner_cancel_late:X123456';
+select count(*) = 1 and bool_and(number = 'X123456') as paper_alone
+from public.flow_missing_owner_alerts('d222-r5') where correction;
+rollback to paper_only;
 insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
 values ('d222-r5','owner_cancel_late','owner_cancel_reversed:X123456','Corrected',array['team']);
 select count(*) = 0 as no_repeat from public.flow_missing_owner_alerts('d222-r5') where correction;
+
+-- No matching printed X. The team may already have received the pull instruction, or it may still be waiting.
+savepoint late_stop;
+insert into public.hold_lists (shop_domain,day,rows,made_by,printed_at,printed_by)
+values ('d222-r5',current_date - 3,'[{"section":"window","orderName":"Qimati1"}]','test',
+  (current_date - 3 + time '16:31') at time zone 'Asia/Kolkata','test');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup') = 'requested' as late_stop;
+update public.number_cancels set state = 'done', cancel_confirmed = true, done_at = now(),
+  created_at = (current_date - 3 + time '16:40') at time zone 'Asia/Kolkata'
+  where shop_domain = 'd222-r5' and order_number = 4;
+insert into public.flow_alerts (shop_domain,kind,key,headline,channels,sent,sent_at)
+values ('d222-r5','owner_cancel_late','owner_cancel_late:X123459','Stop active',array['team'],'{"team":{"state":"sent"}}',now());
+select public.flow_owner_change('d222-r5','gid://shopify/Order/4',4,'X123459','DTDC','test') is not null as confirmed_no_ack;
+select count(*) = 1 and bool_and(number = 'X123459' and not keep_back) as delivered_correction
+from public.flow_missing_owner_alerts('d222-r5') where correction;
+update public.flow_alerts set sent = '{}', sent_at = null
+  where shop_domain = 'd222-r5' and key = 'owner_cancel_late:X123459';
+update public.hold_lists set rows = rows || '[{"section":"keep","orderName":"Qimati4"}]'::jsonb
+  where shop_domain = 'd222-r5' and day = current_date - 3;
+select count(*) = 1 and bool_and(number = 'X123459' and keep_back) as waiting_preserves_hold
+from public.flow_missing_owner_alerts('d222-r5') where correction;
+insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
+values ('d222-r5','owner_cancel_late','owner_cancel_reversed:X123459','Corrected',array['team']);
+select count(*) = 0 as late_no_repeat from public.flow_missing_owner_alerts('d222-r5') where correction;
+rollback to late_stop;
 
 -- Unrelated staged work stays protected. No attempt until membership matches.
 with parcel as (

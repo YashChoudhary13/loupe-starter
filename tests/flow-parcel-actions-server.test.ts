@@ -6,7 +6,7 @@ import { order, sameAs } from './helpers/print-world'
 
 /** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
 const m = vi.hoisted(() => ({
-  state: 'done', env: { ownerCancel: false }, rpc: vi.fn(), record: vi.fn(), operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
+  state: 'done', confirmed: true, env: { ownerCancel: false }, rpc: vi.fn(), record: vi.fn(), operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
   orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -32,7 +32,7 @@ vi.mock('@/lib/supabase/server', () => ({
     from: (table: string) => {
       const chain: Record<string, unknown> = {}
       for (const name of ['select', 'eq', 'in', 'limit']) chain[name] = () => chain
-      chain.single = async () => ({ data: { state: m.state } })
+      chain.single = async () => ({ data: { state: m.state, cancel_confirmed: m.confirmed } })
       chain.then = (done: (value: unknown) => void) => done({ data: table === 'slip_pages' ? m.pages : m.riders, error: null })
       return chain
     },
@@ -53,6 +53,7 @@ function put(o: FlowOrder, strip: Partial<SlipStrip>) {
 beforeEach(() => {
   vi.clearAllMocks()
   m.state = 'done'
+  m.confirmed = true
   m.env.ownerCancel = false
   m.orders.clear(); m.rows.clear(); m.open = []; m.pages = []; m.riders = []; m.calls.length = 0
   m.operator.mockResolvedValue(OWNER)
@@ -99,6 +100,19 @@ describe('Change courier (R5.4)', () => {
     m.rpc.mockImplementation(async fn => ({ data: fn === 'flow_owner_pickup' ? false : 'page' }))
     const warning = `DTDC has not confirmed the cancel of ${X1} yet. Booking again may make a second parcel.`
     expect((await lookUpParcelAction(9801)).view).toMatchObject({ pickup: X1, pending: true, stranded: warning })
+    for (const ack of [undefined, B2]) expect(await changeCourierAction(9801, 'DTDC', ack)).toEqual({ ok: false, message: warning })
+    expect(m.rpc.mock.calls.every(([fn]) => fn === 'flow_owner_pickup')).toBe(true)
+    expect((await changeCourierAction(9801, 'DTDC', X1)).ok).toBe(true)
+    expect(m.rpc).toHaveBeenLastCalledWith('flow_owner_change', expect.objectContaining({ p_acknowledged: X1 }))
+  })
+  it.each(['gave_up', 'done'])('requires the exact X after an unconfirmed terminal cancel (%s)', async state => {
+    m.env.ownerCancel = true
+    m.state = state
+    m.confirmed = false
+    put(flow(inProgress(9801)), { ownerCancel: { number: X1, note: 'Porter' }, tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
+    m.rpc.mockImplementation(async fn => ({ data: fn === 'flow_owner_pickup' ? false : 'page' }))
+    const warning = `DTDC never confirmed the cancel of ${X1}. Booking again may make a second parcel.`
+    expect((await lookUpParcelAction(9801)).view).toMatchObject({ pickup: X1, unconfirmed: true, stranded: warning })
     for (const ack of [undefined, B2]) expect(await changeCourierAction(9801, 'DTDC', ack)).toEqual({ ok: false, message: warning })
     expect(m.rpc.mock.calls.every(([fn]) => fn === 'flow_owner_pickup')).toBe(true)
     expect((await changeCourierAction(9801, 'DTDC', X1)).ok).toBe(true)

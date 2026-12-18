@@ -3,6 +3,8 @@ set local lock_timeout = '2s';
 
 alter table public.number_cancels
   add column note text,
+  add column separate integer[] not null default '{}',
+  add column cancel_confirmed boolean not null default false,
   add column had_parcel boolean not null default false,
   add column reversed_at timestamptz,
   drop constraint number_cancels_reason_check,
@@ -143,8 +145,8 @@ begin
 
   -- Use the time after lock waits for both the list window and the late alert.
   v_at := clock_timestamp();
-  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at, had_parcel)
-  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note, v_at,
+  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at, separate, had_parcel)
+  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note, v_at, coalesce(p_separate, '{}'),
     exists (select 1 from public.order_flow_state where shop_domain = p_shop and key = 'tracked:picked'
       and value->'parcels' ? (p_order_number::text || ':' || p_number)))
   on conflict (shop_domain, courier, number) do nothing returning id into v_cancel;
@@ -195,7 +197,7 @@ create function public.flow_owner_change(p_shop text, p_order_id text, p_order_n
   p_number text, p_courier text, p_by text, p_acknowledged text default null)
 returns uuid language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
-declare v_page uuid; v_state text;
+declare v_page uuid; v_state text; v_confirmed boolean;
 begin
   update public.slip_prints set strip = strip - 'ownerCancel'
    where shop_domain = p_shop and order_id = p_order_id and order_number = p_order_number
@@ -203,10 +205,10 @@ begin
   if not found then raise exception 'The cancellation changed'; end if;
   update public.number_cancels set reversed_at = clock_timestamp()
    where shop_domain = p_shop and order_id = p_order_id and number = p_number and reason = 'owner'
-   returning state into v_state;
+   returning state, cancel_confirmed into v_state, v_confirmed;
   if not found then raise exception 'The cancellation changed'; end if;
   if p_acknowledged is distinct from p_number and
-    (v_state in ('due','working','tracking') or public.flow_owner_pickup(p_shop, p_order_id, p_number))
+    (v_state <> 'done' or not v_confirmed or public.flow_owner_pickup(p_shop, p_order_id, p_number))
   then raise exception 'Confirm pickup before booking again'; end if;
   -- Retry and the open-alert list must no longer tell staff to pull the replacement.
   update public.flow_alerts set headline = 'Qimati' || p_order_number || ': cancelled DTDC label ' ||
@@ -353,16 +355,20 @@ as $$
     and not exists (select 1 from public.flow_alerts a where a.shop_domain = p_shop
       and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_late:' || c.number)
   union all
-  -- One correction per reversal, even if several days carried this stop.
-  select c.order_number, c.number, c.note, true, paper.keep_back from public.number_cancels c
-  cross join lateral (
+  -- A late alert is an instruction even if delivery is still pending. Keep the request day's other holds.
+  select c.order_number, c.number, c.note, true, coalesce(paper.keep_back, false) from public.number_cancels c
+  left join public.flow_alerts late on late.shop_domain = c.shop_domain
+    and late.kind = 'owner_cancel_late' and late.key = 'owner_cancel_late:' || c.number
+  left join lateral (
     select exists (select 1 from jsonb_array_elements(h.rows) r where r->>'orderName' = 'Qimati' || c.order_number
       and (r->>'section' <> 'owner' or r ? 'held')) as keep_back
-    from public.hold_lists h where h.shop_domain = c.shop_domain and h.printed_at <= c.reversed_at
-      and h.rows @> jsonb_build_array(jsonb_build_object('section','owner','number',c.number))
-    order by h.printed_at desc limit 1
-  ) paper
+    from public.hold_lists h where h.shop_domain = c.shop_domain
+      and ((h.printed_at <= c.reversed_at and h.rows @> jsonb_build_array(jsonb_build_object('section','owner','number',c.number)))
+        or (late.id is not null and h.day = (c.created_at at time zone 'Asia/Kolkata')::date))
+    order by h.printed_at desc nulls last, h.day desc limit 1
+  ) paper on true
   where c.shop_domain = p_shop and c.reason = 'owner' and c.reversed_at is not null
+    and (paper.keep_back is not null or late.id is not null)
     and not exists (select 1 from public.flow_alerts a where a.shop_domain = p_shop
       and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_reversed:' || c.number);
 $$;

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { markHoldListCheckedAction } from '@/app/(shell)/dispatch/hold-list-actions'
-import { checkNote, holdSections, holdTotals, isCheck, PULL, type HoldList as List } from '@/lib/flow/hold-list'
+import { checkNote, holdFingerprint, holdSections, holdTotals, isCheck, PULL, type HoldList as List } from '@/lib/flow/hold-list'
 import { useView } from './useView'
 
 /**
@@ -11,7 +11,7 @@ import { useView } from './useView'
  * so pressing it is a statement about that many parcels. No undo (lead, 8 Dec); the server records who pressed, from the
  * session. It sticks to the bottom on a phone and sits in a right column on a laptop.
  */
-export interface HoldData { owner: boolean; day: string; list: List | null; due: boolean; late: boolean }
+export interface HoldData { owner: boolean; day: string; list: List | null; guarded?: boolean; due: boolean; late: boolean }
 const BANNER = { wait: 'bg-chip text-ink', look: 'bg-[#f5ead2] text-[#5b430f]', stop: 'bg-[#f6dcd9] text-[#9a1f18]', ok: 'bg-[#e3f1e8] text-[#25613f]' } as const
 const ink = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40'
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
@@ -45,7 +45,8 @@ export function HoldList({ shown, onDue }: { shown: boolean; onDue: (due: boolea
   const check = () => {
     if (!data) return
     setBusy(true); setMessage(null)
-    markHoldListCheckedAction(data.day).then(answer => { setMessage({ ok: answer.ok, text: answer.message }); reload() })
+    const result = data.guarded ? markHoldListCheckedAction(data.day, holdFingerprint(rows)) : markHoldListCheckedAction(data.day)
+    result.then(answer => { setMessage({ ok: answer.ok, text: answer.message }); reload() })
       .catch(() => setMessage({ ok: false, text: 'Loupe could not be reached, so nothing was recorded. Try again.' })).finally(() => setBusy(false))
   }
 

@@ -120,6 +120,15 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, retried: 0 })
     expect(w.settled[0]!.fields).toMatchObject({ state: 'done', last_error: 'Consignment not found' }); expect(w.alerts).toEqual([])
   })
+  it.each(['unknown', 'booked', 'cancelled'] as const)('D222 only confirms an explicit cancelled result on the last read (%s)', async state => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const w = deps([cancel('X1', { reason: 'owner', track_tries: 2, done_at: NOW.toISOString() })], fakeCourier('DTDC', { track: { X1: state } }))
+      await runDueCancels(NOW, w.d)
+      expect(w.settled[0].fields.state).toBe('done')
+      expect(!!w.settled[0].fields.cancel_confirmed).toBe(state === 'cancelled')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('D222: an external DTDC cancel is done even at the overnight and morning pickup checks', async () => {
     vi.stubEnv('OWNER_CANCEL', 'on')
     try {
@@ -127,7 +136,7 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
         const w = deps([cancel('X1', { reason: 'owner' })], fakeCourier('DTDC', { track: { X1: 'cancelled' } }))
         w.d.proof = async () => new Map([['X1', { state: 'unknown', why: 'cancelled at the courier' }]])
         expect(await runDueCancels(at, w.d)).toMatchObject({ done: 1, retried: 0 })
-        expect(w.settled[0].fields.state).toBe('done')
+        expect(w.settled[0].fields).toMatchObject({ state: 'done', cancel_confirmed: true })
         expect(w.courier.calls.cancel).toEqual([]); expect(w.alerts).toEqual([])
       }
     } finally { vi.unstubAllEnvs() }

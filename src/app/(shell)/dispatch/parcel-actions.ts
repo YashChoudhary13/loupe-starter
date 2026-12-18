@@ -25,7 +25,7 @@ import { supabaseServer } from '@/lib/supabase/server'
  * numbers first (`requestCancel`, a `cancel.requested` event each), as the watcher does; a second Send again cancels the
  * re-send's number not used yet.
  */
-export type ParcelCard = ParcelView & { alsoGoes: string[]; pickup?: string; pending?: boolean }
+export type ParcelCard = ParcelView & { alsoGoes: string[]; pickup?: string; pending?: boolean; unconfirmed?: boolean }
 type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: slipShopifyError(cause) })
@@ -71,7 +71,7 @@ async function pickupOf(f: ParcelFacts) {
   const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
   if (!stop) return
   const db = supabaseServer()
-  const { data: cancel, error: failed } = await db.from('number_cancels').select('state').eq('shop_domain', shop())
+  const { data: cancel, error: failed } = await db.from('number_cancels').select('state,cancel_confirmed').eq('shop_domain', shop())
     .eq('order_id', f.order.id).eq('reason', 'owner').eq('number', stop.number).single()
   if (failed || !cancel) throw new Error('The DTDC cancel could not be checked. Reload and try again.')
   const { data, error } = await db.rpc('flow_owner_pickup', { p_shop: shop(), p_order_id: f.order.id, p_number: stop.number })
@@ -80,6 +80,9 @@ async function pickupOf(f: ParcelFacts) {
   if (data) return { pickup, stranded: pickupWarning(pickup) }
   if (['due', 'working', 'tracking'].includes(cancel.state)) return {
     pickup, pending: true, stranded: `DTDC has not confirmed the cancel of ${pickup} yet. Booking again may make a second parcel.`,
+  }
+  if (cancel.state === 'gave_up' || !cancel.cancel_confirmed) return {
+    pickup, unconfirmed: true, stranded: `DTDC never confirmed the cancel of ${pickup}. Booking again may make a second parcel.`,
   }
 }
 async function cardOf(f: ParcelFacts): Promise<ParcelCard> {

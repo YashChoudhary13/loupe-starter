@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { checkHoldList, holdTotals, printHoldList, type HoldRow } from '@/lib/flow/hold-list'
+import { markHoldListCheckedAction } from '@/app/(shell)/dispatch/hold-list-actions'
+import { holdView } from '@/lib/flow/dispatch-views'
+import { checkHoldList, holdFingerprint, holdTotals, printHoldList, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
 import { recoverPackedAlerts } from '@/lib/flow/owner-cancel'
 
 const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), alert: vi.fn() }))
 vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({}), actorFor: () => 'desk' }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: db.alert }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => db }))
@@ -22,7 +26,7 @@ beforeEach(() => {
     const slip = { order_number: 1, strip }
     const query = {
       select: () => query, eq: () => query, in: () => ({ data: [slip] }),
-      maybeSingle: async () => ({ data: table === 'hold_lists' ? { day, rows, printed_at: day + 'T11:02:00Z' } : slip }),
+      maybeSingle: async () => ({ data: table === 'hold_lists' ? { id: 'list', day, rows, printed_at: day + 'T11:02:00Z' } : slip }),
     }
     return query
   })
@@ -41,9 +45,56 @@ it('refreshes the stop, courier change and replacement for Dispatch and a past-d
   expect(html).toContain('0 held · 1 label check')
   expect(html).toContain('Booked again as X123457: take off the old label only.')
   expect(html).not.toMatch(/do not give to DTDC|Every order ticked and its parcel set aside/)
-  expect(await checkHoldList(day, 'desk', deps)).toContain('Old labels removed: 1')
+  expect(await checkHoldList(day, 'desk', deps, holdFingerprint(list.rows))).toContain('Old labels removed: 1')
   expect(deps.record.mock.calls.at(-1)?.[2]).toEqual({ day, held: 0, labels: 1 })
   expect(rows).toEqual([owner])
+})
+
+it('returns the changed-list warning to Dispatch and supplies the new instructions on reload', async () => {
+  const now = new Date(day + 'T11:03:00Z')
+  const view = await holdView(now)
+  expect(view.guarded).toBe(true)
+  strip = {}
+  expect(await markHoldListCheckedAction(day, holdFingerprint(view.list!.rows))).toEqual({
+    ok: false, message: 'The list changed. Read it again, then confirm.',
+  })
+  expect((await holdView(now)).list!.rows).toEqual([{ ...owner, replacement: null }])
+  vi.stubEnv('OWNER_CANCEL', undefined)
+  expect(await holdView(now)).not.toHaveProperty('guarded')
+})
+
+it('refuses an old or missing confirmation before any write, then certifies the refreshed rows in one read', async () => {
+  const deps = { ...holdListDeps(), load: vi.fn(holdListFor), markChecked: vi.fn(async () => true), record: vi.fn() }
+  const shown = async () => holdFingerprint((await holdListFor(day))!.rows)
+  const active = await shown()
+  strip = {}
+  const changed = await shown()
+  strip = { tracking: { number: replacement } }
+  const rebooked = await shown()
+  strip = { tracking: { number: 'X123458' } }
+  for (const stale of [undefined, active, changed, rebooked]) {
+    await expect(checkHoldList(day, 'desk', deps, stale)).rejects.toThrow('The list changed. Read it again, then confirm.')
+  }
+  expect(deps.markChecked).not.toHaveBeenCalled()
+  expect(deps.record).not.toHaveBeenCalled()
+  deps.load.mockClear()
+  expect(await checkHoldList(day, 'desk', deps, await shown())).toContain('Old labels removed: 1')
+  expect(deps.load).toHaveBeenCalledTimes(1)
+  expect(deps.record).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'hold_list.checked', { day, held: 0, labels: 1 }, 'desk')
+})
+
+it('distinguishes active, changed, rebooked, different labels and ordinary lines at equal counts', () => {
+  const variants = [owner, { ...owner, replacement: null }, { ...owner, replacement }, { ...owner, number: replacement },
+    { ...owner, orderName: 'Qimati2' }, { ...owner, section: 'keep' as const }]
+  expect(new Set(variants.map(row => holdFingerprint([row]))).size).toBe(variants.length)
+})
+
+it('counts and prints separate parcels even when a snapshot names the stopped carrier', async () => {
+  rows.push({ section: 'window', orderName: 'Qimati2', courier: 'DTDC', reason: 'Held', parcel: 1 })
+  const list = (await holdListFor(day))!
+  expect(holdTotals(list.rows)).toEqual({ held: 2 })
+  expect(renderHoldList(list)).not.toContain('in 1&#39;s parcel')
+  expect(rows[1].parcel).toBe(1)
 })
 
 it('restores the underlying hold alongside the label and keeps independent last-check instructions', async () => {

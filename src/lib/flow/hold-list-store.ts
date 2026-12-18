@@ -86,10 +86,14 @@ export const holdListStore: HoldListStore = {
 /** The slip rows of these orders: mark, strip and `held_at` (`held_at` is package B's column). */
 async function slips(orderIds: readonly string[]): Promise<HoldSlip[]> {
   const out: HoldSlip[] = []
+  const fields = 'order_id,order_number,mark,strip,held_at'
   for (let start = 0; start < orderIds.length; start += 200) {
-    const { data, error } = await supabaseServer().from('slip_prints').select('order_id,order_number,mark,strip,held_at').eq('shop_domain', shop()).in('order_id', orderIds.slice(start, start + 200))
+    const table = supabaseServer().from('slip_prints')
+    const read = serverEnv.ownerCancel ? table.select(`${fields},settled_at`) : table.select(fields)
+    const { data, error } = await read.eq('shop_domain', shop()).in('order_id', orderIds.slice(start, start + 200))
     if (error) throw new Error('Printed slips could not be read. Reload and try again.')
-    for (const row of data ?? []) out.push({ orderId: row.order_id as string, orderNumber: row.order_number as number, mark: row.mark as HoldSlip['mark'], strip: row.strip as HoldSlip['strip'], heldAt: (row.held_at as string | null) ?? null })
+    for (const row of data ?? []) out.push({ orderId: row.order_id as string, orderNumber: row.order_number as number, mark: row.mark as HoldSlip['mark'], strip: row.strip as HoldSlip['strip'],
+      heldAt: (row.held_at as string | null) ?? null, ...('settled_at' in row ? { settledAt: row.settled_at as string | null } : {}) })
   }
   return out
 }

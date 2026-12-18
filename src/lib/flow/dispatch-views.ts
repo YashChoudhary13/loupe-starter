@@ -190,9 +190,9 @@ export async function handView(): Promise<{ rows: HandRow[]; stopped?: string[];
   return { ...work, used }
 }
 /** Today's hold list (G, D197) and where the day is: `due` from 4:31 pm, `late` from 5:00 pm. */
-export async function holdView(now = new Date()): Promise<{ day: string; list: HoldList | null; due: boolean; late: boolean }> {
+export async function holdView(now = new Date()): Promise<{ day: string; list: HoldList | null; guarded?: boolean; due: boolean; late: boolean }> {
   const day = istDay(now)
-  return { day, list: await holdListFor(day), due: listDue(now), late: holdListLate(day, now) }
+  return { day, list: await holdListFor(day), ...(serverEnv.ownerCancel ? { guarded: true } : {}), due: listDue(now), late: holdListLate(day, now) }
 }
 /** The Day tab: the summary of a window day and, for today, every red item. `owner` (role admin) gets the Resolved / Not
  * resolved buttons; staff read the same list with no button (lead, 8 Dec). */

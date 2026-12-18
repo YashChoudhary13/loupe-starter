@@ -212,7 +212,7 @@ it('latches the exact morning key and locks the cancel before checking pickup or
   expect(sql).toContain("value->'parcels' ? (p_order_number::text || ':' || p_number)")
   expect(sql).toContain("c.had_parcel or c.state = 'picked_up'")
   expect(sql).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
-  expect(sql).toMatch(/update public.number_cancels set reversed_at[\s\S]*returning state into v_state;[\s\S]*p_acknowledged is distinct from p_number and\s*\(v_state in \('due','working','tracking'\) or public.flow_owner_pickup/)
+  expect(sql).toMatch(/update public.number_cancels set reversed_at[\s\S]*returning state, cancel_confirmed into v_state, v_confirmed;[\s\S]*p_acknowledged is distinct from p_number and\s*\(v_state <> 'done' or not v_confirmed or public.flow_owner_pickup/)
 })
 it('locks historical partners and gives a ride and explicit parcel precedence over separate evidence', () => {
   const check = sql.split('with listed as')[1].split("return 'club:'")[0]
@@ -228,5 +228,7 @@ it('looks for missing alerts on the original IST day independently of courier st
   expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
   expect(recover).not.toContain('c.state')
   expect(recover).toContain('h.printed_at <= c.reversed_at')
+  expect(recover).toContain("late.key = 'owner_cancel_late:' || c.number")
+  expect(recover).toContain('paper.keep_back is not null or late.id is not null')
   expect(recover).toContain("a.key = 'owner_cancel_reversed:' || c.number")
 })

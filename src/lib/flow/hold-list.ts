@@ -1,9 +1,11 @@
+import { separateParcel } from '@/lib/dispatch/scan-plan'
 import { CUTOFF_IST, istClock, istMinutes } from '@/lib/slips/auto'
 import { personKey } from '@/lib/slips/club'
 import { BRINGS_HELD, holdReason, num, paid } from '@/lib/slips/plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
 import type { OwnerCancel } from './owner-cancel'
+import { guardStops } from './owner-stop'
 import { handCourier } from './summary'
 import type { AlertInput } from './types'
 
@@ -29,7 +31,7 @@ export const printable = (list: Pick<HoldList, 'rows' | 'check'>): boolean => li
 /** `dTracking` (D186), `ridesOn`, `roll` and the International carrier arrive on the strip with package B. */
 type FlowStrip = SlipStrip & { dTracking?: boolean; ridesOn?: { order: number; number: string; courier: string }; roll?: true }
 /** What the list reads from an order's stored slip row. `heldAt`: when Loupe saw the current hold (B at print, E after). */
-export interface HoldSlip { orderId: string; orderNumber: number; mark: Mark | 'BASELINE'; strip: FlowStrip; heldAt: string | null }
+export interface HoldSlip { orderId: string; orderNumber: number; mark: Mark | 'BASELINE'; strip: FlowStrip; heldAt: string | null; settledAt?: string | null }
 
 const CARRIER_WORD: Readonly<Record<string, string>> = { DTDC: 'DTDC', Delhivery: 'DELHIVERY', 'Speed Post': 'INDIA POST', Tirupati: 'TIRUPATI', International: 'INTERNATIONAL' }
 /** R4.7: parcels with no number Loupe could cancel come first. A roll-sticker slip (R2.4) has none either. */
@@ -58,15 +60,26 @@ export function ownerLine(row: HoldRow, strip: SlipStrip): HoldRow {
   else current.replacement = strip.tracking?.number || strip.ownerCancel?.number || null
   return current
 }
+// A stop refreshed after the snapshot also overrides a historical parcel location.
+function separateStopped(rows: readonly HoldRow[]) {
+  const stops = new Set(rows.filter(row => row.section === 'owner' && row.replacement === undefined).map(row => num(row.orderName)))
+  return stops.size ? rows.map(row => row.parcel && stops.has(row.parcel) ? { ...row, parcel: undefined } : row) : rows
+}
+// Object keys distinguish an active stop (replacement absent) from a courier change (null).
+export function holdFingerprint(rows: readonly HoldRow[]): string {
+  return JSON.stringify(separateStopped(rows).map(({ orderName, section, number, parcel, courier, reason, replacement }) =>
+    ({ orderName, section, number, parcel, courier, reason, replacement })))
+}
 export function holdTotals(rows: readonly HoldRow[]) {
   const labels = rows.filter(row => row.replacement !== undefined).length
   const held = rows.some(row => row.section === 'owner')
-    ? new Set(rows.filter(row => row.replacement === undefined).map(row => row.parcel ?? num(row.orderName))).size : rows.length
+    ? new Set(separateStopped(rows).filter(row => row.replacement === undefined).map(row => row.parcel ?? num(row.orderName))).size : rows.length
   return { held, ...(labels ? { labels } : {}) }
 }
 export function holdSections(rows: readonly HoldRow[]) {
+  const display = separateStopped(rows)
   return SECTION_ORDER.flatMap(section => {
-    const group = rows.filter(row => row.section === section)
+    const group = display.filter(row => row.section === section)
     const sections = [{ title: SECTION[section], rows: group.filter(row => row.replacement === undefined) }]
     if (section === 'owner') sections.push({ title: 'Old labels to remove', rows: group.filter(row => row.replacement !== undefined) })
     return sections.filter(part => part.rows.length)
@@ -114,22 +127,35 @@ const HELD_AT_MARGIN = 15 * 60_000
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
  * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
  * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
-export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'order_number' | 'number' | 'note'>[]): HoldRow[] {
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'order_number' | 'number' | 'note' | 'separate'>[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
   const orderOf = new Map(orders.map(order => [order.id, order]))
   const held = (o: SlipOrder) => !!holdReason(o)
+  // A historical heldWith cannot override the stop or the partner's own packing evidence.
+  const carries = (carrier: HoldSlip, o: SlipOrder) => {
+    const n = num(o.name)
+    if (carrier.orderNumber <= n || !carrier.strip.heldWith?.includes(n)) return false
+    if (!cancels) return true
+    if (carrier.strip.ownerCancel) return false
+    const partner = slipOf.get(o.id)
+    if (partner && separateParcel({ strip: partner.strip, order_number: n, settled_at: partner.settledAt },
+      carrier.orderNumber, carrier.strip.tracking?.number ?? '', true)) return false
+    // A later real ride or packing decision takes precedence over an earlier exception.
+    if (partner?.strip.ridesOn || partner?.strip.parcelOf === carrier.orderNumber) return true
+    return !cancels.some(c => c.order_id === carrier.orderId && c.separate?.includes(n))
+  }
   const travels = (o: SlipOrder) => slips.some(slip => {
     const carrier = orderOf.get(slip.orderId)
-    return !!carrier && carrier.id !== o.id && slip.orderNumber > num(o.name) && !!slip.strip.heldWith?.includes(num(o.name))
+    return !!carrier && carrier.id !== o.id && carries(slip, o)
       && !!slip.strip.tracking?.number && paid(carrier) && !held(carrier) && personKey(carrier) === personKey(o)
   })
   const broughtInto = (o: SlipOrder) => !BRINGS_HELD.hand ? undefined : slips.find(other => {
     const newer = orderOf.get(other.orderId)
-    return !!newer && newer.id !== o.id && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
+    return !!newer && newer.id !== o.id && other.mark === 'CLUB' && carries(other, o)
       && windowDay(newer.createdAt) === day && paid(newer) && !held(newer) && NO_NUMBER.has(courierWord(other))
   })
-  const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
+  const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && carries(other, o)
     && (BRINGS_HELD.hand || !handCourier(other.strip)))
   const rows: HoldRow[] = []
   const labels = new Set<string>(), cancelled = new Map<string, HoldRow>()
@@ -256,10 +282,11 @@ export async function printHoldList(now: Date, by: string, deps: HoldListDeps, {
 }
 
 /** "Hold list checked" (R4.8): who and when, once. Only a printed list with orders on it can be checked. */
-export async function checkHoldList(day: string, by: string, deps: HoldListStore): Promise<string> {
+export async function checkHoldList(day: string, by: string, deps: HoldListStore, fingerprint?: string): Promise<string> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HoldListRefused('Reload Dispatch and try again.')
   const list = await deps.load(day)
   if (!list) throw new HoldListRefused('There is no hold list for that day yet.')
+  if (guardStops() && fingerprint !== holdFingerprint(list.rows)) throw new HoldListRefused('The list changed. Read it again, then confirm.')
   if (!printable(list)) throw new HoldListRefused('No held orders that day. Nothing to check.')
   if (!list.printedAt) throw new HoldListRefused('Print the hold list first, tick each order on the paper, then press Hold list checked.')
   const already = (who: string | null, at: string | null) => `Already checked${who ? ` by ${who}` : ''}${at ? ` at ${istClock(new Date(at))} IST` : ''}.`

@@ -67,6 +67,17 @@ describe('hold list: who is on it (R4.7)', () => {
     expect(names(holdList(DAY, [O(160, { at: OLDER, street: '9 Other Road' }), O(225), O(230, { hold: 'none' }), O(231)], slips))).toEqual([231, 160]) // not the same person
     expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(231)], slips))).toEqual([225, 231, 160]) // the carrying order has left
   })
+  it('guarded historical listings yield to a stop, settlement, distinct booking, own parcel or apart marker', () => {
+    const carrier = S(230, { heldWith: [225], ...live() }, null, 'CLUB')
+    const orders = [O(225), O(230, { hold: 'none' })]
+    for (const partner of [S(225, { apart: [230] }), S(225, { parcelOf: 225 }), S(225, live('X999999')),
+      { ...S(225), settledAt: WINDOW }, S(225, { ownerCancel: { number: 'X999999', note: 'Wait' }, tracking: { number: '', addressKey: '', cancelled: ['X999999'] } })]) {
+      expect(holdList(DAY, orders, [partner, carrier])).toEqual([])
+      expect(holdList(DAY, orders, [partner, carrier], []).map(r => [r.orderName, r.parcel])).toEqual([['Qimati225', undefined]])
+    }
+    carrier.strip.ownerCancel = { number: 'X12345678', note: 'Wait' }
+    expect(holdList(DAY, orders, [S(225), carrier], []).map(r => [r.orderName, r.parcel])).toEqual([['Qimati225', undefined]])
+  })
   it('names the parcel that holds the items of an order riding on another (R7.9), with that parcel\'s courier', () => {
     const slips = [S(100, { roll: true, ridesOn: { order: 102, number: 'X12345678', courier: 'DTDC' } }, '2026-12-07T06:30:00Z'), S(102, { ...live() })]
     expect(holdList(DAY, [O(100, { at: OLDER }), O(102, { hold: 'none' })], slips)).toEqual([{ orderName: 'Qimati100', courier: 'DTDC', reason: 'on hold in Shopify', section: 'older', parcel: 102 }])
