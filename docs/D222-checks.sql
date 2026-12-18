@@ -65,40 +65,46 @@ from batch cross join (values
 insert into public.order_flow_state (shop_domain,key,value)
 values ('d222-r5','tracked:picked','{"parcels":["2:X123456","3:X111111","4:X123458"]}');
 
--- An actual ride and an explicit same-parcel decision both beat separate evidence.
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
-  p_separate => array[1]) = 'club:1' as ride_blocks;
-update public.slip_prints set strip = (strip - 'ridesOn') || '{"parcelOf":2}'::jsonb
-  where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
-  p_separate => array[1]) = 'club:1' as same_parcel_blocks;
-
--- No evidence for the older held partner. Explicit owner confirmation may clear the historical listing.
+-- B1 and B2: neither an old listing nor the ordinary snapshot can lead to a stopped carrier.
+savepoint club;
 update public.slip_prints set strip = '{}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as unknown_blocks;
-savepoint apart;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
-  p_separate => array[1]) = 'requested' as confirmed_apart;
-select count(*) = 1 as audited from public.events e join public.number_cancels c on e.entity_id = c.id
-where c.shop_domain = 'd222-r5' and e.event = 'cancel.requested' and e.actor = 'agent'
-  and e.detail->'separate' = '[1]'::jsonb and c.separate = array[1];
-rollback to apart;
--- Each proven separation should work without an override. Restore the live booking after each try.
-update public.slip_prints set strip = '{"apart":[2]}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as released_apart;
-rollback to apart;
-update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as settled_apart;
-rollback to apart;
-update public.slip_prints set strip = '{"ridesOn":{"order":4,"number":"X123459"}}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as rides_elsewhere;
-rollback to apart;
-update public.slip_prints set strip = '{"tracking":{"cancelled":["X123457"]},"ownerCancel":{"number":"X123457"}}'
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as older_hold_blocks;
+insert into public.hold_lists (shop_domain,day,rows,made_by)
+values ('d222-r5',current_date,'[{"section":"window","orderName":"Qimati1","parcel":2}]','test');
+update public.slip_prints set strip = strip - 'with' where shop_domain = 'd222-r5' and order_number = 2;
+update public.slip_prints set strip = '{"apart":[2],"tracking":{"number":"X123457"}}', settled_at = now()
   where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as stopped_apart;
-rollback to apart;
-update public.slip_prints set strip = '{"tracking":{"number":"X123457"}}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as booked_apart;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as held_list_alone_blocks;
+update public.slip_prints set strip = (strip - 'heldWith') || '{"with":[{"number":9},{"number":1},{"number":2},{"number":1}]}'
+  where shop_domain = 'd222-r5' and order_number = 2;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1,9' as listed_even_if_missing;
+select count(*) = 0 as no_stop from public.number_cancels where shop_domain = 'd222-r5';
+select not (strip ? 'ownerCancel') and strip->'tracking'->>'number' = 'X123456' as unchanged
+  from public.slip_prints where shop_domain = 'd222-r5' and order_number = 2;
+rollback to club;
+
+-- Reverse links alone suffice, even when the rider has a live number of its own.
+update public.slip_prints set strip = strip - 'with' - 'heldWith' where shop_domain = 'd222-r5' and order_number = 2;
+update public.slip_prints set strip = '{"ridesOn":{"order":9,"number":"X123456"}}' where shop_domain = 'd222-r5' and order_number = 1;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as ride_number_blocks;
+update public.slip_prints set strip = '{"ridesOn":{"order":2,"number":"X111111"}}' where shop_domain = 'd222-r5' and order_number = 1;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as ride_order_blocks;
+update public.slip_prints set strip = '{"parcelOf":2,"tracking":{"number":"X123457"}}' where shop_domain = 'd222-r5' and order_number = 1;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as parcel_blocks;
+update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 1;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as alone;
+update public.slip_prints set settled_at = null, strip = '{"with":[{"number":3}],"tracking":{"number":"X123457"}}'
+  where shop_domain = 'd222-r5' and order_number = 1;
+-- A later join cannot make a stopped order host another parcel.
+do $$
+begin
+  perform public.flow_owner_patch('d222-r5','gid://shopify/Order/1','{"parcelOf":2}',null);
+  raise exception 'unexpected join';
+exception when raise_exception then
+  if sqlerrm <> 'Owner cancelled this booking' then raise; end if;
+end $$;
+select not (strip ? 'parcelOf') as no_join from public.slip_prints where shop_domain = 'd222-r5' and order_number = 1;
+-- An old list on another carrier is not itself a ride.
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'requested' as queued;
 select not public.flow_owner_pickup('d222-r5','gid://shopify/Order/3','X123458') as no_cross_match;
 
@@ -137,8 +143,8 @@ insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
 values ('d222-r5','owner_cancel_late','owner_cancel_late:X123456','Stop active',array['team']);
 select public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test','X123456') is not null as acknowledged;
 select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test','X123458') is not null as unprinted_change;
-select headline like '%X123456 superseded%' as retry_safe from public.flow_alerts where shop_domain = 'd222-r5';
-select count(*) = 1 and bool_and(number = 'X123456' and not keep_back) as one_printed_correction
+select headline = 'Qimati2: old label X123456 is cancelled; take it off. Follow the current slip and the hold list.' as retry_safe from public.flow_alerts where shop_domain = 'd222-r5';
+select count(*) = 1 and bool_and(number = 'X123456') as one_printed_correction
 from public.flow_missing_owner_alerts('d222-r5') where correction;
 savepoint paper_only;
 update public.flow_alerts set key = 'owner_cancel_late:X000000' where shop_domain = 'd222-r5' and key = 'owner_cancel_late:X123456';
@@ -161,18 +167,48 @@ update public.number_cancels set state = 'done', cancel_confirmed = true, done_a
 insert into public.flow_alerts (shop_domain,kind,key,headline,channels,sent,sent_at)
 values ('d222-r5','owner_cancel_late','owner_cancel_late:X123459','Stop active',array['team'],'{"team":{"state":"sent"}}',now());
 select public.flow_owner_change('d222-r5','gid://shopify/Order/4',4,'X123459','DTDC','test') is not null as confirmed_no_ack;
-select count(*) = 1 and bool_and(number = 'X123459' and not keep_back) as delivered_correction
+select count(*) = 1 and bool_and(number = 'X123459') as delivered_correction
 from public.flow_missing_owner_alerts('d222-r5') where correction;
 update public.flow_alerts set sent = '{}', sent_at = null
   where shop_domain = 'd222-r5' and key = 'owner_cancel_late:X123459';
 update public.hold_lists set rows = rows || '[{"section":"keep","orderName":"Qimati4"}]'::jsonb
   where shop_domain = 'd222-r5' and day = current_date - 3;
-select count(*) = 1 and bool_and(number = 'X123459' and keep_back) as waiting_preserves_hold
+select count(*) = 1 and bool_and(number = 'X123459') as waiting_with_hold
 from public.flow_missing_owner_alerts('d222-r5') where correction;
 insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
 values ('d222-r5','owner_cancel_late','owner_cancel_reversed:X123459','Corrected',array['team']);
 select count(*) = 0 as late_no_repeat from public.flow_missing_owner_alerts('d222-r5') where correction;
 rollback to late_stop;
+
+-- A failed owner read can be stored and retried without replacing an ordinary row.
+savepoint unread;
+update public.hold_lists set owner_unread = true where shop_domain = 'd222-r5' and day = current_date;
+update public.hold_lists set owner_unread = false, rows = rows || '[{"section":"owner","number":"X123459"}]'::jsonb
+  where shop_domain = 'd222-r5' and day = current_date and owner_unread;
+select not owner_unread and jsonb_array_length(rows) = 2 and auto_printed_at is null as retryable
+  from public.hold_lists where shop_domain = 'd222-r5' and day = current_date;
+rollback to unread;
+
+-- Aged interrupted push and a different target that once included this order. Audit only closed requests.
+savepoint attempts;
+with parcel as (
+  insert into public.dispatch_parcels (shop_domain,tracking_number,carrier,staged_by)
+  values ('d222-r5','X123459','DTDC','test') returning id
+)
+insert into public.dispatch_parcel_orders (parcel_id,shop_domain,order_id,order_name,status,request_id,push_started_at)
+select id,'d222-r5','gid://shopify/Order/4','Qimati4','pushing','00000000-0000-0000-0000-000000000001',now() - interval '11 minutes' from parcel;
+insert into public.dispatch_send_attempts (request_id,shop_domain,order_id,members,number,started_at)
+values ('00000000-0000-0000-0000-000000000002','d222-r5','gid://shopify/Order/5',
+  array['gid://shopify/Order/5','gid://shopify/Order/4'],'X999999',now() - interval '12 minutes');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup') like 'verify:%' as needs_check;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup',
+  p_read_at => now(), p_checks => '{"00000000-0000-0000-0000-000000000001":"unfulfilled","00000000-0000-0000-0000-000000000002":"fulfilled","extra":"fulfilled"}') = 'reconciled' as reconciled;
+select count(*) = 1 and bool_and(e.detail->'outcomes' =
+  '{"00000000-0000-0000-0000-000000000001":"unfulfilled","00000000-0000-0000-0000-000000000002":"fulfilled"}'::jsonb) as audited
+from public.events e join public.number_cancels c on c.id = e.entity_id where c.shop_domain = 'd222-r5'
+  and c.order_number = 4 and e.actor = 'agent' and e.event = 'cancel.attempts_reconciled';
+select count(*) = 1 and bool_and(status = 'failed') as interrupted_closed from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+rollback to attempts;
 
 -- Unrelated staged work stays protected. No attempt until membership matches.
 with parcel as (

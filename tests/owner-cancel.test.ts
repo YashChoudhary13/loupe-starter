@@ -105,12 +105,6 @@ describe('D222 agent cancellation', () => {
     expect(db.read).toHaveBeenCalledTimes(1)
     expect(db.rpc).toHaveBeenCalledTimes(1)
   })
-  it('only forwards named separate partners, with the agent audit', async () => {
-    for (const separate of [true, [n], ['1'], [0], [1, 1]]) expect((await post({ ...body, separate })).status).toBe(400)
-    expect((await post({ ...body, separate: [n + 1] })).status).toBe(200)
-    expect(db.rpc).toHaveBeenCalledWith('flow_request_cancel', expect.objectContaining({ p_separate: [n + 1] }))
-    expect(db.insert).not.toHaveBeenCalled() // SQL writes the event once, atomically.
-  })
   it('reports a historical reference and accepts only an explicit boolean acknowledgement', async () => {
     db.rpc.mockResolvedValueOnce({ data: 'reference:Qimati10377-2' })
     expect((await (await post()).json()).error).toBe('An earlier booking request for this order never got its answer (Qimati10377-2). Check DTDC for it, then cancel again with `resolved: true`.')
@@ -183,7 +177,7 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledWith('flow_missing_owner_alerts', { p_shop: 'test' })
     missing = false
     expect((await run()).status).toBe(200)
-    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n], headline: expect.stringContaining(number + ' superseded') }))
+    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n], headline: 'Qimati10377: old label X1000010377 is cancelled; take it off. Follow the current slip and the hold list.' }))
     vi.stubEnv('OWNER_CANCEL', 'invalid')
     db.rpc.mockClear()
     expect((await run()).status).toBe(200)
@@ -191,7 +185,7 @@ describe('D222 agent cancellation', () => {
   })
   it('reports a locked claim or names every rider and listed partner from SQL', async () => {
     for (const [data, words] of [['busy', 'A fulfilment with this number was attempted and its result is not known. Check the order in Shopify.'],
-      ['printing', 'A page of this order is printing. Try again in a minute.'], ['club:10378,10379', 'Qimati10378, Qimati10379']]) {
+      ['printing', 'A page of this order is printing. Try again in a minute.'], ['club:10378,10379', 'Qimati10377 shares or shared a parcel with Qimati10378, Qimati10379. Loupe stops only a parcel that is alone. Put the orders on hold in Shopify instead.']]) {
       db.rpc.mockResolvedValueOnce({ data })
       const response = await post()
       expect(response.status).toBe(409)

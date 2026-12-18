@@ -67,17 +67,6 @@ describe('hold list: who is on it (R4.7)', () => {
     expect(names(holdList(DAY, [O(160, { at: OLDER, street: '9 Other Road' }), O(225), O(230, { hold: 'none' }), O(231)], slips))).toEqual([231, 160]) // not the same person
     expect(names(holdList(DAY, [O(160, { at: OLDER }), O(225), O(231)], slips))).toEqual([225, 231, 160]) // the carrying order has left
   })
-  it('guarded historical listings yield to a stop, settlement, distinct booking, own parcel or apart marker', () => {
-    const carrier = S(230, { heldWith: [225], ...live() }, null, 'CLUB')
-    const orders = [O(225), O(230, { hold: 'none' })]
-    for (const partner of [S(225, { apart: [230] }), S(225, { parcelOf: 225 }), S(225, live('X999999')),
-      { ...S(225), settledAt: WINDOW }, S(225, { ownerCancel: { number: 'X999999', note: 'Wait' }, tracking: { number: '', addressKey: '', cancelled: ['X999999'] } })]) {
-      expect(holdList(DAY, orders, [partner, carrier])).toEqual([])
-      expect(holdList(DAY, orders, [partner, carrier], []).map(r => [r.orderName, r.parcel])).toEqual([['Qimati225', undefined]])
-    }
-    carrier.strip.ownerCancel = { number: 'X12345678', note: 'Wait' }
-    expect(holdList(DAY, orders, [S(225), carrier], []).map(r => [r.orderName, r.parcel])).toEqual([['Qimati225', undefined]])
-  })
   it('names the parcel that holds the items of an order riding on another (R7.9), with that parcel\'s courier', () => {
     const slips = [S(100, { roll: true, ridesOn: { order: 102, number: 'X12345678', courier: 'DTDC' } }, '2026-12-07T06:30:00Z'), S(102, { ...live() })]
     expect(holdList(DAY, [O(100, { at: OLDER }), O(102, { hold: 'none' })], slips)).toEqual([{ orderName: 'Qimati100', courier: 'DTDC', reason: 'on hold in Shopify', section: 'older', parcel: 102 }])
@@ -168,6 +157,20 @@ function world(orders: SlipOrder[], slips: HoldSlip[] = []) {
 }
 
 describe('one print a day', () => {
+  it('makes ordinary paper even when the owner lookup fails and counts the shared parcel once', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const w = world([O(201), O(202)], [S(201), S(202, { heldWith: [201], ...live() }, null, 'CLUB')])
+      w.deps.ownerCancels = async () => { throw new Error('unread') }
+      const paper = await printHoldList(IST('16:31'), 'pc', w.deps, { auto: true })
+      expect(names(paper.rows)).toEqual([201, 202])
+      expect(renderHoldList(paper)).toMatch(/1 held[\s\S]*Cancelled DTDC bookings could not be read[\s\S]*class=no>201<[\s\S]*class=no>202</)
+      expect(w.lists.get(DAY)?.autoPrintedAt).toBeNull()
+      expect(w.events.map(e => e.detail.held)).toEqual([1, 1])
+      expect(await runHoldListCron(IST('17:00'), w.deps)).toMatchObject({ held: 1 })
+      expect(w.alerts[0].lines?.[0]).toContain('1 held parcel')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('makes and stores the list on the first print; a second print the same day reprints the stored list', async () => {
     const w = world([O(201), O(202, { hold: 'none' })], [S(201, { carrier: 'Tirupati' })])
     const first = await printHoldList(IST('16:31'), 'desk@example.test', w.deps)

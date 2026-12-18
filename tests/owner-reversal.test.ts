@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { markHoldListCheckedAction } from '@/app/(shell)/dispatch/hold-list-actions'
 import { holdView } from '@/lib/flow/dispatch-views'
-import { checkHoldList, holdFingerprint, holdTotals, printHoldList, type HoldRow } from '@/lib/flow/hold-list'
+import { checkHoldList, ensureHoldList, holdFingerprint, holdListDue, holdTotals, printHoldList, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
 import { recoverPackedAlerts } from '@/lib/flow/owner-cancel'
@@ -89,14 +89,6 @@ it('distinguishes active, changed, rebooked, different labels and ordinary lines
   expect(new Set(variants.map(row => holdFingerprint([row]))).size).toBe(variants.length)
 })
 
-it('counts and prints separate parcels even when a snapshot names the stopped carrier', async () => {
-  rows.push({ section: 'window', orderName: 'Qimati2', courier: 'DTDC', reason: 'Held', parcel: 1 })
-  const list = (await holdListFor(day))!
-  expect(holdTotals(list.rows)).toEqual({ held: 2 })
-  expect(renderHoldList(list)).not.toContain('in 1&#39;s parcel')
-  expect(rows[1].parcel).toBe(1)
-})
-
 it('restores the underlying hold alongside the label and keeps independent last-check instructions', async () => {
   const held: HoldRow = { ...owner, section: 'older', reason: 'held' }
   const keep: HoldRow = { ...owner, section: 'keep', reason: 'check' }
@@ -108,13 +100,13 @@ it('restores the underlying hold alongside the label and keeps independent last-
   expect(renderHoldList((await holdListFor(day))!)).toContain('1 held · 1 label check')
 })
 
-it('recovers the printed correction using one team key for this reversal and the current number', async () => {
+it('recovers the printed correction using one team key and a stable instruction for the old label', async () => {
   strip = { tracking: { number: replacement } }
   db.rpc.mockResolvedValueOnce({ data: [{ order_number: 1, number, note: owner.reason, correction: true }] }).mockResolvedValueOnce({ data: [] })
   await recoverPackedAlerts()
   await recoverPackedAlerts()
   expect(db.alert).toHaveBeenCalledExactlyOnceWith({ kind: 'owner_cancel_late', key: 'owner_cancel_reversed:X123456',
-    orders: [1], headline: 'Qimati1: booked again as X123457. Take off the old label X123456 only; the parcel goes.' })
+    orders: [1], headline: 'Qimati1: old label X123456 is cancelled; take it off. Follow the current slip and the hold list.' })
 })
 
 it('shows a newer active stop once even though the saved list contains only the first label', async () => {
@@ -131,13 +123,78 @@ it('uses the current instructions when a reversal races the first print stamp', 
   expect(list.rows).toEqual([{ ...owner, replacement }])
 })
 
-it('does not tell the team to ship through another hold or a later stop', async () => {
-  for (const keep_back of [true, false]) {
-    strip = keep_back ? { tracking: { number: replacement } } : { ownerCancel: { number: replacement } }
-    db.rpc.mockResolvedValueOnce({ data: [{ order_number: 1, number, note: owner.reason, correction: true, keep_back }] })
-    await recoverPackedAlerts()
-    const headline = db.alert.mock.calls.at(-1)?.[0].headline
-    expect(headline).not.toContain('the parcel goes')
-    expect(headline).toContain(keep_back ? 'Follow the other hold instructions' : 'The stop on X123457 still applies')
-  }
+const warning = 'Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.'
+const now = new Date(day + 'T11:03:00Z')
+it('shows and prints the stored instructions if the live slip is missing, and refuses to certify them', async () => {
+  const from = db.from.getMockImplementation()!
+  db.from.mockImplementation(table => {
+    const query = from(table)
+    if (table === 'slip_prints') query.in = () => ({ data: [] })
+    return query
+  })
+  const deps = { ...holdListDeps(), record: vi.fn(), markPrinted: async () => false, markChecked: vi.fn() }
+  expect((await holdView(now)).list).toMatchObject({ rows: [owner], ownerUnread: true })
+  const html = renderHoldList(await printHoldList(now, 'desk', deps))
+  expect(html.split(warning)).toHaveLength(2)
+  expect(html.indexOf(warning)).toBeLessThan(html.indexOf('X123456 · Porter'))
+  await expect(checkHoldList(day, 'desk', deps, holdFingerprint(rows))).rejects.toThrow(warning)
+  expect(deps.markChecked).not.toHaveBeenCalled()
+})
+
+it('returns paper after a failed post-stamp read and lets the PC claim the recovered list once', async () => {
+  const load = vi.fn(holdListFor)
+  const deps = { ...holdListDeps(), load, record: vi.fn(), markAutoPrinted: vi.fn(async () => true),
+    markPrinted: vi.fn(async () => false).mockImplementationOnce(async () => {
+      load.mockRejectedValueOnce(new Error('unread'))
+      return true
+    }) }
+  const print = () => printHoldList(now, 'pc', deps, { auto: true })
+  const first = await print()
+  expect(first.rows).toEqual([owner])
+  expect(renderHoldList(first)).toContain(warning)
+  expect(deps.markAutoPrinted).not.toHaveBeenCalled()
+  expect(holdListDue(now, first)).toBe(true)
+  strip = { tracking: { number: replacement } }
+  const retry = await print()
+  expect(retry.rows).toEqual([{ ...owner, replacement }])
+  expect(renderHoldList(retry)).not.toContain(warning)
+  expect(deps.markAutoPrinted).toHaveBeenCalledOnce()
+})
+
+it('persists a failed window read through cron, view and automatic print, then fills only the missing labels', async () => {
+  let stored: Record<string, unknown> | null = null, failing = true
+  const from = db.from.getMockImplementation()!
+  db.from.mockImplementation(table => {
+    if (table === 'hold_lists') {
+      const query = {
+        select: () => query, eq: () => query, maybeSingle: async () => ({ data: stored }),
+        upsert: (row: object) => { stored = { ...row, id: 'list' }; return { select: () => ({ data: [stored] }) } },
+        update: (patch: object) => { Object.assign(stored!, patch); return query },
+      }
+      return query
+    }
+    if (table === 'number_cancels') {
+      const query = { select: () => query, eq: () => query, order: () => query, gte: () => query,
+        lt: () => failing ? { error: {} } : { data: [{ order_id: 'one', order_number: 1, note: owner.reason, number }] } }
+      return query
+    }
+    return from(table)
+  })
+  const deps = { ...holdListDeps(), record: vi.fn(), openOrders: vi.fn(async () => ({ orders: [], truncated: false })),
+    markAutoPrinted: vi.fn(async () => true), markPrinted: vi.fn(async () => true) }
+  expect(await ensureHoldList(day, 'cron', deps)).toMatchObject({ rows: [], ownerUnread: true })
+  expect(stored).toMatchObject({ owner_unread: true })
+  expect((await holdView(now)).list?.ownerUnread).toBe(true)
+  const print = () => printHoldList(now, 'pc', deps, { auto: true })
+  expect(renderHoldList(await print())).toContain(warning)
+  expect(deps.markAutoPrinted).not.toHaveBeenCalled()
+  failing = false
+  expect((await holdView(now)).list?.rows).toEqual([owner])
+  expect(stored).toMatchObject({ rows: [], owner_unread: true })
+  const retry = await print()
+  expect(renderHoldList(retry)).not.toContain(warning)
+  expect(stored).toMatchObject({ owner_unread: false, rows: [owner] })
+  expect(retry.rows).toEqual([owner])
+  expect(deps.openOrders).toHaveBeenCalledOnce()
+  expect(deps.markAutoPrinted).toHaveBeenCalledOnce()
 })

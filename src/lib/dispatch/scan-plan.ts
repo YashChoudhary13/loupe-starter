@@ -211,9 +211,7 @@ const heldApart = (heldAtPrint: boolean, older: boolean) => heldAtPrint && !olde
 /** Old packing lists also named orders that stayed out. A ride or a box stated on
  * the partner's own paper takes precedence over its earlier cancelled numbers. */
 export function separateStop(row: LinedSlipRow, carrier: number, number: string, heldAtPrint: boolean): boolean {
-  return !!row.strip.ownerCancel && separateParcel(row, carrier, number, heldAtPrint)
-}
-export function separateParcel(row: Pick<LinedSlipRow, 'strip' | 'order_number' | 'settled_at'>, carrier: number, number: string, heldAtPrint: boolean): boolean {
+  if (!row.strip.ownerCancel) return false
   const { strip } = row
   const ride = ridesOnOf(row)
   if (strip.ridesOn) return !!ride && ride.order !== carrier && ride.number !== number

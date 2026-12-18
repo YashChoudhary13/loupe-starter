@@ -162,6 +162,8 @@ describe('D222 print queue', () => {
     const out = await printSlips('pc', null, w.deps)
     expect(out.rows).toMatchObject([{ order_id: next.id, mark: 'PACK', strip: { with: [], heldWith: [] } }])
     expect(w.dtdc!.calls.book[0].packed?.map(o => o.id)).toEqual([next.id])
+    expect(w.row(n).strip).toMatchObject({ with: [], heldWith: [], ownerCancel: stop })
+    expect(w.row(n + offset).strip.parcelOf).not.toBe(n)
     expect(w.row(n).strip.ridesOn).toBeUndefined()
     expect(w.row(n).strip.tracking?.number).toBe('')
     expect(w.row(n + offset).strip.ridesOn).toBeUndefined()
@@ -214,11 +216,17 @@ it('latches the exact morning key and locks the cancel before checking pickup or
   expect(sql).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
   expect(sql).toMatch(/update public.number_cancels set reversed_at[\s\S]*returning state, cancel_confirmed into v_state, v_confirmed;[\s\S]*p_acknowledged is distinct from p_number and\s*\(v_state <> 'done' or not v_confirmed or public.flow_owner_pickup/)
 })
-it('locks historical partners and gives a ride and explicit parcel precedence over separate evidence', () => {
-  const check = sql.split('with listed as')[1].split("return 'club:'")[0]
-  expect(check).toMatch(/order by order_id for update[\s\S]*ride->>'order' <> p_order_number::text and ride->>'number' <> p_number/)
-  expect(check).toMatch(/s->>'parcelOf' = p_order_number::text[\s\S]*settled_at is not null[\s\S]*s->'apart'[\s\S]*any\(p_separate\)/)
-  expect(sql).toMatch(/if cardinality\(p_separate\) > 0 then[^;]*'cancel.requested'[^;]*'separate', p_separate\), p_by, v_at/)
+it('refuses listed partners and incoming links before a stop or any reconciliation', () => {
+  const check = sql.slice(sql.indexOf('with linked as'), sql.indexOf('insert into public.dispatch_send_attempts'))
+  expect(check).toContain("jsonb_array_elements(v_strip->'with')")
+  expect(check).toContain("jsonb_array_elements_text(v_strip->'heldWith')")
+  expect(check).toContain("strip->'ridesOn'->>'number' = p_number")
+  expect(check).toContain("strip->'ridesOn'->>'order' = p_order_number::text")
+  expect(check).toContain("strip->>'parcelOf' = p_order_number::text")
+  expect(check).toContain("return 'club:' || v_partners")
+})
+it('audits just the attempts closed by this cancellation in the same transaction', () => {
+  expect(sql).toMatch(/'number_cancel', v_cancel, 'cancel.attempts_reconciled'[^;]*jsonb_object_agg\(request_id, outcome\)[^;]*where request_id = any\(v_checked\)/)
 })
 it('looks for missing alerts on the original IST day independently of courier state', () => {
   const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]
@@ -229,6 +237,5 @@ it('looks for missing alerts on the original IST day independently of courier st
   expect(recover).not.toContain('c.state')
   expect(recover).toContain('h.printed_at <= c.reversed_at')
   expect(recover).toContain("late.key = 'owner_cancel_late:' || c.number")
-  expect(recover).toContain('paper.keep_back is not null or late.id is not null')
   expect(recover).toContain("a.key = 'owner_cancel_reversed:' || c.number")
 })

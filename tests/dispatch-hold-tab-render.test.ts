@@ -1,14 +1,8 @@
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-vi.mock('server-only', () => ({}))
-vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
-const rpc = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc }) }))
-import { requestCancel } from '@/lib/flow/cancels'
-import { checkHoldList, holdFingerprint, holdList, printHoldList, type HoldSlip, type HoldList as List, type HoldRow } from '@/lib/flow/hold-list'
+import { checkHoldList, holdFingerprint, printHoldList, type HoldList as List, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
-import { held, order } from './helpers/print-world'
 
 const view = vi.hoisted(() => ({ data: null as unknown }))
 vi.mock('@/app/(shell)/dispatch/hold-list-actions', () => ({ markHoldListCheckedAction: vi.fn() }))
@@ -28,12 +22,12 @@ describe('the Hold list tab (D196, R4.7, R4.8)', () => {
   })
   it('D222 counts old labels separately with or without an active stop', () => {
     const old = { section: 'owner' as const, orderName: 'Qimati1', courier: 'DTDC', number: 'X100001', reason: 'Porter', replacement: 'X100002' }
-    const html = render({ due: true, list: list({ rows: [old] }) })
+    const html = render({ due: true, guarded: true, list: list({ rows: [old] }) })
     expect(html).toContain('0 held · 1 label check')
     expect(html).toContain('Old labels removed: 1 · Hold list checked')
     expect(html).toContain('Booked again as X100002')
     expect(html).not.toMatch(/All .* set aside|do not give to DTDC|set its parcel aside/)
-    const mixed = render({ due: true, late: true, list: list({ rows: [old, { ...old, number: 'X100002', replacement: undefined }] }) })
+    const mixed = render({ due: true, guarded: true, late: true, list: list({ rows: [old, { ...old, number: 'X100002', replacement: undefined }] }) })
     expect(mixed).toContain('All 1 set aside · Old labels removed: 1 · Hold list checked')
     expect(mixed).toContain('Not checked by 5:00 pm.')
   })
@@ -61,42 +55,30 @@ describe('the Hold list tab (D196, R4.7, R4.8)', () => {
   })
 })
 
-it('keeps a confirmed separate hold out of a stopped CLUB from cancellation through paper, tab and check', async () => {
-  vi.stubEnv('OWNER_CANCEL', 'on')
+it.each(['guard', 'on', undefined])('counts ordinary shared holds on paper, tab and confirmation with OWNER_CANCEL=%s', async mode => {
+  vi.stubEnv('OWNER_CANCEL', mode)
   try {
-    const day = '2026-12-07', number = 'X123456', note = 'Pickup'
-    const older = held(1), newer = order(2)
-    const slip = (n: number): HoldSlip => ({ orderNumber: n, orderId: order(n).id, mark: 'CLUB', heldAt: null,
-      strip: { detail: '', how: [], flags: [], heldWith: [], with: [], carrier: 'DTDC' } })
-    const carrier = slip(2), partner = slip(1)
-    carrier.strip.heldWith = [1]
-    carrier.strip.tracking = { number, addressKey: '' }
-    const cancel = { order_id: newer.id, order_number: 2, number, note, created_at: newer.createdAt, state: 'due' as const, separate: [] as number[] }
-    rpc.mockImplementationOnce(async (_, args) => {
-      cancel.separate = args.p_separate
-      carrier.strip.ownerCancel = { number, note, at: newer.createdAt }
-      carrier.strip.tracking = { number: '', addressKey: '', cancelled: [number] }
-      return { data: 'requested' }
-    })
-    expect(await requestCancel({ orderId: newer.id, orderNumber: 2, number, note, separate: [1], courier: 'DTDC', reason: 'owner', deliberate: true, by: 'agent' })).toBe('requested')
-    expect(cancel.separate).toEqual([1])
-    let stored: List | null = null
+    const rows: HoldRow[] = [...list().rows, { orderName: 'Qimati9503', section: 'window', courier: 'X', reason: 'Hold' }]
+    const day = list().day, held = mode ? 2 : 3
     const deps = {
-      load: async () => stored, ownerCancels: async () => [cancel], openOrders: async () => ({ orders: [older, newer], truncated: false }),
-      slips: async () => [partner, carrier], record: vi.fn(), markAutoPrinted: async () => false, markChecked: async () => true,
-      save: async (_: string, rows: readonly HoldRow[]) => ({ list: stored = list({ day, rows: [...rows], printedAt: null }), made: true }),
-      markPrinted: async () => { stored!.printedAt = day + 'T11:01:00Z'; return true },
+      load: async () => list({ rows }), markPrinted: async () => false, markChecked: async () => true, record: vi.fn(),
+      save: vi.fn(), openOrders: vi.fn(), slips: vi.fn(), markAutoPrinted: vi.fn(),
     }
-    const paper = await printHoldList(new Date(day + 'T11:01:00Z'), 'desk', deps)
-    expect(paper.rows.map(r => [r.orderName, r.parcel])).toEqual([['Qimati2', undefined], ['Qimati1', undefined]])
-    expect(renderHoldList(paper)).toContain('2 held')
-    expect(renderHoldList(paper)).not.toContain('in 2&#39;s parcel')
-    const tab = render({ day, guarded: true, due: true, list: stored })
-    expect(tab).toContain('All 2 set aside · Hold list checked')
-    expect(tab).not.toContain('in Qimati2')
-    expect(await checkHoldList(day, 'desk', deps, holdFingerprint(paper.rows))).toBe('Hold list checked: 2 orders.')
-    expect(deps.record.mock.calls.map(call => call[2].held)).toEqual([2, 2, 2])
-    delete carrier.strip.ownerCancel
-    expect(holdList(day, [older, newer], [partner, carrier], [cancel])[1].parcel).toBeUndefined()
+    const paper = await printHoldList(new Date(day + 'T11:03:00Z'), 'desk', deps)
+    expect(renderHoldList(paper)).toContain(`${held} held`)
+    expect(render({ list: paper, due: true, guarded: !!mode })).toContain(`All ${held} set aside · Hold list checked`)
+    expect(await checkHoldList(day, 'desk', deps, mode ? holdFingerprint(rows) : undefined))
+      .toBe(mode ? 'Hold list checked: 2 parcels.' : 'Hold list checked: 3 orders.')
+    expect(deps.record.mock.calls.map(call => call[2].held)).toEqual([held, held])
   } finally { vi.unstubAllEnvs() }
+})
+
+it('keeps a warning-only list printable and never offers a stale check', () => {
+  const warning = 'Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.'
+  const data = { list: list({ ownerUnread: true, rows: [] }), due: true, guarded: true }
+  const html = render(data)
+  expect(holdDue(data)).toBe(true)
+  expect(html.split(warning)).toHaveLength(2)
+  expect(html).toContain('action="/api/slips/hold-list"')
+  expect(html).not.toMatch(/Nothing to print|All 0 set aside/)
 })

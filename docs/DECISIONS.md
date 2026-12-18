@@ -5785,11 +5785,14 @@ page, authenticated actor (`agent`) and time in `cancel.reference_resolved`. If 
 stays red, open Print slips and press **Retry** on that page. Let the stopped page clear before using
 Change courier.
 
+Only a parcel that is alone can be stopped. Under lock, refuse any other order listed in the slip’s
+`with` or `heldWith`, any rider on the X, and any other unsettled slip pointing to this parcel through
+`parcelOf` or `ridesOn`. Even an old listing, another booking or evidence of packing apart cannot
+clear the refusal. Put the orders on hold in Shopify instead. A stopped order cannot host a later join.
+
 Loupe never fulfils a stopped order. Every dispatch path checks the parcel under lock, including riders
-a scan will add later. A separate booking, settlement or release apart can make an old paper listing
-irrelevant. The cancel checks the partner slips under lock too. If the old list is inconclusive, ask
-the owner which orders travel separately. Only then send their order numbers in `separate`. The
-`cancel.requested` event records them. A ride in the parcel or an explicit same-parcel decision still blocks.
+a scan will add later. An old list on **another** carrier does not itself make the stopped order a rider.
+When its own slip proves it travels apart, the scan excludes that stopped order and can send the carrier.
 QC reuses its open-order cache and reads stops afresh.
 
 If the scan excludes a staged partner, ungroup the named row on the Hand list and scan again. This
@@ -5801,6 +5804,7 @@ Clear, discard, regroup and the 120-second takeover leave that history intact. A
 definite pre-send refusal closes only its own attempt. Finished groups release unsent former partners.
 After ten minutes the cancel route can reconcile open attempts. It reads Shopify again for the order and
 each actual send target, checks the same requests under lock and reports reconciliation in the response.
+The same transaction records each reconciled request ID and outcome in `cancel.attempts_reconciled`.
 A failed read or ambiguous fulfilment leaves the attempt open. A club or extra box still prevents a stop.
 
 The stop and permanent cancelled-number history are saved together. Pages and reprints show the instruction
@@ -5815,19 +5819,27 @@ and lists active stops under Needs action. The watcher drops waiting pages and s
 and the morning job closes its office alert.
 
 The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
-counts as one old label to remove. Count each held parcel or active stop once, separately from labels.
+counts as one old label to remove. With protections enabled, count distinct held parcels even on lists
+without owner lines. With the switch unset, keep counting orders.
 Later lists carry only active stops on open orders. Keep the snapshot, including ordinary holds and
 Keep back instructions. On each display and print, read the current stop, replacement number or courier
-change for each owner line. A stopped carrier cannot host another hold. Ignore historical packing
-lists when the scan evidence or the cancel's recorded `separate` orders show the parcels travel apart.
-With protections enabled, compare the rows shown in Dispatch with the same read used for the check.
-If any instruction changed, record nothing and show the fresh list for another confirmation.
+change for each owner line. If the owner read fails, keep the stored rows and show and print the following
+warning once at the top, even on an empty list.
+
+> Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.
+
+If the window read failed during creation, `hold_lists.owner_unread` keeps the missing labels due for
+recovery without rebuilding the ordinary holds. Leave the office PC’s automatic print due until the
+read succeeds. Do not confirm an unread list. With protections enabled, compare the rows shown in
+Dispatch with the same read used for the check. If any instruction changed, record nothing and show
+the fresh list for another confirmation.
 
 From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
 applies. The route tries immediately. The three-minute number-cancels job recovers missing alerts across
 days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
-or a late alert exists, even if delivery is pending. Without a new number, check the new slip.
-Any other hold or newer stop still applies.
+or a late alert exists, even if delivery is pending. A later stop or hold can still apply. The correction reads
+
+> Qimati&lt;n&gt;: old label &lt;number&gt; is cancelled; take it off. Follow the current slip and the hold list.
 
 Run [the rollback checks](D222-checks.sql) and verify races on a database copy before rollout. Use one setting across all workers.
 `on` opens the route and enforces stops. `guard` returns 404 and keeps all protections, alerts and displays.

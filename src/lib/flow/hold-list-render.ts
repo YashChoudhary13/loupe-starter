@@ -1,7 +1,7 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
 import type { CourierId } from '@/lib/couriers/types'
-import { checkNote, holdSections, holdTotals, isCheck, PULL, type CheckGap, type HoldList, type HoldRow } from './hold-list'
+import { checkNote, holdSections, holdTotals, isCheck, OWNER_UNREAD, PULL, type CheckGap, type HoldList, type HoldRow } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
  * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
@@ -21,6 +21,7 @@ export function renderHoldList(list: HoldList, late = false, backHref = '/dispat
   const { held, labels } = holdTotals(list.rows)
   const paper = HOLD_PAPER(labels ? `${held} held · ${labels} label check${labels === 1 ? '' : 's'}` : `${held} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`)
   if (labels) paper.end = 'Tick each line. Remove old labels. Set aside only the parcels marked to stay. Press Hold list checked in Dispatch.'
+  if (list.ownerUnread) paper.end = 'Check the updated list in Dispatch before confirming.'
   return sheet(list, late, backHref, paper)
 }
 /** D215: a courier's last check before its pickup, printed by the office PC only when it has a line (or could not be
@@ -38,6 +39,7 @@ function sheet(list: HoldList, late: boolean, backHref: string, paper: Paper): s
     const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${note(row)}</td></tr>`).join('')
     return `<h2>${title} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')
+  const warning = list.ownerUnread ? `<p style="padding:2mm 3mm;border:2px solid #000;font-size:16px;font-weight:700">${OWNER_UNREAD}</p>` : ''
   const gap = list.check ? `<p style="margin:8mm 0 0;padding:2mm 3mm;border:2px solid #000;font-size:15px;font-weight:700">${esc(gapLine(list.check))}</p>` : ''
   const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(paper.title)} ${esc(list.day)}</title><style>
@@ -57,5 +59,5 @@ td.co{font-size:16px;font-weight:700;letter-spacing:.06em;text-align:right;white
 @media print{.toolbar{display:none}.sheet{padding:12mm 24mm 14mm;box-sizing:border-box}}
 </style></head><body><div class="toolbar"><h1>${esc(paper.title)}</h1><p>${esc(date)} · ${held}${printed}</p><p>A4, 100% scale, browser headers and footers off. <button type="button" onclick="window.print()">Print</button><a href="${esc(backHref)}">Back to Dispatch</a></p></div>
 <main class="sheet"><div class="top"><b>${esc(paper.label)}</b><span>${esc(date)}${late ? ' · PRINTED LATE' : ''}</span><strong>${held}</strong></div>
-${gap}${sections}<p class="end">${esc(paper.end)}</p></main></body></html>`
+${warning}${gap}${sections}<p class="end">${esc(paper.end)}</p></main></body></html>`
 }

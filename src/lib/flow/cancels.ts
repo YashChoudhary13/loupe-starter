@@ -27,7 +27,6 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   deliberate?: true
   note?: string
   resolved?: boolean
-  separate?: number[]
   readAt?: string
   checks?: Record<string, 'fulfilled' | 'unfulfilled'>
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
@@ -80,14 +79,13 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 }
 async function queue(input: CancelInput): Promise<CancelAnswer> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? {
-    p_note: ownerNote(input.note), p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {}, ...(input.separate ? { p_separate: input.separate } : {}),
+    p_note: ownerNote(input.note), p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
   } : {}) })
   if (!error && input.reason === 'owner' && (data === 'busy' || data === 'printing' || data === 'sent' ||
     (typeof data === 'string' && /^(club:\d+(,\d+)*$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer
   const reconciled = input.reason === 'owner' && data === 'reconciled'
   if (error || (!reconciled && data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
-  // SQL records a confirmed separation inside the stop transaction.
-  if ((reconciled || data === 'requested') && !input.separate?.length) await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
+  if (reconciled || data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
 }
 

@@ -8,10 +8,10 @@ import { istDay } from './day'
 import { ownerNote, type CancelState } from './cancels'
 import { listDue, windowOpens } from './hold-list'
 
-export interface OwnerCancel { order_id: string; order_number: number; number: string; note: string; separate?: number[]; state: CancelState; created_at: string }
+export interface OwnerCancel { order_id: string; order_number: number; number: string; note: string; state: CancelState; created_at: string }
 const shop = () => new ShopifyClient().config.storeDomain
 const failed = 'The cancelled bookings could not be read. Try again.'
-const cancels = () => supabaseServer().from('number_cancels').select('order_id,order_number,courier,number,reason,note,state,created_at,separate')
+const cancels = () => supabaseServer().from('number_cancels').select('order_id,order_number,courier,number,reason,note,state,created_at')
   .eq('shop_domain', shop()).order('created_at', { ascending: false })
 
 /** D222: the request takes the label out of use immediately, including while the courier call is due. */
@@ -56,21 +56,18 @@ export async function warnPacked(order: number, number: string, note: string, re
 export async function recoverPackedAlerts() {
   const { data, error } = await supabaseServer().rpc('flow_missing_owner_alerts', { p_shop: shop() })
   if (error) throw new Error('The late cancellations could not be checked.')
-  await Promise.all(data.map((row: { order_number: number; number: string; note: string; correction: boolean; keep_back: boolean }) => warn(row.order_number, row.number, row.note, row.correction, row.keep_back)))
+  await Promise.all(data.map((row: { order_number: number; number: string; note: string; correction: boolean }) => warn(row.order_number, row.number, row.note, row.correction)))
 }
 
-async function warn(order: number, number: string, note: string, correction = false, keepBack = false) {
-  const { data, error } = await supabaseServer().from('slip_prints').select('strip')
-    .eq('shop_domain', shop()).eq('order_number', order).maybeSingle()
-  if (error || !data) throw new Error('The current booking could not be checked.')
-  const strip = data.strip as SlipPrintRow['strip'], active = strip.ownerCancel?.number
-  const replacement = strip.tracking?.number
-  const changed = replacement ? `booked again as ${replacement}` : 'courier changed'
-  const instruction = active ? `The stop on ${active} still applies.` : keepBack ? 'Follow the other hold instructions.' : 'Check the new slip.'
-  const headline = active === number
-    ? `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
-    : correction ? `Qimati${order}: ${changed}. Take off the old label ${number} only${replacement && !active && !keepBack ? '; the parcel goes.' : '. ' + instruction}`
-      : `Qimati${order}: cancelled DTDC label ${number} superseded. Take off that label only. ${instruction}`
+async function warn(order: number, number: string, note: string, correction = false) {
+  let headline = `Qimati${order}: old label ${number} is cancelled; take it off. Follow the current slip and the hold list.`
+  if (!correction) {
+    const { data, error } = await supabaseServer().from('slip_prints').select('strip')
+      .eq('shop_domain', shop()).eq('order_number', order).maybeSingle()
+    if (error || !data) throw new Error('The current booking could not be checked.')
+    const active = (data.strip as SlipPrintRow['strip']).ownerCancel?.number
+    if (active === number) headline = `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
+  }
   const key = `${correction ? 'owner_cancel_reversed' : 'owner_cancel_late'}:${number}`
   const result = await raiseAlert({ kind: 'owner_cancel_late', key, orders: [order], headline })
   if (result === 'failed') throw new Error('The team alert could not be recorded.')
