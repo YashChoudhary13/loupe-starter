@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { boxFacts } from '@/lib/flow/owner-box'
+import { decideParcel } from '@/lib/slips/club'
+import { as, cancelled, onHold, print, rows, scan, X1 as packedX } from './helpers/club-world'
 import type { FlowOrder } from '@/lib/flow/react'
 import type { StoredRow } from '@/lib/slips/print'
 import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
-import { order, sameAs } from './helpers/print-world'
+import { shopOrder } from './helpers/scan-world'
+import { gid, order, printWorld, sameAs } from './helpers/print-world'
 
 /** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
 const m = vi.hoisted(() => ({
   state: 'done', confirmed: true, env: { ownerCancel: false }, rpc: vi.fn(), record: vi.fn(), operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
-  orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
+  orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string; order_number?: number; state?: string; frozen?: string }[], riders: [] as { order_number: number }[],
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: m.operator, actorFor: (operator: { email: string }) => operator.email }))
@@ -31,9 +35,12 @@ vi.mock('@/lib/supabase/server', () => ({
     rpc: m.rpc,
     from: (table: string) => {
       const chain: Record<string, unknown> = {}
+      let condition = ''
+      chain.or = (value: string) => { condition = value; return chain }
       for (const name of ['select', 'eq', 'in', 'limit']) chain[name] = () => chain
       chain.single = async () => ({ data: { state: m.state, cancel_confirmed: m.confirmed } })
-      chain.then = (done: (value: unknown) => void) => done({ data: table === 'slip_pages' ? m.pages : m.riders, error: null })
+      chain.then = (done: (value: unknown) => void) => done({ data: table === 'slip_pages' ? m.pages.filter(p => condition
+        ? condition.includes(p.state!) || condition.includes('detail->>frozen.eq.' + p.frozen) : !p.order_number) : m.riders, error: null })
       return chain
     },
   }),
@@ -48,6 +55,10 @@ const left = (n: number, numbers: string[]) => flow({ ...inProgress(n), fulfillm
 function put(o: FlowOrder, strip: Partial<SlipStrip>) {
   m.orders.set(o.id, o)
   const n = Number(o.name.replace('Qimati', ''))
+  if (strip.ownerCancel) {
+    strip.ownerMembers ??= [n]
+    strip.ownerCancel.facts ??= { ...boxFacts(o), marked: false, takenOut: null }
+  }
   m.rows.set(n, { id: `r${n}`, batch_id: 'b', order_id: o.id, order_name: o.name, order_number: n, mark: 'PACK', progress: 'marked', progress_error: null, printed_at: '2026-12-07T05:00:00Z', firstPrinted: '2026-12-07T05:00:00Z', held_at: null, lines: null, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', ...strip } } satisfies StoredRow)
 }
 beforeEach(() => {
@@ -241,25 +252,124 @@ describe('the owner\'s card', () => {
   })
 })
 
-it.each(['missing', 'unpaid', 'different', 'moved', 'same', 'gone'])('checks every stopped rider before reversal (%s)', async state => {
-  vi.stubEnv('OWNER_CANCEL', 'on')
-  m.env.ownerCancel = true
-  try {
-    const carrier = flow(inProgress(9801)), stop = { number: X1, note: 'Pickup' }
-    put(carrier, { ownerCancel: stop, ownerMembers: [9801, 9802], tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
-    const other = state === 'different' || state === 'moved' ? inProgress(9802) : sameAs(9801, 9802)
-    if (state !== 'missing') put(flow(other, state === 'unpaid' ? { financialStatus: 'PARTIALLY_PAID' } : state === 'gone' ? { closed: true } : {}),
-      { ownerCancel: { ...stop, parcel: 9801 }, ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })
-    m.rpc.mockImplementation(async fn => fn === 'flow_owner_pickup' ? { data: false } : state === 'different'
-      ? { error: { code: 'P0001', message: 'Qimati9802 cannot follow this parcel: it needs its own placement page. Fix it first.' } } : { data: 'page' })
-    const result = await changeCourierAction(9801, 'Delhivery')
-    if (['missing', 'unpaid', 'different'].includes(state)) {
-      expect(result.message).toMatch(/^Qimati9802 cannot follow this parcel: .+\. Fix it first\.$/)
-      expect(m.record).not.toHaveBeenCalled()
-      if (state !== 'different') expect(m.rpc).not.toHaveBeenCalledWith('flow_owner_change', expect.anything())
-    } else {
-      expect(result.ok).toBe(true)
-      expect(m.rpc).toHaveBeenCalledWith('flow_owner_change', expect.objectContaining({ p_apart: state === 'moved' ? [9802] : [] }))
+describe('D222 stopped boxes', () => {
+  beforeEach(() => {
+    vi.stubEnv('OWNER_CANCEL', 'on')
+    m.env.ownerCancel = true
+    m.rpc.mockImplementation(async fn => ({ data: fn === 'flow_owner_pickup' ? false : 'page' }))
+    return () => vi.unstubAllEnvs()
+  })
+  const a = 9801, b = 9802
+  function stopped() {
+    const carrier = flow(inProgress(a)), rider = flow(sameAs(a, b))
+    const stop = { number: X1, note: 'Pickup' }, ownerMembers = [a, b]
+    put(carrier, { ownerCancel: stop, ownerMembers, tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
+    put(rider, { ownerCancel: { number: X1, note: 'Pickup', parcel: a }, ownerMembers, ridesOn: { order: a, number: X1, courier: 'DTDC' } })
+    return { carrier, rider, row: m.rows.get(b) as StoredRow }
+  }
+  const refusal = (n: number, why: string) => ({ ok: false, message: `This box changed while it was stopped: Qimati${n}: ${why}. Loupe cannot send it again by itself. Ask the owner: its orders are fulfilled by hand.` })
+  it.each([
+    ['B4', 'address changed'], ['city', 'address changed'], ['B5', 'address changed'], ['B6', 'cancelled in Shopify'],
+    ['closed', 'closed in Shopify'], ['fulfilled', 'fulfilled in Shopify'], ['partial', 'fulfilled in Shopify'],
+    ['missing', 'the order could not be read'], ['hold', 'on hold now'], ['release', 'hold lifted'],
+    ['paid', 'paid now'], ['unpaid', 'not fully paid'], ['taken', 'pieces taken out'], ['marked', 'hold changed'],
+    ['unread', 'fulfilment cannot be checked'], ['ride', 'the parcel changed'], ['owed', 'a page is waiting'],
+    ['missing facts', 'the original order could not be verified'], ['frozen', 'a page is waiting'], ['queued', 'a page is waiting'], ['working', 'a page is waiting'],
+    ['red', 'a page is waiting'], ['question', 'a page is waiting'],
+  ])('refuses %s without changing the box', async (state, why) => {
+    const { carrier, rider, row } = stopped()
+    const was = row.strip.ownerCancel!.facts!
+    switch (state) {
+      case 'B4': rider.shippingAddress!.address2 = 'Unit 2'; break
+      case 'city': rider.shippingAddress!.city = 'Elsewhere'; break
+      case 'B5': carrier.shippingAddress!.address1 = 'New street'; break
+      case 'B6': rider.cancelledAt = '2026-12-18'; rider.closed = true; break
+      case 'closed': rider.closed = true; break
+      case 'fulfilled': rider.fulfillmentStatus = 'FULFILLED'; break
+      case 'partial': rider.fulfillmentStatus = 'PARTIALLY_FULFILLED'; break
+      case 'missing': m.orders.delete(rider.id); break
+      case 'hold': rider.tags = ['hold']; break
+      case 'release': was.held = true; break
+      case 'paid': was.paid = false; was.takenOut = row.strip.takenOut = { order: a, number: X1 }; break
+      case 'unpaid': rider.financialStatus = 'PARTIALLY_PAID'; break
+      case 'taken': row.strip.takenOut = { order: a, number: X1 }; break
+      case 'marked': row.held_at = '2026-12-18'; break
+      case 'unread': rider.fulfillmentOrdersComplete = false; break
+      case 'ride': row.strip.ridesOn!.order = 9803; break
+      case 'owed': was.marked = true; row.held_at = '2026-12-18'; break
+      case 'missing facts': delete row.strip.ownerCancel!.facts; break
+      case 'frozen': m.pages.push({ kind: 'address', order_number: b, state: 'printed', frozen: X1 }); break
+      default: m.pages.push({ kind: 'address', order_number: b, state })
     }
-  } finally { vi.unstubAllEnvs() }
+    const before = structuredClone([m.rows, m.pages])
+    expect(await changeCourierAction(a, 'Delhivery', X1)).toEqual(refusal(state === 'B5' ? a : b, why))
+    expect([m.rows, m.pages]).toEqual(before)
+    expect(m.rpc).not.toHaveBeenCalled()
+    expect(m.calls).toEqual([])
+  })
+  it.each(['Speed Post', 'Tirupati', 'International'] as const)('B7 refuses %s even on an unchanged box', async courier => {
+    stopped()
+    expect(await changeCourierAction(a, courier)).toEqual(refusal(a, 'Loupe cannot book a number for this box with ' + (courier === 'Speed Post' ? 'India Post' : courier)))
+    expect(m.rpc).not.toHaveBeenCalled()
+    expect(m.calls).toEqual([])
+  })
+  it('keeps a listed older hold only while the scanner can release the same hold', async () => {
+    const carrier = flow(inProgress(b)), rider = flow(onHold(sameAs(b, a)))
+    const ownerMembers = [b, a], stop = { number: X1, note: 'Pickup' }
+    put(carrier, { ownerCancel: stop, ownerMembers, with: [{ number: a, status: 'HOLD' }], heldWith: [a],
+      tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
+    const atStop = shopOrder(a, 'ON_HOLD', { shippingAddress: rider.shippingAddress, phone: rider.phone })
+    put(rider, { ownerCancel: { ...stop, parcel: b, facts: { ...boxFacts(atStop), marked: true, takenOut: null } }, ownerMembers })
+    const row = m.rows.get(a) as StoredRow
+    row.held_at = '2026-12-18'
+    rider.fulfillmentOrders[0].holdCodes = ['INCORRECT_ADDRESS']
+    expect(await changeCourierAction(b, 'Delhivery')).toEqual(refusal(a, 'hold changed'))
+    expect(m.rpc).not.toHaveBeenCalled()
+    rider.fulfillmentOrders[0].holdCodes = ['OTHER']
+    expect((await changeCourierAction(b, 'Delhivery')).ok).toBe(true)
+  })
+  it('refuses a DTDC D sticker for a box too bulky for a booked X', async () => {
+    const { carrier } = stopped()
+    carrier.lines[0].title = 'Bag (Tote Bag)'
+    expect(await changeCourierAction(a, 'DTDC')).toEqual(refusal(a, 'Loupe cannot book a number for this box with DTDC'))
+    expect(m.rpc).not.toHaveBeenCalled()
+  })
+  it('names the rider when a page wins the lock after the fresh read', async () => {
+    stopped()
+    m.rpc.mockResolvedValueOnce({ data: false }).mockResolvedValueOnce({ error: { code: 'P0001', message: 'Qimati9802: a page is waiting' } })
+    expect(await changeCourierAction(a, 'DTDC')).toEqual(refusal(b, 'a page is waiting'))
+    expect(m.calls).toEqual([])
+  })
+  it.each([1, 3])('hands one courier page to print and sends all %i unchanged orders', async count => {
+    const members = [a, b, b + 1].slice(0, count)
+    const w = printWorld({ open: members.map(n => as(n)), decide: decideParcel, delhivery: {} })
+    await print(w)
+    cancelled(w, a)
+    for (const n of members) {
+      const o = flow(w.state.open.find(o => o.id === gid(n))!), row = w.row(n)
+      row.strip.ownerMembers = members
+      row.strip.ownerCancel = { number: packedX, note: 'Pickup', parcel: n === a ? undefined : a, facts: { ...boxFacts(o), marked: false, takenOut: null } }
+      m.rows.set(n, row)
+      m.orders.set(o.id, o)
+    }
+    const courier = count === 1 ? 'DTDC' : 'Delhivery'
+    expect((await changeCourierAction(a, courier)).ok).toBe(true)
+    expect(m.rpc).toHaveBeenLastCalledWith('flow_owner_change', expect.objectContaining({ p_courier: courier, p_number: packedX,
+      p_facts: Object.fromEntries(members.map(n => [gid(n), boxFacts(m.orders.get(gid(n)) as FlowOrder)])) }))
+    // Model the one SQL handoff asserted in D222-checks.sql.
+    for (const n of members) {
+      delete w.row(n).strip.ownerCancel
+      delete w.row(n).strip.ownerMembers
+    }
+    await w.store.queuePage({ orderId: gid(a), orderNumber: a, kind: 'courier', detail: { courier }, by: 'owner' })
+    w.advance(60_000)
+    const out = await print(w)
+    const next = w.row(a).strip.tracking!.number
+    expect(next).toBeTruthy()
+    expect(next).not.toBe(packedX)
+    expect(out.rows.map(r => r.order_number)).toEqual(members)
+    for (const n of members.slice(1)) expect(w.row(n).strip.ridesOn).toEqual({ order: a, number: next, courier })
+    expect((await scan(w, packedX, rows(w), true)).sent).toEqual([])
+    expect((await scan(w, next, rows(w), true)).sent).toEqual(members)
+  })
 })

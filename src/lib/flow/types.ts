@@ -10,12 +10,8 @@ export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?
   /** A `courier` page of an order in the parcel of this order number, whose courier changed: it decides nothing and prints that
    * order's slip again with its parcel's new paper (the lead, 8 Dec: every slip of the parcel prints again). */
   follows?: number
-  /** D222. Paper only. The work in this page is due again when this X is reversed. */
+  /** D222. Instruction only. This stop now requires fulfilment by hand. */
   frozen?: string
-  /** The carrier's one replacement can also be its outstanding first page. */
-  replacement?: true
-  /** A rider with work of its own must wait for this replacement before deciding. */
-  rejoin?: number
   /** A release that rode on a booked number and printed no paper (R4.5, owner 8 Dec). */
   quiet?: true
   /** D215: a released page that printed with `RELEASE_STRIP=on`, without items; written when it settles, so its reprint and the

@@ -80,23 +80,14 @@ $$;
 
 create function public.flow_request_cancel(p_shop text, p_order_id text, p_order_number integer,
   p_courier text, p_number text, p_reason text, p_by text, p_note text,
-  p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}', p_members jsonb default null)
+  p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}', p_members jsonb default null, p_facts jsonb default null)
 returns text language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare
-  v_strip jsonb;
-  v_cancel uuid;
-  v_ids text[];
-  v_members integer[];
-  v_member integer;
-  v_ref_order integer;
-  v_unit jsonb;
-  v_page record;
-  v_refs text[] := '{}';
-  v_attempt record;
-  v_verify jsonb := '{}';
-  v_checked uuid[] := '{}';
-  v_at timestamptz;
+  v_strip jsonb; v_cancel uuid; v_at timestamptz;
+  v_ids text[]; v_members integer[]; v_member integer; v_unit jsonb;
+  v_page record; v_ref_order integer; v_refs text[] := '{}';
+  v_attempt record; v_verify jsonb := '{}'; v_checked uuid[] := '{}';
 begin
   if p_reason is distinct from 'owner' then return 'unknown'; end if;
   p_members := coalesce(p_members, jsonb_build_object(p_order_id, p_order_number));
@@ -171,6 +162,8 @@ begin
   end loop;
   if v_verify <> '{}' then return 'verify:' || v_verify::text; end if;
 
+  if (p_facts ?& v_ids) is not true or exists (select 1 from unnest(v_ids) u(id)
+    where (p_facts->u.id ?& array['address','open','unfulfilled','paid','held','holds']) is not true) then return 'unknown'; end if;
   -- Use the time after lock waits for both the list window and the late alert.
   v_at := clock_timestamp();
   insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at, members, had_parcel)
@@ -204,13 +197,13 @@ begin
       from public.dispatch_send_attempts where request_id = any(v_checked);
   end if;
   if public.flow_set_tracking(p_shop, p_order_id,
-    jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number)),
-    jsonb_build_object('ownerCancel', jsonb_build_object('number', p_number, 'note', p_note, 'at', v_at))) is null then
+    jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number))) is null then
     raise exception 'The slip could not be updated';
   end if;
-  update public.slip_prints set strip = strip || jsonb_build_object('ownerMembers', v_members)
-    || case when order_id = p_order_id then '{}'::jsonb else jsonb_build_object('ownerCancel',
-      jsonb_build_object('number',p_number,'note',p_note,'at',v_at,'parcel',p_order_number)) end
+  update public.slip_prints set strip = strip || jsonb_build_object('ownerMembers', v_members, 'ownerCancel',
+    jsonb_build_object('number',p_number,'note',p_note,'at',v_at,
+      'facts',(p_facts->order_id) || jsonb_build_object('marked',held_at is not null,'takenOut',strip->'takenOut')) ||
+    case when order_id = p_order_id then '{}'::jsonb else jsonb_build_object('parcel',p_order_number) end)
     where shop_domain = p_shop and order_id = any(v_ids);
   return case when cardinality(v_checked) > 0 then 'reconciled' else 'requested' end;
 end;
@@ -228,11 +221,11 @@ $$;
 
 -- Only the admin Change courier action calls this. A failed insert rolls back the reversal.
 create function public.flow_owner_change(p_shop text, p_order_id text, p_order_number integer,
-  p_number text, p_courier text, p_by text, p_acknowledged text default null, p_apart integer[] default '{}')
+  p_number text, p_courier text, p_by text, p_facts jsonb, p_acknowledged text default null)
 returns uuid language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare v_page uuid; v_state text; v_confirmed boolean; v_cancel uuid; v_members integer[]; v_count integer;
-  v_kind text; v_rider integer;
+  s record; carrier jsonb; was jsonb; fresh jsonb; why text;
 begin
   perform 1 from public.slip_prints where shop_domain = p_shop and strip->'ownerCancel'->>'number' = p_number
     order by order_id for update;
@@ -241,39 +234,38 @@ begin
      and number = p_number and reason = 'owner' and reversed_at is null
    returning state, cancel_confirmed, id, members into v_state, v_confirmed, v_cancel, v_members;
   if not found or v_members[1] is distinct from p_order_number then raise exception 'The cancellation changed'; end if;
-  -- A working instruction must finish before its receipt can be replayed. Lock queued pages too.
+  if (p_courier in ('DTDC','Delhivery')) is not true then raise exception 'Qimati%: the courier needs a number by hand', p_order_number; end if;
+  -- The parent locks exclude new page inserts. A print that won its page lock may have frozen it.
   perform 1 from public.slip_pages where shop_domain = p_shop and order_number = any(v_members)
     and state in ('queued','working','red','question') order by id for update;
-  if exists (select 1 from public.slip_pages where shop_domain = p_shop and order_number = any(v_members)
-    and (state = 'working' or (order_id = p_order_id and state in ('queued','red','question'))))
-    then raise exception 'Print the waiting pages first'; end if;
-
-  -- A receipt records paper only. Restore each rider's work once, preserving the original detail.
-  with restored as (
-    insert into public.slip_pages (shop_domain, order_id, order_number, kind, detail, created_by)
-    select p_shop, s.order_id, s.order_number, p.kind, p.detail - 'frozen', p_by
-    from public.slip_prints s join public.slip_pages p using (shop_domain, order_id)
-    where s.shop_domain = p_shop and s.order_number = any(v_members) and s.order_id <> p_order_id
-      and s.settled_at is null and p.state = 'printed' and p.detail->>'frozen' = p_number
-    union all -- Payment may have arrived before the watcher queued its release.
-    select p_shop, s.order_id, s.order_number, 'released', '{}'::jsonb, p_by from public.slip_prints s
-    where s.shop_domain = p_shop and s.order_number = any(v_members) and s.order_id <> p_order_id and s.settled_at is null and s.held_at is not null
-      and not exists (select 1 from public.slip_pages p where p.shop_domain = p_shop and p.order_id = s.order_id
-        and p.kind = 'released' and p.state = 'printed' and p.detail->>'frozen' = p_number)
-    on conflict do nothing returning id, order_number, kind, detail
-  )
-  insert into public.events (entity_type,entity_id,event,detail,actor)
-    select 'slip_page',id,'page.queued',jsonb_build_object('order',order_number,'kind',kind,'detail',detail),p_by from restored;
-  update public.slip_pages set detail = detail || jsonb_build_object('rejoin',p_order_number)
-    where shop_domain = p_shop and order_number = any(v_members) and order_id <> p_order_id
-      and not (order_number = any(p_apart)) and state = 'queued' and kind in ('slip','released','address','club');
-  select s.order_number into v_rider from public.slip_prints s
-    where s.shop_domain = p_shop and s.order_number = any(v_members) and s.settled_at is null
-      and s.order_id <> p_order_id and (s.order_number = any(p_apart) or s.strip->>'takenOut' is not null)
-      and not exists (select 1 from public.slip_pages p where p.shop_domain = p_shop and p.order_id = s.order_id
-        and p.state = 'queued' and (p.kind in ('slip','address','club') or (p.kind = 'released' and s.held_at is not null)));
-  if found then raise exception 'Qimati% cannot follow this parcel: it needs its own placement page. Fix it first.', v_rider; end if;
-
+  for s in select * from public.slip_prints where shop_domain = p_shop and order_number = any(v_members)
+    order by array_position(v_members,order_number)
+  loop
+    if s.order_id = p_order_id then carrier := s.strip; end if;
+    was := s.strip->'ownerCancel'->'facts';
+    fresh := p_facts->s.order_id;
+    why := case
+      when s.settled_at is not null or (fresh->>'open') is distinct from 'true' then 'closed in Shopify'
+      when fresh->>'unfulfilled' is distinct from 'true' then 'fulfilled in Shopify'
+      when fresh->>'address' is null or fresh->>'address' is distinct from was->>'address'
+        or fresh->>'address' is distinct from p_facts->p_order_id->>'address'
+        or s.address_key <> fresh->>'address' then 'address changed'
+      when fresh->>'paid' is distinct from 'true' then 'not fully paid'
+      when was->>'paid' is distinct from 'true' then 'paid now'
+      when fresh->>'held' is distinct from was->>'held' then case when fresh->>'held' = 'true' then 'on hold now' else 'hold lifted' end
+      when fresh->>'held' = 'true' and (s.order_number >= p_order_number or not exists
+        (select 1 from jsonb_array_elements(carrier->'with') w where w->>'number' = s.order_number::text
+          and (w->>'status' = 'HOLD' or carrier->'heldWith' @> jsonb_build_array(s.order_number)))
+        or exists (select 1 from jsonb_array_elements_text(fresh->'holds') h where h !~ '^OTHER(,OTHER)*$')) then 'on hold now'
+      when s.strip->>'takenOut' is not null or was->>'takenOut' is not null then 'pieces taken out'
+      when fresh is distinct from (was - 'marked' - 'takenOut') or was->'marked' is distinct from to_jsonb(s.held_at is not null) then 'hold changed'
+      when s.strip->'ownerMembers' is distinct from to_jsonb(v_members) or coalesce(s.strip->'tracking'->>'number','') <> ''
+        or (s.strip->>'ridesOn' is not null and s.strip->'ridesOn'->>'order' is distinct from p_order_number::text) then 'the parcel changed'
+      when (s.held_at is not null and fresh->>'held' = 'false') or exists (select 1 from public.slip_pages p
+        where p.shop_domain = p_shop and p.order_id = s.order_id and (p.state in ('queued','working','red','question')
+          or p.detail->>'frozen' = p_number)) then 'a page is waiting' end;
+    if why is not null then raise exception 'Qimati%: %', s.order_number, why; end if;
+  end loop;
   -- Give listing-only members the same link as late joins until the booking repoints them.
   update public.slip_prints set strip = (strip - 'ownerCancel' - 'ownerMembers') ||
     case when order_id <> p_order_id and strip->>'ridesOn' is null and settled_at is null
@@ -298,17 +290,11 @@ begin
       array[p_order_number],array['team'],clock_timestamp() where exists (select 1 from retired)
     on conflict (shop_domain,kind,key) do nothing;
 
-  -- One carrier booking, even if it also owes a release, address or club page.
-  select case when s.held_at is not null then 'released' else coalesce((
-    select kind from public.slip_pages where shop_domain = p_shop and order_id = p_order_id
-      and state = 'printed' and detail->>'frozen' = p_number and kind in ('slip','address','club')
-      order by array_position(array['slip','address','club'],kind) limit 1), 'courier') end
-    into v_kind from public.slip_prints s where s.shop_domain = p_shop and s.order_id = p_order_id;
   insert into public.slip_pages (shop_domain, order_id, order_number, kind, detail, created_by)
-    values (p_shop, p_order_id, p_order_number, v_kind, jsonb_build_object('courier',p_courier,'replacement',true), p_by)
+    values (p_shop, p_order_id, p_order_number, 'courier', jsonb_build_object('courier',p_courier), p_by)
     returning id into v_page;
   insert into public.events (entity_type, entity_id, event, detail, actor)
-    values ('slip_page',v_page,'page.queued',jsonb_build_object('order',p_order_number,'kind',v_kind,
+    values ('slip_page',v_page,'page.queued',jsonb_build_object('order',p_order_number,'kind','courier',
       'detail',jsonb_build_object('courier',p_courier,'acknowledged',p_acknowledged)),p_by),
     ('number_cancel', v_cancel, 'cancel.reversed', jsonb_build_object('number',p_number,
       'members',v_members,'courier',p_courier,'acknowledged',p_acknowledged,'page',v_page), p_by);
@@ -451,6 +437,19 @@ begin
 end;
 $$;
 
+-- Serialize the first alert lease with Change courier, even after a stale cron read.
+create function public.flow_owner_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp
+as $$
+begin
+  perform 1 from public.slip_prints where shop_domain = new.shop_domain and order_number = new.orders[1]
+    and strip->'ownerCancel'->>'number' = split_part(new.key,':',2) for update;
+  if found then return new; end if;
+  return null;
+end;
+$$;
+create trigger owner_alert_stop before insert on public.flow_alerts for each row
+  when (new.kind = 'owner_cancel_late' and split_part(new.key,':',1) = 'owner_cancel_late') execute function public.flow_owner_alert();
+
 -- Reconcile by the request's IST date, even after midnight or courier settlement.
 create function public.flow_missing_owner_alerts(p_shop text)
 returns table(order_number integer, number text, note text, correction boolean)
@@ -479,21 +478,21 @@ as $$
       and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_reversed:' || c.number);
 $$;
 
-revoke all on function public.flow_missing_owner_alerts(text),
+revoke all on function public.flow_missing_owner_alerts(text), public.flow_owner_alert(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb,jsonb),
   public.flow_finish_tracking(text,uuid,uuid,text),
   public.flow_owner_pickup(text,text,text),
-  public.flow_owner_change(text,text,integer,text,text,text,text,integer[]),
+  public.flow_owner_change(text,text,integer,text,text,text,jsonb,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
-grant execute on function public.flow_missing_owner_alerts(text),
+grant execute on function public.flow_missing_owner_alerts(text), public.flow_owner_alert(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb,jsonb),
   public.flow_finish_tracking(text,uuid,uuid,text),
   public.flow_owner_pickup(text,text,text),
-  public.flow_owner_change(text,text,integer,text,text,text,text,integer[]),
+  public.flow_owner_change(text,text,integer,text,text,text,jsonb,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) to service_role;

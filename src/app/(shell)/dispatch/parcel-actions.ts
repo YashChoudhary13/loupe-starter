@@ -5,6 +5,7 @@ import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
 import { canBook, couriers } from '@/lib/couriers'
 import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
+import { boxChange, boxFacts, changedBox, type BoxFacts } from '@/lib/flow/owner-box'
 import { liveNumbers } from '@/lib/flow/numbers'
 import { pickupWarning, COURIER_NAME, courierChoices, leftInParcel, parcelView, resendCourier, whyNot, type ParcelAction, type ParcelFacts, type ParcelView } from '@/lib/flow/parcel-actions'
 import { queuePage } from '@/lib/flow/pages'
@@ -13,9 +14,8 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { personKey } from '@/lib/slips/club'
-import { goesIn } from '@/lib/slips/paper'
-import { heldNow, num, paid } from '@/lib/slips/plan'
-import { openOrder } from '@/lib/flow/summary'
+import { dParcel } from '@/lib/slips/dtdc'
+import { heldNow, mayTravel, num } from '@/lib/slips/plan'
 import { loadRowByNumber, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
 import { SLIP_CARRIERS, type SlipCarrier } from '@/lib/slips/types'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -62,6 +62,7 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
   if (!slip) throw new Error(`Qimati${orderNumber} has no slip from Loupe.`)
   const client = new ShopifyClient()
   const [[row], [order], waiting, open] = await Promise.all([rowsOf([slip.order_id]), readFlowOrders(client, [slip.order_id]), waitingKinds(slip.order_id), listOpenOrders(client)])
+  if ((!row || !order) && serverEnv.ownerCancel && slip.strip.ownerCancel) throw new Error(changedBox(`Qimati${orderNumber}: the order could not be read`))
   if (!row || !order) throw new Error(`Qimati${orderNumber} could not be read. Try again.`)
   const same = open.orders.filter(o => o.id !== order.id && personKey(o) === personKey(order))
   const rows = await rowsOf(same.map(o => o.id))
@@ -69,31 +70,39 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
   const live = couriers(serverEnv)
   return { order, row, waiting, person, books: id => canBook(id, serverEnv) && !!live[id] }
 }
-// Read the saved roster, including orders that no longer share the carrier's address.
-// SQL checks the required placement pages again while it holds the whole box.
-async function replacementRiders(f: ParcelFacts) {
-  const members = f.row.strip.ownerMembers?.filter(n => n !== f.row.order_number) ?? []
-  if (!members.length) return []
-  const slips = await loadRowsByNumbers(members), ids = slips.map(s => s.order_id)
-  const [rows, orders] = await Promise.all([rowsOf(ids), readFlowOrders(new ShopifyClient(), ids)])
-  const all = [f.row, ...rows]
-  const ctx = { open: new Map(orders.map(o => [o.id, o])), rows: new Map(all.map(r => [r.order_id, r])), strips: new Map(all.map(r => [r.order_id, r.strip])), marks: new Map() }
-  const apart: number[] = []
+// Use the saved roster even when an edit removed a rider from the open customer group.
+async function unchangedBox(f: ParcelFacts, courier?: SlipCarrier) {
+  const carrier = f.row.order_number, members = f.row.strip.ownerMembers, stop = f.row.strip.ownerCancel!
+  const refuse = (n: number, why: string) => new Error(changedBox(`Qimati${n}: ${why}`))
+  if (!members || members[0] !== carrier) throw refuse(carrier, 'the original orders could not be verified')
+  const slips = await loadRowsByNumbers(members.slice(1)), ids = slips.map(s => s.order_id)
+  const [rows, orders, pages] = await Promise.all([rowsOf(ids), readFlowOrders(new ShopifyClient(), ids),
+    supabaseServer().from('slip_pages').select('order_number').eq('shop_domain', shop()).in('order_number', members)
+      .or(`state.in.(queued,working,red,question),detail->>frozen.eq.${stop.number}`).limit(1)])
+  rows.unshift(f.row)
+  orders.unshift(f.order)
+  const facts: Record<string, BoxFacts> = {}
+  const carrierFacts = boxFacts(f.order)
   for (const n of members) {
     const row = rows.find(r => r.order_number === n), order = orders.find(o => o.id === row?.order_id)
-    const refuse = (why: string) => new Error(`Qimati${n} cannot follow this parcel: ${why}. Fix it first.`)
-    if (!order || !row) throw refuse('the order could not be read')
-    if (!openOrder(order)) continue
-    if (!order.shippingAddress?.address1) throw refuse('it has no address')
-    if (!paid(order)) throw refuse('it is not fully paid')
-    if (heldNow(order) && row.strip.takenOut) throw refuse('it is still on hold')
-    if (!goesIn(ctx, order, f.order)) throw refuse(heldNow(order) ? 'it is on hold' : 'its fulfilment cannot be checked')
-    if (personKey(order) !== personKey(f.order)) {
-      if (heldNow(order)) throw refuse('its address differs and it is on hold')
-      apart.push(n)
-    }
+    if (!order || !row) throw refuse(n, 'the order could not be read')
+    if (row.strip.ownerCancel?.number !== stop.number || row.strip.ownerMembers?.join() !== members.join() ||
+        liveNumbers(row.strip).length || (row.strip.ridesOn && row.strip.ridesOn.order !== carrier)) throw refuse(n, 'the parcel changed')
+    const now = n === carrier ? carrierFacts : boxFacts(order)
+    facts[order.id] = now
+    const why = boxChange(row, order, now, carrierFacts.address)
+    if (why) throw refuse(n, why)
+    // Only an older order listed as held takes the scanner's release path.
+    const listed = f.row.strip.with?.find(item => item.number === n)
+    if (now.held && (n >= carrier || !listed || !(listed.status === 'HOLD' || f.row.strip.heldWith?.includes(n)))) throw refuse(n, 'on hold now')
+    if (!mayTravel(order)) throw refuse(n, 'fulfilment cannot be checked')
   }
-  return apart
+  if (pages.error) throw new Error('The waiting pages could not be read. Try again.')
+  if (pages.data?.length) throw refuse(pages.data[0].order_number, 'a page is waiting')
+  const others = f.person.filter(p => !facts[p.order.id] && !heldNow(p.order)).map(p => p.order)
+  if (courier && ((courier !== 'DTDC' && courier !== 'Delhivery') || !f.books(courier) || (courier === 'DTDC' && dParcel(f.order, [...orders, ...others]))))
+    throw refuse(carrier, `Loupe cannot book a number for this box with ${COURIER_NAME[courier]}`)
+  return facts
 }
 async function pickupOf(f: ParcelFacts) {
   const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
@@ -115,6 +124,10 @@ async function pickupOf(f: ParcelFacts) {
 }
 async function cardOf(f: ParcelFacts): Promise<ParcelCard> {
   const view = parcelView(f)
+  if (serverEnv.ownerCancel && f.row.strip.ownerCancel && !f.row.strip.ownerCancel.parcel) {
+    await unchangedBox(f)
+    view.choices = view.choices.filter(c => c.id === 'DTDC' || c.id === 'Delhivery')
+  }
   const warning = await pickupOf(f)
   if (warning) return { ...view, ...warning, alsoGoes: [] }
   if (view.why.resend) return { ...view, alsoGoes: [] }
@@ -147,6 +160,8 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
     const by = await owner(), n = orderNumberOf(orderNumber)
     if (!SLIP_CARRIERS.includes(courier)) throw new Error('Pick a courier.')
     const f = await factsOf(n)
+    const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
+    const facts = stop && !stop.parcel ? await unchangedBox(f, courier) : null
     const no = refused('courier', f, courier)
     if (no) return no
     if (!courierChoices(f.row.strip).includes(courier)) return { ok: false, message: `Qimati${n} already goes with ${COURIER_NAME[courier]}.` }
@@ -156,14 +171,12 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
         if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by, deliberate: true }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
         cancelled.push(live.number)
       }
-      const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
       if (stop) {
         const warning = await pickupOf(f)
         if (warning && acknowledged !== warning.pickup) return { ok: false, message: warning.stranded }
-        const apart = await replacementRiders(f)
-        const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_apart: apart, p_shop: shop(), p_order_id: f.order.id,
+        const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_facts: facts, p_shop: shop(), p_order_id: f.order.id,
           p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by, p_acknowledged: acknowledged ?? null })
-        if (error?.code === 'P0001' && (/^Qimati\d+ cannot follow this parcel: /.test(error.message) || error.message === 'Print the waiting pages first')) throw new Error(error.message)
+        if (error?.code === 'P0001' && /^Qimati\d+: /.test(error.message)) throw new Error(changedBox(error.message))
         if (error || !data) throw new Error('The courier could not be changed. Reload and try again.')
         revalidatePath('/dispatch/print')
       } else if (await page(f, 'courier', by, { courier }) === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }

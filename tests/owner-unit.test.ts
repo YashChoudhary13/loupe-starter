@@ -9,6 +9,8 @@ import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { holdList, holdTotals, underlying } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { react } from '@/lib/flow/react'
+import { watch, type WatchDeps } from '@/lib/flow/watch'
+import { boxFacts } from '@/lib/flow/owner-box'
 import { decideParcel } from '@/lib/slips/club'
 import { printedNumber } from '@/lib/slips/render'
 import { NOW, PICKED, setup } from './helpers/auto-world'
@@ -51,7 +53,8 @@ it.each(members)('accepts Qimati%i and checks every member before the single car
   expect(db.read.mock.calls.map(call => call[1])).toEqual(members.map(gid))
   expect(db.rpc).toHaveBeenCalledTimes(2)
   expect(db.rpc).toHaveBeenLastCalledWith('flow_request_cancel', expect.objectContaining({ p_order_id: gid(a), p_order_number: a,
-    p_number: X1, p_members: Object.fromEntries(members.map(n => [gid(n), n])) }))
+    p_number: X1, p_members: Object.fromEntries(members.map(n => [gid(n), n])),
+    p_facts: Object.fromEntries(members.map(n => [gid(n), boxFacts(shopOrder(n))])) }))
 })
 it('replays by a former rider after reversal without cancelling a new booking', async () => {
   const saved = { order_id: gid(a), order_number: a, members, number: X1, note, state: 'done' }
@@ -155,6 +158,25 @@ it('prints one unit, retains underlying holds, and carries the stop until the la
     expect(react({ ...row, held_at: null, lines: null, address_key: null }, fresh, settled, { compareFrom: T0.toISOString(), officeClosed: false }))
       .toEqual([{ do: 'drop', reason: 'fulfilled' }, { do: 'settle', at: settled.toISOString() }])
   }
+})
+it('outside fulfilment drops waiting work before each settlement and leaves no retry on the next tick', async () => {
+  const slips = stopped().map(row => ({ ...row, address_key: null, held_at: null, lines: null }))
+  const due = new Set(members.map(gid)), settled = new Set<string>()
+  const deps: WatchDeps = {
+    claim: async () => true, free: vi.fn(async () => {}), stamp: async () => T0.toISOString(), setStamp: vi.fn(async () => {}),
+    lastPrintAt: async () => null, addedPages: async () => ({ waiting: [], printed: [] }), editedRows: async () => [],
+    updatedSince: async () => members.map(gid), rowsOf: async () => slips.filter(r => !settled.has(r.order_id)),
+    readOrders: async () => members.map(n => ({ ...as(n), closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED', fulfillments: [] })),
+    dropPages: async id => Number(due.delete(id)),
+    saveRow: async (id, patch) => { expect(due.has(id)).toBe(false); if (patch.settled_at) settled.add(id) },
+    queuePage: vi.fn(), requestCancel: vi.fn(), raiseAlert: vi.fn(), record: async () => {},
+    oldHoldRows: vi.fn(), sweepRows: vi.fn(), markEdited: vi.fn(),
+  }
+  expect(await watch(T0, deps)).toMatchObject({ failed: [], changed: 6 })
+  expect([...settled]).toEqual(members.map(gid))
+  expect(due.size).toBe(0)
+  expect(await watch(new Date(T0.getTime() + 180000), deps)).toMatchObject({ failed: [], changed: 0 })
+  for (const call of [deps.queuePage, deps.requestCancel, deps.raiseAlert]) expect(call).not.toHaveBeenCalled()
 })
 it('plans a later order outside the stop, then rebooks the carrier with its original riders', async () => {
   const w = printWorld({ open: members.map(n => as(n)), decide: decideParcel, delhivery: {} })

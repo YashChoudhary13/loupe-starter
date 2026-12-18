@@ -20,6 +20,7 @@ import { supabasePushStore } from '@/lib/dispatch/store'
 import { supabasePrintStore } from '@/lib/slips/store'
 import { POST as cron } from '@/app/api/cron/number-cancels/route'
 import { POST } from '@/app/api/agent/bookings/cancel/route'
+import { addressHash } from '@/lib/flow/numbers'
 import { ownerNote, requestCancel } from '@/lib/flow/cancels'
 import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { handRows } from '@/lib/flow/summary'
@@ -94,7 +95,8 @@ describe('D222 agent cancellation', () => {
     expect(db.alert).not.toHaveBeenCalled()
     expect((await post({ order: n, number, note: 'Porter' })).status).toBe(409)
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
-      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_members: { [gid(n)]: n }, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
+      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_members: { [gid(n)]: n },
+      p_facts: { [gid(n)]: { address: addressHash(shopOrder(n)), open: true, unfulfilled: true, paid: true, held: false, holds: [] } }, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
     })
     expect(db.insert).not.toHaveBeenCalled()
   })

@@ -29,6 +29,7 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   resolved?: boolean
   readAt?: string
   members?: Record<string, number>
+  facts?: Record<string, import('./owner-box').BoxFacts>
   checks?: Record<string, 'fulfilled' | 'unfulfilled'>
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
   riders?: readonly number[]
@@ -80,7 +81,7 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 }
 async function queue(input: CancelInput): Promise<CancelAnswer> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? {
-    p_note: ownerNote(input.note), p_members: input.members, p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
+    p_note: ownerNote(input.note), p_members: input.members, p_facts: input.facts, p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
   } : {}) })
   if (!error && input.reason === 'owner' && (data === 'busy' || data === 'printing' || data === 'sent' ||
     (typeof data === 'string' && /^((busy|sent|printing|changed):\d+$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer

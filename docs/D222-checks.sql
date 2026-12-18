@@ -50,6 +50,11 @@ rollback;
 begin;
 set local role service_role;
 
+create function pg_temp.facts(variadic members integer[]) returns jsonb language sql as $$
+  select jsonb_object_agg('gid://shopify/Order/' || n,
+    '{"address":"same","open":true,"unfulfilled":true,"paid":true,"held":false,"holds":[]}'::jsonb)
+    from unnest(members) n;
+$$;
 with batch as (
   insert into public.slip_batches (shop_domain, printed_by) values ('d222-r5', 'test') returning id
 )
@@ -104,8 +109,13 @@ select count(*) = 0 as no_stop from public.number_cancels where shop_domain = 'd
 select count(*) = 0 as unchanged from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
 rollback to club;
 
+-- Use consistent rides for the successful reversal. The lookup above also covers historical links by X alone.
+update public.slip_prints set strip = '{"ridesOn":{"order":2,"number":"X123456"}}'
+  where shop_domain = 'd222-r5' and order_number in (1,5);
+
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
-  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'requested' as stopped;
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}',
+  p_facts => pg_temp.facts(2,1,5,6,7)) = 'requested' as stopped;
 select count(*) = 1 and bool_and(order_number = 2 and members = array[2,1,5,6,7]) as one_cancel
   from public.number_cancels where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(e.actor = 'agent' and e.created_at = c.created_at and
@@ -114,6 +124,7 @@ from public.events e join public.number_cancels c on c.id = e.entity_id
 where c.shop_domain = 'd222-r5' and e.event = 'cancel.requested';
 select count(*) = 5 and count(distinct strip->'ownerCancel'->>'at') = 1
   and bool_and(strip->'ownerMembers' = '[2,1,5,6,7]' and strip->'ownerCancel' @> '{"number":"X123456","note":"Pickup"}'
+    and strip->'ownerCancel'->'facts' = (pg_temp.facts(order_number)->order_id || '{"marked":false,"takenOut":null}'::jsonb)
     and case when order_number = 2 then not (strip->'ownerCancel' ? 'parcel') and strip->'tracking'->>'number' = ''
       and strip->'tracking'->'cancelled' ? 'X123456' else strip->'ownerCancel'->>'parcel' = '2' end) as all_stopped
   from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
@@ -123,7 +134,7 @@ select public.flow_claim_tracking('d222-r5',gen_random_uuid(),gen_random_uuid(),
   = 'stop:2:4:Pickup' as each_hand_refused from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
 do $$
 begin
-  perform public.flow_owner_change('d222-r5','gid://shopify/Order/1',1,'X123456','DTDC','test','X123456');
+  perform public.flow_owner_change('d222-r5','gid://shopify/Order/1',1,'X123456','DTDC','test',pg_temp.facts(1),'X123456');
   raise exception 'unexpected rider change';
 exception when raise_exception then
   if sqlerrm <> 'The cancellation changed' then raise; end if;
@@ -138,7 +149,7 @@ exception when raise_exception then
 end $$;
 select not (strip ? 'parcelOf') as no_join from public.slip_prints where shop_domain = 'd222-r5' and order_number = 4;
 -- An old list on another carrier is not itself a ride.
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'requested' as queued;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup', p_facts => pg_temp.facts(3)) = 'requested' as queued;
 select not public.flow_owner_pickup('d222-r5','gid://shopify/Order/3','X123458') as no_cross_match;
 
 -- Make these two pre-cutoff, independent of the clock of the test run.
@@ -159,7 +170,7 @@ begin
       had_parcel = (phase = 'pickup'), cancel_confirmed = (phase = 'pickup')
       where shop_domain = 'd222-r5' and order_number = 3;
     begin
-      perform public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test','X123456');
+      perform public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test',pg_temp.facts(3),'X123456');
       raise exception 'unexpected change in %', phase;
     exception when raise_exception then
       if sqlerrm <> 'Confirm pickup before booking again' then raise; end if;
@@ -175,65 +186,67 @@ select 'd222-r5', current_date - d, '[{"section":"owner","orderName":"Qimati2","
   'test', now(), 'test' from generate_series(1,2) d;
 insert into public.hold_lists (shop_domain,day,rows,made_by)
 values ('d222-r5',current_date,'[{"section":"owner","orderName":"Qimati3","number":"X123458"}]','test');
-insert into public.flow_alerts (shop_domain,kind,key,headline,channels,next_try_at)
-values ('d222-r5','owner_cancel_late','owner_cancel_late:X123456','Stop active',array['team'],now());
--- A moved rider needs a real placement. Refusal rolls back the whole change.
+insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
+values ('d222-r5','owner_cancel_late','owner_cancel_late:X123456','Stop active',array[2],array['team'],now());
+-- B4–B7, including a fresh edit before the watcher, an already frozen instruction and an in-flight print.
+-- Each inner exception rolls back the test edit as well as the rejected change.
 do $$
+declare t record; facts jsonb; member_id text;
 begin
-  perform public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test','X123456',array[6]);
-  raise exception 'released a stranded order';
-exception when raise_exception then
-  if sqlerrm <> 'Qimati6 cannot follow this parcel: it needs its own placement page. Fix it first.' then raise; end if;
+  for t in select * from (values
+    (6,'address','address changed'), (2,'address','address changed'), (6,'open','closed in Shopify'),
+    (1,'unfulfilled','fulfilled in Shopify'), (1,'held','on hold now'), (1,'paid','not fully paid'),
+    (1,'paid now','paid now'), (1,'taken','pieces taken out'), (2,'mark','hold changed'),
+    (6,'settled','closed in Shopify'), (5,'ride','the parcel changed'),
+    (2,'Speed Post','the courier needs a number by hand'), (2,'Tirupati','the courier needs a number by hand'),
+    (2,'International','the courier needs a number by hand'),
+    (6,'queued','a page is waiting'), (1,'working','a page is waiting'), (7,'red','a page is waiting'),
+    (2,'question','a page is waiting'), (6,'printed','a page is waiting')
+  ) as cases(n,change,reason) loop
+    facts := pg_temp.facts(2,1,5,6,7);
+    member_id := 'gid://shopify/Order/' || t.n;
+    begin
+      if t.change in ('address','open','unfulfilled','held','paid') then
+        facts := jsonb_set(facts,array[member_id,t.change],case t.change when 'address' then '"new"'::jsonb
+          when 'held' then 'true'::jsonb else 'false'::jsonb end);
+      elsif t.change = 'paid now' then
+        update public.slip_prints set strip = jsonb_set(strip,'{ownerCancel,facts,paid}','false')
+          where shop_domain = 'd222-r5' and order_id = member_id;
+      elsif t.change in ('taken','mark','settled','ride') then
+        update public.slip_prints set held_at = case when t.change = 'mark' then now() end,
+          settled_at = case when t.change = 'settled' then now() end,
+          strip = strip || case t.change when 'taken' then '{"takenOut":{"order":2,"number":"X123456"}}'::jsonb
+            when 'ride' then '{"ridesOn":{"order":9,"number":"X123456"}}'::jsonb else '{}'::jsonb end
+          where shop_domain = 'd222-r5' and order_number = t.n;
+      elsif t.change in ('queued','working','red','question','printed') then
+        insert into public.slip_pages (shop_domain,order_id,order_number,kind,state,red_kind,detail,created_by,printed_at)
+        values ('d222-r5',member_id,t.n,'address',t.change,case when t.change = 'red' then 'check' end,
+          case when t.change = 'printed' then '{"frozen":"X123456"}'::jsonb else '{}'::jsonb end,
+          'test',case when t.change = 'printed' then now() end);
+      end if;
+      perform public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456',
+        case when t.change in ('Speed Post','Tirupati','International') then t.change else 'DTDC' end,'test',facts,'X123456');
+      raise exception 'unexpected reversal for %', t.change;
+    exception when raise_exception then
+      if sqlerrm <> format('Qimati%s: %s',t.n,t.reason) then raise; end if;
+    end;
+  end loop;
 end $$;
 select count(*) = 5 as still_stopped from public.slip_prints where shop_domain = 'd222-r5' and strip->'ownerCancel'->>'number' = 'X123456';
 select count(*) = 0 as no_reversal from public.events e join public.number_cancels c on c.id = e.entity_id
   where c.shop_domain = 'd222-r5' and e.event = 'cancel.reversed';
 select count(*) = 1 and bool_and(next_try_at is not null and resolved_at is null) as retry_intact
   from public.flow_alerts where shop_domain = 'd222-r5';
-savepoint printing;
-insert into public.slip_pages (shop_domain,order_id,order_number,kind,state,created_by)
-values ('d222-r5','gid://shopify/Order/6',6,'address','working','test');
-do $$
-begin
-  perform public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test','X123456');
-  raise exception 'released during a print';
-exception when raise_exception then
-  if sqlerrm <> 'Print the waiting pages first' then raise; end if;
-end $$;
-select count(*) = 1 as no_race from public.number_cancels where shop_domain = 'd222-r5' and order_number = 2 and reversed_at is null;
-rollback to printing;
-savepoint held_carrier;
-update public.slip_prints set held_at = now() where shop_domain = 'd222-r5' and order_number in (1,2);
-select public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','Delhivery','test','X123456') is not null as release_before_watcher;
-select count(*) = 2 and bool_and(kind = 'released' and state = 'queued' and
-  case order_number when 1 then detail = '{"rejoin":2}' when 2 then detail = '{"replacement":true,"courier":"Delhivery"}' else false end)
-  as single_replacement from public.slip_pages where shop_domain = 'd222-r5';
-rollback to held_carrier;
--- B1 and B2. The print already left the old hash, hold and take-out in place.
-update public.slip_prints set held_at = now(), strip = strip || '{"takenOut":{"order":2,"number":"X123456"}}'
-  where shop_domain = 'd222-r5' and order_number = 1;
-update public.slip_prints set address_key = 'old' where shop_domain = 'd222-r5' and order_number = 6;
-insert into public.slip_pages (shop_domain,order_id,order_number,kind,state,detail,created_by,printed_at,printed_mark)
-select 'd222-r5','gid://shopify/Order/' || n,n,k,'printed',d::jsonb,'test',now(),'PACK' from (values
-  (1,'released','{"frozen":"X123456"}'), (6,'address','{"frozen":"X123456"}'),
-  (7,'club','{"frozen":"X123456"}'), (7,'courier','{"frozen":"X123456","courier":"DTDC"}')
-) pages(n,k,d);
-select public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test','X123456',array[6]) is not null as acknowledged;
-select count(*) = 5 and bool_and(not (p.detail ? 'frozen') and case p.order_number
-  when 1 then p.kind = 'released' and p.detail = '{"rejoin":2}' and s.held_at is not null and s.strip ? 'takenOut'
-  when 2 then p.kind = 'courier' and p.detail = '{"courier":"DTDC","replacement":true}'
-  when 6 then p.kind = 'address' and p.detail = '{}' and s.address_key = 'old'
-  when 7 then (p.kind = 'club' and p.detail = '{"rejoin":2}') or (p.kind = 'courier' and p.detail = '{"courier":"DTDC"}')
-  else false end) as placements_due
-from public.slip_pages p join public.slip_prints s using (shop_domain,order_id)
-where p.shop_domain = 'd222-r5' and p.state = 'queued';
-select count(*) = 5 and bool_and(e.actor = 'test' and e.detail->>'kind' = p.kind) as pages_audited
+select count(*) = 0 as no_new_pages from public.slip_pages where shop_domain = 'd222-r5';
+select public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test',pg_temp.facts(2,1,5,6,7),'X123456') is not null as acknowledged;
+select count(*) = 1 and bool_and(order_number = 2 and kind = 'courier' and state = 'queued' and detail = '{"courier":"DTDC"}')
+  as just_the_carrier from public.slip_pages where shop_domain = 'd222-r5';
+select count(*) = 1 and bool_and(e.actor = 'test' and e.detail->>'kind' = p.kind) as page_audited
   from public.events e join public.slip_pages p on p.id = e.entity_id
   where p.shop_domain = 'd222-r5' and p.state = 'queued' and e.event = 'page.queued';
 select count(*) = 2 and bool_and(strip->'ridesOn' = '{"order":2,"number":"X123456","courier":"DTDC"}') as listing_linked
   from public.slip_prints where shop_domain = 'd222-r5' and order_number in (6,7);
 savepoint stale_listing;
-update public.slip_pages set state = 'dropped' where shop_domain = 'd222-r5' and order_number = 6 and state = 'queued';
 update public.slip_prints set strip = strip || '{"with":[{"number":6}]}' where shop_domain = 'd222-r5' and order_number = 4;
 select array_agg(order_number) = array[4] as other_carrier_excluded from public.flow_owner_unit('d222-r5','X123459');
 rollback to stale_listing;
@@ -242,14 +255,19 @@ select count(*) = 5 and bool_and(not (strip ?| array['ownerCancel','ownerMembers
 select strip->'ownerCancel'->>'number' = 'X123458' as separate_stop_remains
   from public.slip_prints where shop_domain = 'd222-r5' and order_number = 3;
 select count(*) = 2 as rides_preserved from public.slip_prints where shop_domain = 'd222-r5'
-  and ((order_number = 1 and strip->'ridesOn' = '{"order":2,"number":"X111111"}')
-    or (order_number = 5 and strip->'ridesOn' = '{"order":9,"number":"X123456"}'));
+  and order_number in (1,5) and strip->'ridesOn' = '{"order":2,"number":"X123456"}';
 select count(*) = 1 and bool_and(e.actor = 'test' and e.detail = jsonb_build_object('number','X123456',
     'members',array[2,1,5,6,7],'courier','DTDC','acknowledged','X123456','page',p.id)) as reversal_event
   from public.events e join public.number_cancels c on c.id = e.entity_id
   join public.slip_pages p on p.shop_domain = c.shop_domain and p.order_id = c.order_id and p.kind = 'courier'
   where c.shop_domain = 'd222-r5' and c.order_number = 2 and e.event = 'cancel.reversed';
-select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test','X123458') is not null as unprinted_change;
+select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test',pg_temp.facts(3),'X123458') is not null as unprinted_change;
+-- The worker already read the active stop, but reversal won before its insert.
+with stale as (
+  insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
+  values ('d222-r5','owner_cancel_late','owner_cancel_late:X123458','Stop active',array[3],array['team'],now())
+  returning id
+) select count(*) = 0 as stale_insert_refused from stale;
 select count(*) = 1 and bool_and(next_try_at is null and resolved_at is not null and resolution = 'resolved') as retry_retired
 from public.flow_alerts where shop_domain = 'd222-r5' and key = 'owner_cancel_late:X123456';
 select count(*) = 1 and bool_and(tries = 0 and next_try_at is not null and resolved_at is null and channels = array['team']
@@ -267,13 +285,13 @@ savepoint late_stop;
 insert into public.hold_lists (shop_domain,day,rows,made_by,printed_at,printed_by)
 values ('d222-r5',current_date - 3,'[{"section":"window","orderName":"Qimati1"}]','test',
   (current_date - 3 + time '16:31') at time zone 'Asia/Kolkata','test');
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup') = 'requested' as late_stop;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup', p_facts => pg_temp.facts(4)) = 'requested' as late_stop;
 update public.number_cancels set state = 'done', cancel_confirmed = true, done_at = now(),
   created_at = (current_date - 3 + time '16:40') at time zone 'Asia/Kolkata'
   where shop_domain = 'd222-r5' and order_number = 4;
-insert into public.flow_alerts (shop_domain,kind,key,headline,channels,sent,sent_at)
-values ('d222-r5','owner_cancel_late','owner_cancel_late:X123459','Stop active',array['team'],'{"team":{"state":"sent"}}',now());
-select public.flow_owner_change('d222-r5','gid://shopify/Order/4',4,'X123459','DTDC','test') is not null as confirmed_no_ack;
+insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,sent,sent_at)
+values ('d222-r5','owner_cancel_late','owner_cancel_late:X123459','Stop active',array[4],array['team'],'{"team":{"state":"sent"}}',now());
+select public.flow_owner_change('d222-r5','gid://shopify/Order/4',4,'X123459','DTDC','test',pg_temp.facts(4)) is not null as confirmed_no_ack;
 select count(*) = 1 and bool_and(next_try_at is not null) as delivered_correction
 from public.flow_alerts where shop_domain = 'd222-r5' and key = 'owner_cancel_reversed:X123459';
 update public.hold_lists set rows = rows || '[{"section":"keep","orderName":"Qimati4"}]'::jsonb
@@ -313,7 +331,7 @@ values ('00000000-0000-0000-0000-000000000002','d222-r5','gid://shopify/Order/5'
   array['gid://shopify/Order/5','gid://shopify/Order/4'],'X999999',now() - interval '12 minutes');
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup') like 'verify:%' as needs_check;
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/4',4,'DTDC','X123459','owner','agent','Pickup',
-  p_read_at => now(), p_checks => '{"00000000-0000-0000-0000-000000000001":"unfulfilled","00000000-0000-0000-0000-000000000002":"fulfilled","extra":"fulfilled"}') = 'reconciled' as reconciled;
+  p_facts => pg_temp.facts(4), p_read_at => now(), p_checks => '{"00000000-0000-0000-0000-000000000001":"unfulfilled","00000000-0000-0000-0000-000000000002":"fulfilled","extra":"fulfilled"}') = 'reconciled' as reconciled;
 select count(*) = 1 and bool_and(e.detail->'members' = '[4]') as reconciled_request
 from public.events e join public.number_cancels c on c.id = e.entity_id where c.shop_domain = 'd222-r5'
   and c.order_number = 4 and e.actor = 'agent' and e.event = 'cancel.requested';
@@ -335,7 +353,6 @@ insert into public.dispatch_parcel_orders (parcel_id,shop_domain,order_id,order_
 select id,'d222-r5','gid://shopify/Order/4','Qimati4' from parcel;
 -- No booking history and no waiting page. A concurrent move or a removed ride cannot authorize a stale claim.
 savepoint moved;
-update public.slip_pages set state = 'dropped' where shop_domain = 'd222-r5' and order_number = 6 and state = 'queued';
 update public.slip_prints set strip = strip || '{"with":[{"number":6}]}' where shop_domain = 'd222-r5' and order_number = 4;
 select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
   array[order_id,'gid://shopify/Order/6']) = 'blocked' as ride_elsewhere from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
@@ -356,10 +373,10 @@ select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_i
 update public.slip_prints set strip = jsonb_set(strip,'{tracking,number}','"X123499"') where shop_domain = 'd222-r5' and order_number = 3;
 select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
   array[order_id,'gid://shopify/Order/3']) = 'blocked' as rebooked from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123499','owner','agent','Pickup') = 'requested' as stopped_again;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123499','owner','agent','Pickup', p_facts => pg_temp.facts(3)) = 'requested' as stopped_again;
 select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
   array[order_id,'gid://shopify/Order/3']) = 'stop:3:0:Pickup' as active_stop from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
-select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123499','DTDC','test','X123499') is not null as reversed_again;
+select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123499','DTDC','test',pg_temp.facts(3),'X123499') is not null as reversed_again;
 update public.slip_prints set strip = '{}' where shop_domain = 'd222-r5' and order_number = 3;
 select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
   array[order_id,'gid://shopify/Order/3']) = 'blocked' as page_alone from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
@@ -419,8 +436,37 @@ from public.dispatch_parcel_orders where shop_domain = 'd222-lock';
 A2
 commit;
 
-B2 (expect t for all three checks, then discard the disposable copy)
+B2 (expect t for all three checks)
 select count(*) = 1 and bool_and(status = 'staged') as unchanged from public.dispatch_parcel_orders where shop_domain = 'd222-lock';
 select count(*) = 0 as no_attempt from public.dispatch_send_attempts where shop_domain = 'd222-lock';
+rollback;
+
+A3 (after the move, only order 1 remains on X123456)
+begin;
+select public.flow_request_cancel('d222-lock','gid://shopify/Order/1',1,'DTDC','X123456','owner','agent','Pickup',
+  p_facts => '{"gid://shopify/Order/1":{"address":"same","open":true,"unfulfilled":true,"paid":true,"held":false,"holds":[]}}') = 'requested' as stopped;
+commit;
+
+B3 (the worker reads before reversal)
+begin isolation level read committed;
+set local role service_role;
+select strip->'ownerCancel'->>'number' = 'X123456' as saw_stop from public.slip_prints where shop_domain = 'd222-lock' and order_number = 1;
+
+A4 (leave open)
+begin;
+select public.flow_owner_change('d222-lock','gid://shopify/Order/1',1,'X123456','Delhivery','test',
+  '{"gid://shopify/Order/1":{"address":"same","open":true,"unfulfilled":true,"paid":true,"held":false,"holds":[]}}','X123456') is not null as reversed;
+
+B4 (waits for A5, then prints t)
+with stale as (
+  insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
+  values ('d222-lock','owner_cancel_late','owner_cancel_late:X123456','Stop active',array[1],array['team'],now())
+  returning id
+) select count(*) = 0 as no_stale_alert from stale;
+
+A5
+commit;
+
+B5 (discard the disposable copy after this)
 rollback;
 */

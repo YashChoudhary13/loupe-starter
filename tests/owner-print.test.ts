@@ -247,13 +247,20 @@ it('records the roster and retires the retry in the statements that own the tran
   expect(sql).toMatch(/'number_cancel', v_cancel, 'cancel.requested'[^;]*'members',v_members[^;]*p_by, v_at/)
   expect(sql).toMatch(/with retired as \([^;]*next_try_at = null, resolved_at = clock_timestamp\(\)[^;]*insert into public.flow_alerts[^;]*'owner_cancel_reversed:'[\s\S]*?from retired[^;]*on conflict/)
 })
-it('restores placement under lock and gives a listing-only member a ride before clearing the unit', () => {
+it('checks frozen and waiting pages under lock and gives a listing-only member a ride', () => {
   const change = sql.split('create function public.flow_owner_change')[1].split('$$;')[0]
-  expect(change).toMatch(/from public.slip_pages[^;]*for update;[\s\S]*p.detail - 'frozen'[^;]*p.detail->>'frozen' = p_number/)
+  expect(change).toMatch(/from public.slip_pages[^;]*for update;[\s\S]*p.detail->>'frozen' = p_number/)
+  expect(change).not.toMatch(/rejoin|replacement|p_apart/)
+  expect(change.match(/insert into public.slip_pages/g)).toHaveLength(1)
   expect(change).toContain("s.strip->>'takenOut' is not null")
   expect(change).toMatch(/strip - 'ownerCancel' - 'ownerMembers'[^;]*strip->>'ridesOn' is null[^;]*'order',p_order_number,'number',p_number/)
 })
 it('checks a current ride before consulting history, then requires a listing if the ride disappeared', () => {
   const claim = sql.split('create function public.flow_claim_tracking')[1].split('$$;')[0]
   expect(claim).toMatch(/case when m.strip->>'ridesOn' is not null then[^;]*is distinct from v_source::text[^;]*is distinct from p_number\s+else public.flow_own_booking[^;]*c.strip->'with'/)
+})
+
+it('locks the current stop before accepting an active alert insert, leaving corrections alone', () => {
+  expect(sql).toMatch(/function public.flow_owner_alert\(\)[^$]*\$\$[^;]*strip->'ownerCancel'->>'number' = split_part\(new.key,':',2\) for update;\s*if found then return new; end if;\s*return null;/)
+  expect(sql).toMatch(/before insert on public.flow_alerts[^;]*split_part\(new.key,':',1\) = 'owner_cancel_late'/)
 })

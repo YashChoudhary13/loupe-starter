@@ -97,7 +97,7 @@ export function whyNot(action: ParcelAction, f: ParcelFacts, to?: SlipCarrier): 
   if (hold) return `${n} is held (${hold}). Once it is released and its new slip has printed, ${then}.`
   if (waiting.includes(action)) return box ? `A second box for ${n} is already waiting to print.` : `A new slip for ${n} is already waiting to print.`
   // `held_at`: its release has not printed, whether or not the watcher has queued the page yet.
-  if (waiting.some(kind => FIRST_PAGES.includes(kind)) || (!stop && f.row.held_at)) return `${n} has a slip still to print. Print it first, then ${then}.`
+  if (waiting.some(kind => FIRST_PAGES.includes(kind)) || f.row.held_at) return `${n} has a slip still to print. Print it first, then ${then}.`
   if (!box) return waiting.includes('box') ? `${n} has a second box still to print. Print it first, then ${then}.` : !order.shippingAddress?.address1 ? `${n} has no address yet.` : to ? handParcel(f, ctx, to) : null
   if (!strip.tracking?.number || handCourier(strip)) return `${n} has no DTDC X or Delhivery number from Loupe. A second box needs one.`
   return notBooking(f, strip.tracking.courier ?? 'DTDC')

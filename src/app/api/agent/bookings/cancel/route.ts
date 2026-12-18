@@ -2,6 +2,7 @@ import { JOB_HEADERS as headers, authorized, bad, failure, readBody } from '@/li
 import { scanCarrier } from '@/lib/dispatch/scan-plan'
 import { serverEnv } from '@/lib/env'
 import { ownerNote, requestCancel } from '@/lib/flow/cancels'
+import { boxFacts, type BoxFacts } from '@/lib/flow/owner-box'
 import { ownerCancelFor, warnPacked } from '@/lib/flow/owner-cancel'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
@@ -58,15 +59,18 @@ export async function POST(request: Request) {
     const carrier = carriers[0]
     const members = [carrier.order_number, ...rows.filter(m => !m.carrying).map(m => m.order_number).sort((a, b) => a - b)]
     const ids = Object.fromEntries(rows.map(m => [m.order_id, m.order_number]))
+    const facts: Record<string, BoxFacts> = {}
     const readAt = new Date().toISOString()
     const fulfilled = (n: number) => bad(`Qimati${n} is already fulfilled in Shopify. Nothing was cancelled.`, 409)
     for (const member of rows) {
       if (!member.order_id) return bad(`Qimati${member.order_number} has no slip. Nothing was cancelled.`, 409)
-      if (sent(await readDispatchOrder(client, member.order_id))) return fulfilled(member.order_number)
+      const current = await readDispatchOrder(client, member.order_id)
+      facts[member.order_id] = boxFacts(current)
+      if (sent(current)) return fulfilled(member.order_number)
       if (member.settled) return bad(`Qimati${member.order_number}'s slip is already settled. Nothing was cancelled.`, 409)
     }
     const checks: Record<string, 'fulfilled' | 'unfulfilled'> = {}
-    const cancel = () => requestCancel({ orderId: carrier.order_id, orderNumber: carrier.order_number, courier: 'DTDC', number: expected, members: ids, reason: 'owner',
+    const cancel = () => requestCancel({ orderId: carrier.order_id, orderNumber: carrier.order_number, courier: 'DTDC', number: expected, members: ids, facts, reason: 'owner',
       note, deliberate: true, by: 'agent', resolved: body.resolved === true, readAt, checks: { ...checks } })
     let state = await cancel()
     if (state.startsWith('verify:')) {
@@ -75,6 +79,7 @@ export async function POST(request: Request) {
       const attempts: Record<string, string> = JSON.parse(state.slice(7))
       for (const id of new Set([...Object.keys(ids), ...Object.values(attempts)])) {
         const current = await readDispatchOrder(client, id)
+        if (ids[id]) facts[id] = boxFacts(current)
         if (ids[id] && sent(current)) return fulfilled(ids[id])
         if (sent(current) && current.fulfillmentStatus !== 'FULFILLED') return bad('An earlier send is not fully accounted for in Shopify. Nothing was cancelled.', 409)
         if (!sent(current) && !['UNFULFILLED', 'IN_PROGRESS', 'ON_HOLD', 'SCHEDULED', 'OPEN'].includes(current.fulfillmentStatus)) return bad(`Shopify could not confirm ${current.name} is unfulfilled. Nothing was cancelled.`, 409)

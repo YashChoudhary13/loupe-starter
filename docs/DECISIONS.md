@@ -5820,19 +5820,29 @@ The stop and permanent cancelled-number history are saved together. Day, Hand li
 one stop per parcel, naming the original members even if some have since left. A stopped placement page
 prints just the instruction. Its batch receipt keeps the kind, detail and stopped X in `detail.frozen`.
 It never counts as placement, changes the address hash, clears a hold or take-out, or marks In progress.
-The watcher recognises that receipt until reversal. Item edits retain their own workflow.
+The watcher recognises the receipt for this X. Item edits retain their own workflow.
 
-Only an admin can reverse the stop using Change courier on the carrier. Read the original roster again.
-Name and refuse an open rider that cannot travel and has no valid placement due. Under lock, restore the
-riders' work, give listing-only members an explicit ride on the carrier and old X, clear the unit and queue
-one carrier replacement. The same transaction records `cancel.reversed` with the actor, old X, members,
-courier, acknowledgement and page. A carrier release can share the replacement page. A moved rider's
-address page places it independently. A returning rider's own release follows the replacement courier
-and clears its take-out only when placed. A follower reprint cannot do that. Check the carrier's live
-number before printing a rider's travel instruction, including while the replacement is waiting.
+**A stopped box leaves as one unit.** At the stop, save each member's full scanner address hash
+(including address line two and city), open and unfulfilled status, payment and hold decisions,
+Shopify hold codes, hold mark and take-out. Store no address or note text in these facts.
 
-Known limit. A historical ride linked only by X with a different carrier order pointer is stopped by
-number. Replacement follows the order pointer and cannot repair that inconsistency. Check it manually.
+Only an admin can use Change courier on the carrier. Read every original member in Shopify again,
+including orders no longer listed as open. Check the fresh facts against the stop in the action and
+again under the slip, cancel and page locks. Every member must still be open, unfulfilled, paid,
+at the original shared dispatch address and eligible to travel with unchanged holds. An older held
+rider can still go under the usual release rules. Refuse any take-out, unpaid balance, outstanding
+release, frozen instruction for this X, queued or working page, red or question. A conflicting
+historical ride also requires a person. Use only a number Loupe books with DTDC or Delhivery.
+
+For an unchanged box, clear every stop together, keep the rides, link listing-only members to the
+carrier and queue one courier page. Record `cancel.reversed` with actor, X, roster, courier,
+acknowledgement and page in that transaction. Check the carrier's live number before reprinting
+a rider's travel instruction. Never restore a placement page or split a stopped box.
+
+**Staff** keep a changed box together and ask the owner. **Owner** check the contents and fulfil
+its orders by hand outside Loupe. Change courier names the affected member and leaves the box stopped.
+
+> This box changed while it was stopped: Qimati&lt;n&gt;: address changed. Loupe cannot send it again by itself. Ask the owner: its orders are fulfilled by hand.
 
 The cancel row keeps pickup evidence for that exact order and X from the morning check and the worker's
 settlement. Change courier requires confirmation for that X if DTDC has or had the parcel or the cancel
@@ -5840,7 +5850,8 @@ is still due, working or tracking. It also requires confirmation if retries run 
 never reports the number as cancelled. This includes a number still shown as booked.
 The owner can also fulfil outside Loupe. Day counts the outside fulfilment under Shopify’s courier
 and lists active stops under Needs action. Each fulfilled member settles independently. The watcher
-drops its waiting pages and the morning job closes its office alert. The rest stay stopped.
+drops its waiting work and the morning job closes its office alert. Frozen receipts remain as print
+history with no work due. The rest stay stopped.
 
 The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
 counts as one old label to remove. With protections enabled, count distinct held parcels even on lists
@@ -5860,7 +5871,8 @@ in Dispatch with the same read used for the check. If any instruction changed, r
 show the fresh list for another confirmation.
 
 From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
-applies. The route tries immediately. The three-minute number-cancels job recovers missing alerts across
+applies. The route tries immediately. An active alert can be inserted only after locking the carrier
+and checking that the same X is still stopped. The three-minute number-cancels job recovers missing alerts across
 days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
 or a late alert exists, even if delivery is pending. Retire the old retry and queue its correction in one
 SQL statement. A send already in flight cannot be recalled. If recovery first sees the stop after reversal, use

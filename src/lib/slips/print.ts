@@ -394,7 +394,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // The lead, 8 Dec (twin item 7): a courier change prints every slip of its parcel again. Each order riding on the changed
     // one gets a page that follows it, worked last: its own courier page when the owner asked on it too (R5.4: the change is
     // the parcel's), else one made and claimed now. Not one whose own first page prints here: that page places it.
-    const leads = list.filter(page => (page.kind === 'courier' || page.detail.replacement) && !page.detail.follows && !ctx.separate?.has(page.order_id)).map(page => page.order_number)
+    const leads = list.filter(page => page.kind === 'courier' && !page.detail.follows && !ctx.separate?.has(page.order_id)).map(page => page.order_number)
     for (const id of same) {
       if (ctx.separate?.has(id)) continue
       const k = ctx.strips.get(id)?.ridesOn?.order, own = list.find(page => page.order_id === id && page.kind === 'courier')
@@ -404,7 +404,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       const follower = await store.followPage({ orderId: id, orderNumber: num(ctx.open.get(id)!.name), kind: 'courier', detail: { follows: k }, by: ctx.by }, ctx.token)
       if (follower) { list.push(follower); ctx.printing.add(id) }
     }
-    list.sort((a, b) => Number(!!b.detail.replacement) - Number(!!a.detail.replacement) || a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
+    list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
     const followers = list.filter(page => page.kind === 'courier' && page.detail.follows && !ctx.separate?.has(page.order_id))
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
@@ -434,9 +434,9 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // before and left it settled (riding on a live number or on none). Else it drops: the change's next try makes it again.
     for (const page of followers) {
       const o = ctx.open.get(page.order_id), row = ctx.rows.get(page.order_id), strip = ctx.strips.get(page.order_id), k = page.detail.follows!
-      const led = ready.some(d => (d.page.kind === 'courier' || d.page.detail.replacement) && !d.page.detail.follows && d.page.order_number === k)
+      const led = ready.some(d => d.page.kind === 'courier' && !d.page.detail.follows && d.page.order_number === k)
       // review-core: never on a cancelled number (a rider the new booking did not take, S7) nor beside its own first page; the mark read now
-      const on = strip?.ridesOn, live = !on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number), settled = !list.some(other => other.order_number === k && other !== page && (other.kind === 'courier' || other.detail.replacement))
+      const on = strip?.ridesOn, live = !on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number), settled = !list.some(other => other.order_number === k && other !== page && other.kind === 'courier')
       if (o && row && strip && !heldNow(o) && paid(o) && live && !kept.has(o.id) && (led || settled)) ready.push({ page, order: o, mark: ctx.planned.get(o.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: null })
       else await drop(ctx, page, o && heldNow(o) ? `held: ${holdReason(o)}` : o && kept.has(o.id) ? 'its own first page places it' : on && !live ? `it rides on ${on.number}, cancelled: its carrier's slip says where it goes` : `Qimati${k}'s courier change did not print`)
     }
