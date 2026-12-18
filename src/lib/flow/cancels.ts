@@ -31,7 +31,7 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   /** Re-check 4: a print request's deadline (epoch ms); `lateChange`'s courier read stops there, as the release's does. */
   until?: number }
 /** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
-export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread' | 'busy' | `club:${string}`
+export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread' | 'busy' | 'printing' | `club:${string}`
 const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced', owner: 'the owner cancelled its DTDC booking' }
 export function ownerNote(value: unknown): string | null {
   const note = typeof value === 'string' ? value.replace(/^ +| +$/g, '') : ''
@@ -67,7 +67,7 @@ export async function keepPicked(input: CancelInput): Promise<void> {
  * (review-b N2), so nothing is queued. 'kept' (D215, AUTO_FULFIL on): the courier has the parcel; nothing is cancelled or
  * moved, and the owner and the team are told once; a page that wanted it gone stops rather than books a second number. */
 export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
-  if (input.reason === 'owner' && (!serverEnv.ownerCancel || !input.deliberate || input.courier !== 'DTDC' || !/^X[0-9A-Z]+$/.test(input.number) || !ownerNote(input.note))) return 'unknown'
+  if (input.reason === 'owner' && (!serverEnv.allowOwnerCancel || !input.deliberate || input.courier !== 'DTDC' || !/^X[0-9A-Z]+$/.test(input.number) || !ownerNote(input.note))) return 'unknown'
   const late = serverEnv.autoFulfil !== 'on' ? null : (await isKept(input.courier, input.number)) ? 'kept' : input.deliberate ? null : await lateChange(input)
   const riding = input.riders?.length ? [`Also in that parcel: ${input.riders.map(n => `Qimati${n}`).join(', ')}.`] : []
   // Re-check 5: one key per order, so the boxes of one parcel (and a "mixed" answer, which is told under it) make one alert.
@@ -76,7 +76,7 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 }
 async function queue(input: CancelInput): Promise<CancelAnswer> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? { p_note: ownerNote(input.note) } : {}) })
-  if (!error && input.reason === 'owner' && (data === 'busy' || (typeof data === 'string' && /^club:\d+(,\d+)*$/.test(data)))) return data as CancelAnswer
+  if (!error && input.reason === 'owner' && (data === 'busy' || data === 'printing' || (typeof data === 'string' && /^club:\d+(,\d+)*$/.test(data)))) return data as CancelAnswer
   if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data

@@ -41,8 +41,8 @@ describe('a number typed on the hand list (R6.4)', () => {
     expect(checkNumber('D tracking', 'D1234567891', used, ['Qimati9350'])).toMatchObject({ go: false, say: 'This number is already on Qimati9349.' })
     expect(checkNumber('D tracking', 'D1234567891', used, ['Qimati9349', 'Qimati9350'])).toMatchObject({ go: true, tone: 'ok' })
   })
-  it('offers the courier picker only for International and an owner-cancelled booking (D222)', () => {
-    expect(ALL.filter(courier => HAND_RULES[courier].pick)).toEqual(['International', 'Replacement'])
+  it('names a courier Shopify knows for every row; only International lets staff choose, preset India Post (lead, 8 Dec)', () => {
+    expect(ALL.filter(courier => HAND_RULES[courier].pick)).toEqual(['International'])
     expect(HAND_RULES.International.carrier).toBe('India Post')
   })
 })

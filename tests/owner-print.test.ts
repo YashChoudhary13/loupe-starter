@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { addressKey } from '@/lib/slips/dtdc'
+import { holdList } from '@/lib/flow/hold-list'
 import { react } from '@/lib/flow/react'
 import { decideParcel } from '@/lib/slips/club'
 import { printSlips } from '@/lib/slips/print'
@@ -44,6 +46,48 @@ describe('D222 print queue', () => {
     expect(out.rows[0].page?.number).toBeNull()
     expect(slip(out.rows[0], own)).toContain(words)
   })
+  it.each(['reversed', 'changed', 'cancelled'])('suppresses stale X after the last batch write (%s)', async state => {
+    const w = printWorld({ open: [own] })
+    const record = w.store.record
+    let old = ''
+    w.store.record = async (...args) => {
+      await record(...args)
+      if (args[1] !== 'slips.printed') return
+      const t = w.row(n).strip.tracking!
+      old = t.number
+      if (state !== 'changed') t.cancelled = [old]
+      if (state !== 'cancelled') t.number = state === 'reversed' ? '' : 'X1999999999'
+    }
+    const out = await printSlips('pc', null, w.deps)
+    expect(old).toMatch(/^X/)
+    expect(out.booked).toEqual({})
+    expect(out.rows[0].page?.number).toBeNull()
+    const html = slip(out.rows[0], own)
+    expect(html).not.toContain(old)
+    expect(html).not.toContain('X1999999999')
+    expect(html).toContain('Do not send with this slip.')
+  })
+  it.each(['box', 'resend'] as const)('persists actual %s contents without a historical held partner', async kind => {
+    const o = order(n, { fulfillmentStatus: kind === 'box' ? 'IN_PROGRESS' : 'FULFILLED' })
+    const w = printWorld(kind === 'box' ? { open: [o] } : { open: [], other: [o] })
+    seedRow(w, o, { carrier: 'DTDC', tracking: { number: stop.number, addressKey: addressKey(o), ref: o.name }, with: [{ number: n + 1, status: 'HOLD' }] })
+    const saved = vi.spyOn(w.store, 'book')
+    await w.store.queuePage({ orderId: o.id, orderNumber: n, kind, detail: { courier: 'DTDC' }, by: 'desk' })
+    await printSlips('pc', null, w.deps)
+    expect(saved).toHaveBeenCalledWith(expect.objectContaining({ packed: [n] }))
+    expect(w.dtdc!.calls.book[0].packed?.map(o => o.id)).toEqual([own.id])
+  })
+  it('settles an outside fulfilment and drops the stop from later open-order lists', () => {
+    const w = printWorld({ open: [] })
+    seedRow(w, own, stopped)
+    const fresh = { ...own, closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED', fulfillments: [
+      { id: 'f', status: 'SUCCESS', createdAt: T0.toISOString(), tracking: [{ company: 'Other', number: 'A1234567' }] },
+    ] }
+    expect(react(w.row(n), fresh, T0, { compareFrom: T0.toISOString(), officeClosed: false })).toEqual([{ do: 'settle', at: T0.toISOString() }])
+    const slips = [{ orderId: own.id, orderNumber: n, mark: w.row(n).mark, strip: w.row(n).strip, heldAt: null }]
+    expect(holdList('2026-12-07', [], slips, [{ order_id: own.id, ...stop }])).toHaveLength(1)
+    expect(holdList('2026-12-08', [], slips, [])).toEqual([])
+  })
   it('intercepts an interrupted booking before redo and ignores an automatic courier page', async () => {
     const w = printWorld({ open: [own], decide: decideParcel })
     w.state.crashOnPrint = true
@@ -83,9 +127,30 @@ describe('D222 print queue', () => {
   })
 })
 
+// Offline contract checks only. Exercise row locks and visibility in independent sessions on the copy.
+const sql = readFileSync('supabase/migrations/20261218090000_owner_cancel.sql', 'utf8')
 it('leaves the transaction to db-push and constrains the same note alphabet and length', () => {
-  const sql = readFileSync('supabase/migrations/20261218090000_owner_cancel.sql', 'utf8')
   expect(sql).not.toMatch(/^\s*(begin|commit)\s*;/im)
   expect(sql).toContain("set local lock_timeout = '2s'")
   expect(sql).toContain("~ '^[A-Za-z ''.,-]{1,40}$'")
+})
+it('checks working claims and unresolved references before clearing a live booking', () => {
+  const cancel = sql.slice(sql.indexOf('create function public.flow_request_cancel'), sql.indexOf('insert into public.number_cancels'))
+  expect(cancel).toContain('order by id for update')
+  expect(cancel).toContain("v_page.state = 'working' or (v_page.booking_ref is not null and v_page.booked_number is null)")
+  expect(cancel).toContain("return 'printing'")
+})
+it('protects attempted failures and the whole claimed parcel after edits', () => {
+  expect(sql).toContain("d.status = 'failed' and d.push_started_at is not null")
+  expect(sql).toContain('d.order_id = p_order_id or p_order_id = any(d.claimed_members) or coalesce(d.claimed_number, p.tracking_number) = p_number')
+  expect(sql).toContain('claimed_number = p_number, claimed_members = p_members')
+  expect(sql).toMatch(/order_id = any\(p_members\)[^;]*order by order_id for update[^;]*ownerCancel/)
+})
+it('looks for missing alerts on the original IST day independently of courier state', () => {
+  const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]
+  expect(recover).toContain("h.day = (c.created_at at time zone 'Asia/Kolkata')::date")
+  expect(recover).toContain("::time >= time '16:31'")
+  expect(recover).toContain('h.made_at <= c.created_at')
+  expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
+  expect(recover).not.toContain('c.state')
 })

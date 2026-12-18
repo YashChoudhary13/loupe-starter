@@ -12,7 +12,7 @@ alter table public.number_cancels
   ) not valid;
 
 -- The parcel can be edited. Keep the actual number claimed on the order.
-alter table public.dispatch_parcel_orders add column claimed_number text;
+alter table public.dispatch_parcel_orders add column claimed_number text, add column claimed_members text[];
 
 alter table public.flow_alerts drop constraint flow_alerts_kind_check,
   add constraint flow_alerts_kind_check check (kind in ('courier_down', 'wallet_low', 'cancel_failed',
@@ -26,6 +26,8 @@ as $$
 declare
   v_strip jsonb;
   v_partners text;
+  v_page record;
+  v_at timestamptz;
 begin
   if p_reason is distinct from 'owner' then return 'unknown'; end if;
   select strip into v_strip from public.slip_prints
@@ -39,9 +41,19 @@ begin
    for update;
   if not found then return 'unknown'; end if;
 
+  -- Lock even queued pages: a concurrent claim must either win first or read the stopped slip.
+  for v_page in select state, booking_ref, booked_number from public.slip_pages
+    where shop_domain = p_shop and order_id = p_order_id
+      and (state in ('queued','working','red','question') or (booking_ref is not null and booked_number is null))
+    order by id for update
+  loop
+    if v_page.state = 'working' or (v_page.booking_ref is not null and v_page.booked_number is null)
+    then return 'printing'; end if;
+  end loop;
+
   if exists (select 1 from public.dispatch_parcel_orders d join public.dispatch_parcels p on p.id = d.parcel_id
-      where d.shop_domain = p_shop and d.status in ('pushing','fulfilled')
-        and (d.order_id = p_order_id or coalesce(d.claimed_number, p.tracking_number) = p_number))
+      where d.shop_domain = p_shop and (d.status in ('pushing','fulfilled') or (d.status = 'failed' and d.push_started_at is not null))
+        and (d.order_id = p_order_id or p_order_id = any(d.claimed_members) or coalesce(d.claimed_number, p.tracking_number) = p_number))
   then return 'busy'; end if;
 
   select string_agg(n::text, ',' order by n) into v_partners from (
@@ -52,14 +64,16 @@ begin
   ) partners where n <> p_order_number;
   if v_partners is not null then return 'club:' || v_partners; end if;
 
-  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note)
-  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note)
+  -- Use the time after lock waits for both the list window and the late alert.
+  v_at := clock_timestamp();
+  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at)
+  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note, v_at)
   on conflict (shop_domain, courier, number) do nothing;
   if not found then return 'already'; end if;
 
   if public.flow_set_tracking(p_shop, p_order_id,
     jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number)),
-    jsonb_build_object('ownerCancel', jsonb_build_object('number', p_number, 'note', p_note, 'at', now()))) is null then
+    jsonb_build_object('ownerCancel', jsonb_build_object('number', p_number, 'note', p_note, 'at', v_at))) is null then
     raise exception 'The slip could not be updated';
   end if;
   return 'requested';
@@ -132,51 +146,81 @@ $$;
 
 -- Scans supply the carrying slip (including when claiming a partner). Hand entries may be unbooked.
 create function public.flow_claim_tracking(p_shop text, p_row uuid, p_request uuid, p_now timestamptz,
-  p_order_id text, p_source text, p_number text, p_carrier text, p_boxes text[])
+  p_order_id text, p_source text, p_number text, p_carrier text, p_boxes text[], p_members text[])
 returns text language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare
   s record;
   v_live boolean := false;
-  v_numbers text[] := array_prepend(p_number, p_boxes);
+  v_numbers text[] := array_remove(array_prepend(p_number, p_boxes), null);
+  v_parcel uuid;
 begin
-  for s in select order_id, strip from public.slip_prints where shop_domain = p_shop
-    and (order_id in (p_order_id, p_source) or strip->'tracking'->>'number' = any(v_numbers))
+  -- A scan adds riders only after sending the carrier. Protect those orders from its first claim.
+  if (p_order_id = any(p_members)) is not true then return 'blocked'; end if;
+  for s in select order_id, order_number, strip from public.slip_prints where shop_domain = p_shop
+    and (order_id = any(p_members) or order_id = p_source or strip->'tracking'->>'number' = any(v_numbers))
     order by order_id for update
   loop
-    if s.strip->'tracking'->'cancelled' ?| v_numbers then return 'blocked'; end if;
     if s.strip ? 'ownerCancel' then
-      if p_source is not null or p_carrier = 'DTDC' or p_number ~ '^X[0-9]+$' then return 'blocked'; end if;
-      perform 1 from public.number_cancels where shop_domain = p_shop
-        and order_id = s.order_id and courier = 'DTDC' and number = s.strip->'ownerCancel'->>'number'
-        and reason = 'owner' and state <> 'picked_up' for share;
-      if not found then return 'blocked'; end if;
+      return (case when s.order_id = p_source and s.strip->'ownerCancel'->>'number' = p_number then 'label:' else 'stop:' end)
+        || s.order_number || ':' || (s.strip->'ownerCancel'->>'note');
     end if;
-    if s.order_id = p_source and s.strip->'tracking'->>'number' = p_number
-       and array(select b->>'number' from jsonb_array_elements(s.strip->'tracking'->'boxes') b) = p_boxes
-    then v_live := true; end if;
+    if s.strip->'tracking'->'cancelled' ?| v_numbers then return 'blocked'; end if;
+    if s.order_id = p_source then
+      if p_row is null then
+        v_live := (s.strip->'tracking'->'resent'->(-1))->>'number' = p_number;
+      else
+        v_live := s.strip->'tracking'->>'number' = p_number
+          and array(select b->>'number' from jsonb_array_elements(s.strip->'tracking'->'boxes') b) = p_boxes;
+      end if;
+    end if;
   end loop;
-  if p_source is not null and not v_live then return 'blocked'; end if;
+  if p_source is not null and v_live is not true then return 'blocked'; end if;
   if exists (select 1 from public.number_cancels where shop_domain = p_shop and number = any(v_numbers)
       and (reason = 'owner' or state <> 'picked_up')) then return 'blocked'; end if;
 
+  -- A re-send updates existing Shopify fulfilments. It has no new dispatch row to claim.
+  if p_row is null then return case when v_live then 'claimed' else 'blocked' end; end if;
+  select p.id into v_parcel from public.dispatch_parcels p join public.dispatch_parcel_orders d on d.parcel_id = p.id
+    where d.id = p_row and p.shop_domain = p_shop and p.tracking_number is not distinct from p_number
+      and p.carrier = p_carrier for update of p;
+  if not found or exists (select 1 from public.dispatch_parcel_orders where parcel_id = v_parcel
+    and status <> 'fulfilled' and not (order_id = any(p_members))) then return 'blocked'; end if;
+
   update public.dispatch_parcel_orders d set status = 'pushing', request_id = p_request,
-    push_started_at = p_now, claimed_number = p_number, error = null
-    from public.dispatch_parcels p
-    where d.id = p_row and d.shop_domain = p_shop and d.order_id = p_order_id and p.id = d.parcel_id
-      and p.tracking_number = p_number and p.carrier = p_carrier
+    push_started_at = p_now, claimed_number = p_number, claimed_members = p_members, error = null
+    where d.id = p_row and d.shop_domain = p_shop and d.order_id = p_order_id and d.parcel_id = v_parcel
       and (d.status in ('staged','failed') or (d.status = 'pushing' and d.push_started_at < p_now - interval '120 seconds'));
   return case when found then 'claimed' else 'busy' end;
 end;
 $$;
 
-revoke all on function public.flow_request_cancel(text,text,integer,text,text,text,text,text),
+-- Reconcile by the request's IST date, even after midnight or courier settlement.
+create function public.flow_missing_owner_alerts(p_shop text)
+returns table(order_number integer, number text, note text)
+language sql stable security invoker set search_path = public, pg_temp
+as $$
+  select c.order_number, c.number, c.note from public.number_cancels c
+  left join public.hold_lists h on h.shop_domain = c.shop_domain
+    and h.day = (c.created_at at time zone 'Asia/Kolkata')::date
+  where c.shop_domain = p_shop and c.reason = 'owner'
+    and ((c.created_at at time zone 'Asia/Kolkata')::time >= time '16:31'
+      or (h.id is not null and not (h.rows @> jsonb_build_array(jsonb_build_object('section','owner','number',c.number)))
+        and (h.made_at <= c.created_at or exists (select 1 from public.slip_prints s where s.shop_domain = p_shop
+          and s.order_id = c.order_id and s.strip->'ownerCancel'->>'number' = c.number))))
+    and not exists (select 1 from public.flow_alerts a where a.shop_domain = p_shop
+      and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_late:' || c.number);
+$$;
+
+revoke all on function public.flow_missing_owner_alerts(text),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text),
   public.flow_owner_change(text,text,integer,text,text,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
-  public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[]) from public, anon, authenticated;
-grant execute on function public.flow_request_cancel(text,text,integer,text,text,text,text,text),
+  public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
+grant execute on function public.flow_missing_owner_alerts(text),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text),
   public.flow_owner_change(text,text,integer,text,text,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
-  public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[]) to service_role;
+  public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) to service_role;

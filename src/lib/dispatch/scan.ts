@@ -1,3 +1,4 @@
+import { stoppedOrder, stopWords } from '@/lib/flow/owner-stop'
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
@@ -27,6 +28,7 @@ export interface ScanOutcome {
   lines: ScanOutcomeLine[]
   /** Present when one confirm tap is needed; sent back unchanged with "Fulfil N orders". */
   confirm?: ScanExpectation
+  bookingStopped?: true
   sends?: number
   fulfilled: number
   /** The server's milliseconds per stage (`scan-timing.ts`); the row shows the total. */
@@ -82,6 +84,7 @@ interface Resolved { number: string; carrier: Carrier; anchorId: string | null; 
   /** A re-send (R5.6): the numbers the parcel left with before; each order's fulfilment that carries one takes `number`. */
   again?: readonly string[] }
 interface Early { outcome: ScanOutcome; code: string; parcelId?: string | null; detail?: Record<string, unknown> }
+const bookingStop = (say: string, number: string, order: string): ScanOutcome => ({ ...stop(say, number, order), bookingStopped: true })
 const card = (tone: ScanTone, title: string, say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []): ScanOutcome => ({ tone, title, say, number, order, lines, fulfilled: 0 })
 const stop = (say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []) => card('red', 'Stop', say, number, order, lines)
 const toneOf: Record<ScanKind, ScanOutcomeLine['tone']> = { fulfil: 'plain', release: 'plain', lifted: 'plain', already: 'green', stop: 'red', block: 'red', out: 'red', skip: 'amber' }
@@ -139,14 +142,13 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
   }
   return found.again ? sendAgain(found, found.again, by, deps) : send(found, by, deps)
 }
-
 /** From the number to classified lines, or an answer that ends the scan before anything is written. The reads go out in
  * waves (what needs only the number, then what needs the slip, then the partners), each wave side by side; the checks
  * run in the same order as one by one, with the same answers. */
 async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early> {
   const cancelled = (row: SlipPrintRow, note: string): Early => ({
     code: 'cancelled_number', detail: { order: row.order_name },
-    outcome: stop(`Qimati${row.order_number}: DTDC booking cancelled (${note}). Do not give it to DTDC.`, number, row.order_name),
+    outcome: bookingStop(stopWords(row.order_number, note, true), number, row.order_name),
   })
   const order = orderScan(number)
   if (order) {
@@ -167,6 +169,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const [gone] = await cancelledP
     // R5.5: a further box's number is its parcel's: the scan goes on as the scan of the parcel's own number.
     const extra = gone ? [] : await deps.extraSlips(number)
+    const stopped = stoppedOrder(extra)
+    if (stopped) return { code: 'cancelled_number', outcome: bookingStop(stopped, number, extra[0].order_name) }
     if (extra.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${extra.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
     const boxOf = extra.find(row => row.strip.tracking?.boxes?.some(box => box.number === number))
     if (boxOf?.strip.tracking?.number) return resolve(boxOf.strip.tracking.number, deps)
@@ -177,6 +181,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       const note = await deps.ownerCancelNote(gone, number)
       if (note) return cancelled(gone, note)
     }
+    const active = stoppedOrder([gone])
+    if (active) return { code: 'cancelled_number', outcome: bookingStop(active, number, gone.order_name) }
     // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
     const rides = ridesOnOf(gone)
     const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)
@@ -184,9 +190,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     const travels = now ? ` ${gone.order_name} now travels with ${now.name} (${now.number}).` : ''
     return { code: 'cancelled_number', detail: { order: gone.order_name, travels_with: now?.name ?? null }, outcome: stop('This number was cancelled. Do not send this parcel with this slip.', number, gone.order_name, [{ orderName: gone.order_name, tone: 'red', say: `It was ${gone.order_name}'s number.${travels}` }]) }
   }
+  const stopped = stoppedOrder(live)
+  if (stopped) return { code: 'cancelled_number', outcome: bookingStop(stopped, number, live[0].order_name) }
   if (live.length > 1) return { code: 'two_slips', outcome: stop(`Two orders carry this number: ${live.map(row => row.order_name).join(' and ')}. Do not send this parcel; ask the owner.`, number) }
   const slip = live[0], tracking = slip.strip.tracking!, name = slip.order_name
-  if (deps.ownerCancelNote && slip.strip.ownerCancel) return cancelled(slip, slip.strip.ownerCancel.note)
   // R5.6: a parcel that came back leaves only on its re-send's number; its old label never reads "already fulfilled".
   if (tracking.resent?.length) {
     const again = tracking.resent.filter(item => !tracking.cancelled?.includes(item.number)).at(-1)
@@ -243,6 +250,8 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (ridingElsewhere) return { code: 'two_parcels', outcome: stop(`${name}'s slip says it rides on order ${ridingElsewhere.order}'s parcel (${ridingElsewhere.number}), yet it carries this number. Do not send this parcel; ask the owner.`, number, name) }
   const { partners, ids: partnerIds, rows: partnerRowsP, reads: partnerReadsP, riderListings } = await partnersP
   const ids = [slip.order_id, ...partnerIds]
+  const blocked = stoppedOrder(partners.flatMap(item => item.rows))
+  if (blocked) return { code: 'cancelled_number', outcome: bookingStop(blocked, number, name) }
 
   // A number typed by hand in the list below is never pushed over or overwritten: the scan stops until it is cleared.
   const rows = [...await carryingRowsP, ...await partnerRowsP]
@@ -280,7 +289,6 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       continue
     }
     const partner = found[0], order = fresh.get(partner.order_id)!
-    if (deps.ownerCancelNote && partner.strip.ownerCancel) return cancelled(partner, partner.strip.ownerCancel.note)
     const flagged = editedNow(partner.strip.edited === true, partner.lines, order)
     if (flagged) edited.set(order.id, { order, heldAtPrint: item.heldAtPrint })
     const elsewhere = typed(partner.order_id, anchorId)
@@ -319,19 +327,24 @@ async function resent(slip: LinedSlipRow, number: string, deps: ScanDeps): Promi
   const went = bookedNumbers(slip.strip).filter(item => item !== number), listed = (slip.strip.with ?? []).map(item => item.number)
   const [carryingOrder, listedRows, riderRows] = await Promise.all([deps.readOrder(slip.order_id), listed.length ? deps.slipsByNumbers(listed) : Promise.resolve([]), deps.ridersOf(number, slip.order_number)])
   const partners = [...listedRows, ...riderRows].filter((row, i, all) => row.order_id !== slip.order_id && all.findIndex(other => other.order_id === row.order_id) === i)
-  const stopped = deps.ownerCancelNote && [slip, ...partners].find(row => row.strip.ownerCancel)
-  if (stopped) return { code: 'cancelled_number', outcome: stop(`${stopped.order_name}: DTDC booking cancelled (${stopped.strip.ownerCancel!.note}). Do not give it to DTDC.`, number, stopped.order_name) }
   const reads = await Promise.all(partners.map(row => deps.readOrder(row.order_id).catch(cause => { if (cause instanceof OrderUnavailableError) return null; throw cause })))
   const others = reads.filter((order): order is DispatchOrderDetail => !!order)
   // R7.8: an older order the slip recorded as held left with the parcel on the hold word the scan let go; it goes again.
   const heldAtPrint = new Set([...(slip.strip.heldWith ?? []), ...(slip.strip.with ?? []).filter(item => item.status === 'HOLD').map(item => item.number)])
   const lines = [againLine(carryingOrder, number, went, { bookedFor: latest.addressKey })!, ...reads.map((order, i) => order && againLine(order, number, went, null, heldAtPrint.has(partners[i].order_number))).filter((line): line is ScanLine => !!line)]
+  const stopped = stoppedOrder(partners.filter(row => lines.some(line => line.orderId === row.order_id)))
+  if (stopped) return { code: 'cancelled_number', outcome: bookingStop(stopped, number, name) }
   return { number, carrier, anchorId: null, lines, orders: new Map([carryingOrder, ...others].map(order => [order.id, order])), rows: new Map(), boxes: [], again: went }
 }
 /** Each order of a re-sent parcel: the fulfilment it left with takes the new number (one call, the customer told), and a
  * re-read decides. The carrying order first, the others once it went. One `dispatch.sent_again` event: the day's count. */
 async function sendAgain(p: Resolved, went: readonly string[], by: string, deps: ScanDeps): Promise<ScanOutcome> {
   const [carrying, ...partners] = p.lines, results = new Map<string, PushResult>()
+  if (deps.store.claimTracking) {
+    const answer = await deps.store.claimTracking({ item: null, requestId: null, now: deps.now(), source: carrying.orderId,
+      members: p.lines.map(line => line.orderId), carrier: p.carrier, number: p.number, boxes: [] })
+    if (answer !== 'claimed') return stop(answer === 'busy' ? 'Check this parcel again.' : answer.blocked, p.number, carrying.orderName)
+  }
   const one = async (line: ScanLine): Promise<PushResult> => {
     const result = (status: PushResult['status'], message: string): PushResult => ({ orderId: line.orderId, orderName: line.orderName, status, message })
     let failure = ''
@@ -401,7 +414,8 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   // An already-fulfilled carrying order goes through too, so its row in this parcel is settled (sendPlan: done) and the
   // list never shows a shipped order as staged.
   results.set(carrying.orderId, await sendLine(carrying, carryingRow, carrying.kind === 'release' ? LIFTED : null, p, by, deps, recorded, beside))
-  const carried = carrying.kind === 'already' || results.get(carrying.orderId)?.status === 'fulfilled'
+  const first = results.get(carrying.orderId)!
+  const carried = !first.blocked && (carrying.kind === 'already' || first.status === 'fulfilled')
   if (carried && going.length) await sendPartners()
   // What this scan sent; an already-fulfilled carrying order's row settlement is bookkeeping, not a fulfilment.
   const sent = p.lines.filter(line => SENDS.includes(line.kind) && results.has(line.orderId)).map(line => results.get(line.orderId)!)
@@ -412,6 +426,7 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
     audited ? null : history(line => results.get(line.orderId)?.status ?? null),
   ])
 
+  if (first.blocked) return bookingStop(first.message, p.number, carrying.orderName)
   const lines: ScanOutcomeLine[] = p.lines.map(line => {
     const result = SENDS.includes(line.kind) ? results.get(line.orderId) : undefined
     if (!result) return SENDS.includes(line.kind) ? { orderName: line.orderName, tone: 'amber', say: `Not sent: ${carrying.orderName} was not fulfilled first.` } : { orderName: line.orderName, tone: toneOf[line.kind], say: line.say }
@@ -469,7 +484,7 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   }
   // Released, but not sent: say so, so the line never reads as sent and the rescan (the order now reads lifted) finishes it.
   // A job that lost the claim after release must alert too: the next run may see only OPEN.
-  const unsent = (outcome: PushResult): PushResult => (releasedNow && (outcome.status === 'failed' || (deps.releaseOlder && outcome.status === 'busy'))
+  const unsent = (outcome: PushResult): PushResult => (releasedNow && !outcome.blocked && (outcome.status === 'failed' || (deps.releaseOlder && outcome.status === 'busy'))
     ? { ...outcome, status: 'failed', message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
   if (releasedNow && deps.releaseOlder) {
     const before = p.orders.get(line.orderId)!
@@ -479,5 +494,6 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
-  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, SCAN_STEP, beside, p.boxes, p.lines[0].orderId))
+  const members = p.lines.filter(l => l.carrying || SENDS.includes(l.kind) || l.kind === 'already').map(l => l.orderId)
+  return unsent(await pushRow(row, plan, p.carrier, p.number, deps, { members, boxes: p.boxes, source: p.lines[0].orderId }, SCAN_STEP, beside))
 }

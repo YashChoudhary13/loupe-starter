@@ -1,4 +1,5 @@
 import 'server-only'
+import { guardStops } from './flow/owner-stop'
 
 import { validatedSessionSecret } from '@/lib/auth/session'
 import { validatedCronSecret } from '@/lib/cron/secret'
@@ -69,6 +70,9 @@ export const serverEnv = {
     return process.env.PAPER_WATCH === 'on'
   },
   get ownerCancel(): boolean {
+    return guardStops()
+  },
+  get allowOwnerCancel(): boolean {
     return process.env.OWNER_CANCEL === 'on'
   },
   /** D217: fulfilment from the courier's scan. `on` fulfils plain parcels the courier proved picked up; `shadow` decides and

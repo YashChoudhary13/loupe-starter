@@ -33,6 +33,23 @@ function setup(orders: Parameters<typeof world>[0], slips: SlipPrintRow[]) {
 const byHand = () => ({ status: 'SUCCESS', tracking: [{ company: 'By hand', number: null }] })
 
 describe('fulfilling an order by hand (R6.5)', () => {
+  it('D222: refuses a stopped order and checks all members under lock before By hand', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const a = d(1, [[2, 'In progress']]), b = d(2)
+      b.strip.ownerCancel = { number: 'X1234567', note: 'Porter' }
+      const w = setup([shopOrder(1), shopOrder(2)], [a, b])
+      const blocked = 'Qimati2: DTDC booking cancelled (Porter). Ask the owner.'
+      expect((await fulfilByHand(gid(2), 'desk', w.deps, [])).say).toBe(blocked)
+      expect((await fulfilByHand(gid(1), 'desk', w.deps, ['Qimati2'])).say).toBe(blocked)
+      expect(w.rows).toHaveLength(0)
+      delete b.strip.ownerCancel
+      w.deps.store.claimTracking = vi.fn(async () => ({ blocked }))
+      expect(await fulfilByHand(gid(1), 'desk', w.deps, ['Qimati2'])).toMatchObject({ fulfilled: 0, say: blocked, lines: [{ outcome: 'failed' }, { outcome: 'left' }] })
+      expect(w.deps.store.claimTracking).toHaveBeenCalledWith(expect.objectContaining({ number: null, members: [gid(1), gid(2)] }))
+      expect(w.fulfil).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
   it('fulfils a 130-line order by hand', async () => {
     const w = setup([await readDispatchOrder(wholesale().client, '1')], [d(1)])
     expect(await fulfilByHand(gid(1), 'desk', w.deps, [])).toMatchObject({ ok: true, fulfilled: 1 })

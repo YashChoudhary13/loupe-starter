@@ -16,11 +16,6 @@ const list = (rows: HandRow[]) => { view.data = { owner: false, rows, used: {} }
 const row = (r: HandRow, used: Record<string, string[]> = {}) => clean(renderToString(createElement(Row, { row: r, used, onDone: () => {} })))
 
 describe('the Hand list tab (D196, R6.4)', () => {
-  it('omits DTDC only from the replacement courier picker', () => {
-    expect(row(hand(9601, 'Replacement', 1))).not.toContain('>DTDC</option>')
-    expect(row(hand(9601, 'Replacement', 1))).toContain('>Delhivery</option>')
-    expect(row(hand(9601, 'International', 1))).toContain('>DTDC</option>')
-  })
   it('lists yesterday\'s parcels and older by courier, with their age; today\'s join tomorrow', () => {
     const html = list([hand(9601, 'Tirupati', 3), hand(9602, 'D tracking', 1), hand(9603, 'D tracking', 2), hand(9604, 'D tracking', 0)])
     expect(html).toMatch(/D tracking · DTDC[\s\S]*Qimati9602[\s\S]*Qimati9603[\s\S]*Tirupati[\s\S]*Qimati9601/)
@@ -44,7 +39,6 @@ describe('the Hand list tab (D196, R6.4)', () => {
     const html = row(hand(9621, 'International', 1))
     expect(html).toMatch(/<select[^>]*>[\s\S]*<option selected="">India Post<\/option>/)
     expect(row(hand(9622, 'Tirupati', 1))).not.toContain('<select')
-    expect(row(hand(9623, 'Replacement', 1))).toMatch(/<select.*Delhivery.*Tirupati Courier/)
   })
   it('refuses a row that is not In progress, with what to do', () => {
     expect(row(hand(9631, 'D tracking', 1, { inProgress: false }))).toContain('Qimati9631 is not In progress in Shopify. Retry its In progress mark on Print slips, or ask the owner; then fulfil it here.')

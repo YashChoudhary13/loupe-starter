@@ -63,7 +63,7 @@ export function Row({ row, used, onDone }: { row: HandRow; used: HandData['used'
   return <div className="grid gap-2.5 px-4 pb-4">
     {boxLines(row).length > 0 && <ul className="grid gap-1 text-[14px] text-ink-soft">{boxLines(row).map(line => <li key={line}>{line}</li>)}</ul>}
     {rule.pick && <label className="grid gap-1 text-[14px] font-semibold">Courier
-      <select value={carrier} onChange={event => setCarrier(event.target.value)} className={`min-h-12 rounded-pill bg-chip px-4 text-[16px] ${ink}`}>{CARRIERS.filter(name => row.courier !== 'Replacement' || name !== 'DTDC').map(name => <option key={name}>{name}</option>)}</select></label>}
+      <select value={carrier} onChange={event => setCarrier(event.target.value)} className={`min-h-12 rounded-pill bg-chip px-4 text-[16px] ${ink}`}>{CARRIERS.map(name => <option key={name}>{name}</option>)}</select></label>}
     <label htmlFor={`hand-${row.orderId}`} className="text-[14px] font-semibold">Number for {row.orderName}</label>
     <input id={`hand-${row.orderId}`} autoFocus value={value} onChange={event => setValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }}
       placeholder={`${rule.name} number`} maxLength={40} autoComplete="off" autoCapitalize="characters" spellCheck={false} inputMode={rule.digits ? 'numeric' : 'text'} enterKeyHint="done" aria-describedby={`hint-${row.orderId}`}

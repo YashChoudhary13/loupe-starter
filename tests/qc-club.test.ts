@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][], env: { authBaseUrl: 'https://loupe.example', autoFulfil: 'off' }, slips: [] as Record<string, unknown>[] }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), view: vi.fn(), resolve: vi.fn(), sessions: vi.fn(), prior: vi.fn(), authorize: vi.fn(), filters: [] as unknown[][], env: { authBaseUrl: 'https://loupe.example', autoFulfil: 'off', ownerCancel: false }, slips: [] as Record<string, unknown>[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/club-orders', () => ({ listClubOrders: mocks.list }))
@@ -27,7 +27,7 @@ const operator = { id: 'op' }
 const scan = { action: 'scan' as const, requestId: 'f9c6a240-bef7-4db4-9e09-0a8bc0f6fbe5', code: 'RS1', expectedGeneration: 1 }
 
 beforeEach(() => {
-  vi.resetAllMocks(); clearClubCache(); mocks.env.autoFulfil = 'off'; mocks.slips = []; mocks.filters.length = 0
+  vi.resetAllMocks(); clearClubCache(); mocks.env.autoFulfil = 'off'; mocks.env.ownerCancel = false; mocks.slips = []; mocks.filters.length = 0
   mocks.authorize.mockResolvedValue(operator)
   mocks.list.mockResolvedValue([order(7949, '9000000001'), order(7831, '9000000001'), order(7900, '9000000002')])
   mocks.view.mockImplementation(async (id: string) => ({ order: { id }, session: {}, events: [], shortages: [] }))
@@ -202,6 +202,16 @@ describe('club route', () => {
 describe('D215, the lead\'s ruling: an order printed PACK because its customer\'s other parcel was frozen shows no club pill', () => {
   const same = (n: number) => order(n, '9000000001')
   const apart = (n: number, from: number) => ({ order_id: gid(n), order_number: n, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], apart: [from] } })
+  it.each(['shadow', 'on'])('D222: removes a newly stopped order from a cached QC club in %s', async mode => {
+    mocks.env.autoFulfil = mode
+    mocks.env.ownerCancel = true
+    mocks.list.mockResolvedValue([same(7314), same(7316), same(7318)])
+    expect((await loadClubs()).size).toBe(3)
+    mocks.slips = [{ order_id: gid(7314), order_number: 7314, strip: { ownerCancel: { note: 'Porter' } } }]
+    const clubs = await loadClubs(60_000)
+    expect(clubs.has(gid(7314))).toBe(false)
+    expect(clubs.get(gid(7316))?.numbers).toEqual([7316, 7318])
+  })
   it('pure: an order apart is in no club; the rest of its customer still clubs', () => {
     expect(clubsOf([same(7314), same(7316)], new Set([gid(7316)])).size).toBe(0)
     const clubs = clubsOf([same(7314), same(7315), same(7316)], new Set([gid(7316)]))

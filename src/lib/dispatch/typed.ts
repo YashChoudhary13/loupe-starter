@@ -1,7 +1,6 @@
 import 'server-only'
-import { serverEnv } from '@/lib/env'
+import { stoppedOrder, StoppedOrderError } from '@/lib/flow/owner-stop'
 import { assignedNumber } from '@/lib/flow/numbers'
-import { replacementOrders } from '@/lib/flow/owner-cancel'
 import { handCourier, numberCancelled } from '@/lib/flow/summary'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
@@ -29,7 +28,6 @@ import type { ParcelRow } from './types'
  * to stop a scan or By hand.
  */
 export interface TypedDeps {
-  replacement?(slip: SlipPrintRow): Promise<boolean>
   slipsOf(orderIds: readonly string[]): Promise<SlipPrintRow[]>
   slipsByNumbers(orderNumbers: readonly number[]): Promise<SlipPrintRow[]>
   /** Slips that hold this number live, and slips it was cancelled on: a number Loupe booked is never typed. */
@@ -60,28 +58,29 @@ const sameBox = (a: SlipPrintRow, b: SlipPrintRow) => { if (b.strip.parcelOf != 
 const forHand = (say: string) => say.replace(/push again/gi, found => (found[0] === 'P' ? 'Press' : 'press') + ' Fulfil again').replace('Another push is handling this order.', 'Someone is sending this order right now. Wait a moment.')
 
 /** `travelsWith`: the orders the row showed as going with it (`HandRow.travelsWith`, [] for none). `carrier`: staff's
- * choice, read only where the row offers one (International or an owner-cancelled booking). */
+ * choice, read only where the row offers one (International). */
 export async function fulfilTyped(input: { orderId: string; number: string; travelsWith: readonly string[]; carrier?: string }, by: string, deps: TypedDeps): Promise<TypedOutcome> {
   const refused = (say: string): TypedOutcome => ({ ok: false, say: `${say} Nothing was sent.`, lines: [], fulfilled: 0 })
   const number = normalizeTracking(input.number)
   const [slip] = await deps.slipsOf([input.orderId])
   if (!slip) return refused(`This order has no slip from Loupe, so it is not on the hand list. Use ${FULL_LIST}.`)
-  const name = slip.order_name
-  const courier = deps.replacement && numberCancelled(slip.strip) && await deps.replacement(slip) ? 'Replacement' : handCourier(slip.strip)
-  if (courier === 'Replacement' && slip.strip.tracking?.cancelled?.includes(number)) return refused(`${number} was cancelled (${name}). Check the number on this receipt.`)
+  const stop = stoppedOrder([slip])
+  if (stop) return { ok: false, say: stop, lines: [], fulfilled: 0 }
+  const name = slip.order_name, courier = handCourier(slip.strip)
   if (!courier) {
     const live = assignedNumber(slip.strip)
     return refused(numberCancelled(slip.strip) ? `${name}'s number was cancelled and its new slip has not printed. Do not send this parcel with this slip.`
       : live ? `${name} has its own number ${live.number}. Scan its parcel instead.` : `${name}'s slip names no courier. Ask the owner.`)
   }
   const rule = HAND_RULES[courier], carrier = rule.pick ? parseCarrier(input.carrier ?? rule.carrier) : rule.carrier
-  if (courier === 'Replacement' && carrier === 'DTDC') return refused('Choose a courier other than DTDC.')
   const wrong = wrongNumber(courier, number)
   if (wrong) return refused(wrong)
 
   // The parcel as the screen showed it: each order still of this box, and still one the scan does not take.
   const wanted = [...new Set(input.travelsWith)]
   const [others, holders, dead, users] = await Promise.all([deps.slipsByNumbers(wanted.map(num)), deps.liveSlips(number), deps.cancelledSlips(number), deps.ordersWith(number)])
+  const partner = stoppedOrder(others)
+  if (partner) return { ok: false, say: partner, lines: [], fulfilled: 0 }
   if (others.length !== wanted.length || others.some(other => !wanted.includes(other.order_name) || !sameBox(slip, other) || !handCourier(other.strip))) return refused(CHANGED)
   const mine = new Set([slip.order_id, ...others.map(other => other.order_id)])
   const booked = holders.filter(row => !mine.has(row.order_id))
@@ -125,6 +124,7 @@ export async function fulfilTyped(input: { orderId: string; number: string; trav
   } catch (cause) {
     // Whatever throws here throws before the first fulfilment is sent: `pushParcel` checks first, and sending never throws.
     if (staged) await takeBack(slip.order_id, number, by, deps)
+    if (cause instanceof StoppedOrderError) return { ok: false, say: cause.message, lines: [], fulfilled: 0 }
     return refused(forHand(cause instanceof Error ? cause.message : 'Loupe could not send it. Try again.'))
   }
 }
@@ -153,7 +153,6 @@ async function ordersWith(number: string): Promise<{ order_id: string; order_nam
 }
 /** `push` is `pushParcel` with its Shopify wiring, from the action. */
 export const typedDeps = (push: TypedDeps['push']): TypedDeps => ({
-  ...(serverEnv.ownerCancel ? { replacement: async (slip: SlipPrintRow) => (await replacementOrders([slip])).has(slip.order_id) } : {}),
   // A further box's number and a re-send's are numbers Loupe booked too (D199): never typed for another parcel.
   slipsOf: rowsOf, slipsByNumbers: loadRowsByNumbers, liveSlips: async number => (await Promise.all([liveSlips(number), extraSlips(number)])).flat(), cancelledSlips, ordersWith, parcelRowsOf,
   samePerson: async (orderId, others) => { const client = new ShopifyClient(), [me, ...rest] = await Promise.all([orderId, ...others].map(id => readDispatchOrder(client, id))); return rest.filter(o => personKey(o) === personKey(me)).map(o => o.id) },

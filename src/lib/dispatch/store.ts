@@ -4,6 +4,8 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { orderGid } from '@/lib/qc/validation'
 import { normalizeTracking, resolveCarrier, trackingProblem } from './carrier'
+import { StoppedOrderError, stopWords } from '@/lib/flow/owner-stop'
+import { slipMarks } from './scan-slips'
 import type { PushStore } from './push'
 import type { ScanParcelRow } from './scan'
 import type { Carrier, ParcelOrderRow, ParcelRow } from './types'
@@ -85,14 +87,21 @@ export async function listParcels(days = 30): Promise<{ open: ParcelRow[]; recen
   return { open: (open.data as unknown as ParcelRow[]).map(parcel => presentStale(sorted(parcel), now)), recent: (recent.data as unknown as ParcelRow[]).map(sorted) }
 }
 
+async function checkStops(ids: string[]) {
+  for (const mark of (await slipMarks(ids)).values()) if (mark.stop) throw new StoppedOrderError(mark.stop)
+}
+
 export interface StageInput { orderId: string; orderName: string; tracking: string; carrier?: string; by: string }
 /** Saves the number (and carrier) typed against an order. The edit applies to the order's whole parcel. */
 export async function stageTracking(input: StageInput): Promise<void> {
   const tracking = normalizeTracking(input.tracking)
-  if (tracking) { const problem = trackingProblem(tracking); if (problem) throw new Error(problem) }
+  const problem = tracking && trackingProblem(tracking)
+  if (problem && !serverEnv.ownerCancel) throw new Error(problem)
   const order = { id: orderGid(input.orderId), name: orderName(input.orderName) }
   const row = await openRowFor(order.id)
   const parcel = row ? await loadParcel(row.parcel_id) : null
+  if (serverEnv.ownerCancel && (tracking || (!parcel?.tracking_number && input.carrier))) await checkStops(parcel ? parcel.orders.map(item => item.order_id) : [order.id])
+  if (problem) throw new Error(problem)
   if (parcel?.orders.some(item => item.status === 'pushing')) throw new Error('This parcel is being pushed. Wait for it to finish.')
   if (parcel?.pushed_at) throw new Error(frozen(parcel))
   const next = resolveCarrier(parcel ? { carrier: parcel.carrier, source: parcel.carrier_source } : null, tracking, input.carrier)
@@ -130,9 +139,11 @@ export async function groupOrder(input: GroupInput): Promise<void> {
   if (primary.id === child.id) throw new Error('An order cannot be grouped with itself.')
   const db = supabaseServer()
   const primaryRow = await openRowFor(primary.id)
+  if (serverEnv.ownerCancel && !primaryRow) await checkStops([primary.id, child.id])
   const parcelId = primaryRow?.parcel_id ?? await createParcel(primary, { tracking_number: null, carrier: null, carrier_source: 'auto' }, input.by)
   const parcel = await loadParcel(parcelId)
   if (!parcel) throw new Error(READ_FAILED)
+  if (serverEnv.ownerCancel && primaryRow) await checkStops([...parcel.orders.map(item => item.order_id), child.id])
   if (parcel.orders.some(item => item.status === 'pushing')) throw new Error('This parcel is being pushed. Wait for it to finish.')
   if (parcel.pushed_at) throw new Error('That parcel was already pushed. Stage this order on its own.')
   const childRow = await openRowFor(child.id)
@@ -249,11 +260,14 @@ export function supabasePushStore(): PushStore {
   const db = supabaseServer()
   return {
     loadParcel, record,
-    claimTracking: !serverEnv.ownerCancel ? undefined : async (item, requestId, now, number, carrier, boxes, source) => {
-      const { data, error } = await db.rpc('flow_claim_tracking', { p_shop: shop(), p_row: item.id, p_request: requestId,
-        p_now: now.toISOString(), p_order_id: item.order_id, p_source: source ?? null, p_number: number, p_carrier: carrier, p_boxes: [...boxes] })
-      if (error || !['claimed', 'blocked', 'busy'].includes(data)) throw new Error('The push could not be started. Try again.')
-      return data
+    claimTracking: !serverEnv.ownerCancel ? undefined : async ({ item, requestId, now, number, carrier, boxes, source, members }) => {
+      const { data, error } = await db.rpc('flow_claim_tracking', { p_shop: shop(), p_row: item?.id ?? null, p_request: requestId, p_members: members,
+        p_now: now.toISOString(), p_order_id: item?.order_id ?? source, p_source: source ?? null, p_number: number, p_carrier: carrier, p_boxes: [...boxes] })
+      if (!error && (data === 'claimed' || data === 'busy')) return data
+      if (!error && data === 'blocked') return { blocked: 'This booking was cancelled or changed. Do not send this parcel. Check Dispatch.' }
+      const stopped = !error && typeof data === 'string' && /^(stop|label):(\d+):(.+)$/.exec(data)
+      if (stopped) return { blocked: stopWords(Number(stopped[2]), stopped[3], stopped[1] === 'label') }
+      throw new Error('The push could not be started. Try again.')
     },
     async claim(rowId, requestId, now) {
       const stale = new Date(now.getTime() - STALE_PUSH_MS).toISOString()

@@ -12,7 +12,13 @@ const handlePost = createCronPostHandler({
     const { couriers } = await import('@/lib/couriers')
     const { runDueCancels, supabaseCancelDeps } = await import('@/lib/flow/cancels')
     const { raiseAlert } = await import('@/lib/flow/alerts')
-    return { ...await runDueCancels(new Date(), supabaseCancelDeps(couriers(serverEnv), raiseAlert)) }
+    const [run, alerts] = await Promise.allSettled([
+      runDueCancels(new Date(), supabaseCancelDeps(couriers(serverEnv), raiseAlert)),
+      serverEnv.ownerCancel && import('@/lib/flow/owner-cancel').then(m => m.recoverPackedAlerts()),
+    ])
+    if (run.status === 'rejected') throw run.reason
+    if (alerts.status === 'rejected') throw alerts.reason
+    return { ...run.value }
   },
 })
 

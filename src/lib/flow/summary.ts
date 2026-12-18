@@ -4,6 +4,7 @@ import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slip
 import type { AlertRow } from './alerts'
 import type { NumberCancel } from './cancels'
 import { istDay, windowDay } from './day'
+import { guardStops } from './owner-stop'
 import { assignedNumber, type HeldNumber } from './numbers'
 import type { SlipPage } from './pages'
 import { TOP_LINE, type AlertChannel, type AlertKind, type PageKind } from './types'
@@ -54,7 +55,7 @@ export function pickedOf(value: unknown, courier: 'DTDC' | 'Delhivery'): PickedU
   return typeof row.at === 'string' && one && count(one.picked) && count(one.waiting) ? { picked: one.picked, waiting: one.waiting, at: row.at } : null
 }
 export type SentPlace = 'x' | 'd' | 'roll' | 'delhivery' | 'indiaPost' | 'tirupati' | 'international' | 'noCourier'
-export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'International' | 'Roll sticker' | 'Delhivery' | 'DTDC' | 'Replacement'
+export type HandCourier = 'D tracking' | 'Tirupati' | 'India Post' | 'International' | 'Roll sticker' | 'Delhivery' | 'DTDC'
 /** R6.4: one parcel that left (or leaves) without a number Loupe booked; staff type its number or mark it By hand. The
  * row is its carrying order. Of the orders its slip put in the parcel: `travelsWith` are In progress and go with it;
  * `waiting` are not held but not In progress yet (a lifted hold before its "Hold -> In progress" page printed): the row
@@ -224,12 +225,12 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
 
 export type OpenSlip = DaySlip
 const HAND: Readonly<Record<SlipCarrier, HandCourier>> = { DTDC: 'DTDC', Delhivery: 'Delhivery', 'Speed Post': 'India Post', Tirupati: 'Tirupati', International: 'International' }
-const HAND_RANK: readonly HandCourier[] = ['D tracking', 'Tirupati', 'India Post', 'International', 'Roll sticker', 'Delhivery', 'DTDC', 'Replacement']
+const HAND_RANK: readonly HandCourier[] = ['D tracking', 'Tirupati', 'India Post', 'International', 'Roll sticker', 'Delhivery', 'DTDC']
 /** The scan fulfils a live X-series DTDC number and a live Delhivery number (R7.1); every other parcel is numbered by hand. */
 const scannable = (live: HeldNumber | null) => !!live && (live.courier === 'Delhivery' || /^X/.test(live.number))
 /** The hand list's courier of a slip; null when the scan fulfils its parcel (its own live number, or it rides on one). */
 export function handCourier(strip: SlipStrip): HandCourier | null {
-  if (scannable(assignedNumber(strip)) || numberCancelled(strip)) return null
+  if ((guardStops() && strip.ownerCancel) || scannable(assignedNumber(strip)) || numberCancelled(strip)) return null
   if (strip.roll) return 'Roll sticker'
   if (strip.dTracking || /^D/.test(strip.tracking?.number ?? '')) return 'D tracking'
   return strip.carrier ? HAND[strip.carrier] : null
@@ -301,7 +302,7 @@ export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_numb
 /** R6.4 from the open orders read fresh, their slip rows and pages: every printed parcel, not held, not fulfilled, whose
  * number Loupe did not book (or the scan does not take), oldest window first. Every such order is a row of its own unless
  * it travels in another row (design 2.10, amended for F), so no order can vanish from the list. */
-export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[], pages: readonly DayPage[], now: Date, replacements?: ReadonlySet<string>): HandRow[] {
+export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[], pages: readonly DayPage[], now: Date): HandRow[] {
   const orderOf = new Map(open.map(order => [order.id, order])), pagesOf = byOrder(pages)
   // B3: an order a slip took out of a parcel travels with none until its own next page clears the mark: while held or not
   // fully paid it shows under its carrier's `held`; otherwise it is a row of its own (nothing vanishes; By hand and the
@@ -311,7 +312,7 @@ export function handRows(open: readonly SlipOrder[], slips: readonly OpenSlip[],
   const firstOf = (id: string) => (pagesOf.get(id) ?? []).filter(page => FIRST.has(page.kind))
   const pageWaits = (id: string) => firstOf(id).some(page => WAITING.includes(page.state) && HAND_WAITS.includes(page.kind))
   const rows = slips.flatMap(slip => {
-    const order = orderOf.get(slip.order_id), courier = replacements?.has(slip.order_id) ? 'Replacement' as const : handCourier(slip.strip)
+    const order = orderOf.get(slip.order_id), courier = handCourier(slip.strip)
     if (!order || !courier || held(order) || pageWaits(order.id) || !packable(slip, firstOf(order.id))) return []
     const of = paperTravellers(slip, slips, travels), going = of.flatMap(other => {
       const fresh = orderOf.get(other.order_id) // not open any more: fulfilled or cancelled, so not in this parcel's work

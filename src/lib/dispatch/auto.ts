@@ -326,6 +326,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     if (clock() >= start + RUN_MS) { set('wait', { proof }); n.later++; continue }
     try {
       const dry = await dryScan(p.number, deps.scan, true)
+      if (dry.outcome.bookingStopped) { await skip('stop', dry.outcome.say, proof); continue }
       // The boxes the engine would put on the fulfilment are the boxes whose scans were read (partner round 4, failure 6).
       if (dry.boxes && !sameSet(dry.boxes, p.boxes)) { await skip('changed', boxesSay(dry.boxes), proof); continue }
       // The guard's marks on every order the engine puts in the parcel and on each of its numbers (partner round 3, failure 1:
@@ -387,6 +388,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       // The holds the engine may release at this send: those of the older orders, as the job read them.
       const freed = plain.release.flatMap(order => (dry.orders?.get(order.id)?.fulfillmentOrders ?? []).filter(fo => fo.status === 'ON_HOLD').map(fo => fo.id))
       const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan, freed), p.number, p.boxes, already), plain.confirm)
+      if (live.bookingStopped) { await skip('stop', live.say, proof); continue }
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
       if (live.fulfilled > 0) {
         set('fulfilled', { proof }); n.fulfilled += live.fulfilled

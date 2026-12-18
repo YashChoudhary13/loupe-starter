@@ -197,9 +197,9 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   const cancels = await deps.ownerCancels?.(day) ?? []
   const ids = orders.map(order => order.id)
   const held = holdList(day, orders, await deps.slips(cancels.length ? [...new Set([...ids, ...cancels.map(c => c.order_id)])] : ids), deps.ownerCancels ? cancels : undefined)
-  // D215: the last check's lines on top; an order already on today's sections stays there, once (lead: one list).
+  // Ordinary holds already cover their check. An owner instruction can be hidden, so keep its check independently.
   const check = deps.check ? await deps.check(day) : null
-  const rows = check ? [...check.rows.filter(row => !held.some(other => other.orderName === row.orderName)), ...held] : held
+  const rows = check ? [...check.rows.filter(row => !held.some(other => other.section !== 'owner' && other.orderName === row.orderName)), ...held] : held
   const { list, made } = await deps.save(day, rows, by)
   if (made) await deps.record(list.id, 'hold_list.made', { day, held: rows.length, ...count(rows) }, by)
   return list

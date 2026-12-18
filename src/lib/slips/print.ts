@@ -1,3 +1,4 @@
+import { guardStops } from '@/lib/flow/owner-stop'
 import { createHash } from 'node:crypto'
 import type { ProofRead } from '@/lib/couriers'
 import type { CourierId, Couriers } from '@/lib/couriers/types'
@@ -345,7 +346,6 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     }))
   }
   const failed = written.flatMap(done => { const error = progress.get(done.order.id)?.error; return error ? [{ name: done.order.name, error }] : [] })
-  if (process.env.OWNER_CANCEL === 'on') await refreshCancelled(ctx, printed)
   const outcome: PrintOutcome = {
     batchId, printed: printed.length, baseline, marks: countMarks(printed.filter(done => done.page.kind === 'slip').map(done => done.mark)),
     booked: ctx.out.booked, red: ctx.out.red, questions: ctx.out.questions, dropped: ctx.out.dropped, failed, left: unstarted.length, leftOut: selection.leftOut, printedAt,
@@ -365,6 +365,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     failed: failed.map(item => item.name), marked: written.filter(done => progress.get(done.order.id)?.progress === 'marked').map(done => `${done.order.name} (${done.page.kind})`), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
     ms: { read: read - started, book: booking - read, mark: Date.now() - booking },
   }, by)
+  if (guardStops()) await refreshCancelled(outcome.rows, store.rows, outcome.booked)
   return outcome
 }
 
@@ -389,7 +390,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       const closed = await store.rowsByNumbers(named), gone = closed.length ? await ctx.deps.readOrders(closed.map(row => row.order_id)) : []
       return gone.filter(cancelledUnsent).map(o => { const row = closed.find(r => r.order_id === o.id)!; ctx.gone.set(o.id, o); ctx.rows.set(o.id, row); ctx.strips.set(o.id, row.strip); return row })
     })
-    if (process.env.OWNER_CANCEL === 'on') ctx = separateCancelled(ctx, same, list)
+    if (guardStops()) ctx = separateCancelled(ctx, same, list)
     if (same.length) for (const page of await store.claimWaiting(same, ctx.token)) if (!list.some(mine => mine.id === page.id)) { list.push(page); ctx.printing.add(page.order_id) }
     // The lead, 8 Dec (twin item 7): a courier change prints every slip of its parcel again. Each order riding on the changed
     // one gets a page that follows it, worked last: its own courier page when the owner asked on it too (R5.4: the change is
@@ -486,12 +487,11 @@ const DECIDES: ReadonlySet<string> = new Set([...FIRST, 'courier'])
 /** Design 2.4 point 37: why a stored slip must not be printed again, or null when it may. A reprint never books, so an
  * order with a new slip waiting (`waiting`, see `waitingOrders`) prints with that slip, and a slip whose number is gone
  * (cancelled since, or its answer lost) is not reprinted without one. A slip printed before the print queue, with no
- * tracking or a failed D184 booking, reprints as it did (the roll-sticker note). `booking(courier)`: whether that
- * courier books in this server now. */
+ * tracking or a failed D184 booking, reprints as it did. A stopped slip prints only the instruction. */
 export function notReprinted(row: Pick<SlipDocumentRow, 'order_id' | 'mark' | 'strip'>, waiting: ReadonlySet<string>, booking: (courier: CourierId) => boolean): string | null {
   if (waiting.has(row.order_id)) return 'a new slip of it is waiting and prints instead'
   const strip = row.strip, tracking = strip.tracking
-  if (row.mark === 'BASELINE' || isHeld(row.mark) || strip.roll || strip.ridesOn || strip.dTracking || !tracking || tracking.error) return null
+  if ((guardStops() && strip.ownerCancel) || row.mark === 'BASELINE' || isHeld(row.mark) || strip.roll || strip.ridesOn || strip.dTracking || !tracking || tracking.error) return null
   const courier = strip.carrier === 'DTDC' || strip.carrier === 'Delhivery' ? strip.carrier : null
   return courier && booking(courier) && !tracking.number ? 'it has no live tracking number now' : null
 }

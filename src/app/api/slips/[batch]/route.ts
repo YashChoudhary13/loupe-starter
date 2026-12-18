@@ -4,6 +4,7 @@ import { serverEnv } from '@/lib/env'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { refreshCancelled } from '@/lib/slips/owner-print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
 import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
 import { markRecovered, notReprinted, paperDate } from '@/lib/slips/print'
@@ -57,6 +58,7 @@ export async function GET(request: Request, context: Context) {
     // D212: with the paper watch on they are marked once the printer confirms this paper, never here.
     const recovery = batch.acked_at === null && !paperWatchOn() ? await markRecovered(rows, orders, actorFor(operator), { reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined), setProgress }) : null
     await record(batchId, 'slips.reprinted', { pages: rows.length, left, ...(recovery ? { recovery: true, marked: recovery.marked, failed: recovery.failed.map(item => item.name) } : {}) }, actorFor(operator))
+    if (serverEnv.ownerCancel) await refreshCancelled(rows, rowsOf)
     const html = renderSlipDocument({ rows, orders, title: `Qimati packing slips ${batch.printed_at.slice(0, 10)}`, printedBy: batch.printed_by, printedAt: batch.printed_at, backHref: '/dispatch/print', notes: left.length ? [`Not reprinted: ${left.join('; ')}.`] : [] })
     return new Response(html, { headers: { ...SLIP_DOCUMENT_HEADERS, 'X-Loupe-Batch': batch.id } })
   } catch (error) {

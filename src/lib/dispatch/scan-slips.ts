@@ -1,4 +1,5 @@
 import 'server-only'
+import { guardStops, stopWords } from '@/lib/flow/owner-stop'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import type { SlipMarks } from './push'
@@ -59,13 +60,14 @@ export async function ridersOf(number: string, carryingOrderNumber: number): Pro
  * push must not go blind. */
 export async function slipMarks(orderIds: readonly string[]): Promise<Map<string, SlipMarks>> {
   if (!orderIds.length) return new Map()
-  const { data, error } = await supabaseServer().from('slip_prints').select('order_id,lines,takenOut:strip->takenOut,edited:strip->edited').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
+  const fields = 'order_id,lines,takenOut:strip->takenOut,edited:strip->edited'
+  const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? fields + ',order_number,stop:strip->ownerCancel' : fields).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
   if (error) throw new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.')
   const marks = new Map<string, SlipMarks>()
-  for (const row of (data ?? []) as { order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
+  for (const row of (data ?? []) as unknown as { order_number: number; stop?: { note: string }; order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
     const mark = row.takenOut
     const takenOut = mark && typeof mark === 'object' ? { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null } : null
-    marks.set(row.order_id, { takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
+    marks.set(row.order_id, { ...(row.stop ? { stop: stopWords(row.order_number, row.stop.note) } : {}), takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
   }
   return marks
 }

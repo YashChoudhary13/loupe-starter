@@ -16,21 +16,23 @@ import { setup, NOW, PICKED } from './helpers/auto-world'
 import { pushParcel } from '@/lib/dispatch/push'
 import { supabasePushStore } from '@/lib/dispatch/store'
 import { supabasePrintStore } from '@/lib/slips/store'
+import { POST as cron } from '@/app/api/cron/number-cancels/route'
 import { POST } from '@/app/api/agent/bookings/cancel/route'
 import { ownerNote, requestCancel } from '@/lib/flow/cancels'
-import { ownerCancelNote, replacementOrders } from '@/lib/flow/owner-cancel'
+import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { handRows } from '@/lib/flow/summary'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
-import { holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
+import { ensureHoldList, holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
 
 const n = 10377, number = 'X1000010377', day = '2026-12-18', secret = 'c'.repeat(64)
-const body = { order: n, note: '  own pickup  ' }
+const body = { order: n, number, note: '  own pickup  ' }
 const post = (input: unknown = body, auth = secret) => POST(new Request('https://test.invalid/api/agent/bookings/cancel', {
   method: 'POST', headers: { authorization: 'Bearer ' + auth }, body: JSON.stringify(input),
 }))
+const blocked = 'Qimati10377: DTDC booking cancelled (own pickup). Ask the owner.'
 const success = { ok: true, order: n, number, state: 'requested' }
 const now = new Date('2026-12-18T09:00:00Z'), cutoff = new Date('2026-12-18T11:01:00Z')
 const owner = { shop_domain: 'test', order_id: gid(n), courier: 'DTDC', number, reason: 'owner', note: 'own pickup', state: 'due' as 'due' | 'done' | 'picked_up', created_at: now.toISOString() }
@@ -76,9 +78,9 @@ describe('D222 agent cancellation', () => {
     for (const note of ['P', 'Porter - gate', "driver's pickup, A.", 'a'.repeat(40)]) expect(ownerNote(' ' + note + ' ')).toBe(note)
     for (const note of [null, 1, undefined, ' ', 'a'.repeat(41), 'A1', 'A@B', 'A/B', 'A#', '\tA', 'A\n', 'one\ntwo', 'a\tb', '✈', 'A\x7f', 'A1234567B', '0'.repeat(5) + '-' + '0'.repeat(5)]) {
       expect(ownerNote(note)).toBeNull()
-      expect((await post({ order: n, note })).status).toBe(400)
+      expect((await post({ order: n, number, note })).status).toBe(400)
     }
-    for (const order of ['10377', 0, -1, 1.5, 2147483648]) expect((await post({ order, note: 'Porter' })).status).toBe(400)
+    for (const order of ['10377', 0, -1, 1.5, 2147483648]) expect((await post({ order, number, note: 'Porter' })).status).toBe(400)
     expect(db.from).not.toHaveBeenCalled()
   })
   it('removes the number, records one event, and returns the real state on retry', async () => {
@@ -88,7 +90,7 @@ describe('D222 agent cancellation', () => {
     cancels[0].state = 'done'
     expect(await (await post({ ...body, number })).json()).toEqual({ ...success, state: 'done' })
     expect(db.alert).not.toHaveBeenCalled()
-    expect((await post({ order: n, note: 'Porter' })).status).toBe(409)
+    expect((await post({ order: n, number, note: 'Porter' })).status).toBe(409)
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
       p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent',
     })
@@ -111,13 +113,15 @@ describe('D222 agent cancellation', () => {
     stored = null
     row = slip(n, { number: 'X1000010378' })
     db.rpc.mockImplementationOnce(async () => { vi.setSystemTime(cutoff); return { data: 'requested' } })
-    expect((await post()).status).toBe(200)
+    expect((await post({ ...body, number: 'X1000010378' })).status).toBe(200)
     expect(db.alert).toHaveBeenCalledTimes(2)
   })
   it('never retargets an expected number, and refuses invalid numbers and settled slips', async () => {
-    for (const bad of [null, 1, 'D1000010377', 'X']) expect((await post({ ...body, number: bad })).status).toBe(400)
+    for (const bad of [undefined, null, 1, 'D1000010377', 'X']) expect((await post({ ...body, number: bad })).status).toBe(400)
     row.strip.tracking!.number = 'X1000010378'
     expect((await post({ ...body, number })).status).toBe(409)
+    expect((await post({ order: n, note: owner.note })).status).toBe(400)
+    row.strip.tracking!.number = number
     Object.assign(row, { settled_at: now.toISOString() })
     expect((await post()).status).toBe(409)
     expect(db.rpc).not.toHaveBeenCalled()
@@ -130,8 +134,26 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledTimes(1)
     expect(db.alert).toHaveBeenCalledTimes(2)
   })
+  it('recovers an owed alert after midnight in guard even with no courier work, then sees none', async () => {
+    vi.stubEnv('CRON_SECRET', secret)
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    vi.setSystemTime(new Date('2026-12-19T00:00:00Z'))
+    let missing = true
+    db.rpc.mockImplementation(async fn => ({ data: fn === 'flow_missing_owner_alerts' && missing ? [{ ...owner, order_number: n, state: 'done' }] : [] }))
+    const run = () => cron(new Request('https://test.invalid/', { method: 'POST', headers: { 'x-cron-secret': secret } }))
+    expect((await run()).status).toBe(200)
+    expect(db.rpc).toHaveBeenCalledWith('flow_missing_owner_alerts', { p_shop: 'test' })
+    missing = false
+    expect((await run()).status).toBe(200)
+    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n] }))
+    vi.stubEnv('OWNER_CANCEL', 'invalid')
+    db.rpc.mockClear()
+    expect((await run()).status).toBe(200)
+    expect(db.rpc.mock.calls.map(([fn]) => fn)).toEqual(['flow_claim_cancels'])
+  })
   it('reports a locked claim or names every rider and listed partner from SQL', async () => {
-    for (const [data, words] of [['busy', 'a scan is fulfilling it right now'], ['club:10378,10379', 'Qimati10378, Qimati10379']]) {
+    for (const [data, words] of [['busy', 'A fulfilment with this number was attempted and its result is not known. Check the order in Shopify.'],
+      ['printing', 'A page of this order is printing. Try again in a minute.'], ['club:10378,10379', 'Qimati10378, Qimati10379']]) {
       db.rpc.mockResolvedValueOnce({ data })
       const response = await post()
       expect(response.status).toBe(409)
@@ -193,40 +215,36 @@ describe('D222 after the number leaves the row', () => {
   it('stops either barcode with the exact instruction, without fulfilment', async () => {
     expect(await scans()).toEqual(Array(2).fill({ tone: 'red', say: 'Qimati10377: DTDC booking cancelled (own pickup). Do not give it to DTDC.', fulfilled: 0 }))
   })
+  it('also refuses a box and a re-send barcode on the stopped slip', async () => {
+    const box = 'X1000010378', again = 'X1000010379'
+    Object.assign(row.strip.tracking!, { boxes: [{ number: box }], resent: [{ number: again, at: now.toISOString() }] })
+    const w = world([shopOrder(n)], [row])
+    for (const code of [box, again]) expect((await scanParcel(code, 'desk', { ...w.deps, ownerCancelNote })).say).toBe(blocked)
+    expect(w.fulfil).not.toHaveBeenCalled()
+    expect(w.updateTracking).not.toHaveBeenCalled()
+  })
   it('only explicit reversal retires the order warning, while the old label still stops', async () => {
     row.strip.tracking!.number = 'X1000010378'
     expect((await scans()).every(result => result.say.includes('own pickup'))).toBe(true)
     const w = world([shopOrder(n)], [row])
-    expect((await scanParcel('X1000010378', 'desk', { ...w.deps, ownerCancelNote })).say).toContain('own pickup')
+    expect((await scanParcel('X1000010378', 'desk', { ...w.deps, ownerCancelNote })).say).toBe(blocked)
     expect(w.fulfil).not.toHaveBeenCalled()
     delete row.strip.ownerCancel
     expect((await scans()).map(result => result.say)).toEqual([
       'Qimati10377: DTDC booking cancelled (own pickup). Do not give it to DTDC.',
       'That is the order barcode. Scan the tracking barcode.',
     ])
-    expect(await replacementOrders([row])).toEqual(new Set())
   })
-  it('rejects DTDC and picked-up replacements before staging', async () => {
-    const d = typed('D1000010377', 'DTDC')
-    expect(await d.outcome).toMatchObject({ ok: false })
-    expect(d.stage).not.toHaveBeenCalled()
-    cancels[0].state = 'picked_up'
-    expect(await replacementOrders([row])).toEqual(new Set())
-    const other = typed('123456789012')
-    expect(await other.outcome).toMatchObject({ ok: false })
-    expect(other.stage).not.toHaveBeenCalled()
-    expect(await (await post()).json()).toMatchObject({ state: 'picked_up' })
-  })
-  it('allows the new carrier and number on the Hand list and never the cancelled X', async () => {
-    expect(handRows([order(n)], [row], [], cutoff, await replacementOrders([row]))).toMatchObject([{ courier: 'Replacement' }])
-    const dead = typed(' x10000 10377 ')
-    expect(await dead.outcome).toMatchObject({ ok: false, fulfilled: 0, say: expect.stringContaining('was cancelled') })
-    expect(dead.stage).not.toHaveBeenCalled()
-    const real = typed('123456789012')
-    expect(await real.outcome).toMatchObject({ ok: true, fulfilled: 1 })
-    expect(real.push).toHaveBeenCalledWith(expect.any(String), 'desk', { tracking: '123456789012', carrier: 'Tirupati Courier', orderIds: [gid(n)] })
-    cancels.unshift({ ...owner, reason: 'hold', number: 'X1000010378' })
-    expect(await replacementOrders([row])).toEqual(new Set())
+  it.each(['due', 'done', 'picked_up'] as const)('never offers or fulfils a stopped Hand receipt (%s)', async state => {
+    cancels[0].state = state
+    expect(hand()).toEqual([])
+    for (const tracking of [number, 'D1000010377', 'XABCDE123', '123456789012']) {
+      const receipt = typed(tracking)
+      expect(await receipt.outcome).toMatchObject({ ok: false, fulfilled: 0, say: blocked })
+      expect(receipt.stage).not.toHaveBeenCalled()
+      expect(receipt.push).not.toHaveBeenCalled()
+    }
+    expect(await (await post()).json()).toMatchObject({ state })
   })
   it('prints a list with just this line, within the half-open window, ignoring other reasons', async () => {
     cancels = [{ ...owner, created_at: cutoff.toISOString() }, { ...owner, reason: 'address' }, { ...owner, reason: 'club' }, { ...owner, reason: 'hold' },
@@ -258,6 +276,26 @@ describe('D222 after the number leaves the row', () => {
     expect(later()).toMatchObject([{ number, section: 'owner', reason: owner.note }])
     delete row.strip.ownerCancel
     expect(later()).toEqual([])
+  })
+  it('guard closes intake and preserves all protections and stored keep-back rows', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    db.from.mockClear()
+    expect((await post()).status).toBe(404)
+    expect(db.from).not.toHaveBeenCalled()
+    expect(await requestCancel({ orderId: gid(n), orderNumber: n, courier: 'DTDC', number, by: 'agent', reason: 'owner', deliberate: true, note: owner.note })).toBe('unknown')
+    expect((await scans()).every(x => x.say.endsWith('Do not give it to DTDC.'))).toBe(true)
+    expect((await typed('123456789012').outcome).say).toBe(blocked)
+    expect(supabasePushStore().claimTracking).toBeDefined()
+    const keep: HoldRow = { orderName: row.order_name, section: 'keep', reason: 'Check', courier: 'DTDC' }
+    await ensureHoldList(day, 'desk', { ...holdListDeps(), openOrders: async () => ({ orders: [order(n)], truncated: false }),
+      check: async () => ({ rows: [keep] }), record: vi.fn(),
+      save: async (_, rows) => { stored = [...rows]; return { list: (await holdListFor(day))!, made: true } } })
+    for (const state of ['on', 'guard', 'off', undefined]) {
+      vi.stubEnv('OWNER_CANCEL', state)
+      const rows = (await holdListFor(day))!.rows
+      expect(rows).toContainEqual(keep)
+      expect(rows.some(r => r.section === 'owner')).toBe(state === 'on' || state === 'guard')
+    }
   })
   it('unset restores the old route, scans, hand refusal, list and seven-argument RPC', async () => {
     vi.stubEnv('OWNER_CANCEL', undefined)
@@ -292,6 +330,74 @@ describe('D222 final writes', () => {
     expect(db.rpc).toHaveBeenLastCalledWith('flow_claim_tracking', expect.objectContaining({ p_row: w.rows[0].id,
       p_order_id: gid(id), p_source: null, p_number: number, p_carrier: 'DTDC', p_boxes: [] }))
     expect(results[0]).toMatchObject({ status: 'failed', message: expect.stringContaining('cancelled') })
+    expect(w.fulfil).not.toHaveBeenCalled()
+  })
+  it.each(['precheck', 'claim'])('blocks a full-list group before the first send at %s', async when => {
+    const w = world([shopOrder(n + 1), shopOrder(n)], [row])
+    const tracking = 'X1000099999', orderIds = [gid(n + 1), gid(n)]
+    w.stage(tracking, [n + 1, n])
+    w.deps.store.claimTracking = supabasePushStore().claimTracking
+    db.rpc.mockResolvedValueOnce({ data: 'stop:10377:own pickup' })
+    const marksOf = async () => new Map(when === 'precheck' ? [[gid(n), { stop: blocked, takenOut: null, lines: null, edited: false }]] : [])
+    const results = await pushParcel(w.parcels[0].id, 'desk', { ...w.deps, marksOf }, { tracking, orderIds, carrier: 'DTDC' })
+    expect(results.map(r => r.message)).toEqual([blocked, blocked])
+    expect(w.fulfil).not.toHaveBeenCalled()
+    if (when === 'precheck') expect(db.rpc).not.toHaveBeenCalled()
+    else expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_claim_tracking', expect.objectContaining({ p_members: orderIds }))
+  })
+  it('locks a rider before its dispatch row exists on a club scan and in the auto job', async () => {
+    for (const job of [false, true]) {
+      const s = setup({ orders: [shopOrder(n), shopOrder(n + 1)], slips: [row, rider(n + 1, n, number)], trails: { [number]: PICKED } })
+      const deps = s.deps.scan
+      deps.ownerCancelNote = ownerCancelNote
+      deps.store.claimTracking = supabasePushStore().claimTracking
+      db.rpc.mockResolvedValueOnce({ data: 'stop:10378:own pickup' })
+      if (job) {
+        expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+        expect(s.named('auto.skipped')[0].detail.say).toBe(blocked.replace('10377', '10378'))
+      } else {
+        const ask = await scanParcel(number, 'desk', deps)
+        expect((await scanParcel(number, 'desk', deps, ask.confirm)).say).toBe(blocked.replace('10377', '10378'))
+      }
+      expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_claim_tracking', expect.objectContaining({ p_members: [gid(n), gid(n + 1)] }))
+      db.rpc.mockClear()
+      expect(s.w.fulfil).not.toHaveBeenCalled()
+    }
+  })
+  it('re-send checks only orders that actually went, including under lock', async () => {
+    const next = 'X1000010378', original = 'X1000010379'
+    const carrier = slip(n + 1, { number: original, resent: [{ number: next, at: now.toISOString() }] }, [[n, 'HOLD']])
+    const went = (id: number) => shopOrder(id, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f' + id, status: 'SUCCESS', tracking: [{ company: 'DTDC', number: original }] }] })
+    await post()
+    for (const actual of [true, false]) {
+      const w = world([went(n + 1), actual ? went(n) : shopOrder(n)], [carrier, row])
+      w.deps.store.claimTracking = supabasePushStore().claimTracking
+      db.rpc.mockResolvedValue({ data: 'claimed' })
+      const out = await scanParcel(next, 'desk', { ...w.deps, ownerCancelNote })
+      if (actual) {
+        expect(out.say).toBe(blocked)
+        expect(w.updateTracking).not.toHaveBeenCalled()
+      } else {
+        expect(out.fulfilled).toBe(1)
+        expect(db.rpc).toHaveBeenLastCalledWith('flow_claim_tracking', expect.objectContaining({ p_row: null, p_members: [gid(n + 1)] }))
+      }
+    }
+  })
+  it('checks a re-send again before changing even the first tracking number', async () => {
+    const next = 'X1000010378'
+    const carrier = slip(n, { number, resent: [{ number: next, at: now.toISOString() }] })
+    const sent = shopOrder(n, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f', status: 'SUCCESS', tracking: [{ company: 'DTDC', number }] }] })
+    const w = world([sent], [carrier])
+    w.deps.store.claimTracking = supabasePushStore().claimTracking
+    db.rpc.mockResolvedValueOnce({ data: 'stop:10377:own pickup' })
+    expect((await scanParcel(next, 'desk', w.deps)).say).toBe(blocked)
+    expect(w.updateTracking).not.toHaveBeenCalled()
+  })
+  it('keeps the label warning when the stop commits during the scan', async () => {
+    const w = world([shopOrder(n)], [row])
+    w.deps.store.claimTracking = supabasePushStore().claimTracking
+    db.rpc.mockResolvedValueOnce({ data: 'label:10377:own pickup' })
+    expect((await scanParcel(number, 'desk', w.deps)).say).toBe('Qimati10377: DTDC booking cancelled (own pickup). Do not give it to DTDC.')
     expect(w.fulfil).not.toHaveBeenCalled()
   })
   it('runs the courier job through the guarded claim and stops a reassignment even in shadow', async () => {
@@ -333,7 +439,7 @@ describe('D222 final writes', () => {
     const carrier = slip(n + 1, { number: 'X1000010378' }, [[n, 'In progress']])
     const w = world([shopOrder(n), shopOrder(n + 1), shopOrder(n + 2)], [row, carrier, rider(n + 2, n + 1, 'X1000010378')])
     const deps = { ...w.deps, ownerCancelNote }
-    expect(await scanParcel('X1000010378', 'desk', deps)).toMatchObject({ tone: 'red', say: expect.stringContaining('own pickup') })
+    expect(await scanParcel('X1000010378', 'desk', deps)).toMatchObject({ tone: 'red', say: blocked })
     expect(await scanParcel('Qimati10379', 'desk', deps)).toMatchObject({ tone: 'amber', fulfilled: 0 })
     expect(w.fulfil).not.toHaveBeenCalled()
   })

@@ -45,9 +45,10 @@ export function clearClubCache(): void { cache = null }
 
 /** Every club among the open orders. The list reads fresh (`maxAgeMs` 0); the other callers reuse a read no older than `maxAgeMs`, which saves one Shopify request of about a second. */
 export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<string, Club>> {
-  if (cache && now - cache.at < maxAgeMs) return cache.clubs
+  // A stop may have committed on another server since the last QC scan.
+  if (!serverEnv.ownerCancel && cache && now - cache.at < maxAgeMs) return cache.clubs
   const open = await listClubOrders(new ShopifyClient()), clubs = clubsOf(open)
-  cache = { clubs: serverEnv.autoFulfil === 'on' ? clubsOf(open, await apartOf([...clubs.keys()])) : clubs, held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
+  cache = { clubs: serverEnv.ownerCancel || serverEnv.autoFulfil === 'on' ? clubsOf(open, await apartOf([...clubs.keys()])) : clubs, held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
   return cache.clubs
 }
 /** D215 (the lead's ruling after re-check 5), AUTO_FULFIL on: the clubbed orders printed PACK as their own parcel because their
@@ -57,10 +58,12 @@ async function apartOf(ids: readonly string[]): Promise<Set<string>> {
   const rows: { order_id: string; order_number: number; strip: SlipStrip | null }[] = []
   for (let at = 0; at < ids.length; at += 80) {
     const { data, error } = await supabaseServer().from('slip_prints').select('order_id,order_number,strip').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids.slice(at, at + 80))
+    if (error && serverEnv.ownerCancel) throw new Error('QC could not check cancelled bookings. Reload and try again.')
     if (error) { console.warn('QC clubs: printed slips not read:', error.message); return new Set() }
     rows.push(...((data ?? []) as typeof rows))
   }
-  return new Set(rows.filter(row => row.strip?.apart?.length && !rows.some(other => other.strip?.ridesOn?.order === row.order_number)).map(row => row.order_id))
+  return new Set(rows.filter(row => (serverEnv.ownerCancel && row.strip?.ownerCancel)
+    || (serverEnv.autoFulfil === 'on' && row.strip?.apart?.length && !rows.some(other => other.strip?.ridesOn?.order === row.order_number))).map(row => row.order_id))
 }
 
 /** `snapshot` is the order as the checklist started (rewritten only by a fresh checklist): a cancel there is final, a hold is not. */

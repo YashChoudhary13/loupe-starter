@@ -4,12 +4,23 @@ import { confirmsPush, planPush } from './plan'
 import { editedNow, editedSay } from './scan-plan'
 import type { Carrier, DispatchOrderDetail, ParcelOrderRow, ParcelRow, PushPlan } from './types'
 
+export interface TrackingClaim {
+  item: ParcelOrderRow | null
+  requestId: string | null
+  now: Date
+  members: string[]
+  number: string | null
+  carrier: Carrier | 'By hand'
+  boxes: readonly string[]
+  source?: string
+}
+export type ClaimAnswer = 'claimed' | 'busy' | { blocked: string }
 export interface PushStore {
   loadParcel(parcelId: string): Promise<ParcelRow | null>
   /** staged | failed | a `pushing` row older than two minutes → pushing. False when another push holds the row. */
   claim(rowId: string, requestId: string, now: Date): Promise<boolean>
   /** D222. Scans name the carrying slip. A hand receipt can have no booking. */
-  claimTracking?(item: ParcelOrderRow, requestId: string, now: Date, number: string, carrier: Carrier, boxes: readonly string[], source?: string): Promise<'claimed' | 'blocked' | 'busy'>
+  claimTracking?(input: TrackingClaim): Promise<ClaimAnswer>
   /** Pre-check refusal; only touches a row nobody is pushing. */
   fail(rowId: string, message: string): Promise<void>
   /** Settles the row this push claimed; a row claimed by a different request is left alone. */
@@ -27,10 +38,10 @@ export interface PushDeps {
   now(): Date
   newId(): string
 }
-export interface PushResult { orderId: string; orderName: string; status: 'fulfilled' | 'failed' | 'busy'; message: string }
+export interface PushResult { orderId: string; orderName: string; status: 'fulfilled' | 'failed' | 'busy'; message: string; blocked?: true }
 /** An order's own slip row as the push reads it: B3's `takenOut`, ED's `edited` (only `true` counts), and ED2's stored
  * lines (null on a row printed by the old code). */
-export interface SlipMarks { takenOut: { order: number; number: string | null } | null; edited: boolean; lines: readonly StoredLine[] | null }
+export interface SlipMarks { stop?: string; takenOut: { order: number; number: string | null } | null; edited: boolean; lines: readonly StoredLine[] | null }
 /** The hand list's push (`pushParcel`) also reads each order's slip row, once, for its marks. */
 export interface HandPushDeps extends PushDeps {
   /** Each order's own slip row; absent when it has none. Throws when the slips cannot be read, and the push then sends
@@ -79,6 +90,8 @@ export async function pushParcel(parcelId: string, by: string, deps: HandPushDep
   const plans = new Map<string, PushPlan>()
   // A failed slip read throws here, before anything is written or sent.
   const marks = await deps.marksOf(pending.map(item => item.order_id))
+  const stopped = pending.map(item => marks.get(item.order_id)?.stop).find(Boolean)
+  if (stopped) return pending.map(item => ({ orderId: item.order_id, orderName: item.order_name, status: 'failed', message: stopped }))
   for (const item of pending) plans.set(item.id, handPlan(await deps.readOrder(item.order_id), carrier, number, marks.get(item.order_id) ?? null))
   const refused = pending.filter(item => plans.get(item.id)!.kind === 'refuse')
   if (refused.length) {
@@ -95,7 +108,12 @@ export async function pushParcel(parcelId: string, by: string, deps: HandPushDep
 
   // 2. One order at a time. Only a fresh read decides the outcome: a mutation may land although its response was lost.
   const results: PushResult[] = []
-  for (const item of pending) results.push(await pushRow(item, plans.get(item.id) as SendPlan, carrier, number, deps))
+  const members = pending.map(item => item.order_id)
+  for (const item of pending) {
+    const last = results.at(-1)
+    results.push(last?.blocked ? { ...last, orderId: item.order_id, orderName: item.order_name }
+      : await pushRow(item, plans.get(item.id) as SendPlan, carrier, number, deps, { members }))
+  }
   if (results.some(result => result.status === 'fulfilled')) await guard('dispatch markPushed write failed', () => deps.store.markPushed(parcelId, by, deps.now(), { carrier, number }))
   await audit(deps, parcelId, results.every(result => result.status === 'fulfilled') ? 'dispatch.pushed' : 'dispatch.failed', { tracking: number, carrier, orders: results.map(result => ({ order: result.orderName, status: result.status })) }, by)
   return results
@@ -105,15 +123,18 @@ export type SendPlan = Exclude<PushPlan, { kind: 'refuse' }>
 /** One order of a parcel, already checked: claim its row, send the fulfilment at most once, and let only a re-read
  * decide the outcome. Never throws. Shared by the push and the scan (D191). `beside`: the caller's own writes that depend
  * only on the outcome, sent together with the row's result (the scan's parcel mark and history row). */
-export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps, step: NextStep = LIST_STEP, beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>, boxes: readonly string[] = [], source?: string): Promise<PushResult> {
+export async function pushRow(item: ParcelOrderRow, plan: SendPlan, carrier: Carrier, number: string, deps: PushDeps,
+  parcel: { members: string[]; source?: string; boxes?: readonly string[] }, step: NextStep = LIST_STEP,
+  beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>): Promise<PushResult> {
+  const { boxes = [], source, members } = parcel
   const requestId = deps.newId()
   // A claim that throws is the one store call before anything is sent, so saying nothing went out is true —
   // and skipping to the next order keeps an earlier order's fulfilment, markPushed and audit event.
   let claimed: boolean
   try {
     if (deps.store.claimTracking) {
-      const answer = await deps.store.claimTracking(item, requestId, deps.now(), number, carrier, boxes, source)
-      if (answer === 'blocked') return { orderId: item.order_id, orderName: item.order_name, status: 'failed', message: 'This booking was cancelled or changed. Do not send this parcel. Check Dispatch.' }
+      const answer = await deps.store.claimTracking({ item, requestId, now: deps.now(), number, carrier, boxes, source, members })
+      if (typeof answer === 'object') return { orderId: item.order_id, orderName: item.order_name, status: 'failed', blocked: true, message: answer.blocked }
       claimed = answer === 'claimed'
     } else claimed = await deps.store.claim(item.id, requestId, deps.now())
   }

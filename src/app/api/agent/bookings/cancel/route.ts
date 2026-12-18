@@ -2,7 +2,7 @@ import { JOB_HEADERS as headers, authorized, bad, failure, readBody } from '@/li
 import { scanCarrier } from '@/lib/dispatch/scan-plan'
 import { serverEnv } from '@/lib/env'
 import { ownerNote, requestCancel } from '@/lib/flow/cancels'
-import { latestOwnerCancels, warnPacked } from '@/lib/flow/owner-cancel'
+import { ownerCancelFor, warnPacked } from '@/lib/flow/owner-cancel'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import type { SlipStrip } from '@/lib/slips/types'
@@ -12,13 +12,13 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
-  if (!serverEnv.ownerCancel) return new Response(null, { status: 404, headers })
+  if (!serverEnv.allowOwnerCancel) return new Response(null, { status: 404, headers })
   if (!authorized(request)) return new Response(null, { status: 401, headers })
   let body
   try { body = await readBody(request) } catch (error) { return failure(error) }
   const { order, number: expected } = body, note = ownerNote(body.note)
   if (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 1 || order > 2_147_483_647) return bad('Send an order number from 1 to 2147483647.')
-  if (expected !== undefined && (typeof expected !== 'string' || !/^X[0-9A-Z]{5,29}$/.test(expected))) return bad('Send the DTDC X number as printed.')
+  if (typeof expected !== 'string' || !/^X[0-9A-Z]{5,29}$/.test(expected)) return bad('Send the DTDC X number as printed.')
   if (!note) return bad("Send a reason of 1 to 40 characters. Use A-Z, a-z, spaces and - ' , . only. No digits or @.")
   const name = `Qimati${order}`
   const success = (number: string, state = 'requested') => Response.json({ ok: true, order, number, state }, { headers })
@@ -30,17 +30,16 @@ export async function POST(request: Request) {
     if (error) return bad('The slip could not be read. Try again.', 503)
     if (!row) return missing()
     const strip = row.strip as SlipStrip, tracking = strip.tracking, number = tracking?.number
-    if (expected && number && number !== expected) return missing()
     if (strip.ridesOn) return bad(`${name} rides in Qimati${strip.ridesOn.order}'s parcel. Nothing was cancelled.`, 409)
     if (strip.dTracking || number?.startsWith('D')) return bad(`${name} has a hand-written D sticker. Loupe can only cancel DTDC X bookings.`, 409)
     if (tracking?.courier === 'Delhivery' || (!tracking?.courier && strip.carrier === 'Delhivery')) return bad(`${name} is with Delhivery. Only DTDC X bookings can be cancelled here.`, 409)
+    if (number && number !== expected) return missing()
     const replay = async () => {
-      const target = expected || number || strip.ownerCancel?.number
-      if (!target || (!number && !tracking?.cancelled?.includes(target))) return missing()
-      const previous = (await latestOwnerCancels([row.order_id], target)).get(row.order_id)
+      if (!number && !tracking?.cancelled?.includes(expected)) return missing()
+      const previous = await ownerCancelFor(row.order_id, expected)
       if (!previous || previous.note !== note) return missing()
-      if (number || strip.ownerCancel?.number === target) await warnPacked(order, target, note, previous)
-      return success(target, previous.state)
+      if (number || strip.ownerCancel?.number === expected) await warnPacked(order, expected, note, previous)
+      return success(expected, previous.state)
     }
     if (!number) return tracking?.cancelled?.length ? await replay() : missing()
     if (strip.roll || scanCarrier(number, tracking.courier) !== 'DTDC' || tracking.cancelled?.includes(number)) return missing()
@@ -53,7 +52,8 @@ export async function POST(request: Request) {
       await warnPacked(order, number, note)
       return success(number)
     }
-    if (state === 'busy') return bad(`${name}: a scan is fulfilling it right now. Nothing was cancelled.`, 409)
+    if (state === 'busy') return bad('A fulfilment with this number was attempted and its result is not known. Check the order in Shopify.', 409)
+    if (state === 'printing') return bad('A page of this order is printing. Try again in a minute.', 409)
     if (state.startsWith('club:')) return bad(`${name} carries ${state.slice(5).split(',').map(n => 'Qimati' + n).join(', ')}. Nothing was cancelled.`, 409)
     if (state === 'already' || state === 'unknown') return await replay()
     return bad(`${name}'s parcel may already be with DTDC. Nothing was cancelled.`, 409)

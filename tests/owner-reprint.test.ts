@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { addressKey } from '@/lib/slips/dtdc'
+import { order, printWorld, seedRow, T0 } from './helpers/print-world'
+import type { SlipBatchRow } from '@/lib/slips/types'
+
+const m = vi.hoisted(() => ({
+  loadBatch: vi.fn(), rowsOf: vi.fn(), loadRowByNumber: vi.fn(), waitingOrders: vi.fn(), slipPaper: vi.fn(),
+  readOrders: vi.fn(), reportProgress: vi.fn(), setProgress: vi.fn(), record: vi.fn(), recordLeftOut: vi.fn(),
+  paperWatchOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
+}))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/auth/authorize', () => ({ actorFor: () => 'desk', requireOperatorForAction: async () => ({}), NotAuthorisedError: class extends Error {} }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {} }))
+vi.mock('@/lib/shopify/slip-orders', () => ({ ...m, slipShopifyError: (error: Error) => error.message }))
+vi.mock('@/lib/slips/store', () => m)
+vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: () => true }))
+vi.mock('@/lib/print-relay/client', () => m)
+vi.mock('@/lib/slips/paper-watch', async original => ({
+  ...await original<typeof import('@/lib/slips/paper-watch')>(), livePaperDeps: () => ({}), reconcilePaper: async () => ({ alive: true }),
+}))
+import { GET as single } from '@/app/api/slips/order/[number]/route'
+import { GET as batch } from '@/app/api/slips/[batch]/route'
+import { confirmPaper } from '@/lib/slips/paper-watch'
+
+const id = '12345678-1234-1234-1234-123456789abc', request = new Request('https://test.invalid/')
+const one = () => single(request, { params: Promise.resolve({ number: '1' }) })
+const words = 'DTDC booking cancelled (Porter). Do not book.'
+const number = 'X1000000001'
+const own = order(1)
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  m.waitingOrders.mockResolvedValue(new Set())
+  m.slipPaper.mockResolvedValue('on')
+  m.readOrders.mockResolvedValue([own])
+  m.reportProgress.mockResolvedValue(undefined)
+})
+afterEach(() => vi.unstubAllEnvs())
+
+it.each([false, true])('recovers an instruction-only release and marks In progress at the right time (watch %s)', async watched => {
+  m.paperWatchOn.mockReturnValue(watched)
+  const w = printWorld({ open: [own] })
+  seedRow(w, own, { carrier: 'DTDC', ownerCancel: { number, note: 'Porter' }, tracking: { number: '', addressKey: '', cancelled: [number] } })
+  const row = w.row(1)
+  const stored: SlipBatchRow = { id, printed_at: T0.toISOString(), printed_by: 'pc', acked_at: null, from_number: null, order_count: 1, rows: [],
+    pages: [{ id: 'p', order_id: own.id, order_number: 1, kind: 'released', detail: { bare: true }, booked_number: null, printed_at: T0.toISOString(), printed_mark: 'PACK' }] }
+  m.loadBatch.mockResolvedValue(stored)
+  m.rowsOf.mockResolvedValue([row])
+  m.loadRowByNumber.mockResolvedValue(row)
+  const res = await batch(request, { params: Promise.resolve({ batch: id }) })
+  expect(res.status).toBe(200)
+  expect(await res.text()).toContain(words)
+  expect(m.ackBatch).not.toHaveBeenCalled()
+  expect(m.closeUnprintable).not.toHaveBeenCalled()
+  expect(m.recordLeftOut).not.toHaveBeenCalled()
+  if (watched) {
+    expect(m.reportProgress).not.toHaveBeenCalled()
+    m.slipPaper.mockResolvedValueOnce('not yet')
+    expect((await one()).status).toBe(409)
+    await confirmPaper(id, 'pc', 'paper', {}, { ...m, load: m.loadBatch, rows: m.rowsOf, claim: async () => true, clearPending: vi.fn() })
+  }
+  expect(m.reportProgress).toHaveBeenCalledTimes(1)
+  expect(m.setProgress).toHaveBeenCalledWith(own.id, 'marked', null)
+  const copy = await one()
+  expect(copy.status).toBe(200)
+  const html = await copy.text()
+  expect(html).toContain(words)
+  expect(html).not.toContain(number)
+  m.waitingOrders.mockResolvedValue(new Set([own.id]))
+  expect((await one()).status).toBe(409)
+})
+
+it.each(['single', 'batch', 'resend'])('checks the chosen label again immediately before rendering a %s reprint', async kind => {
+  const w = printWorld({ open: [own] })
+  const resent = [{ number, at: T0.toISOString() }]
+  seedRow(w, own, { carrier: 'DTDC', tracking: { number, addressKey: addressKey(own), ...(kind === 'resend' ? { resent } : {}) } })
+  const row = w.row(1), next = 'X1000000002'
+  m.loadRowByNumber.mockResolvedValue(row)
+  m.loadBatch.mockResolvedValue({ id, printed_at: T0.toISOString(), printed_by: 'pc', acked_at: T0.toISOString(), rows: [],
+    pages: [{ order_id: own.id, kind: kind === 'resend' ? kind : 'slip', detail: {}, booked_number: number }] })
+  if (kind !== 'single') m.rowsOf.mockResolvedValueOnce([row])
+  const tracking = kind === 'resend' ? { number: 'X1000000003', resent: [...resent, { number: next }] } : { number: next, cancelled: [number] }
+  m.rowsOf.mockResolvedValueOnce([{ ...row, strip: { ...row.strip, tracking } }])
+  const res = kind === 'single' ? await one() : await batch(request, { params: Promise.resolve({ batch: id }) })
+  expect(res.status).toBe(200)
+  const html = await res.text()
+  expect(html).not.toContain(number)
+  expect(html).not.toContain(next)
+  expect(html).toContain('Do not send with this slip.')
+})

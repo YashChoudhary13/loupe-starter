@@ -5771,22 +5771,27 @@ that would club wait together for the youngest. From 16:20 IST (the 16:30 cutoff
 everything due. A person’s print and pages already in the queue go through as before. Print slips lists the waiting
 order numbers. The switch takes whole minutes and defaults to off when unset, blank, zero or invalid.
 
-### D222 — Keep owner-cancelled DTDC bookings out of hand-over (2026-12-18)
+### D222 — Stop a DTDC booking before hand-over (2026-12-18)
 
-Owner, 18 Dec 2026. With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` stops an unsettled, unfulfilled
-Loupe DTDC X booking of any age. Send `order`, `note` and preferably `number`. Only a retry with the original X
-is bound to that booking. Replays report the actual queue state. Reasons take 1–40 ASCII letters, spaces,
-hyphens, apostrophes, commas or periods after trimming spaces. Use operational reasons only, never customer details.
+With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` stops one unsettled, unfulfilled Loupe DTDC X
+booking of any age. Read the slip first. Send `order`, the exact `number` and `note`. Retry with the same three
+values to read the queue state. Never substitute a later booking. Use an operational reason of 1–40 ASCII
+letters, spaces, hyphens, apostrophes, commas or periods after trimming spaces. Never include customer details.
 
-The slip stores `ownerCancel` alongside the permanent cancelled-number history. Automatic pages print
-“DTDC booking cancelled (<reason>). Do not book.” The order stays outside clubs. Only an admin choosing
-Change courier clears the instruction, in the transaction that queues that page. The cancelled X stays blocked.
-Cancellation, rider changes, booking writes and final tracking claims lock the slip. A pushing or fulfilled claim,
-riders, other listed orders or multiple boxes prevent cancellation. A late courier answer goes to stale cancellation.
-A replacement Hand receipt must use another courier and is refused once DTDC pickup is known.
+Loupe never fulfils a stopped order. Every dispatch path checks the whole parcel before sending and under
+lock, including the orders a scan will add later. QC leaves the order separate. A working page, unanswered
+booking reference, club, extra box, active or completed push, or failed send attempt prevents cancellation.
+Check uncertain sends in Shopify. A pre-send refusal alone does not count as an attempt.
 
-The hold list shows the reason and old X once, retaining any ordinary hold for a switch-off reprint. Open orders
-keep the instruction on later lists. After the day's snapshot or from 16:31 IST, the team gets one alert per X
-to pull the parcel. Stored lists stay unchanged. Apply the migration with db-push and verify the RPCs on a copy
-before enabling. Unset closes the route and uses the original booking and claim paths. Disabling after use leaves
-the queue and history intact and suspends the protection against automatic booking.
+The stop and permanent cancelled-number history are saved together. Pages and reprints show the instruction
+without a label and follow the usual paper and In progress rules. Only an admin using Change courier clears
+the stop and queues a new page atomically. The old X stays cancelled. Alternatively the owner can fulfil
+outside Loupe. The watcher settles a fully fulfilled slip as usual. The cancellation stays on its window’s
+safety list. Only open orders carry forward. Stored lists preserve ordinary holds and Keep back instructions.
+
+From 16:31 IST or after the day’s snapshot, the team gets one alert per X to pull the parcel. The route tries
+immediately. The three-minute number-cancels job recovers missing alerts across days, even for settled cancels.
+
+Verify the migration and races on a database copy before rollout. Use one setting across all workers.
+`on` opens the route and enforces stops. `guard` returns 404 and keeps all protections, alerts and displays.
+Other settings use the original paths. **After the first real stop, never go below `guard`.**

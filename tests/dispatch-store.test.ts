@@ -22,7 +22,7 @@ describe('staging', () => {
   it('D222: staging a normalised X cannot bypass the locked check on Push', async () => {
     vi.stubEnv('OWNER_CANCEL', 'on')
     try {
-      db.queue.push({ data: null }, { data: { id: solo.id } }, { error: null }, { error: null }, { data: solo }, { error: null })
+      db.queue.push({ data: null }, { data: [] }, { data: { id: solo.id } }, { error: null }, { error: null }, { data: solo }, { error: null })
       await stageTracking({ orderId: '1', orderName: 'Qimati1', tracking: ' x1234 567 ', by: 'desk' })
       db.rpc.mockResolvedValueOnce({ data: 'blocked' })
       const fulfil = vi.fn()
@@ -32,6 +32,17 @@ describe('staging', () => {
       expect(results[0].status).toBe('failed')
       expect(db.rpc).toHaveBeenCalledWith('flow_claim_tracking', expect.objectContaining({ p_number: solo.tracking_number, p_source: null }))
       expect(fulfil).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
+  it.each(['on', 'guard'])('D222: staging and grouping check the whole parcel before writing (%s)', async mode => {
+    vi.stubEnv('OWNER_CANCEL', mode)
+    try {
+      const stop = { order_id: solo.orders[0].order_id, order_number: 1, stop: { note: 'Porter' } }
+      const words = 'Qimati1: DTDC booking cancelled (Porter). Ask the owner.'
+      db.queue.push({ data: null }, { data: [stop] }, { data: null }, { data: [stop] }, { data: null }, { data: [stop] })
+      for (const tracking of ['123456789012', 'X1']) await expect(stageTracking({ orderId: '1', orderName: 'Qimati1', tracking, by: 'desk' })).rejects.toThrow(words)
+      await expect(groupOrder({ primaryOrderId: '2', primaryOrderName: 'Qimati2', orderId: '1', orderName: 'Qimati1', by: 'desk' })).rejects.toThrow(words)
+      expect(db.calls.filter(call => ['insert', 'update', 'delete'].includes(call.method))).toEqual([])
     } finally { vi.unstubAllEnvs() }
   })
   it('rejects a bad number before touching the database', async () => {
@@ -144,6 +155,21 @@ describe('listing', () => {
 })
 describe('grouping and claiming', () => {
   it('refuses to group an order with itself', async () => { await expect(groupOrder({ primaryOrderId: '1', primaryOrderName: 'Qimati1', orderId: '1', orderName: 'Qimati1', by: 'op' })).rejects.toThrow(/itself/) })
+  it('D222: an unconfirmed Shopify send keeps the claim time, number and members for the cancel check', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      db.queue.push({ data: solo })
+      db.rpc.mockResolvedValueOnce({ data: 'claimed' })
+      const fulfil = vi.fn().mockResolvedValue({ id: 'sent' })
+      const readOrder = vi.fn().mockResolvedValueOnce(shopOrder(1)).mockRejectedValueOnce(new Error('read failed'))
+      const now = new Date('2026-12-18T09:00:00Z')
+      const result = await pushParcel(solo.id, 'desk', { store: supabasePushStore(), readOrder, marksOf: async () => new Map(), fulfil, now: () => now, newId: () => 'req' },
+        { carrier: 'DTDC', tracking: solo.tracking_number, orderIds: [solo.orders[0].order_id] })
+      expect(fulfil).toHaveBeenCalledOnce()
+      expect(result[0].status).toBe('failed')
+      expect(did('dispatch_parcel_orders', 'update').map(c => c.args[0])).toEqual([{ status: 'failed', error: result[0].message, finished_at: now.toISOString() }])
+    } finally { vi.unstubAllEnvs() }
+  })
   it('claims staged, failed, or a push stuck for two minutes — nothing else', async () => {
     db.queue.push({ data: { id: 'r1' } })
     expect(await supabasePushStore().claim('r1', 'req-1', new Date('2026-09-21T06:02:00.000Z'))).toBe(true)
