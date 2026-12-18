@@ -111,6 +111,10 @@ describe('the rules on made-up trails', () => {
     expect(dtdcProof(dtdc('booked_at_hub', ev('softdata_upload', 0), ev('booked_at_hub', 420), ev('pickup_completed', 400)), T0)).toEqual({ proven: true, at: T0 + 400 * 60_000, by: 'pickup_completed' })
     expect(dtdcProof(dtdc('softdata_upload'), T0)).toEqual({ proven: false, why: 'waiting' })
   })
+  it('a softdata_update beside the pickup scan (X1011887355, 17 Dec) neither proves nor blocks', () => {
+    expect(dtdcProof(dtdc('booked_at_hub', ev('softdata_upload', 0), ev('pickup_scheduled', 0), ev('softdata_update', 421), ev('pickup_completed', 422), ev('booked_at_hub', 530)), T0)).toEqual({ proven: true, at: T0 + 422 * 60_000, by: 'pickup_completed' })
+    expect(dtdcProof(dtdc('pickup_scheduled', ev('softdata_upload', 0), ev('softdata_update', 421)), T0)).toMatchObject({ proven: false })
+  })
   it('a type on neither list is unknown: never proof, flagged, with the proof beside it when there is one', () => {
     expect(dtdcProof(dtdc('pickup_completed', ev('softdata_upload', 0), ev('picked_by_partner', 300), ev('pickup_completed', 310)), T0)).toEqual({ proven: false, why: 'unknown', unknown: ['picked_by_partner'], at: T0 + 310 * 60_000, by: 'pickup_completed' })
     expect(dtdcProof(dtdc('softdata_upload', ev('softdata_upload', 0), ev('pickup_rescheduled', 300)), T0)).toEqual({ proven: false, why: 'unknown', unknown: ['pickup_rescheduled'] })

@@ -31,8 +31,9 @@ export const DTDC_PROOF: ReadonlySet<string> = new Set(['pickup_completed', 'boo
 export const DTDC_PRE_PICKUP: ReadonlySet<string> = new Set(['softdata_upload', 'pickup_awaited', 'pickup_scheduled', 'assigned_to_hub', 'pickup_accepted', 'pickup_arrival', 'not_picked_up'])
 /** Not proof: the pre-pickup events, and after a failed delivery, at the delivery branch, always followed there by another
  * try (9 trails): `return_to_branch`, `rtb_manifested` and `Unable to Deliver Today`; seen only after a proof, they never
- * prove. */
-export const DTDC_NOT_PROOF: ReadonlySet<string> = new Set([...DTDC_PRE_PICKUP, 'return_to_branch', 'rtb_manifested', 'Unable to Deliver Today'])
+ * prove. `softdata_update` (X1011887355, 17 Dec, a minute before its `pickup_completed`): the booking's data changed at
+ * the pickup; it neither proves nor blocks, and alone it is not a pre-pickup trail, so nothing is cancelled on it. */
+export const DTDC_NOT_PROOF: ReadonlySet<string> = new Set([...DTDC_PRE_PICKUP, 'return_to_branch', 'rtb_manifested', 'Unable to Deliver Today', 'softdata_update'])
 /** A booking cancelled at DTDC (X1011864850 and 22 numbers of the series): never proof, whatever else the trail says. */
 export const DTDC_BLOCK: ReadonlySet<string> = new Set(['cancelled'])
 /** Seen only as DTDC's top-level `status` (18 parcels whose last event is `accept`). */
