@@ -54,7 +54,7 @@ export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<str
   if (!serverEnv.ownerCancel || !base.clubs.size) return base.clubs
   // Never cache stops or mutate the cached membership.
   const { data, error, count } = await supabaseServer().from('slip_prints').select('order_id', { count: 'exact' })
-    .eq('shop_domain', new ShopifyClient().config.storeDomain).is('settled_at', null).not('strip->ownerCancel', 'is', null)
+    .eq('shop_domain', new ShopifyClient().config.storeDomain).not('strip->ownerCancel', 'is', null)
   if (error || (count != null && count !== data?.length)) throw new Error('QC could not check cancelled bookings. Reload and try again.')
   return data?.length ? clubsOf(base.open, new Set([...base.apart, ...data.map(row => row.order_id)])) : base.clubs
 }

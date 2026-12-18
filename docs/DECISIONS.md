@@ -5790,11 +5790,21 @@ unbooked orders in its `with` or `heldWith`. A separate live booking takes prece
 alone cannot reclaim an order with booking history, a pending placement page or a ride elsewhere.
 `parcelOf` alone adds nobody.
 
-Shopify must confirm every member is unfulfilled. A missing slip, a settled member, an unknown or
+Shopify must confirm every member is unfulfilled. At the query cap assume the answer is incomplete,
+even without a next page. The request returns `unknown` at 10 fulfilment orders or 50 fulfilments.
+The watcher defers settlement at 10 of either. A missing slip, a settled member, an unknown or
 partial status, a standing fulfilment, an extra box or a working page blocks the stop. Loupe locks
 the proposed slips in order ID order, checks the roster again and refuses any change. One transaction
 queues the DTDC cancellation, records `cancel.requested` with actor and roster, retires the X and
 writes the same stop and roster on all slips. Existing rides stay intact. The block starts immediately.
+
+In that transaction retire open send, scan and handover instructions with the normal resolution
+and `flow.alert_resolved` event. Keep other orders and labels in the same morning digest. Keep
+pickup warnings but replace obsolete fulfilment directions with an owner check. After locking
+the slips, pages and send attempts, the stop takes the shop’s exclusive `dispatch-alerts` advisory
+lock before updating alert rows. Inserts of those instructions take the shared lock and read stops
+without locking slips. First delivery and retries reread the stored words. Day reads alerts after
+the slips. The next morning skips stopped members even if Shopify still shows them open.
 
 An unanswered booking request blocks the stop for 30 minutes. After that, check the reference with
 DTDC before retrying with `resolved: true`. Loupe audits the reference and page. Guarded sends have
@@ -5811,7 +5821,8 @@ Paper, the hold-list tab and Day put the owner’s instruction first. On the sam
 each member on hold, unpaid, partly fulfilled, already fulfilled or cancelled in Shopify. Take
 cancelled members’ pieces out. These warnings and pickup status are part of the confirmation
 fingerprint. A changed list is due for checking again. A stale confirmation is refused. The
-ordinary snapshot and the PC’s one automatic copy stay unchanged.
+ordinary snapshot and the PC’s one automatic copy stay unchanged. If a member cannot be read,
+Day keeps the box and unrelated work visible and says “Qimati<n>: could not be read. Ask the owner.”
 If the label read fails or is incomplete, ask the owner before handing anything to DTDC. The PC
 prints one warning copy. Loupe preserves the ordinary holds and retries the missing labels. Print
 the complete copy and check the current instructions on paper before confirming in Dispatch.
@@ -5819,7 +5830,9 @@ the complete copy and check the current instructions on paper before confirming 
 A scan of the X or a member barcode stops. Typed sends, By hand in Loupe, automatic fulfilment,
 Change courier, Add box, Send again, booking and joining another parcel are blocked. A page that
 prints shows only STOP and the reason. Its frozen receipt consumes no address, hold, take-out,
-placement or item change. Even a batch made before the stop cannot mark a stopped order In progress.
+placement or item change. A printed page, including a quiet release, keeps its claim through
+finalisation. A stop seeing that claim returns the printing refusal. Slip and progress writes
+check the stop under the slip row lock, and a refused slip write skips Shopify progress.
 With automatic fulfilment live, Loupe rereads the member’s stop immediately before releasing
 its Shopify holds. A stopped or unreadable member gets no release.
 
@@ -5828,7 +5841,8 @@ the box from the packed stack. The cancellation job recovers missed alerts acros
 for pickup evidence even before cutoff. A DTDC refusal, pickup or later tracking status takes
 precedence across the box, including queued alert retries. The instruction becomes
 “Qimati<n>: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.”
-An unavailable courier service alone gives no evidence of pickup.
+Only an explicit DTDC refusal for that X or tracking at pickup or later counts. Rate limits,
+unreadable answers and ambiguous or unrelated failures follow the ordinary fault retry path.
 
 #### Sending by hand
 
@@ -5842,8 +5856,11 @@ An unavailable courier service alone gives no evidence of pickup.
 
 A Shopify cancellation follows the ordinary R5.2 ending. The watcher drops waiting work with
 reason `cancelled` and writes `settled_at`. A full fulfilment settles with reason `fulfilled`.
-Neither member needs another watcher visit. The last settlement resolves the late alert and
-cancels its retries. The remaining open members stay stopped and the X stays blocked permanently.
+Before acting on settlement the watcher rereads the stopped X and request time. A change defers
+the member to the next tick. The settlement update checks the same identity under the slip lock.
+The last settlement resolves the late alert and cancels its retries. If Shopify reverses fulfilment,
+the permanent stop still excludes the order from QC clubs. The watcher checks changed settled
+members for a later cancelled-X mismatch without reopening work. There is no undo.
 
 #### Rollout and limits
 
@@ -5852,8 +5869,11 @@ across all workers. Unset preserves the original behaviour at `5d375c4`. `on` ac
 `guard` returns 404 for new requests and keeps the protections, displays and alert recovery.
 **After the first real stop, never go below `guard`.**
 
-A stop committed while a print run is already rendering cannot recall that paper. An alert
-already in flight cannot be recalled. Own pickup and Porter fulfilments without a recognised
+Shopify can still release a hold if a stop commits between the last read and the release mutation.
+The final send claim blocks fulfilment. A stop cannot recall paper already rendering, an alert
+in flight or a Shopify progress request already sent. Printed claims expire after five minutes
+to allow recovery from a dead worker. The worker checks its time before each progress request.
+Own pickup and Porter fulfilments without a recognised
 courier name count under no courier on Day. Shopify reads and local locks are
 separate, so outside changes can race a request. A guarded scan rechecks rides under the claim lock
 and refuses either rider query at 50 rows. If a staged partner was excluded, ungroup it before

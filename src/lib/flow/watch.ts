@@ -58,7 +58,7 @@ export interface WatchDeps {
   oldHoldRows(): Promise<WatchRow[]>
   /** When a print request last printed, or null. */
   lastPrintAt(): Promise<string | null>
-  saveRow(orderId: string, patch: { held_at?: string; settled_at?: string }): Promise<void>
+  saveRow(orderId: string, patch: { held_at?: string; settled_at?: string }, expected?: WatchRow['strip']['ownerCancel']): Promise<void>
   /** ED (lead): the orders with an `added` page still to print, and those with one printed since `printedSince`. */
   addedPages(printedSince: string): Promise<{ waiting: string[]; printed: string[] }>
   /** ED, the heal: the unsettled rows flagged `edited`, and the unsettled rows of these orders, as `rowsOf` gives them. */
@@ -119,7 +119,7 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date):
       return answer === 'raised'
     }
     case 'held': await deps.saveRow(row.order_id, { held_at: action.at }); return true
-    case 'settle': await deps.saveRow(row.order_id, { settled_at: action.at }); return true
+    case 'settle': await deps.saveRow(row.order_id, { settled_at: action.at }, row.strip.ownerCancel); return true
     case 'edited': await deps.markEdited(row.order_id, action.on); return true
   }
 }
@@ -149,7 +149,7 @@ async function ask(row: WatchRow, { courier, numbers }: Extract<Action, { do: 'a
 /** `clock` is wall time, for the lease only; `now` is the tick's time for every rule. */
 export async function watch(now: Date, deps: WatchDeps, options: { token?: string; clock?: () => number } = {}): Promise<WatchOutcome> {
   const { token = randomUUID(), clock = Date.now } = options, started = clock()
-  let outOfTime = false
+  let outOfTime = false, stopChanged = false
   const at = now.toISOString()
   const outcome: WatchOutcome = { at, read: 0, swept: null, changed: 0, failed: [] }
   if (!(await deps.claim(token, at, new Date(now.getTime() + LEASE_MS).toISOString()))) return { ...outcome, skipped: true }
@@ -187,7 +187,14 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
       const changed: Action[] = []
       let waits = false, stays = false
       try {
-        for (const action of react(row, order, now, ctx)) {
+        const actions = react(row, order, now, ctx)
+        if (serverEnv.ownerCancel && actions.some(action => action.do === 'settle')) {
+          // Check before even dropping pages or raising a mismatch. Leave both cursors in place for a fresh judgement next tick.
+          const current = (await deps.rowsOf([row.order_id])).find(r => r.order_id === row.order_id)
+          const stop = current?.strip.ownerCancel, read = row.strip.ownerCancel
+          if (!current || stop?.number !== read?.number || stop?.at !== read?.at) { stopChanged = true; return }
+        }
+        for (const action of actions) {
           if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
           if (stays && action.do === 'queue' && action.kind === 'club' && action.order) continue // re-check 4: its riders stay on a number that did not go
           const done = await apply(row, action, deps, now)
@@ -235,11 +242,11 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
       const rows = (await deps.sweepRows({ days: [windowDay(now), windowDay(dayAgo)], printedSince: new Date(dayAgo.getTime() - 86_400_000).toISOString() })).filter(row => !done.has(row.order_id))
       outcome.swept = rows.length
       await run(rows)
-      if (outcome.failed.length === before) await deps.setStamp(KEYS.sweep, at) // a failed row is swept again next tick
+      if (!stopChanged && outcome.failed.length === before) await deps.setStamp(KEYS.sweep, at) // a failed row is swept again next tick
     }
     // ponytail: an order that fails on every tick holds the cursor back, so the read window grows and Dispatch shows the
     // watcher red after 15 minutes with the failure named (hard rule 4: a human looks). Per-order cursors if that ever bites.
-    if (!outcome.failed.length) await deps.setStamp(KEYS.cursor, at)
+    if (!stopChanged && !outcome.failed.length) await deps.setStamp(KEYS.cursor, at)
     return outcome
   } finally {
     await deps.free(token).catch(cause => console.error('order watch lease not freed', cause))
@@ -315,7 +322,12 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     updatedSince: since => updatedOrderIds(client, since),
     readOrders: ids => readFlowOrders(client, ids),
     rowsOf: async ids => {
-      const rows = await byIds(ids), on = unique(rows.flatMap(row => (row.strip.ridesOn ? [row.strip.ridesOn.order] : [])))
+      // Only the changed-id pass revisits permanent stops after settlement, including BASELINE members.
+      const rows = serverEnv.ownerCancel
+        ? (await Promise.all(chunks(ids).map(part => read<WatchRow>(prints(ROW + ',settled_at').in('order_id', part))))).flat()
+          .filter(row => row.strip.ownerCancel || (!row.settled_at && row.mark !== 'BASELINE'))
+        : await byIds(ids)
+      const on = unique(rows.flatMap(row => (row.strip.ridesOn ? [row.strip.ridesOn.order] : [])))
       const carrying = (await Promise.all(chunks(on).map(part => read<WatchRow>(unsettled().in('order_number', part))))).flat()
       return complete([...new Map([...rows, ...carrying].map(row => [row.order_id, row])).values()])
     },
@@ -341,8 +353,16 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       const [last] = await read<{ printed_at: string }>(db().from('slip_batches').select('printed_at').eq('shop_domain', shop).order('printed_at', { ascending: false }).limit(1))
       return last?.printed_at ?? null
     },
-    saveRow: async (orderId, patch) => {
-      const { error } = await db().from('slip_prints').update(patch).eq('shop_domain', shop).eq('order_id', orderId)
+    saveRow: async (orderId, patch, expected) => {
+      const write = db().from('slip_prints').update(patch).eq('shop_domain', shop).eq('order_id', orderId)
+      if (serverEnv.ownerCancel && patch.settled_at) {
+        // UPDATE rechecks this predicate after waiting on a concurrent stop's slip lock.
+        const same = expected ? write.contains('strip', { ownerCancel: { number: expected.number, at: expected.at } }) : write.is('strip->ownerCancel', null)
+        const { data, error } = await same.is('settled_at', null).select('id')
+        if (error || data?.length !== 1) throw new Error('Settlement could not be confirmed. Checking again next tick.')
+        return
+      }
+      const { error } = await write
       if (error) throw new Error('The slip row could not be updated.')
     },
     addedPages: async printedSince => {

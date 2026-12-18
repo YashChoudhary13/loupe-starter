@@ -211,9 +211,10 @@ describe('D215, the lead\'s ruling: an order printed PACK because its customer\'
     mocks.env.ownerCancel = true
     mocks.list.mockResolvedValue([same(7314), same(7316), same(7318)])
     expect((await loadClubs()).size).toBe(3)
-    mocks.slips = [{ order_id: gid(7314), order_number: 7314, strip: { ownerCancel: { note: 'Porter' } } }]
+    mocks.slips = [{ order_id: gid(7314), order_number: 7314, settled_at: '2026-12-16', strip: { ownerCancel: { note: 'Porter' } } }]
     mocks.filters.length = 0
     const clubs = await loadClubs(60_000)
+    expect(mocks.filters).not.toContainEqual(['slip_prints', 'is', 'settled_at', null])
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(mocks.filters.filter(f => f[1] === 'select')).toEqual([['slip_prints', 'select', 'order_id', { count: 'exact' }]])
     mocks.slips = []

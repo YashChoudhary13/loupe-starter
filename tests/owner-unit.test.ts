@@ -391,3 +391,12 @@ it('rechecks pickup wording after claiming a queued late alert', async () => {
   expect(result.sent).toBe(1)
   expect(sent).toEqual([headline])
 })
+
+it.each(['fulfillmentOrders', 'fulfillments', 'incomplete'])('rejects a capped or incomplete %s on a listing-only member', async field => {
+  const order = shopOrder(c)
+  if (field === 'incomplete') order.fulfillmentOrdersComplete = false
+  else Object.assign(order, { [field]: Array(field === 'fulfillments' ? 50 : 10).fill({ status: 'CANCELLED' }) })
+  db.read.mockImplementation(async (_, id) => id === gid(c) ? order : shopOrder(a))
+  expect((await (await post(a)).json()).error).toContain('could not confirm Qimati7317')
+  expect(db.rpc).toHaveBeenCalledTimes(1)
+})

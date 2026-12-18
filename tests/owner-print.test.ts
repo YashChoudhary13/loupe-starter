@@ -46,10 +46,29 @@ describe('D222 print queue', () => {
       strip.tracking = { ...strip.tracking!, number: '', cancelled: [number] }
       return result
     }
+    const write = vi.spyOn(w.store, 'setPrinted'), progress = vi.spyOn(w.store, 'setProgress')
     const out = await printSlips('pc', null, w.deps)
+    expect(write).not.toHaveBeenCalled()
+    expect(progress).not.toHaveBeenCalled()
+    expect(w.state.reported).toEqual([])
     expect(out.booked).toEqual({})
     expect(out.rows[0].page?.number).toBeNull()
     expect(slip(out.rows[0], own)).toContain(words)
+  })
+  it.each(['live', 'expired', 'blocked'])('keeps the printed claim through finalisation (%s)', async mode => {
+    const w = printWorld({ open: [own] }), write = w.store.setPrinted
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(+T0)
+    const finish = w.store.finishPrinted = vi.fn(async () => { expect(w.state.reported.length).toBe(mode === 'live' ? 1 : 0) })
+    w.store.setPrinted = async (...args) => {
+      expect(finish).not.toHaveBeenCalled()
+      if (mode === 'expired') clock.mockReturnValue(+T0 + 300_000)
+      return mode !== 'blocked' && write(...args)
+    }
+    try {
+      await printSlips('pc', null, w.deps)
+      expect(finish).toHaveBeenCalledOnce()
+      expect(w.state.reported.length).toBe(mode === 'live' ? 1 : 0)
+    } finally { clock.mockRestore() }
   })
   it.each(['changed', 'cancelled'])('suppresses stale X after the last batch write (%s)', async state => {
     const w = printWorld({ open: [own] })
@@ -186,6 +205,8 @@ it('checks working claims and unresolved references before clearing a live booki
   const cancel = sql.slice(sql.indexOf('create function public.flow_request_cancel'), sql.indexOf('insert into public.number_cancels'))
   expect(cancel).toContain('order by id for update')
   expect(cancel).toContain("v_page.state = 'working'")
+  expect(cancel).toContain("v_page.state = 'printed' and v_page.claim_token is not null")
+  expect(cancel).toContain("v_page.printed_at > clock_timestamp() - interval '5 minutes'")
   expect(cancel).toContain("v_page.asked > clock_timestamp() - interval '30 minutes'")
   expect(cancel).toContain("p_resolved is not true then return 'reference:'")
   expect(sql).toContain("'cancel.reference_resolved'")

@@ -31,6 +31,7 @@ export interface Traveller extends Rider { mark: Mark | 'BASELINE'; strip: SlipS
 export interface WatchRow {
   id: string; order_id: string; order_name: string; order_number: number; mark: Mark | 'BASELINE'; strip: SlipStrip; printed_at: string; window_day?: string | null
   held_at: string | null; address_key: string | null; lines: readonly StoredLine[] | null; riders?: readonly Rider[]; parcelCancelled?: readonly string[]
+  settled_at?: string | null
   travellers?: readonly Traveller[]
   /** D215: when the page that booked each live number printed, read only with AUTO_FULFIL on; a number not in it never waits. */
   booked?: Readonly<Record<string, string>>
@@ -171,6 +172,10 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   const stopped = guardStops() && row.strip.ownerCancel
   if (row.mark === 'BASELINE' && !stopped) return [] // printed before Loupe: no slip, no number of Loupe's
   const at = now.toISOString(), printed = Date.parse(row.printed_at)
+  // At either first:10 boundary another hold or cancelled-X fulfilment could be hidden.
+  if (stopped && (fresh.fulfillmentOrdersComplete === false || fresh.fulfillmentOrders.length >= 10 || fresh.fulfillments.length >= 10)) return []
+  // A later Shopify edit can reverse fulfilment. Only compare new evidence, never reopen work.
+  if (stopped && row.settled_at) return compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom)))
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
   if (stopped && fresh.cancelledAt) return [{ do: 'drop', reason: 'cancelled' },
     ...compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom))), { do: 'settle', at }]

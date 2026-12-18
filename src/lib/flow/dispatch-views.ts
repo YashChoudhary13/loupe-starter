@@ -128,7 +128,7 @@ async function summarise(facts: Awaited<ReturnType<typeof dayFacts>>, open?: Awa
   const units = [...facts.slips, ...open?.slips ?? []].filter(s => s.strip.ownerCancel)
   const known = new Set([...facts.orders, ...open?.orders ?? []].map(o => num(o.name)))
   const missing = [...new Set(units.flatMap(s => s.strip.ownerMembers ?? []).filter(n => !known.has(n)))]
-  const orders = await ownerMembers(missing)
+  const orders = await ownerMembers(missing, undefined, true).catch(() => new Map())
   for (const o of open?.orders ?? []) orders.set(num(o.name), o)
   return daySummaryOf({ ...facts, otherMembers: orders, openStops: open?.slips })
 }
@@ -182,15 +182,16 @@ const RED_ALERTS = (Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => k
 export async function redLists(): Promise<RedRow[]> {
   return (await redWork()).red
 }
-async function redWork() {
-  const table = db().from('number_cancels')
+async function redWork(day?: Promise<unknown>) {
+  const table = db().from('number_cancels'), reading = openFacts()
   const [open, red, address, cancels, alerts] = await Promise.all([
-    openFacts(), openPages(),
+    reading, openPages(),
     // A page being printed this moment is out in seconds; a stuck one comes from openPages.
     db().from('slip_pages').select(PAGE_FIELDS).eq('shop_domain', shop()).eq('kind', 'address').eq('state', 'queued').limit(300),
     (serverEnv.ownerCancel ? table.select(`${CANCEL_FIELDS},owner_pickup`) : table.select(CANCEL_FIELDS))
       .eq('shop_domain', shop()).in('state', ['due', 'working']).not('last_error', 'is', null).limit(300),
-    openAlerts(RED_ALERTS),
+    // Alert retirement commits with the stop. Read after both possible sources of Day stops.
+    serverEnv.ownerCancel ? Promise.all([reading, day]).then(() => openAlerts(RED_ALERTS)) : openAlerts(RED_ALERTS),
   ])
   if (address.error || cancels.error) throw new Error(READ_FAILED)
   const pages = [...red, ...((address.data ?? []) as unknown as SlipPage[]).filter(page => !red.some(other => other.id === page.id))]
@@ -215,7 +216,8 @@ export async function holdView(now = new Date()): Promise<{ day: string; list: H
 /** The Day tab: the summary of a window day and, for today, every red item. `owner` (role admin) gets the Resolved / Not
  * resolved buttons; staff read the same list with no button (lead, 8 Dec). */
 export async function dayView(day: string, owner: boolean, now = new Date()): Promise<{ summary: DaySummary; red: RedRow[] | null }> {
-  const [facts, work] = await Promise.all([dayFacts(day, now), day === istDay(now) ? redWork() : Promise.resolve(null)])
+  const window = dayFacts(day, now)
+  const [facts, work] = await Promise.all([window, day === istDay(now) ? redWork(window) : Promise.resolve(null)])
   const summary = await summarise(facts, work?.open)
   return { summary, red: work && forRole(work.red, owner) }
 }

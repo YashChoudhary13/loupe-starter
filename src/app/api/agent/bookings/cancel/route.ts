@@ -13,6 +13,8 @@ export const runtime = 'nodejs'
 
 interface Member { order_id: string; order_number: number; carrying: boolean; settled: boolean }
 function fulfilment(order: Awaited<ReturnType<typeof readDispatchOrder>>) {
+  // readDispatchOrder asks for ten fulfilment orders and fifty fulfilments.
+  if (!order.fulfillmentOrdersComplete || order.fulfillmentOrders.length >= 10 || order.fulfillments.length >= 50) return 'unknown'
   if (order.fulfillmentStatus === 'FULFILLED') return 'fulfilled'
   if (order.fulfillmentStatus === 'PARTIALLY_FULFILLED' || order.fulfillments.some(f => !['CANCELLED', 'ERROR', 'FAILURE'].includes(f.status))) return 'partial'
   return ['UNFULFILLED', 'IN_PROGRESS', 'ON_HOLD', 'SCHEDULED', 'OPEN'].includes(order.fulfillmentStatus) ? 'unfulfilled' : 'unknown'

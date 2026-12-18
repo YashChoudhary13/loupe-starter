@@ -179,6 +179,11 @@ async function deliver(row: AlertRow, tries: number, deps: AlertDeps): Promise<S
 
 // --- the module's offers ---------------------------------------------------------------------------------------------
 
+// A stop can retire or edit dispatch instructions between insert/claim and delivery.
+const currentAlert = (row: AlertRow, deps: AlertDeps) => row.kind === 'owner_cancel_late' || serverEnv.ownerCancel &&
+  ['still_in_office', 'left_without_scan', 'fulfilled_still_here', 'picked_up_while_cancelling'].includes(row.kind)
+  ? deps.store.get(row.id) : row
+
 /** Stores and sends. Never throws: 'failed' means it could not be stored (bad input or the database). */
 export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised' | 'already' | 'failed'> {
   let alert: NewAlert | null = null
@@ -192,7 +197,10 @@ export async function raise(input: AlertInput, deps: AlertDeps): Promise<'raised
   if (!row) return 'already'
   const stored = row
   await quietly(() => deps.store.record(stored.id, 'flow.alert_raised', { kind: stored.kind, key: stored.key, orders: stored.orders, channels: stored.channels }, ACTOR), `${stored.key} raise not recorded`)
-  try { await deliver(stored, 1, deps) } catch (cause) { console.error(`flow alert ${stored.key} not sent now, the cron will:`, cause instanceof Error ? cause.message : String(cause)) }
+  try {
+    const current = await currentAlert(stored, deps)
+    if (current && !current.resolved_at) await deliver(current, 1, deps)
+  } catch (cause) { console.error(`flow alert ${stored.key} not sent now, the cron will:`, cause instanceof Error ? cause.message : String(cause)) }
   return 'raised'
 }
 
@@ -214,7 +222,7 @@ export async function resendDue(deps: AlertDeps, limit = RESEND_LIMIT): Promise<
         const at = deps.now() // each alert's lease starts at its own claim, not at the run's start
         if (!(await deps.store.claim(row.id, row.tries, at.toISOString(), new Date(at.getTime() + LEASE_MS).toISOString()))) continue
         // Pickup can replace a queued owner instruction after the due read.
-        const current = row.kind === 'owner_cancel_late' ? await deps.store.get(row.id) : row
+        const current = await currentAlert(row, deps)
         if (!current || current.resolved_at) continue
         counts.tried++
         settled = await deliver(current, row.tries + 1, deps)
@@ -264,7 +272,8 @@ export function supabaseAlertStore(): AlertStore {
       return (data?.length ?? 0) === 1
     },
     async save(id, tries, settled) {
-      const { error } = await table().update(settled).eq('id', id).eq('shop_domain', shop()).eq('tries', tries)
+      const write = table().update(settled).eq('id', id).eq('shop_domain', shop()).eq('tries', tries)
+      const { error } = await (serverEnv.ownerCancel ? write.is('resolved_at', null) : write)
       fail('save', error)
     },
     async due(now, limit) {

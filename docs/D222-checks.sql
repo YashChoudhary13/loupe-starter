@@ -4,9 +4,7 @@
 begin;
 set local role service_role;
 
-select count(*) = 0 from public.slip_claim_due(
-  'd222-empty', gen_random_uuid()
-);
+select count(*) = 0 from public.slip_claim_due('d222-empty', gen_random_uuid());
 
 select count(*) = 0 from public.slip_claim_one(
   'd222-empty', gen_random_uuid(), 'gid://shopify/Order/1'
@@ -17,9 +15,7 @@ select count(*) = 0 from public.slip_claim_waiting(
   array['gid://shopify/Order/1']
 );
 
-select count(*) = 0 from public.flow_claim_cancels(
-  'd222-empty', gen_random_uuid()
-);
+select count(*) = 0 from public.flow_claim_cancels('d222-empty', gen_random_uuid());
 
 rollback;
 
@@ -78,8 +74,59 @@ select count(*) = 0 as no_stop from public.number_cancels where shop_domain = 'd
 select count(*) = 0 as unchanged from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
 rollback to club;
 
+-- Printed but still finalising, including a quiet release. Expired reservations cannot block a stop.
+savepoint finishing;
+insert into public.slip_pages(shop_domain,order_id,order_number,kind,state,printed_at,claim_token,created_by)
+values ('d222-r5','gid://shopify/Order/3',3,'released','printed',now(),gen_random_uuid(),'test');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'printing:3' as finishing;
+update public.slip_pages set printed_at = now() - interval '6 minutes' where shop_domain = 'd222-r5';
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'requested' as expired;
+rollback to finishing;
+
+-- Open, retryable instructions before the unit stop, including an unrelated label on the same line.
+insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines,next_try_at)
+select 'd222-r5',k,ky,'Original instruction',ns,array['owner'],words::jsonb,now() from (values
+ ('still_in_office','still_in_office:2',array[2],'["Send it, hold it or cancel it"]'),
+ ('left_without_scan','left_without_scan:1',array[1,3],'["Context","Fulfil it by hand in Dispatch"]'),
+ ('left_without_scan','left_without_scan:morning:d:2',array[2,5,3,10],'["DTDC: Qimati2 + Qimati5 X123456, Qimati3 X123458, Qimati10 X10","Type each number"]'),
+ ('fulfilled_still_here','fulfilled_still_here:morning:d:6',array[6,4],'["DTDC: 2 parcels not picked up","Hand them over"]'),
+ ('picked_up_while_cancelling','picked_up_while_cancelling:DTDC:7:not_sent',array[7],'["Fulfil Qimati7 in Shopify with X123456."]'),
+ ('left_without_scan','left_without_scan:auto:2:X123456:failed',array[2],'["Why: Scan it again."]'),
+ ('mismatch','mismatch:keep',array[1],'["Check the mismatch"]')
+) a(k,ky,ns,words);
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
   p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'requested' as stopped;
+select count(*) = 2 and bool_and(resolution = 'resolved' and resolved_at is not null and next_try_at is null) as retired_dispatch
+  from public.flow_alerts where shop_domain = 'd222-r5' and key in ('still_in_office:2','left_without_scan:1');
+select count(*) = 2 and bool_and(e.actor = a.resolved_by and e.detail->>'key' = a.key and e.detail->>'resolution' = 'resolved') as dispatch_events
+  from public.events e join public.flow_alerts a on a.id = e.entity_id where a.shop_domain = 'd222-r5' and e.event = 'flow.alert_resolved';
+select count(*) = 1 and bool_and(orders = array[3,10] and headline = '2 orders left without the fulfilment scan.'
+  and lines @> '["DTDC: Qimati3 X123458","DTDC: Qimati10 X10"]' and lines::text not like '%X123456%'
+  and next_try_at is not null and resolved_at is null) as mixed_scan from public.flow_alerts where shop_domain = 'd222-r5' and key = 'left_without_scan:morning:d:2';
+select count(*) = 1 and bool_and(orders = array[4] and headline = 'Qimati4 is fulfilled but still here.' and resolved_at is null)
+  as mixed_handover from public.flow_alerts where shop_domain = 'd222-r5' and kind = 'fulfilled_still_here';
+select count(*) = 2 and bool_and(lines::text not like '%Scan it again%' and lines::text not like '%Fulfil Qimati%') as safer_words
+  from public.flow_alerts where shop_domain = 'd222-r5' and key in ('picked_up_while_cancelling:DTDC:7:not_sent','left_without_scan:auto:2:X123456:failed');
+select count(*) = 1 and bool_and(resolved_at is null and lines = '["Check the mismatch"]') as mismatch_kept
+  from public.flow_alerts where shop_domain = 'd222-r5' and kind = 'mismatch';
+with late as (
+  insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines)
+  values ('d222-r5','still_in_office','still_in_office:7','Send',array[7],array['owner'],'[]'),
+    ('d222-r5','fulfilled_still_here','fulfilled_still_here:morning:d:1','Hand over',array[1,5],array['owner'],'[]'),
+    ('d222-r5','left_without_scan','left_without_scan:morning:d:6','Scan',array[6,4],array['owner'],'["DTDC: Qimati6 X123456, Qimati4 X123459"]')
+  returning orders,lines
+) select count(*) = 1 and bool_and(orders = array[4] and lines->>0 = 'DTDC: Qimati4 X123459') as late_mixed_only from late;
+with stale as (update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 6
+  and strip->'ownerCancel' is null returning id) select count(*) = 0 as stale_settlement from stale;
+with stale as (update public.slip_prints set address_key = 'stale' where shop_domain = 'd222-r5' and order_number = 6
+  and strip->'ownerCancel' is null returning id) select count(*) = 0 as stale_print from stale;
+-- The newer order was only context. Do not silence the older order's manual fulfilment.
+with late as (
+  insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines)
+  values ('d222-r5','left_without_scan','left_without_scan:4','Qimati4 left',array[4,2],array['owner'],
+    '["While clubbing Qimati2","Fulfil it by hand in Dispatch"]') returning orders,lines
+) select count(*) = 1 and bool_and(orders = array[4] and lines = '["Fulfil it by hand in Dispatch"]') as older_only from late;
+delete from public.flow_alerts where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(order_number = 2 and members = array[2,1,5,6,7]) as one_cancel
   from public.number_cancels where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(e.actor = 'agent' and e.created_at = c.created_at and
@@ -385,8 +432,66 @@ values ('d222-lock','tracked:picked','{"parcels":["3:X123457"]}');
 A7
 commit;
 
-B7 (discard the disposable copy after this)
+B7
 select count(*) = 2 and bool_and(strip->'ownerCancel' @> '{"pickedUp":true}') as morning_saw_stop
   from public.slip_prints where shop_domain = 'd222-lock' and order_number in (2,3);
 rollback;
+
+Round 13, fresh disposable setup A1 through B2. Use READ COMMITTED, service_role.
+C1 in A, leave open (insertion takes the shared shop dispatch-alerts lock)
+begin;
+insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,next_try_at)
+values ('d222-lock','still_in_office','still_in_office:1','Send it',array[1],array['owner'],now());
+
+C2 in B, waits for A to commit C1 (slips, pages, attempts, exclusive dispatch-alerts, alert rows)
+begin;
+select public.flow_request_cancel('d222-lock','gid://shopify/Order/1',1,'DTDC','X123456','owner','agent','Pickup') = 'requested' as stopped;
+C3 in A
+commit;
+C4 in B, expect t, then leave open
+select count(*) = 1 and bool_and(resolved_at is not null and next_try_at is null) as retired from public.flow_alerts where shop_domain = 'd222-lock';
+
+C5 in A, waits for B to commit C4
+begin;
+with late as (
+  insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines)
+  values ('d222-lock','left_without_scan','left_without_scan:morning:d:1','Scan',array[1,3],array['owner'],
+    '["DTDC: Qimati1 X123456, Qimati3 X123457"]') returning orders,lines
+) select count(*) = 1 and bool_and(orders = array[3] and lines->>0 = 'DTDC: Qimati3 X123457') as filtered from late;
+C6 in B
+commit;
+C7 in A
+rollback;
+C8 in B, run A6 and leave it open. Then in A, simulate a print worker and watcher holding stale reads.
+begin;
+with stale as (
+  update public.slip_prints set address_key = 'old', progress = 'marked'
+    where shop_domain = 'd222-lock' and order_number = 2 and strip->'ownerCancel' is null returning id
+) select count(*) = 0 as print_refused from stale;
+-- A waits for B to commit, then prints t.
+with stale as (
+  update public.slip_prints set settled_at = now()
+    where shop_domain = 'd222-lock' and order_number = 3 and strip->'ownerCancel' is null returning id
+) select count(*) = 0 as settlement_refused from stale;
+rollback;
+
+C9 after C8, in A
+begin;
+insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
+values ('d222-lock','owner_cancel_late','owner_cancel_late:X123457','Stop active',array[3],array['team'],now());
+commit;
+begin;
+update public.slip_prints set settled_at = now() where shop_domain = 'd222-lock' and order_number = 2;
+C10 in B, waits for A to commit
+begin;
+update public.slip_prints set settled_at = now() where shop_domain = 'd222-lock' and order_number = 3;
+C11 in A
+commit;
+C12 in B
+select count(*) = 1 and bool_and(resolved_at is not null and next_try_at is null) as settled
+  from public.flow_alerts where shop_domain = 'd222-lock' and key = 'owner_cancel_late:X123457';
+select count(*) = 0 as no_recovery from public.flow_missing_owner_alerts('d222-lock') where number = 'X123457';
+rollback;
+Discard this copy. For reverse order on fresh copies, commit B6 before A6 completes and check B7.
+For B4 before A4 use count(*) = 1 as inserted, commit B, then check the alert is resolved after A5.
 */

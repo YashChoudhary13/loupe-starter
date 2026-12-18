@@ -6,6 +6,8 @@ import type { AlertInput } from '@/lib/flow/types'
 import { digests, judge, markPickup, morningCheck, pickupCheck, readStates, stillAlert, toldOrders, type MorningDeps, type MorningFacts, type MorningSlip } from '@/lib/flow/morning'
 import type { SlipStrip } from '@/lib/slips/types'
 
+vi.mock('server-only', () => ({}))
+
 // D200, package J. Invented orders and numbers; no customer's data. IST = UTC + 5:30: 03:30Z is 09:00 IST.
 const MORNING = new Date('2026-12-08T03:30:00Z')
 const YESTERDAY = '2026-12-07T05:00:00Z' // 10:30 IST, 7 Dec
@@ -109,15 +111,15 @@ function world(courier: Courier, slips: MorningSlip[], orders: FlowOrder[]) {
 }
 
 describe('morningCheck (D200)', () => {
-  it('D222 closes a numberless stop’s office alert on outside fulfilment, before or after watcher settlement', async () => {
+  it('D222 closes every stopped office alert, including an open unfulfilled member', async () => {
     vi.stubEnv('OWNER_CANCEL', 'guard')
     try {
       const stopped = (n: number, settled_at: string | null = null) => slip(n, '', TWO_DAYS, { settled_at, strip: strip('', { ownerCancel: { number: 'X100001', note: 'Porter' } }) })
       const w = world(fakeCourier('DTDC'), [stopped(1), stopped(2, YESTERDAY), stopped(3)], [fulfilled(1, 'OTHER'), order(3)])
       w.state.set('tracked:picked', { parcels: ['3:X100001', '3:X100002', '4:X100001'] })
       w.setOpen([1, 2, 3].map(n => ({ id: String(n), orders: [n] })))
-      expect(await morningCheck(MORNING, w.deps)).toMatchObject({ closed: 2, still: 0, read: { DTDC: { asked: 0 } } })
-      expect(w.closed).toEqual(['1', '2'])
+      expect(await morningCheck(MORNING, w.deps)).toMatchObject({ closed: 3, still: 0, read: { DTDC: { asked: 0 } } })
+      expect(w.closed).toEqual(['1', '2', '3'])
       expect(w.state.get('tracked:picked')).toEqual({ parcels: ['3:X100001'] })
     } finally { vi.unstubAllEnvs() }
   })
@@ -206,4 +208,52 @@ describe('R6.8 and R1.10: the Delhivery pickup (D200)', () => {
     expect([store.get('pickup:delhivery:2026-12-08'), events]).toEqual([{ by: 'staff@x', at: NOON.toISOString() }, ['pickup.marked']])
     for (const day of ['2026-12-09', '2026-02-30', 'today']) await expect(markPickup(day, 'staff@x', NOON, d)).rejects.toThrow('Reload Print slips')
   })
+})
+
+it('retires an existing office instruction on stop, leaves Day clear, and ignores a stale retry', async () => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const { resendDue, resolve } = await import('@/lib/flow/alerts')
+    const { redRows } = await import('@/lib/flow/summary')
+    const row = slip(1, 'X1', TWO_DAYS), w = world(fakeCourier('DTDC', { track: { X1: 'booked' } }), [row], [order(1)])
+    await morningCheck(MORNING, w.deps)
+    const original = w.alerts.get('still_in_office:1')!
+    expect(original.lines?.join(' ')).toContain('Send it')
+    const due = { ...original, id: '1', tries: 1, sent: {}, orders: [1], channels: ['owner'], resolved_at: null } as import('@/lib/flow/alerts').AlertRow
+    const current = structuredClone(due), post = vi.fn(), record = vi.fn()
+    const deps = { now: () => MORNING, post, env: { ALERT_TELEGRAM_BOT_TOKEN: '123:test', ALERT_TELEGRAM_CHAT_ID: '1' },
+      store: { due: async () => [due], claim: async () => true, get: async () => current, record, save: vi.fn(), insert: vi.fn(),
+        open: async () => current.resolved_at ? [] : [current], resolve: async () => { current.resolved_at = MORNING.toISOString(); return true } } }
+    row.strip = strip('', { ownerCancel: { number: 'X1', note: 'Porter' } })
+    // D222-checks.sql exercises the real transactional resolution and event.
+    await resolve({ id: '1', by: 'owner-cancel', admin: true, resolved: true, note: null }, deps)
+    expect(redRows({ alerts: await deps.store.open(), pages: [], cancels: [], open: [], slips: [] })).toEqual([])
+    expect(await morningCheck(new Date(+MORNING + 86400000), w.deps)).toMatchObject({ still: 0, left: 0, here: 0, alerts: { raised: 0, already: 0 } })
+    expect(await resendDue(deps)).toMatchObject({ due: 1, tried: 0 })
+    expect(post).not.toHaveBeenCalled()
+    expect(record).toHaveBeenCalledWith('1', 'flow.alert_resolved', expect.anything(), 'owner-cancel')
+  } finally { vi.unstubAllEnvs() }
+})
+
+it('uses the remaining digest members for both the first delivery and a claimed retry', async () => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const { raise, resendDue } = await import('@/lib/flow/alerts')
+    const [digest] = digests('left_without_scan', '2026-12-08', [
+      { courier: 'DTDC', orders: [1], number: 'X1' }, { courier: 'DTDC', orders: [10], number: 'X10' },
+    ], new Set())
+    const due = { ...digest, id: 'a', tries: 1, sent: {}, channels: ['owner'], resolved_at: null } as import('@/lib/flow/alerts').AlertRow
+    const trimmed = { ...due, orders: [10], headline: 'Qimati10 left without the fulfilment scan.', lines: ['DTDC: Qimati10 X10'] }
+    const post = vi.fn(async () => Response.json({ ok: true }))
+    const deps = { now: () => MORNING, post, env: { ALERT_TELEGRAM_BOT_TOKEN: '123:test', ALERT_TELEGRAM_CHAT_ID: '1' },
+      store: { insert: async () => due, due: async () => [due], claim: async () => true, get: async () => trimmed,
+        record: vi.fn(), save: vi.fn(), open: vi.fn(), resolve: vi.fn() } }
+    expect(await raise(digest, deps)).toBe('raised')
+    expect(await resendDue(deps)).toMatchObject({ tried: 1, sent: 1 })
+    expect(post).toHaveBeenCalledTimes(2)
+    for (const call of post.mock.calls) {
+      expect(JSON.stringify(call)).toContain('Qimati10 X10')
+      expect(JSON.stringify(call)).not.toContain('Qimati1 X1')
+    }
+  } finally { vi.unstubAllEnvs() }
 })

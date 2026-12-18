@@ -6,6 +6,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
   rpc: async (fn: string, args: Record<string, unknown>) => { db.rpc.push({ fn, args }); return db.answer },
   from: () => ({ insert: async (row: unknown) => { db.inserts.push(row); return { error: null } } }),
 }) }))
+import { dtdcCourier } from '@/lib/couriers/dtdc'
 import { fakeCourier } from '@/lib/couriers/fake'
 import { CourierError } from '@/lib/couriers/types'
 import type { Picked } from '@/lib/couriers/proof'
@@ -292,5 +293,24 @@ it.each(['refused', 'picked_up', 'delivered', 'returned', 'kept', 'unavailable']
     if (mode !== 'refused' && !unavailable) expect(w.d.alert).toHaveBeenCalledWith(expect.objectContaining({
       headline: 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.',
     }))
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([
+  [429, '<html>slow down</html>', false], [429, '{"failures":[{"reference_number":"X1"}]}', false],
+  [200, '<html>unavailable</html>', false], [200, '{}', false], [200, '{"failures":"bad"}', false],
+  [200, '{"failures":[{"reference_number":"X2","message":"refused"}]}', false],
+  [200, '{"failures":[{"reference_number":"X1"}]}', false], [200, '{"status":"OK"}', false],
+  [200, '{"failures":[{"reference_number":"X1","reason":"refused"}],"successConsignments":[{"reference_number":"X1"}]}', false],
+  [200, '{"failures":[{"reference_number":"X1","message":"refused"}]}', true],
+] as const)('DTDC cancel HTTP %i %s only counts an explicit refusal for this X', async (status, body, evidence) => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const w = deps([cancel('X1', { reason: 'owner' })])
+    w.d.couriers = { DTDC: dtdcCourier({ apiKey: 'test', customerCode: 'test', serviceType: 'PRIORITY', senderPhone: '' },
+      async url => String(url).endsWith('/cancel') ? new Response(body, { status }) : Response.json({ status: 'booked' })) }
+    expect((await runDueCancels(NOW, w.d)).retried).toBe(1)
+    expect(w.settled[0].fields.owner_pickup).toBe(evidence || undefined)
+    expect(w.alerts).toEqual([])
   } finally { vi.unstubAllEnvs() }
 })

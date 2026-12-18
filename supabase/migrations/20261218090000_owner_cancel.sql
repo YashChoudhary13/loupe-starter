@@ -28,14 +28,11 @@ create table public.dispatch_send_attempts (
 alter table public.dispatch_send_attempts enable row level security;
 revoke all on public.dispatch_send_attempts from public, anon, authenticated, service_role;
 grant select, insert, update (outcome, closed_at) on public.dispatch_send_attempts to service_role;
-
 -- A missing window of owner labels is retried independently of the ordinary snapshot.
 alter table public.hold_lists add column owner_unread boolean not null default false,
   add column warning_printed_at timestamptz;
-
 -- A retry can ask again long after the original page was created.
 alter table public.slip_pages add column booking_asked_at timestamptz;
-
 alter table public.flow_alerts drop constraint flow_alerts_kind_check,
   add constraint flow_alerts_kind_check check (kind in ('courier_down', 'wallet_low', 'cancel_failed',
   'picked_up_while_cancelling', 'hold_after_cutoff', 'hold_list_none', 'hold_list_unchecked', 'still_in_office', 'mismatch',
@@ -43,8 +40,7 @@ alter table public.flow_alerts drop constraint flow_alerts_kind_check,
 
 -- A previous booking or a waiting first page defeats an old packing list. A real ride wins.
 create function public.flow_own_booking(p_shop text, p_id text, p_strip jsonb)
-returns boolean language sql stable security invoker set search_path = public, pg_temp
-as $$
+returns boolean language sql stable security invoker set search_path = public, pg_temp as $$
   select coalesce(p_strip->'tracking'->>'number','') <> ''
     or jsonb_array_length(coalesce(p_strip->'tracking'->'cancelled','[]')) > 0
     or exists (select 1 from public.slip_pages where shop_domain = p_shop and order_id = p_id
@@ -55,8 +51,7 @@ $$;
 -- remains visible (null id), so it cannot silently disappear from the cancellation.
 create function public.flow_owner_unit(p_shop text, p_number text)
 returns table(order_id text, order_number integer, carrying boolean, settled boolean)
-language sql stable security invoker set search_path = public, pg_temp
-as $$
+language sql stable security invoker set search_path = public, pg_temp as $$
   with carrier as (
     select s.order_id, s.order_number, s.strip from public.slip_prints s
     where s.shop_domain = p_shop and s.strip->'tracking'->>'number' = p_number
@@ -79,8 +74,7 @@ $$;
 create function public.flow_request_cancel(p_shop text, p_order_id text, p_order_number integer,
   p_courier text, p_number text, p_reason text, p_by text, p_note text,
   p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}', p_members jsonb default null)
-returns text language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
+returns text language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare
   v_strip jsonb; v_cancel uuid; v_at timestamptz;
   v_ids text[]; v_members integer[]; v_member integer; v_unit jsonb;
@@ -114,14 +108,14 @@ begin
      and coalesce(strip->'tracking'->'boxes', '[]'::jsonb) = '[]'::jsonb
    for update;
   if not found then return 'unknown'; end if;
-
   -- Lock even queued pages: a concurrent claim must either win first or read the stopped slip.
-  for v_page in select order_number, state, booking_ref, booked_number, coalesce(booking_asked_at, claimed_at, created_at) as asked
+  for v_page in select order_number, state, claim_token, printed_at, booking_ref, booked_number, coalesce(booking_asked_at, claimed_at, created_at) as asked
     from public.slip_pages where shop_domain = p_shop and order_id = any(v_ids)
-      and (state in ('queued','working','red','question') or (booking_ref is not null and booked_number is null))
+      and (state in ('queued','working','red','question') or (state = 'printed' and claim_token is not null) or (booking_ref is not null and booked_number is null))
     order by id for update
   loop
-    if v_page.state = 'working' then return 'printing:' || v_page.order_number; end if;
+    if v_page.state = 'working' or (v_page.state = 'printed' and v_page.claim_token is not null
+      and v_page.printed_at > clock_timestamp() - interval '5 minutes') then return 'printing:' || v_page.order_number; end if;
     if v_page.booking_ref is not null and v_page.booked_number is null then
       if v_page.asked > clock_timestamp() - interval '30 minutes' then return 'printing:' || v_page.order_number; end if;
       v_ref_order := coalesce(v_ref_order, v_page.order_number);
@@ -129,7 +123,6 @@ begin
     end if;
   end loop;
   if cardinality(v_refs) > 0 and p_resolved is not true then return 'reference:' || v_ref_order || ':' || array_to_string(v_refs, ', '); end if;
-
   -- Guarded sends already have an attempt. Also protect a push in progress at activation.
   -- Legacy rows can lack a request token. Use the row UUID only for those orphaned pushes.
   insert into public.dispatch_send_attempts (request_id, shop_domain, order_id, members, number, started_at)
@@ -138,7 +131,6 @@ begin
     from public.dispatch_parcel_orders d join public.dispatch_parcels p on p.id = d.parcel_id
     where d.shop_domain = p_shop and d.status = 'pushing' and (d.order_id = any(v_ids) or p.tracking_number = p_number)
   on conflict (request_id) do nothing;
-
   -- A finished send reserves no former partners. A read of B cannot settle A's uncertain send.
   for v_attempt in select * from public.dispatch_send_attempts
     where shop_domain = p_shop and (order_id = any(v_ids) or number = p_number or members && v_ids)
@@ -161,7 +153,6 @@ begin
     end if;
   end loop;
   if v_verify <> '{}' then return 'verify:' || v_verify::text; end if;
-
   -- Use the time after lock waits for both the list window and the late alert.
   v_at := clock_timestamp();
   insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at, members)
@@ -200,18 +191,26 @@ begin
     jsonb_build_object('number',p_number,'note',p_note,'at',v_at) ||
     case when order_id = p_order_id then '{}'::jsonb else jsonb_build_object('parcel',p_order_number) end)
     where shop_domain = p_shop and order_id = any(v_ids);
+  -- Reapply the insert guard. Late inserts wait here, then read stops without locking slips.
+  perform pg_advisory_xact_lock(hashtextextended(p_shop || ':dispatch-alerts', 0));
+  with changed as (
+    update public.flow_alerts set orders = orders where shop_domain = p_shop and resolved_at is null
+      and orders && v_members and kind in ('still_in_office','left_without_scan','fulfilled_still_here','picked_up_while_cancelling')
+    returning id, kind, key, resolution, resolved_by, resolved_at
+  )
+  insert into public.events (entity_type, entity_id, event, detail, actor, created_at)
+    select 'flow_alert', id, 'flow.alert_resolved', jsonb_build_object('kind',kind,'key',key,'resolution',resolution),
+      resolved_by, resolved_at from changed where resolved_at is not null;
   -- Morning may have seen this exact label before the owner requested the stop.
   update public.number_cancels set owner_pickup = true where id = v_cancel and exists (
     select 1 from public.order_flow_state where shop_domain = p_shop and key = 'tracked:picked'
       and value->'parcels' ? (p_order_number::text || ':' || p_number));
   return case when cardinality(v_checked) > 0 then 'reconciled' else 'requested' end;
-end;
-$$;
+end; $$;
 
 -- A rider joining an existing parcel bypasses flow_book. Lock the carrier too, even for a paper-only club.
 create function public.flow_owner_patch(p_shop text, p_order_id text, p_patch jsonb, p_tracking jsonb)
-returns jsonb language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
+returns jsonb language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare s record;
 begin
   for s in select order_id, order_number, strip from public.slip_prints
@@ -233,16 +232,14 @@ begin
     return public.flow_set_tracking(p_shop, p_order_id, p_tracking, p_patch);
   end if;
   return public.flow_patch_strip(p_shop, p_order_id, p_patch);
-end;
-$$;
+end; $$;
 
 -- A courier answer can arrive after the stop. A null claim cannot match a working page:
 -- flow_book takes its existing stale-answer branch, including the compensating courier cancel.
 create function public.flow_owner_book(p_shop text, p_page uuid, p_token uuid, p_order_id text,
   p_order_number integer, p_courier text, p_number text, p_tracking jsonb, p_patch jsonb,
   p_riders text[], p_rides jsonb, p_by text, p_packed integer[])
-returns jsonb language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
+returns jsonb language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare s record;
 begin
   for s in select strip from public.slip_prints where shop_domain = p_shop
@@ -253,14 +250,12 @@ begin
   end loop;
   return public.flow_book(p_shop, p_page, p_token, p_order_id, p_order_number, p_courier,
     p_number, p_tracking, p_patch, p_riders, p_rides, p_by);
-end;
-$$;
+end; $$;
 
 -- Scans supply the carrying slip (including when claiming a partner). Hand entries may be unbooked.
 create function public.flow_claim_tracking(p_shop text, p_row uuid, p_request uuid, p_now timestamptz,
   p_order_id text, p_source text, p_number text, p_carrier text, p_boxes text[], p_members text[])
-returns text language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
+returns text language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare
   s record;
   v_live boolean := false;
@@ -307,7 +302,6 @@ begin
   ) then return 'blocked'; end if;
   if exists (select 1 from public.number_cancels where shop_domain = p_shop and number = any(v_numbers)
       and (reason = 'owner' or state <> 'picked_up')) then return 'blocked'; end if;
-
   -- A re-send updates existing Shopify fulfilments. It has no new dispatch row to claim.
   if p_row is null then return case when v_live then 'claimed' else 'blocked' end; end if;
   select p.id into v_parcel from public.dispatch_parcels p join public.dispatch_parcel_orders d on d.parcel_id = p.id
@@ -324,14 +318,12 @@ begin
   insert into public.dispatch_send_attempts (request_id, shop_domain, order_id, members, number)
     values (p_request, p_shop, p_order_id, p_members, p_number);
   return 'claimed';
-end;
-$$;
+end; $$;
 
 -- A lost claim response is a definite pre-send refusal. A lost Shopify response is not.
 -- A late result closes only its own attempt, even if the editable row was taken over.
 create function public.flow_finish_tracking(p_shop text, p_row uuid, p_request uuid, p_fulfillment text)
-returns void language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
+returns void language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 begin
   update public.dispatch_send_attempts
     set outcome = case when p_fulfillment is null then 'refused' else 'fulfilled' end, closed_at = clock_timestamp()
@@ -341,8 +333,7 @@ begin
         fulfillment_id = p_fulfillment, finished_at = clock_timestamp(),
         error = case when p_fulfillment is null then 'Claim not confirmed. Nothing sent.' end
     where shop_domain = p_shop and id = p_row and request_id = p_request and status = 'pushing';
-end;
-$$;
+end; $$;
 
 -- A refusal or positive pickup observation is permanent. Keep every barcode and any pending
 -- alert on the same instruction, even if the carrier has already settled.
@@ -350,8 +341,7 @@ create function public.flow_pickup_words(n integer) returns text language sql im
 set search_path = public, pg_temp as $$
   select 'Qimati' || n || ': DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.';
 $$;
-create function public.flow_owner_pickup() returns trigger language plpgsql security invoker set search_path = public, pg_temp
-as $$
+create function public.flow_owner_pickup() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
   new.owner_pickup := true;
   update public.slip_prints set strip = jsonb_set(strip,'{ownerCancel,pickedUp}','true')
@@ -360,14 +350,12 @@ begin
     where shop_domain = new.shop_domain and kind = 'owner_cancel_late'
       and key = 'owner_cancel_late:' || new.number and resolved_at is null;
   return new;
-end;
-$$;
+end; $$;
 create trigger owner_pickup before update of state, owner_pickup on public.number_cancels for each row
   when (new.reason = 'owner' and not old.owner_pickup and (new.owner_pickup or new.state = 'picked_up'))
   execute function public.flow_owner_pickup();
 
-create function public.flow_owner_evidence() returns trigger language plpgsql security invoker set search_path = public, pg_temp
-as $$
+create function public.flow_owner_evidence() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
   if tg_table_name = 'events' then
     update public.number_cancels set owner_pickup = true where id = new.entity_id and reason = 'owner' and not owner_pickup;
@@ -377,18 +365,67 @@ begin
       and c.reason = 'owner' and not c.owner_pickup and new.value->'parcels' ? (c.order_number::text || ':' || c.number);
   end if;
   return null;
-end;
-$$;
+end; $$;
 create trigger owner_pickup_event after insert on public.events for each row
   when (new.entity_type = 'number_cancel' and new.event in ('cancel.kept','cancel.picked_up','cancel.left'))
   execute function public.flow_owner_evidence();
 create trigger owner_pickup_morning after insert or update of value on public.order_flow_state for each row
   when (new.key = 'tracked:picked') execute function public.flow_owner_evidence();
 
+-- Rebuild each morning parcel by exact order number. A courier line can hold several labels.
+create function public.flow_dispatch_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
+declare remaining integer[]; who text;
+begin
+  if tg_op = 'INSERT' then perform pg_advisory_xact_lock_shared(hashtextextended(new.shop_domain || ':dispatch-alerts', 0)); end if;
+  remaining := array(select n from unnest(new.orders) with ordinality u(n,i) where not exists (
+    select 1 from public.slip_prints s where s.shop_domain = new.shop_domain and s.order_number = n and s.strip ? 'ownerCancel') order by i);
+  if remaining = new.orders then return new; end if;
+  if new.kind = 'picked_up_while_cancelling' then
+    if new.lines->> -1 like 'Fulfil Qimati%' then new.lines := jsonb_set(new.lines,'{-1}','"Ask the owner."'); end if;
+    return new;
+  end if;
+  if starts_with(new.key,'left_without_scan:auto:') then
+    -- Scan failures can quote the scanner's retry instruction. Keep proof and hold warnings.
+    if new.key ~ ':(failed|partner|stop)$' and new.lines::text ~* '(scan |fulfil |send it|hand .*over today|type .*number|by hand)' then
+      new.lines := '["Check the parcel with the owner."]';
+    end if;
+    return new;
+  end if;
+  if new.key ~ '^left_without_scan:[0-9]+$' then
+    -- Print slips names the newer order only as context. Only the older one is to be fulfilled.
+    if new.orders[1] = any(remaining) then new.orders := remaining; new.lines := new.lines - 0; return new; end if;
+    remaining := '{}';
+  end if;
+  if cardinality(remaining) = 0 then
+    if tg_op = 'INSERT' then return null; end if;
+    new.next_try_at := null; new.resolved_at := clock_timestamp(); new.resolved_by := 'owner-cancel'; new.resolution := 'resolved';
+    return new;
+  end if;
+  new.orders := remaining;
+  who := case when cardinality(remaining) = 1 then 'Qimati' || remaining[1] else cardinality(remaining) || ' orders' end;
+  if new.kind = 'left_without_scan' then
+    new.headline := who || ' left without the fulfilment scan.';
+    select coalesce(jsonb_agg(courier || ': ' || names || ' ' || label order by i,j),'[]') into new.lines
+    from (select i,j,split_part(line,': ',1) courier, regexp_replace(parcel,'^Qimati[0-9]+( [+] Qimati[0-9]+)* ','') label,
+        string_agg('Qimati' || m[1], ' + ' order by k) names
+      from jsonb_array_elements_text(new.lines) with ordinality l(line,i),
+        string_to_table(split_part(line,': ',2),', ') with ordinality p(parcel,j),
+        regexp_matches(parcel,'Qimati([0-9]+)','g') with ordinality r(m,k)
+      where line ~ '^(DTDC|Delhivery): ' and m[1] = any(remaining::text[]) group by i,j,line,parcel) kept;
+    new.lines := new.lines || '["Type each listed number at the scan in Dispatch."]'::jsonb;
+  else
+    new.headline := who || case when cardinality(remaining) = 1 then ' is' else ' are' end || ' fulfilled but still here.';
+    new.lines := '["Look for the listed orders in the office and hand them over today."]';
+  end if;
+  return new;
+end; $$;
+create trigger dispatch_alert_stop before insert or update of orders on public.flow_alerts for each row
+  when (new.kind in ('still_in_office','left_without_scan','fulfilled_still_here','picked_up_while_cancelling'))
+  execute function public.flow_dispatch_alert();
+
 -- Serialize alert insertion and settlements per label. A settlement already holds a slip,
 -- so must not lock the cancel row in reverse order to the pickup trigger.
-create function public.flow_owner_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp
-as $$
+create function public.flow_owner_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
 declare v_number text := split_part(new.key,':',2); v_pickup boolean;
 begin
   select owner_pickup into v_pickup from public.number_cancels where shop_domain = new.shop_domain and reason = 'owner'
@@ -401,13 +438,11 @@ begin
     return new;
   end if;
   return null;
-end;
-$$;
+end; $$;
 create trigger owner_alert_stop before insert on public.flow_alerts for each row
   when (new.kind = 'owner_cancel_late') execute function public.flow_owner_alert();
 
-create function public.flow_owner_settled() returns trigger language plpgsql security invoker set search_path = public, pg_temp
-as $$
+create function public.flow_owner_settled() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
 declare v_number text := new.strip->'ownerCancel'->>'number';
 begin
   perform pg_advisory_xact_lock(hashtextextended(new.shop_domain || ':owner:' || v_number, 0));
@@ -424,8 +459,7 @@ begin
     select 'flow_alert', id, 'flow.alert_resolved', jsonb_build_object('kind',kind,'key',key,'resolution',resolution),
       resolved_by, resolved_at from retired;
   return null;
-end;
-$$;
+end; $$;
 create trigger owner_stop_settled after update of settled_at on public.slip_prints for each row
   when (old.settled_at is null and new.settled_at is not null and new.strip ? 'ownerCancel')
   execute function public.flow_owner_settled();
@@ -433,8 +467,7 @@ create trigger owner_stop_settled after update of settled_at on public.slip_prin
 -- Reconcile by the request's IST date, even after midnight or courier settlement.
 create function public.flow_missing_owner_alerts(p_shop text)
 returns table(order_number integer, number text, note text, picked_up boolean)
-language sql stable security invoker set search_path = public, pg_temp
-as $$
+language sql stable security invoker set search_path = public, pg_temp as $$
   select c.order_number, c.number, c.note, c.owner_pickup from public.number_cancels c
   left join public.hold_lists h on h.shop_domain = c.shop_domain
     and h.day = (c.created_at at time zone 'Asia/Kolkata')::date
@@ -450,18 +483,16 @@ as $$
 $$;
 
 revoke all on function public.flow_pickup_words(integer), public.flow_owner_pickup(), public.flow_owner_evidence(),
-  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
+  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(), public.flow_dispatch_alert(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
   public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
-  public.flow_finish_tracking(text,uuid,uuid,text),
-  public.flow_owner_patch(text,text,jsonb,jsonb),
+  public.flow_finish_tracking(text,uuid,uuid,text), public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
 grant execute on function public.flow_pickup_words(integer), public.flow_owner_pickup(), public.flow_owner_evidence(),
-  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
+  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(), public.flow_dispatch_alert(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
   public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
-  public.flow_finish_tracking(text,uuid,uuid,text),
-  public.flow_owner_patch(text,text,jsonb,jsonb),
+  public.flow_finish_tracking(text,uuid,uuid,text), public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) to service_role;

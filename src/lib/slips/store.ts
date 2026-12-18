@@ -47,7 +47,8 @@ export async function createBatch(input: { by: string; fromNumber: number | null
 }
 /** One order's In-progress result (D192: keyed by the order; its page may print in a later batch than its row). */
 export async function setProgress(orderId: string, progress: Progress, progressError: string | null): Promise<void> {
-  const { error } = await db().from('slip_prints').update({ progress, progress_error: progressError }).eq('shop_domain', shop()).eq('order_id', orderId)
+  const write = db().from('slip_prints').update({ progress, progress_error: progressError }).eq('shop_domain', shop()).eq('order_id', orderId)
+  const { error } = await (serverEnv.ownerCancel ? write.is('strip->ownerCancel', null) : write)
   if (error) console.error('slip progress not saved', error.message)
 }
 export async function record(batchId: string | null, event: string, detail: Record<string, unknown>, by: string): Promise<void> {
@@ -308,7 +309,7 @@ export function supabasePrintStore(): PrintStore {
       return (data ?? []).length === 1
     },
     setTracking: (orderId, tracking, patch = {}) => rpcStrip(serverEnv.ownerCancel ? 'flow_owner_patch' : 'flow_set_tracking', { p_order_id: orderId, p_tracking: tracking, p_patch: patch }),
-    patchStrip: (orderId, patch) => serverEnv.ownerCancel && !('edited' in patch && Object.keys(patch).length === 1)
+    patchStrip: (orderId, patch) => serverEnv.ownerCancel
       ? rpcStrip('flow_owner_patch', { p_order_id: orderId, p_patch: patch, p_tracking: null })
       : rpcStrip('flow_patch_strip', { p_order_id: orderId, p_patch: patch }),
     book: input => rpcStrip(serverEnv.ownerCancel ? 'flow_owner_book' : 'flow_book', { ...(serverEnv.ownerCancel ? { p_packed: input.packed ?? [] } : {}), p_page: input.pageId, p_token: input.token, p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number,
@@ -318,7 +319,9 @@ export function supabasePrintStore(): PrintStore {
         : outcome.state === 'red' ? { state: 'red', red_kind: outcome.kind, red_reason: outcome.reason, red_code: outcome.code, next_try_at: outcome.nextTryAt, red_since: outcome.redSince, booking_ref: outcome.bookingRef }
           : outcome.state === 'question' ? { state: 'question', detail: outcome.detail }
             : { state: 'dropped', dropped_reason: outcome.reason.slice(0, 300), next_try_at: null }
-      const { data, error } = await db().from('slip_pages').update({ ...fields, claim_token: null }).eq('id', page.id).eq('claim_token', token).select('id')
+      // Keep the printed page reserved until its batch finishes slip and Shopify writes, including quiet releases.
+      const finishing = serverEnv.ownerCancel && outcome.state === 'printed' && !outcome.detail?.frozen
+      const { data, error } = await db().from('slip_pages').update({ ...fields, claim_token: finishing ? token : null }).eq('id', page.id).eq('claim_token', token).select('id')
       if (error) { console.error('slip page not settled', page.id, error.message); return false }
       if ((data ?? []).length !== 1) return false
       // A page red again for the same reason is no new state: the request's slips.printed event holds the try.
@@ -327,8 +330,13 @@ export function supabasePrintStore(): PrintStore {
       }
       return true
     },
+    finishPrinted: async token => {
+      const { error } = await db().from('slip_pages').update({ claim_token: null }).eq('shop_domain', shop()).eq('state', 'printed').eq('claim_token', token)
+      if (error) console.error('print reservation not released', error.message)
+    },
     setPrinted: async (orderId, fields) => {
-      const { data, error } = await db().from('slip_prints').update({ mark: fields.mark, ...(fields.lines ? { lines: fields.lines } : {}), ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId).select('order_id')
+      const write = db().from('slip_prints').update({ mark: fields.mark, ...(fields.lines ? { lines: fields.lines } : {}), ...(fields.addressKey !== undefined ? { address_key: fields.addressKey } : {}), ...(fields.heldAt !== undefined ? { held_at: fields.heldAt } : {}) }).eq('shop_domain', shop()).eq('order_id', orderId)
+      const { data, error } = await (serverEnv.ownerCancel ? write.is('strip->ownerCancel', null) : write).select('order_id')
       if (error) console.error('slip row not updated after print', orderId, error.message)
       return !error && (data ?? []).length === 1
     },

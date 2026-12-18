@@ -182,3 +182,26 @@ it('Day keeps a partial outside shipment stopped with one box row and counts onl
     expect((await daySummary(at.slice(0, 10))).fulfilled).toBe(2)
   } finally { vi.unstubAllEnvs() }
 })
+
+it.each(['missing', 'inaccessible', 'cap', 'field error'])('Day keeps the other stop and red work for a %s member', async mode => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const at = '2026-12-07T05:00:00Z'
+    const orders = [1, 3].map(n => raw(n, at, { displayFulfillmentStatus: 'UNFULFILLED', fulfillments: [] }))
+    m.tables.slip_prints = { data: [1, 2, 3, 5].map(n => ({ order_id: raw(n, at).id, order_number: n, mark: 'PACK',
+      strip: { with: [], heldWith: [], ownerMembers: n === 3 ? (mode === 'field error' ? [3, 5] : [3]) : [1, 2], ownerCancel: { number: n === 3 ? 'X3' : 'X1', note: 'Porter' } } })) }
+    m.tables.number_cancels = { data: [{ order_number: 4, courier: 'DTDC', number: 'X4', state: 'due', created_at: at }] }
+    m.graphql.mockImplementation(async (q: string, { ids }: { ids: string[] }) => {
+      if (!q.includes('StoppedMembers')) return page(orders, null)
+      if (mode === 'field error') {
+        if (ids.includes(raw(2, at).id)) throw { detail: [{ path: ['nodes', 0] }] }
+        return { nodes: [{ id: raw(5, at).id, fulfillmentOrders: { nodes: [] }, financialStatus: 'PAID', fulfillmentStatus: 'FULFILLED' }] }
+      }
+      if (mode === 'inaccessible') throw new Error('unavailable')
+      return { nodes: [mode === 'missing' ? null : raw(2, at, { fulfillmentOrders: { nodes: Array(10).fill({ status: 'OPEN' }) } })] }
+    })
+    const view = await dayView(at.slice(0, 10), false, new Date(at))
+    expect(view.summary.stopped).toEqual([expect.stringContaining('Qimati2: could not be read. Ask the owner.'), mode === 'field error' ? expect.stringContaining('Qimati5: already fulfilled') : expect.stringMatching(/^Qimati3 · .*Ask the owner\.$/)])
+    expect(view.red).toMatchObject([{ kind: 'cancel', orderName: 'Qimati4' }])
+  } finally { vi.unstubAllEnvs() }
+})

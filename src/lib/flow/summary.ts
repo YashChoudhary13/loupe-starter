@@ -159,7 +159,7 @@ function companyCourier(sent: DayOrder['fulfillments']): CourierPlace | null {
   }
 }
 
-export type MemberFacts = HoldFacts & { financialStatus: string; cancelledAt?: string | null }
+export type MemberFacts = HoldFacts & { financialStatus: string; cancelledAt?: string | null; fulfillments?: readonly unknown[] }
 export function memberWarnings(members: readonly number[], orders: ReadonlyMap<number, MemberFacts>): string[] {
   return members.flatMap(n => {
     const order = orders.get(n), prefix = `Qimati${n}: `
@@ -178,7 +178,11 @@ export function stopLine(slip: DaySlip, orders?: ReadonlyMap<number, MemberFacts
   const name = unitName(carrier, members)
   const instruction = stop.pickedUp ? pickupWords(carrier) + (members.length > 1 ? '\n' + name : '')
     : `${name} · DTDC booking cancelled (${stop.note}). Fulfil outside Loupe. Ask the owner.`
-  return [instruction, ...(orders ? memberWarnings(members, orders) : [])].join('\n')
+  const unread = orders ? members.filter(n => {
+    const member = orders.get(n)
+    return !member || member.fulfillmentOrders.length >= 10 || (member.fulfillments?.length ?? 0) >= 10
+  }) : []
+  return [instruction, ...(orders ? memberWarnings(members, orders) : []), ...unread.map(n => `Qimati${n}: could not be read. Ask the owner.`)].join('\n')
 }
 
 /** The one place of an order (see `DaySummary`); first match wins. `handed`: Loupe's own By hand record (R6.5). */

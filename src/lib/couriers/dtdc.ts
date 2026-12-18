@@ -1,3 +1,4 @@
+import { guardStops } from '@/lib/flow/owner-stop'
 import { BASE, consignment, readCancel, readLabel, TIMEOUT_MS, type DtdcConfig } from '@/lib/slips/dtdc'
 import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
 
@@ -103,7 +104,20 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
     cancel: async number => {
       const response = await call(`${BASE}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ AWBNo: [number], customerCode: config.customerCode }) })
       if (response.status === 401 || response.status === 403 || response.status >= 500) throw new CourierError('account', `DTDC answered ${response.status} to the cancel.`, `HTTP_${response.status}`)
-      try { readCancel(await json(response), number) }
+      type Label = { reference_number?: string; message?: unknown; reason?: unknown; success?: boolean }
+      const answer = await json(response) as { failures?: Label[]; successConsignments?: Label[]; error?: unknown; status?: string; success?: boolean } | null
+      if (guardStops()) {
+        // A single-label request needs an unambiguous answer. The legacy parser falls back to the first failure.
+        const failed = answer?.failures ?? [], sent = answer?.successConsignments ?? []
+        const why = failed[0]?.message || failed[0]?.reason
+        const refused = failed.length === 1 && failed[0]?.reference_number === number && failed[0].success !== true
+          && typeof why === 'string' && why.trim() && !sent.length
+        const confirmed = !failed.length && answer?.success !== false && (sent.length === 1
+          ? sent[0]?.reference_number === number && sent[0].success !== false : !sent.length && answer?.status === 'OK' && answer.success === true)
+        if (!response.ok || answer?.error || !Array.isArray(failed) || !Array.isArray(sent) || !(refused || confirmed))
+          throw new CourierError('account', 'DTDC did not confirm the cancel.', 'NO_ANSWER')
+      }
+      try { readCancel(answer, number) }
       catch (cause) {
         const said = short(cause instanceof Error ? cause.message : 'refused')
         throw new CourierError('order', said, /BOOKING_NOT_SYNCED/i.test(said) ? 'BOOKING_NOT_SYNCED' : 'REFUSED')
