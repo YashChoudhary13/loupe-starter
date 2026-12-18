@@ -1,14 +1,13 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
 import type { CourierId } from '@/lib/couriers/types'
-import { CHECK_TITLES, checkNote, isCheck, PULL, SECTION_ORDER, type CheckGap, type HoldList, type HoldRow, type HoldSection } from './hold-list'
+import { SECTION, checkNote, isCheck, PULL, SECTION_ORDER, type CheckGap, type HoldList, type HoldRow } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
  * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
  * Nothing else: no customer name, phone or address. The look of the
  * packing slips (black-and-white A4, the black HOLD strip, `@page { margin: 0 }` so Chrome prints no header lines);
  * opened on its own the page has a Print button. */
-const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES, brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
 
 /** The words of one kind of paper: the hold list, or a courier's last check before its pickup (D215). */
 interface Paper { title: string; label: string; count: string; end: string }
@@ -34,7 +33,7 @@ function sheet(list: HoldList, late: boolean, backHref: string, paper: Paper): s
   const sections = SECTION_ORDER.map(section => {
     const rows = list.rows.filter(row => row.section === section)
     if (!rows.length) return ''
-    const note = (row: HoldRow) => (isCheck(row.section) ? `<small>${esc(checkNote(row))}</small><small>${esc(PULL)}</small>` : row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : '')
+    const note = (row: HoldRow) => (isCheck(row.section) ? `<small>${esc(checkNote(row))}</small><small>${esc(PULL)}</small>` : row.section === 'owner' ? `<small style="overflow-wrap:anywhere">${esc(checkNote(row))}</small>` : row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : '')
     const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${note(row)}</td></tr>`).join('')
     return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')

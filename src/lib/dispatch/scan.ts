@@ -1,7 +1,7 @@
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
-import { PAID } from '@/lib/slips/plan'
+import { num, PAID } from '@/lib/slips/plan'
 import { slipLines } from '@/lib/flow/react'
 import { againLine, bookedNumbers, leftWith } from '@/lib/flow/parcel-actions'
 import { family, handCourier } from '@/lib/flow/summary'
@@ -44,6 +44,7 @@ export interface ScanDeps extends PushDeps {
   liveSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows that list this number as cancelled. */
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
+  ownerCancelNote?(row: SlipPrintRow, number?: string): Promise<string | null>
   /** Slip rows holding this number as a further box or a re-send (D199, R5.5, R5.6), with their stored lines. Asked only
    * when the number is no slip's own and not cancelled, so a parcel of one box never asks it. */
   extraSlips(number: string): Promise<LinedSlipRow[]>
@@ -143,7 +144,19 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
  * waves (what needs only the number, then what needs the slip, then the partners), each wave side by side; the checks
  * run in the same order as one by one, with the same answers. */
 async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early> {
-  if (orderScan(number)) return { code: 'order_barcode', outcome: card('amber', 'Order barcode', 'That is the order barcode. Scan the tracking barcode.', number) }
+  const cancelled = (row: SlipPrintRow, note: string): Early => ({
+    code: 'cancelled_number', detail: { order: row.order_name },
+    outcome: stop(`Qimati${row.order_number}: DTDC booking cancelled (${note}). Do not give it to DTDC.`, number, row.order_name),
+  })
+  const order = orderScan(number)
+  if (order) {
+    if (deps.ownerCancelNote) {
+      const [row] = await deps.slipsByNumbers([num(order)])
+      const note = row && await deps.ownerCancelNote(row)
+      if (note) return cancelled(row, note)
+    }
+    return { code: 'order_barcode', outcome: card('amber', 'Order barcode', 'That is the order barcode. Scan the tracking barcode.', number) }
+  }
   // Also what keeps an empty or short scan away from the slip rows whose number is '' (no booking).
   const problem = trackingProblem(number)
   if (problem) return { code: 'not_tracking', outcome: card('amber', 'Not a tracking number', problem, number) }
@@ -160,6 +173,10 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     if (boxOf) return { code: 'box_alone', outcome: stop(`This is a box of ${boxOf.order_name}, whose own number is cancelled. Do not send this parcel; ask the owner.`, number, boxOf.order_name) }
     if (extra.length) return resent(extra[0], number, deps)
     if (!gone) return { code: 'unknown', outcome: card('amber', 'Not a Loupe number', `Loupe did not assign this number. Nothing was fulfilled. For D, Tirupati and India Post parcels, type the number on the Hand list.`, number) }
+    if (deps.ownerCancelNote && number.startsWith('X')) {
+      const note = await deps.ownerCancelNote(gone, number)
+      if (note) return cancelled(gone, note)
+    }
     // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
     const rides = ridesOnOf(gone)
     const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)

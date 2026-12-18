@@ -25,16 +25,21 @@ import type { AlertInput, CancelReason } from './types'
 export interface CancelInput { orderId: string; orderNumber: number; courier: CourierId; number: string; reason: CancelReason; by: string
   /** D215 seam C: the owner's own button (Change courier, Send again): never held back by `lateChange`. */
   deliberate?: true
+  note?: string
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
   riders?: readonly number[]
   /** Re-check 4: a print request's deadline (epoch ms); `lateChange`'s courier read stops there, as the release's does. */
   until?: number }
 /** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
 export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread'
-const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced' }
+const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced', owner: 'the owner cancelled its DTDC booking' }
+export function ownerNote(value: unknown): string | null {
+  const note = typeof value === 'string' ? value.trim() : ''
+  return /^[ -~]{1,60}$/.test(note) && !/\d{7}|\d(?:[ ().-]*\d){9}/.test(note) ? note : null
+}
 export type CancelState = 'due' | 'working' | 'tracking' | 'done' | 'picked_up' | 'gave_up'
 /** `done_at` set while the row is claimed: the courier cancelled it and its tracking read is still owed (`track_tries` so far). */
-export interface NumberCancel { id: string; order_id: string; order_number: number; courier: CourierId; number: string; reason: CancelReason; state: CancelState; tries: number; track_tries: number; next_try_at: string; last_error: string | null; lease_token: string | null; created_at: string; done_at: string | null }
+export interface NumberCancel { id: string; order_id: string; order_number: number; courier: CourierId; number: string; reason: CancelReason; note?: string | null; state: CancelState; tries: number; track_tries: number; next_try_at: string; last_error: string | null; lease_token: string | null; created_at: string; done_at: string | null }
 export const RETRY_MS = 5 * 60_000
 export const GIVE_UP_MS = 2 * 60 * 60_000
 const TRACK_READS = 3
@@ -62,6 +67,7 @@ export async function keepPicked(input: CancelInput): Promise<void> {
  * (review-b N2), so nothing is queued. 'kept' (D215, AUTO_FULFIL on): the courier has the parcel; nothing is cancelled or
  * moved, and the owner and the team are told once; a page that wanted it gone stops rather than books a second number. */
 export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
+  if (input.reason === 'owner' && (!serverEnv.ownerCancel || !input.deliberate || input.courier !== 'DTDC' || !/^X[0-9A-Z]+$/.test(input.number) || !ownerNote(input.note))) return 'unknown'
   const late = serverEnv.autoFulfil !== 'on' ? null : (await isKept(input.courier, input.number)) ? 'kept' : input.deliberate ? null : await lateChange(input)
   const riding = input.riders?.length ? [`Also in that parcel: ${input.riders.map(n => `Qimati${n}`).join(', ')}.`] : []
   // Re-check 5: one key per order, so the boxes of one parcel (and a "mixed" answer, which is told under it) make one alert.
@@ -69,7 +75,7 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
   return late === 'mixed' ? 'kept' : late ?? queue(input)
 }
 async function queue(input: CancelInput): Promise<'requested' | 'already' | 'unknown'> {
-  const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by })
+  const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? { p_note: ownerNote(input.note) } : {}) })
   if (error || (data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
@@ -163,6 +169,14 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       // may have left while the courier reads it as booked), from 09:00 only an unproven read sends it.
       const booked = deps.booked ? await deps.booked(numbers).catch(() => new Map<string, string>()) : new Map<string, string>()
       const lates = numbers.map(n => lateCancel(cancel.courier, booked.get(n), now)), until = lates.find((late): late is Date => late instanceof Date), list = numbers.join(', ')
+      // D222: pickup proof calls a cancelled trail unknown. Check DTDC before the overnight wait or unread alert.
+      if (cancel.reason === 'owner' && serverEnv.ownerCancel && courier && (until || lates.includes('ask'))) {
+        const status = await courier.track([cancel.number]).then(found => found.get(cancel.number)?.state, () => undefined)
+        if (status === 'cancelled') {
+          if (await deps.settle(cancel.id, token, { state: 'done', last_error: null, done_at: at })) { run.done++; await deps.record(cancel.id, 'cancel.done', what) }
+          return
+        }
+      }
       if (!kept && until) {
         if (!(await deps.settle(cancel.id, token, { state: 'due', next_try_at: until.toISOString(), last_error: 'waits for the courier\'s morning status (asked inside the departure window)' }))) return
         run.retried++

@@ -12,6 +12,7 @@ import { istDay } from './day'
 import { holdListLate, listDue, type HoldList } from './hold-list'
 import { holdListFor } from './hold-list-store'
 import { nextWorkingDay } from './morning'
+import { replacementOrders } from './owner-cancel'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
 import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
@@ -149,7 +150,7 @@ export async function handList(now = new Date()): Promise<HandRow[]> {
     const unsent = new Set((closed.length ? await readFlowOrders(new ShopifyClient(), closed.map(slip => slip.order_id)) : []).filter(cancelledUnsent).map(o => o.id))
     return closed.filter(slip => unsent.has(slip.order_id))
   })
-  return handRows(orders, [...slips, ...gone], pages, now)
+  return handRows(orders, [...slips, ...gone], pages, now, serverEnv.ownerCancel ? await replacementOrders(slips) : undefined)
 }
 
 /** Every alert but the good news is red until someone marks it. */

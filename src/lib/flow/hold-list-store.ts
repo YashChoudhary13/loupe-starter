@@ -6,6 +6,7 @@ import { serverEnv } from '@/lib/env'
 import { holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
 import { gapOf } from './last-check'
 import { holdListCheck, loadCheck } from './last-check-store'
+import { ownerCancelsIn } from './owner-cancel'
 
 /** `hold_lists` and the slip rows the hold list reads (D197). One list per shop and day. */
 const FIELDS = 'id,day,rows,printed_at,printed_by,auto_printed_at,checked_at,checked_by'
@@ -16,6 +17,7 @@ const toList = (raw: Raw): HoldList => ({ id: raw.id, day: raw.day, rows: raw.ro
 /** D215, AUTO_FULFIL on: the list with its last check's gap, when that check could not be completed. A failed read of it says
  * nothing (the check's own alert went to the owner and the team). Off: the list as it always was. */
 async function withGap(list: HoldList): Promise<HoldList> {
+  if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.filter(row => row.section !== 'owner') }
   if (serverEnv.autoFulfil !== 'on') return list
   const gap = gapOf(await loadCheck('all', list.day).catch(cause => { console.error('hold list: last check not read', cause instanceof Error ? cause.message : String(cause)); return null }))
   return gap ? { ...list, check: gap } : list
@@ -68,7 +70,8 @@ async function slips(orderIds: readonly string[]): Promise<HoldSlip[]> {
 /** D215: with AUTO_FULFIL on, the list made at 4:30 pm carries the last check's lines on top. */
 export function holdListDeps(): HoldListDeps {
   const client = new ShopifyClient()
-  return { ...holdListStore, openOrders: () => listOpenOrders(client), slips, ...(serverEnv.autoFulfil === 'on' ? { check: holdListCheck } : {}) }
+  return { ...holdListStore, openOrders: () => listOpenOrders(client), slips, ...(serverEnv.autoFulfil === 'on' ? { check: holdListCheck } : {}),
+    ...(serverEnv.ownerCancel ? { ownerCancels: ownerCancelsIn } : {}) }
 }
 /** §2.10 for the Dispatch screens: the stored list of a day, or null before it is made. */
 export const holdListFor = (day: string): Promise<HoldList | null> => load(day)

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { markHoldListCheckedAction } from '@/app/(shell)/dispatch/hold-list-actions'
-import { CHECK_TITLES, checkNote, isCheck, PULL, SECTION_ORDER, type HoldList as List, type HoldSection } from '@/lib/flow/hold-list'
+import { SECTION, checkNote, isCheck, PULL, SECTION_ORDER, type HoldList as List } from '@/lib/flow/hold-list'
 import { useView } from './useView'
 
 /**
@@ -12,8 +12,6 @@ import { useView } from './useView'
  * session. It sticks to the bottom on a phone and sits in a right column on a laptop.
  */
 export interface HoldData { owner: boolean; day: string; list: List | null; due: boolean; late: boolean }
-/** The paper's section titles (`hold-list-render.ts`), so screen and paper read alike. */
-const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES, brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
 const BANNER = { wait: 'bg-chip text-ink', look: 'bg-[#f5ead2] text-[#5b430f]', stop: 'bg-[#f6dcd9] text-[#9a1f18]', ok: 'bg-[#e3f1e8] text-[#25613f]' } as const
 const ink = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40'
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
@@ -56,7 +54,7 @@ export function HoldList({ shown, onDue }: { shown: boolean; onDue: (due: boolea
           <h3 className="text-[14px] font-bold uppercase tracking-[.04em]">{SECTION[section]} · {held.length}</h3>
           <ul className="mt-2 divide-y divide-line">{held.map(row => <li key={row.orderName} className="flex items-baseline justify-between gap-3 py-2.5">
             <span className="text-[18px] font-semibold tabular-nums">{row.orderName}</span>
-            <span className="text-right text-[14px] font-semibold">{row.courier}{isCheck(row.section) ? <span className="block font-normal text-ink-soft">{checkNote(row)} {PULL}</span> : row.parcel ? <span className="block font-normal text-ink-soft">in Qimati{row.parcel}&apos;s parcel: lift the hold or take it out</span> : null}</span>
+            <span className="text-right text-[14px] font-semibold">{row.courier}{isCheck(row.section) ? <span className="block font-normal text-ink-soft">{checkNote(row)} {PULL}</span> : row.section === 'owner' ? <span className="block font-normal wrap-anywhere">{checkNote(row)}</span> : row.parcel ? <span className="block font-normal text-ink-soft">in Qimati{row.parcel}&apos;s parcel: lift the hold or take it out</span> : null}</span>
           </li>)}</ul>
         </section>)}
     </div>

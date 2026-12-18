@@ -32,6 +32,7 @@ export const HAND_RULES: Readonly<Record<HandCourier, HandRule>> = {
   'Roll sticker': { name: 'Roll sticker · DTDC', mark: 'R', carrier: 'DTDC', a: 'a DTDC', shape: /^[XD]\d{10}$/, hint: 'The number on the sticker from the roll.', x: true },
   Delhivery: { name: 'Delhivery, not booked by Loupe', mark: 'DL', carrier: 'Delhivery', a: 'a Delhivery', shape: /^\d{14}$/, hint: 'The Delhivery number, 14 digits.', digits: true },
   DTDC: { name: 'DTDC, no number from Loupe', mark: 'X', carrier: 'DTDC', a: 'a DTDC', shape: /^[XD]\d{10}$/, hint: 'The number on the DTDC sticker.', x: true },
+  Replacement: { name: 'DTDC booking cancelled · choose the new courier', mark: '↗', carrier: 'Delhivery', pick: true, a: 'a courier', shape: /^[0-9A-Z]+$/, hint: 'The new number on the courier receipt.' },
 }
 
 /** Why this can never be the number of such a parcel, or null. The same words on the screen and from the server. */

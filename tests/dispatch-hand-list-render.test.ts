@@ -39,6 +39,7 @@ describe('the Hand list tab (D196, R6.4)', () => {
     const html = row(hand(9621, 'International', 1))
     expect(html).toMatch(/<select[^>]*>[\s\S]*<option selected="">India Post<\/option>/)
     expect(row(hand(9622, 'Tirupati', 1))).not.toContain('<select')
+    expect(row(hand(9623, 'Replacement', 1))).toMatch(/<select.*Delhivery.*Tirupati Courier/)
   })
   it('refuses a row that is not In progress, with what to do', () => {
     expect(row(hand(9631, 'D tracking', 1, { inProgress: false }))).toContain('Qimati9631 is not In progress in Shopify. Retry its In progress mark on Print slips, or ask the owner; then fulfil it here.')

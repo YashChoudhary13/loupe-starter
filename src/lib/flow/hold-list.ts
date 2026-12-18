@@ -3,6 +3,8 @@ import { personKey } from '@/lib/slips/club'
 import { BRINGS_HELD, holdReason, num, paid } from '@/lib/slips/plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
+import { assignedNumber, liveNumbers } from './numbers'
+import type { OwnerCancel } from './owner-cancel'
 import { handCourier } from './summary'
 import type { AlertInput } from './types'
 
@@ -13,8 +15,8 @@ import type { AlertInput } from './types'
 
 /** D215, the last check on paper (AUTO_FULFIL on only, `last-check.ts`): its sections go on top of the list. */
 export type CheckSection = 'keep' | 'pages'
-export type HoldSection = CheckSection | 'brought' | 'window' | 'older' | 'unpaid'
-/** One line of the list. No customer name, phone, address or note text: `reason` is a fixed word. `parcel`: the order
+export type HoldSection = CheckSection | 'owner' | 'brought' | 'window' | 'older' | 'unpaid'
+/** No customer details. Only an owner cancellation carries the owner's reason in place of fixed words. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
  * tracking number on the parcel's label, to find it in the packed stack. */
 export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string }
@@ -36,10 +38,11 @@ const COURIER_ORDER = ['D tracking - DTDC', 'TIRUPATI', 'INDIA POST', 'INTERNATI
 const NO_NUMBER = new Set(COURIER_ORDER.slice(0, 5))
 export const CHECK_SECTIONS: readonly CheckSection[] = ['keep', 'pages']
 /** The last check's sections on top (D215), then the held orders packed into a parcel no scan stops: the sheet is their only check. */
-export const SECTION_ORDER: readonly HoldSection[] = [...CHECK_SECTIONS, 'brought', 'window', 'older', 'unpaid']
+export const SECTION_ORDER: readonly HoldSection[] = [...CHECK_SECTIONS, 'owner', 'brought', 'window', 'older', 'unpaid']
 export const isCheck = (section: HoldSection): section is CheckSection => (CHECK_SECTIONS as readonly HoldSection[]).includes(section)
 /** D215: the last check's section titles, on paper and on the screen alike. */
 export const CHECK_TITLES: Readonly<Record<CheckSection, string>> = { keep: 'Keep back', pages: 'Pages not printed yet' }
+export const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES, owner: 'DTDC booking cancelled: do not give to DTDC', brought: 'Held orders packed in a parcel with no number', window: 'Today\'s orders on hold', older: 'Older orders put on hold today', unpaid: 'Not fully paid' }
 /** The one thing a person does with every parcel on the last check (the owner, 16 Dec). */
 export const PULL = 'Take it out of the packed stack. Put it with the hold parcels.'
 /** A check line's small words: the tracking number on its label, then its reason in fixed words. */
@@ -86,7 +89,7 @@ const HELD_AT_MARGIN = 15 * 60_000
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
  * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
  * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
-export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[]): HoldRow[] {
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels: readonly OwnerCancel[] = []): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
   const orderOf = new Map(orders.map(order => [order.id, order]))
@@ -104,7 +107,17 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
   const host = (o: SlipOrder) => slips.find(other => other.orderId !== o.id && orderOf.has(other.orderId) && other.mark === 'CLUB' && other.orderNumber > num(o.name) && !!other.strip.heldWith?.includes(num(o.name))
     && (BRINGS_HELD.hand || !handCourier(other.strip)))
   const rows: HoldRow[] = []
+  const cancelled = new Set<string>()
+  for (const { order_id, number, note } of cancels) {
+    const slip = slipOf.get(order_id)
+    if (!slip || cancelled.has(order_id)) continue
+    const assigned = assignedNumber(slip.strip)
+    if (liveNumbers(slip.strip).some(n => n.courier === 'DTDC') || (assigned?.courier === 'DTDC' && !slip.strip.tracking?.cancelled?.includes(assigned.number))) continue
+    rows.push({ orderName: `Qimati${slip.orderNumber}`, courier: 'DTDC', section: 'owner', number, reason: note })
+    cancelled.add(order_id)
+  }
   for (const o of orders) {
+    if (cancelled.has(o.id)) continue
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
     const brought = held(o) || !paid(o) ? broughtInto(o) : undefined
     const section: HoldSection | null = brought ? 'brought' : placed === day ? (!paid(o) ? 'unpaid' : held(o) ? 'window' : null)
@@ -156,6 +169,8 @@ export interface HoldListStore {
   record(listId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void>
 }
 export interface HoldListDeps extends HoldListStore {
+  /** Owner requests in this window, newest first, even if the courier call is still due. */
+  ownerCancels?(day: string): Promise<OwnerCancel[]>
   openOrders(): Promise<{ orders: SlipOrder[]; truncated: boolean }>
   slips(orderIds: readonly string[]): Promise<HoldSlip[]>
   /** D215, given only with AUTO_FULFIL on: the last check over every courier (`last-check.ts`), its facts recorded before the
@@ -165,7 +180,7 @@ export interface HoldListDeps extends HoldListStore {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 /** Today's four sections always, the last check's only when it has lines, so the switch off records what it always did. */
-const count = (rows: readonly HoldRow[]) => Object.fromEntries(SECTION_ORDER.filter(section => !isCheck(section) || rows.some(row => row.section === section)).map(section => [section, rows.filter(row => row.section === section).length]))
+const count = (rows: readonly HoldRow[]) => Object.fromEntries(SECTION_ORDER.filter(section => (!isCheck(section) && section !== 'owner') || rows.some(row => row.section === section)).map(section => [section, rows.filter(row => row.section === section).length]))
 
 /** The day's list: the stored one, or made now from fresh reads and stored. Made once; every later call reads it back. */
 export async function ensureHoldList(day: string, by: string, deps: HoldListDeps): Promise<HoldList> {
@@ -173,7 +188,9 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   if (stored) return stored
   const { orders, truncated } = await deps.openOrders()
   if (truncated) throw new Error('Shopify has more open orders than Loupe reads in one go, so the hold list would be incomplete. Archive old fulfilled orders in Shopify.')
-  const held = holdList(day, orders, await deps.slips(orders.map(order => order.id)))
+  const cancels = await deps.ownerCancels?.(day) ?? []
+  const ids = orders.map(order => order.id)
+  const held = holdList(day, orders, await deps.slips(cancels.length ? [...new Set([...ids, ...cancels.map(c => c.order_id)])] : ids), cancels)
   // D215: the last check's lines on top; an order already on today's sections stays there, once (lead: one list).
   const check = deps.check ? await deps.check(day) : null
   const rows = check ? [...check.rows.filter(row => !held.some(other => other.orderName === row.orderName)), ...held] : held

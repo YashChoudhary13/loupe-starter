@@ -102,10 +102,22 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     const none = deps([cancel('X2', { courier: 'Delhivery' })])
     expect(await runDueCancels(NOW, none.d)).toMatchObject({ retried: 1 }); expect(none.settled[0]!.fields.last_error).toContain('Delhivery is not set up in Loupe')
   })
-  it('review-b N5: a refusal of a number the courier reads as cancelled (sent twice, or cancelled by hand) is done, never two hours of retries', async () => {
-    const w = deps([cancel('X1')], fakeCourier('DTDC', { cancel: [new CourierError('order', 'Consignment not found', 'REFUSED')], track: { X1: 'cancelled' } }))
+  it.each(['hold', 'owner'] as const)('review-b N5: a refused %s cancel that tracks cancelled is done, never two hours of retries', async reason => {
+    const w = deps([cancel('X1', { reason })], fakeCourier('DTDC', { cancel: [new CourierError('order', 'Consignment not found', 'REFUSED')], track: { X1: 'cancelled' } }))
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, retried: 0 })
     expect(w.settled[0]!.fields).toMatchObject({ state: 'done', last_error: 'Consignment not found' }); expect(w.alerts).toEqual([])
+  })
+  it('D222: an external DTDC cancel is done even at the overnight and morning pickup checks', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'on')
+    try {
+      for (const at of [new Date('2026-12-07T16:00:00Z'), NOW]) {
+        const w = deps([cancel('X1', { reason: 'owner' })], fakeCourier('DTDC', { track: { X1: 'cancelled' } }))
+        w.d.proof = async () => new Map([['X1', { state: 'unknown', why: 'cancelled at the courier' }]])
+        expect(await runDueCancels(at, w.d)).toMatchObject({ done: 1, retried: 0 })
+        expect(w.settled[0].fields.state).toBe('done')
+        expect(w.courier.calls.cancel).toEqual([]); expect(w.alerts).toEqual([])
+      }
+    } finally { vi.unstubAllEnvs() }
   })
   it('review-b N5: one row at a time, each leased as it is reached, and no new row once the run\'s time is up', async () => {
     const limits: number[] = [], rows = [cancel('X1'), cancel('X2'), cancel('X3')]

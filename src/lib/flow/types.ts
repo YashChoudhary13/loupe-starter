@@ -19,7 +19,7 @@ export interface PageDetail { added?: PageLine[]; removed?: PageLine[]; courier?
    * that replaced it): that dead label is on the parcel, so the page says to cover it or take it off. */
   dead?: string }
 /** `stale`: a number a booking got after its page's claim was taken over (hard rule 6); it never reached the slip. */
-export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale'
+export type CancelReason = 'club' | 'hold' | 'address' | 'cancelled' | 'courier' | 'rebook' | 'stale' | 'owner'
 export type AlertKind = 'courier_down' | 'wallet_low' | 'cancel_failed' | 'picked_up_while_cancelling' | 'hold_after_cutoff'
   | 'hold_list_none' | 'hold_list_unchecked' | 'still_in_office' | 'mismatch' | 'left_without_scan' | 'fulfilled_still_here' | 'no_pickup'
   /** D212: the printer watch is off with slips waiting for its word, or a batch stopped printing by itself after 3 tries. */

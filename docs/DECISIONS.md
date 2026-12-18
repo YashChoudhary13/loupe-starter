@@ -5770,3 +5770,10 @@ from Shopify’s `createdAt` before starting a first slip, so a hold, another or
 that would club wait together for the youngest. From 16:20 IST (the 16:30 cutoff less the buffer), every read takes
 everything due. A person’s print and pages already in the queue go through as before. Print slips lists the waiting
 order numbers. The switch takes whole minutes and defaults to off when unset, blank, zero or invalid.
+
+### D222 — Keep owner-cancelled DTDC bookings out of hand-over (2026-12-18)
+
+Owner, 18 Dec 2026. With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` takes the current window's DTDC X
+number off the slip and queues its cancel with the owner's short reason. Either barcode stops the parcel and shows
+the reason. The hold list prints the old number and reason once, even for an order also held. Staff can enter the
+replacement courier and number on the Hand list. Unset keeps the route closed and the lists and scans as before.

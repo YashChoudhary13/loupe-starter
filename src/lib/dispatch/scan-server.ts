@@ -2,6 +2,8 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { actorFor, requireOperatorForAction, requireOperatorIdForAction } from '@/lib/auth/authorize'
+import { serverEnv } from '@/lib/env'
+import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { createFulfillment, dispatchShopifyError, readDispatchOrder, releaseHolds, updateFulfilmentTracking } from '@/lib/shopify/dispatch-orders'
 import { cancelledSlips, slipsListing } from '@/lib/slips/store'
@@ -48,6 +50,7 @@ export async function scanAsOperator(code: unknown, confirmed: unknown): Promise
       store, readOrder: id => readDispatchOrder(reader, id), fulfil: input => createFulfillment(writer, input), releaseHolds: holds => releaseHolds(writer, holds), updateTracking: input => updateFulfilmentTracking(writer, input), now: () => new Date(), newId: randomUUID,
       liveSlips: scanLiveSlips, cancelledSlips, extraSlips, slipsListing, slipsByNumbers: scanRowsByNumbers, ridersOf, parcelRowsOf, openRowsWithNumber, openParcel: openScanParcel, addRow: addScanRow,
       timing: () => timer.snapshot(),
+      ...(serverEnv.ownerCancel ? { ownerCancelNote } : {}),
     }, timer, { readOrder: 'read', fulfil: 'fulfil', releaseHolds: 'fulfil', updateTracking: 'fulfil', liveSlips: 'lookup', cancelledSlips: 'lookup', extraSlips: 'lookup', slipsListing: 'lookup', slipsByNumbers: 'lookup', ridersOf: 'lookup', parcelRowsOf: 'lookup', openRowsWithNumber: 'lookup', openParcel: 'save', addRow: 'save' })
     const outcome = await scanParcel(raw, signedIn, deps, expected)
     if (outcome.fulfilled) revalidatePath('/dispatch')

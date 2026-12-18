@@ -13,6 +13,11 @@ const list = (changes: Partial<List> = {}): List => ({ id: 'l1', day: '2026-12-0
 const render = (data: unknown) => { view.data = { owner: false, day: '2026-12-08', ...(data as object) }; return renderToString(createElement(HoldList, { shown: true, onDue: () => {} })).replace(/<!-- -->/g, '') }
 
 describe('the Hold list tab (D196, R4.7, R4.8)', () => {
+  it('D222: the cancelled label and owner reason have their own section and count towards the same check', () => {
+    const html = render({ due: true, list: list({ rows: [{ section: 'owner', orderName: 'Qimati10377', courier: 'DTDC', number: 'X1000010377', reason: 'Porter & pickup' }] }) })
+    expect(html).toMatch(/DTDC booking cancelled: do not give to DTDC.*Qimati10377.*X1000010377 · Porter &amp; pickup/)
+    expect(html).toContain('All 1 set aside · Hold list checked')
+  })
   it('says where the day is, and lets the button be pressed only on a printed list not yet checked', () => {
     expect(holdState({ list: null, due: false, late: false })).toMatchObject({ tone: 'wait', press: false })
     expect(holdState({ list: list({ printedAt: null }), due: true, late: false })).toMatchObject({ tone: 'look', press: false, print: true })

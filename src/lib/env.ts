@@ -68,6 +68,9 @@ export const serverEnv = {
   get paperWatch(): boolean {
     return process.env.PAPER_WATCH === 'on'
   },
+  get ownerCancel(): boolean {
+    return process.env.OWNER_CANCEL === 'on'
+  },
   /** D217: fulfilment from the courier's scan. `on` fulfils plain parcels the courier proved picked up; `shadow` decides and
    * records what it would do, sends and alerts nothing; anything else is `off`: the job and the day report do nothing. */
   get autoFulfil(): 'off' | 'shadow' | 'on' {
