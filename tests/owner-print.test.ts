@@ -82,10 +82,13 @@ describe('D222 print queue', () => {
     expect(saved).toHaveBeenCalledWith(expect.objectContaining({ packed: [n] }))
     expect(w.dtdc!.calls.book[0].packed?.map(o => o.id)).toEqual([own.id])
   })
-  it('does not settle a stopped member on a cancellation, refund or partial fulfilment', () => {
+  it('settles a Shopify cancellation but keeps a refund alone or partial fulfilment open', () => {
     const w = printWorld({ open: [own] })
     seedRow(w, own, stopped)
-    for (const change of [{ cancelledAt: T0.toISOString() }, { financialStatus: 'REFUNDED' }, { fulfillmentStatus: 'PARTIALLY_FULFILLED' }]) {
+    const at = T0.toISOString()
+    expect(react(w.row(n), { ...own, closed: true, cancelledAt: at, fulfillments: [] }, T0, { compareFrom: at, officeClosed: false }))
+      .toEqual([{ do: 'drop', reason: 'cancelled' }, { do: 'settle', at }])
+    for (const change of [{ financialStatus: 'REFUNDED' }, { fulfillmentStatus: 'PARTIALLY_FULFILLED' }]) {
       const fresh = { ...own, closed: false, cancelledAt: null, fulfillments: [], ...change }
       expect(react(w.row(n), fresh, T0, { compareFrom: T0.toISOString(), officeClosed: false }).some(a => a.do === 'settle')).toBe(false)
     }
@@ -218,8 +221,9 @@ it('looks for missing alerts on the original IST day independently of courier st
   const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]
   expect(recover).toContain("h.day = (c.created_at at time zone 'Asia/Kolkata')::date")
   expect(recover).toContain("::time >= time '16:31'")
-  expect(recover).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
-  expect(recover).toContain("e.event in ('cancel.kept','cancel.picked_up','cancel.left')")
+  expect(recover).toContain('or c.owner_pickup')
+  expect(sql).toContain("new.value->'parcels' ? (c.order_number::text || ':' || c.number)")
+  expect(sql).toContain("new.event in ('cancel.kept','cancel.picked_up','cancel.left')")
   expect(recover).toContain('s.settled_at is null')
   expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
   expect(recover).not.toContain('c.state')
@@ -237,7 +241,8 @@ it('checks a current ride before consulting history, then requires a listing if 
 it('serializes late alerts and settlement, checking all members after the same lock', () => {
   for (const name of ['flow_owner_alert', 'flow_owner_settled']) {
     const body = sql.split(`create function public.${name}()`)[1].split('$$;')[0]
-    expect(body).toMatch(/from public.number_cancels[^;]*number = v_number for update;[^;]*from public.slip_prints[^;]*strip->'ownerCancel'->>'number' = v_number and settled_at is null/)
+    expect(body).toContain("pg_advisory_xact_lock(hashtextextended(new.shop_domain || ':owner:' || v_number, 0))")
+    expect(body).toMatch(/pg_advisory_xact_lock[^;]*;[^;]*from public.slip_prints[^;]*strip->'ownerCancel'->>'number' = v_number and settled_at is null/)
   }
   expect(sql).toContain('before insert on public.flow_alerts')
   expect(sql).toContain('after update of settled_at on public.slip_prints')

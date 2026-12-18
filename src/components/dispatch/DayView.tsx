@@ -17,7 +17,7 @@ const TITLE: Readonly<Record<RedRowKind, string>> = {
   address: 'Address changed', different_address: 'Different address in one parcel', courier_down: 'Courier not booking', wallet_low: 'Courier wallet low', cancel_failed: 'Cancel failed',
   picked_up_while_cancelling: 'Picked up while cancelling', hold_after_cutoff: 'Late hold', hold_list_none: 'Hold list: none today', hold_list_unchecked: 'Hold list not checked',
   still_in_office: 'Booked, still in the office', mismatch: 'Number does not match', left_without_scan: 'Left without the scan', fulfilled_still_here: 'Fulfilled, still here', no_pickup: 'No pickup',
-  not_on_paper: 'Slips not confirmed on paper', owner_cancel_late: 'DTDC booking cancelled',
+  not_on_paper: 'Slips not confirmed on paper', owner_cancel_late: 'DTDC owner stop',
 }
 const ink = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40'
 const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
@@ -75,7 +75,7 @@ export function DayBody({ data, today, onMarked }: { data: DayData; today: strin
     <div className="grid gap-4 min-[860px]:grid-cols-2 min-[860px]:items-start">
       <section aria-label="Needs action" className={`rounded-card p-4 ${action ? 'border-2 border-[#b3261e] bg-surface' : 'bg-surface'}`}>
         <h3 className="text-[17px] font-semibold text-[#9a1f18]">Needs action</h3>
-        {s.stopped?.map(line => <p key={line} className="mt-2 rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
+        {s.stopped?.map(line => <p key={line} className="mt-2 whitespace-pre-line rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
         {isToday ? (red.length ? <ul className="mt-1">{red.map(row => <RedItem key={`${row.kind}-${row.alertId ?? row.pageId ?? row.orderName}-${row.since}`} row={row} onMarked={onMarked} />)}</ul> : !action && <p className="mt-2 text-[15px] text-ink-soft">Nothing needs action.</p>)
           : <div className="mt-2"><Line label="Booking failed" value={s.red.booking} /><Line label="Address changed" value={s.red.address} /><Line label="In progress mark failed" value={s.red.mark} /></div>}
       </section>

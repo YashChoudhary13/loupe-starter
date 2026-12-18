@@ -297,7 +297,7 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
         if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
     const bookedOf = (row: WatchRow) => Object.fromEntries(liveNumbers(row.strip).flatMap(held => (booked.has(held.number) ? [[held.number, booked.get(held.number)!]] : [])))
     const parcelOf = (on: number, self: number) => unique([on, self, ...(members.get(on) ?? [])])
-    return rows.map(row => ({ ...row, riders: riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [], parcelOrders: parcelOf(row.strip.ridesOn.order, row.order_number) } : {}),
+    return rows.map(row => ({ ...row, riders: serverEnv.ownerCancel && row.strip.ownerCancel ? [] : riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [], parcelOrders: parcelOf(row.strip.ridesOn.order, row.order_number) } : {}),
       ...(hand(row) ? { travellers: travellers(row) } : {}), ...(on ? { booked: bookedOf(row) } : {}) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()

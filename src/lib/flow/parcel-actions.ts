@@ -7,7 +7,7 @@ import { courierRefused, handTravellers } from '@/lib/slips/paper'
 import { heldNow, holdReason, PAID } from '@/lib/slips/plan'
 import type { StoredRow } from '@/lib/slips/print'
 import { SLIP_CARRIERS, type SlipCarrier, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
-import { guardStops } from './owner-stop'
+import { guardStops, pickupWords } from './owner-stop'
 import { assignedNumber, liveNumbers } from './numbers'
 import type { FlowOrder } from './react'
 import { BY_HAND, cancelledOrRefunded, FIRST_PAGES, handCourier, numberCancelled } from './summary'
@@ -79,6 +79,7 @@ export const courierChoices = (strip: SlipStrip): SlipCarrier[] => SLIP_CARRIERS
 
 export function stoppedParcel(row: Pick<StoredRow, 'order_number' | 'strip'>): string | null {
   const stop = guardStops() && row.strip.ownerCancel
+  if (stop && stop.pickedUp) return pickupWords(stop.parcel ?? row.order_number)
   return stop ? `Qimati${stop.parcel ?? row.order_number}: DTDC booking cancelled (${stop.note}). Loupe does not send this parcel again. Its orders are fulfilled by hand: ask the owner.` : null
 }
 

@@ -73,6 +73,10 @@ describe('daySummary', () => {
       const line = 'Qimati1 · DTDC booking cancelled (Porter). Fulfil outside Loupe. Ask the owner.'
       expect(await handView()).toMatchObject({ rows: [], stopped: [line] })
       expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, dtdc: { x: 0 }, stopped: [line] })
+      Object.assign(stopped.strip.ownerCancel, { pickedUp: true })
+      m.tables.number_cancels = { data: [{ order_number: 1, courier: 'DTDC', state: 'due', reason: 'owner', owner_pickup: true, created_at: at }] }
+      const pickup = 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.'
+      expect(await dayView(day, false, new Date(at))).toMatchObject({ summary: { stopped: [pickup] }, red: [{ kind: 'cancel', reason: pickup }] })
       m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'DTDC', number: 'X100002' }] }] })], null))
       expect(await daySummary(day)).toMatchObject({ fulfilled: 1, sent: { x: 1 }, dtdc: { booked: 0, notBooked: 1, outsideX: 1 } })
       m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'Delhivery', number: '12345678901234' }] }] })], null))
@@ -85,12 +89,16 @@ describe('daySummary', () => {
       const at = '2026-12-07T05:00:00Z', day = at.slice(0, 10)
       for (const ids of [[1, 2, 3], [3]]) {
         const orders = ids.map(n => raw(n, at, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [] }))
-        m.tables.slip_prints = { data: orders.map((o, i) => ({ order_id: o.id, order_name: o.name, order_number: ids[i], mark: 'CLUB',
-          strip: { with: [], heldWith: [], ownerMembers: [1, 2, 3], ownerCancel: { number: 'X100001', note: 'Porter', parcel: ids[i] === 1 ? undefined : 1 } } })) }
-        m.graphql.mockResolvedValue(page(orders, null))
+        m.tables.slip_prints = { data: [1, 2, 3].map(n => ({ order_id: raw(n, at).id, order_name: `Qimati${n}`, order_number: n, mark: 'CLUB',
+          strip: { with: [], heldWith: [], ownerMembers: [1, 2, 3], ownerCancel: { number: 'X100001', note: 'Porter', parcel: n === 1 ? undefined : 1 } } })) }
+        m.graphql.mockImplementation(async (query: string) => query.includes('StoppedMembers') ? { nodes: [
+          { ...raw(1, at), fulfillmentStatus: 'FULFILLED' }, { ...raw(2, at), cancelledAt: at },
+        ] } : page(orders, null))
         const stopped = ['Qimati1 with 2, 3 · DTDC booking cancelled (Porter). Fulfil outside Loupe. Ask the owner.']
         expect(await handView()).toMatchObject({ rows: [], stopped })
-        expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, stopped })
+        const summary = (await dayView(day, false, new Date(at))).summary
+        expect(summary).toMatchObject({ orders: ids.length, left: { type: 0, scan: 0 }, stopped: ids.length === 3 ? stopped :
+          [stopped[0] + '\nQimati1: already fulfilled\nQimati2: cancelled in Shopify, take its pieces out'] })
       }
     } finally { vi.unstubAllEnvs() }
   })
@@ -154,4 +162,23 @@ describe('the hand list and the red lists', () => {
     expect((await handList(new Date('2026-12-07T09:30:00Z'))).map(row => row.orderName)).toEqual(['Qimati7602'])
     expect([m.graphql.mock.calls.length, m.calls.filter(call => call.table === 'slip_prints' && call.method === 'in' && call.args[0] === 'order_number')]).toEqual([1, []])
   })
+})
+
+it('Day keeps a partial outside shipment stopped with one box row and counts only completed orders', async () => {
+  vi.stubEnv('OWNER_CANCEL', 'on')
+  try {
+    const at = '2026-12-07T05:00:00Z', members = [1, 2, 3, 4, 5]
+    const sent = [{ status: 'SUCCESS', trackingInfo: [{ company: 'Delhivery', number: '12345678901234' }] }]
+    const orders = [raw(1, at, { fulfillments: sent }), raw(2, at, { displayFulfillmentStatus: 'PARTIALLY_FULFILLED', fulfillments: sent }),
+      raw(3, at, { cancelledAt: at }), raw(4, at, { displayFulfillmentStatus: 'ON_HOLD', fulfillments: [] }),
+      raw(5, at, { displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PENDING', fulfillments: [] })]
+    m.tables.slip_prints = { data: orders.map((o, i) => ({ order_id: o.id, order_name: o.name, order_number: members[i], mark: 'CLUB',
+      strip: { with: [], heldWith: [], ownerMembers: members, ownerCancel: { number: 'X100001', note: 'Porter', parcel: 1 } } })) }
+    m.graphql.mockResolvedValue(page(orders, null))
+    const { summary } = await dayView(at.slice(0, 10), false, new Date(at))
+    expect(summary).toMatchObject({ orders: 5, cancelled: 1, fulfilled: 1, sent: { delhivery: 1 }, delhivery: { fulfilled: 1, notFulfilled: 0 },
+      stopped: ['Qimati1 with 2, 3, 4, 5 · DTDC booking cancelled (Porter). Fulfil outside Loupe. Ask the owner.\nQimati1: already fulfilled\nQimati2: partly fulfilled\nQimati3: cancelled in Shopify, take its pieces out\nQimati4: on hold\nQimati5: not fully paid'] })
+    vi.stubEnv('OWNER_CANCEL', undefined)
+    expect((await daySummary(at.slice(0, 10))).fulfilled).toBe(2)
+  } finally { vi.unstubAllEnvs() }
 })

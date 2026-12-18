@@ -3,7 +3,10 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { serverEnv } from '@/lib/env'
-import { holdList, underlying, holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
+import { num } from '@/lib/slips/plan'
+import { ownerMembers } from './owner-members'
+import { memberWarnings } from './summary'
+import { holdList, holdFingerprint, underlying, holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
 import { gapOf } from './last-check'
 import { holdListCheck, loadCheck } from './last-check-store'
 import { ownerCancelsIn } from './owner-cancel'
@@ -35,13 +38,26 @@ async function completeWindow(list: HoldList, persist: boolean): Promise<HoldLis
 async function withGap(raw: Raw, mode: 'read' | 'recover' | 'made'): Promise<HoldList> {
   let list = toList(raw)
   if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.flatMap(row => row.section !== 'owner' ? [row] : underlying(row)) }
-  else if (raw.owner_unread) {
-    if (mode === 'made') list.ownerUnread = true
-    else {
-      try { list = await completeWindow(list, mode === 'recover') }
-      catch { list.ownerUnread = true }
+  else try {
+    if (raw.owner_unread && mode === 'made') list.ownerUnread = true
+    else if (raw.owner_unread) list = await completeWindow(list, mode === 'recover')
+    const roster = (row: HoldRow) => row.members ?? [num(row.orderName)]
+    const numbers = new Set(list.rows.filter(row => row.section === 'owner').flatMap(roster))
+    if (numbers.size) {
+      const picked = new Set<string>()
+      // A failed Shopify read must not hide pickup already seen on a slip.
+      const orders = await ownerMembers([...numbers], picked).catch(() => null)
+      if (!orders) list.ownerUnread = true
+      list.rows = list.rows.map(row => {
+        if (row.section !== 'owner') return row
+        const warnings = orders ? memberWarnings(roster(row), orders) : row.warnings ?? []
+        return { ...row, warnings: warnings.length ? warnings : undefined, pickedUp: row.pickedUp || picked.has(row.number!) || undefined }
+      })
+      if (list.checkedAt && holdFingerprint(raw.rows) !== holdFingerprint(list.rows))
+        list = { ...list, previousCheck: list.checkedAt, checkedAt: null, checkedBy: null }
     }
-  }
+  } catch { list.ownerUnread = true }
+  if (list.ownerUnread) list = { ...list, checkedAt: null, checkedBy: null }
   if (serverEnv.autoFulfil !== 'on') return list
   const gap = gapOf(await loadCheck('all', list.day).catch(cause => { console.error('hold list: last check not read', cause instanceof Error ? cause.message : String(cause)); return null }))
   return gap ? { ...list, check: gap } : list
@@ -77,7 +93,15 @@ export const holdListStore: HoldListStore = {
   markPrinted: (day, by) => markOnce(day, 'printed', by),
   markAutoPrinted: day => markOnce(day, 'auto_printed', null),
   markWarningPrinted: day => markOnce(day, 'warning_printed', null),
-  markChecked: (day, by) => markOnce(day, 'checked', by),
+  async markChecked(day, by, list) {
+    if (!list) return markOnce(day, 'checked', by)
+    // Compare against the press we read. A concurrent confirmation wins, and ordinary rows stay frozen.
+    const write = supabaseServer().from('hold_lists').update({ rows: list.rows, checked_at: new Date().toISOString(), checked_by: by })
+      .eq('shop_domain', shop()).eq('id', list.id)
+    const { data, error } = await (list.previousCheck ? write.eq('checked_at', list.previousCheck) : write.is('checked_at', null)).select('id')
+    if (error) throw new Error('The hold list could not be marked checked. Try again.')
+    return !!data?.length
+  },
   async record(listId, event, detail, by) {
     const { error } = await supabaseServer().from('events').insert({ entity_type: 'hold_list', entity_id: listId, event, detail, actor: by })
     if (error) console.error('hold list audit record not written', error)

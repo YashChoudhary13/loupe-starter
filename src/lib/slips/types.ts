@@ -59,7 +59,7 @@ export interface SlipLabel { org: string; dst: string; mode: string; service: st
  * facts. `words`: the club words printed under the strip, written at print (none on a slip printed before them). */
 export interface SlipStrip {
   /** D222. Permanent stop, including after outside fulfilment. */
-  ownerCancel?: { number: string; note: string; at?: string; parcel?: number }
+  ownerCancel?: { number: string; note: string; at?: string; parcel?: number; pickedUp?: boolean }
   ownerMembers?: number[]
   detail: string; flags: string[]; how: string[]; heldWith: number[]; with: { number: number; status: string }[]; carrier?: SlipCarrier | null; tracking?: SlipTracking
   dTracking?: boolean; ridesOn?: { order: number; number: string; courier: CourierId }; roll?: true; words?: string

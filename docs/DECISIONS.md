@@ -5807,6 +5807,11 @@ checks the same attempts under lock and records the reconciled outcomes. Ambiguo
 Day, the Hand list and the hold list identify one stopped parcel with its original members. The
 hold list gives cancelled DTDC bookings their own section with the X and the owner’s reason.
 It keeps the window’s labels, then carries the box on later lists while a member remains open.
+Paper, the hold-list tab and Day put the owner’s instruction first. On the same row they name
+each member on hold, unpaid, partly fulfilled, already fulfilled or cancelled in Shopify. Take
+cancelled members’ pieces out. These warnings and pickup status are part of the confirmation
+fingerprint. A changed list is due for checking again. A stale confirmation is refused. The
+ordinary snapshot and the PC’s one automatic copy stay unchanged.
 If the label read fails or is incomplete, ask the owner before handing anything to DTDC. The PC
 prints one warning copy. Loupe preserves the ordinary holds and retries the missing labels. Print
 the complete copy and check the current instructions on paper before confirming in Dispatch.
@@ -5815,21 +5820,30 @@ A scan of the X or a member barcode stops. Typed sends, By hand in Loupe, automa
 Change courier, Add box, Send again, booking and joining another parcel are blocked. A page that
 prints shows only STOP and the reason. Its frozen receipt consumes no address, hold, take-out,
 placement or item change. Even a batch made before the stop cannot mark a stopped order In progress.
+With automatic fulfilment live, Loupe rereads the member’s stop immediately before releasing
+its Shopify holds. A stopped or unreadable member gets no release.
 
 From 16:31 IST or when a stop misses the day’s snapshot, `owner_cancel_late` tells the team to pull
 the box from the packed stack. The cancellation job recovers missed alerts across days and checks
-for pickup evidence even before cutoff. If DTDC has the parcel, check with the courier. A successful
-request alone does not prove that DTDC cancelled the booking or returned the parcel.
+for pickup evidence even before cutoff. A DTDC refusal, pickup or later tracking status takes
+precedence across the box, including queued alert retries. The instruction becomes
+“Qimati<n>: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.”
+An unavailable courier service alone gives no evidence of pickup.
 
 #### Sending by hand
 
 1. Keep the box together. Ask the owner to verify its contents and whereabouts. If DTDC may have
    it, check with DTDC before arranging another handover.
 2. Remove the cancelled label. Arrange Delhivery, own pickup or Porter directly outside Loupe.
-3. Record fulfilment for each order in Shopify with the actual delivery details. The watcher drops
-   waiting work and settles each member only when Shopify shows it fully fulfilled. Day counts the
-   outside fulfilment under Shopify’s courier. The remaining members stay stopped even if the carrier
-   settles first. The last settlement resolves the late alert and cancels its retries. The X stays blocked.
+3. Record fulfilment for each order in Shopify with the actual delivery details. Day counts only
+   fully fulfilled stopped members as sent. Partial fulfilment leaves the member stopped. The
+   watcher compares each member’s own stopped X, including listing-only members after the
+   carrier settles. Using that X raises the cancelled-number mismatch alert.
+
+A Shopify cancellation follows the ordinary R5.2 ending. The watcher drops waiting work with
+reason `cancelled` and writes `settled_at`. A full fulfilment settles with reason `fulfilled`.
+Neither member needs another watcher visit. The last settlement resolves the late alert and
+cancels its retries. The remaining open members stay stopped and the X stays blocked permanently.
 
 #### Rollout and limits
 
@@ -5838,7 +5852,9 @@ across all workers. Unset preserves the original behaviour at `5d375c4`. `on` ac
 `guard` returns 404 for new requests and keeps the protections, displays and alert recovery.
 **After the first real stop, never go below `guard`.**
 
-Loupe cannot recall printed paper or an alert already in flight. Shopify reads and local locks are
+A stop committed while a print run is already rendering cannot recall that paper. An alert
+already in flight cannot be recalled. Own pickup and Porter fulfilments without a recognised
+courier name count under no courier on Day. Shopify reads and local locks are
 separate, so outside changes can race a request. A guarded scan rechecks rides under the claim lock
 and refuses either rider query at 50 rows. If a staged partner was excluded, ungroup it before
 rescanning. An old listing can still block a separately booked order scanned first. The ordinary

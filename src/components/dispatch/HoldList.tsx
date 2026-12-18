@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { markHoldListCheckedAction } from '@/app/(shell)/dispatch/hold-list-actions'
-import { checkNote, holdName, holdFingerprint, holdSections, holdTotals, isCheck, OWNER_UNREAD, PULL, type HoldList as List } from '@/lib/flow/hold-list'
+import { checkNote, holdName, ownerLines, holdFingerprint, holdSections, holdTotals, isCheck, OWNER_UNREAD, PULL, type HoldList as List } from '@/lib/flow/hold-list'
 import { useView } from './useView'
 
 /**
@@ -58,7 +58,7 @@ export function HoldList({ shown, onDue }: { shown: boolean; onDue: (due: boolea
           <h3 className="text-[14px] font-bold uppercase tracking-[.04em]">{title} · {held.length}</h3>
           <ul className="mt-2 divide-y divide-line">{held.map(row => <li key={row.section === 'owner' ? row.number : row.orderName} className="flex items-baseline justify-between gap-3 py-2.5">
             <span className="text-[18px] font-semibold tabular-nums">{holdName(row)}</span>
-            <span className="text-right text-[14px] font-semibold">{row.courier}{isCheck(row.section) ? <span className="block font-normal text-ink-soft">{checkNote(row)} {PULL}</span> : row.section === 'owner' ? <span className="block font-normal wrap-anywhere">{checkNote(row)}</span> : row.parcel ? <span className="block font-normal text-ink-soft">in Qimati{row.parcel}&apos;s parcel: lift the hold or take it out</span> : null}</span>
+            <span className="text-right text-[14px] font-semibold">{row.courier}{isCheck(row.section) ? <span className="block font-normal text-ink-soft">{checkNote(row)} {PULL}</span> : row.section === 'owner' ? ownerLines(row).map(line => <span key={line} className="block font-normal wrap-anywhere">{line}</span>) : row.parcel ? <span className="block font-normal text-ink-soft">in Qimati{row.parcel}&apos;s parcel: lift the hold or take it out</span> : null}</span>
           </li>)}</ul>
         </section>)}
     </div>

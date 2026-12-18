@@ -273,3 +273,24 @@ describe('D215 re-check 7, item 1: a cancel the window held starts its 2 hours o
     expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), off.d)).toMatchObject({ gaveUp: 1 })
   })
 })
+
+it.each(['refused', 'picked_up', 'delivered', 'returned', 'kept', 'unavailable'] as const)('D222 owner evidence and wording when DTDC reports %s', async mode => {
+  vi.stubEnv('OWNER_CANCEL', 'on')
+  try {
+    const early = mode === 'kept', unavailable = mode === 'unavailable'
+    const courier = fakeCourier('DTDC', {
+      track: { X1: early ? 'delivered' : unavailable || mode === 'refused' ? 'booked' : mode },
+      cancel: unavailable ? [new CourierError('account', 'offline')] : mode === 'refused' || mode === 'picked_up' ? [new CourierError('order', 'refused', 'REFUSED')] : [],
+    })
+    const w = deps([cancel('X1', { reason: 'owner' })], courier)
+    if (early) w.d.proof = vi.fn()
+    w.d.alert = vi.fn()
+    await runDueCancels(early ? new Date('2026-12-07T16:00:00Z') : NOW, w.d)
+    if (early) expect(courier.calls.cancel).toEqual([])
+    const fields = w.settled[0].fields
+    expect(fields.state === 'picked_up' || !!fields.owner_pickup).toBe(!unavailable)
+    if (mode !== 'refused' && !unavailable) expect(w.d.alert).toHaveBeenCalledWith(expect.objectContaining({
+      headline: 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.',
+    }))
+  } finally { vi.unstubAllEnvs() }
+})

@@ -5,7 +5,8 @@ import { refuseByHand } from '@/lib/dispatch/by-hand'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { supabasePushStore } from '@/lib/dispatch/store'
 import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
-import { ownerCancelNote, ownerCancelsIn } from '@/lib/flow/owner-cancel'
+import { ownerCancelNote, ownerCancelsIn, recoverPackedAlerts } from '@/lib/flow/owner-cancel'
+import { raiseAlert, type AlertRow } from '@/lib/flow/alerts'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
 import { checkHoldList, ensureHoldList, holdFingerprint, holdListDue, holdList, holdTotals, printHoldList, underlying, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
@@ -18,10 +19,10 @@ import { as, onHold, print, X1 } from './helpers/club-world'
 import { printWorld, T0 } from './helpers/print-world'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 
-const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), read: vi.fn() }))
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), read: vi.fn(), graphql: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: vi.fn() }))
-vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { graphql = db.graphql; config = { storeDomain: 'test' } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: db.read }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => db }))
 
@@ -162,15 +163,16 @@ it('prints one unit, retains underlying holds, and carries the stop until the la
       .toEqual([{ do: 'drop', reason: 'fulfilled' }, { do: 'settle', at: settled.toISOString() }])
   }
 })
-it('outside fulfilment drops waiting work before each settlement and leaves no retry on the next tick', async () => {
+it.each(['fulfilled', 'cancelled'])('drops waiting work before each %s settlement and leaves no retry on the next tick', async outcome => {
   const slips = stopped().map(row => ({ ...row, address_key: null, held_at: null, lines: null }))
   const due = new Set(members.map(gid)), settled = new Set<string>()
   const deps: WatchDeps = {
     claim: async () => true, free: vi.fn(async () => {}), stamp: async () => T0.toISOString(), setStamp: vi.fn(async () => {}),
     lastPrintAt: async () => null, addedPages: async () => ({ waiting: [], printed: [] }), editedRows: async () => [],
     updatedSince: async () => members.map(gid), rowsOf: async () => slips.filter(r => !settled.has(r.order_id)),
-    readOrders: async () => members.map(n => ({ ...as(n), closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED', fulfillments: [] })),
-    dropPages: async id => Number(due.delete(id)),
+    readOrders: async () => members.map(n => ({ ...as(n), closed: true, cancelledAt: outcome === 'cancelled' ? T0.toISOString() : null,
+      fulfillmentStatus: outcome === 'cancelled' ? 'UNFULFILLED' : 'FULFILLED', fulfillments: [] })),
+    dropPages: async (id, reason) => { expect(reason).toBe(outcome); return Number(due.delete(id)) },
     saveRow: async (id, patch) => { expect(due.has(id)).toBe(false); if (patch.settled_at) settled.add(id) },
     queuePage: vi.fn(), requestCancel: vi.fn(), raiseAlert: vi.fn(), record: async () => {},
     oldHoldRows: vi.fn(), sweepRows: vi.fn(), markEdited: vi.fn(),
@@ -222,8 +224,13 @@ const number = 'X123456', now = new Date(day + 'T11:03:00Z')
 const owner: HoldRow = { orderName: 'Qimati1', number, reason: 'Porter', courier: 'DTDC', section: 'owner' }
 const warning = 'Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.'
 it('persists a failed window read through cron, view and automatic print, then fills only the missing labels', async () => {
+  db.graphql.mockResolvedValue({ nodes: [{ id: 'one', tags: [], financialStatus: 'PAID', fulfillmentStatus: 'OPEN', fulfillmentOrders: { nodes: [] } }] })
   let stored: Record<string, unknown> | null = null, failing = true, warned = false
   db.from.mockImplementation(table => {
+    if (table === 'slip_prints') {
+      const query = { select: () => query, eq: () => query, in: () => ({ data: [{ order_number: 1, order_id: 'one', strip: {} }] }) }
+      return query
+    }
     if (table === 'hold_lists') {
       const query = {
         select: () => query, eq: () => query, maybeSingle: async () => ({ data: stored }),
@@ -275,4 +282,112 @@ it.each([2, null, undefined])('rejects an incomplete window or missing count (%s
   db.from.mockReturnValue(q)
   await expect(ownerCancelsIn(day)).rejects.toThrow('could not be read')
   expect(q.select).toHaveBeenCalledWith(expect.any(String), { count: 'exact' })
+})
+
+it('alerts for the carrier, then both ride shapes and both listing-only members after it settles', async () => {
+  const roster = [a, b, c, apart, apart + 1]
+  const carrier = slip(a, { cancelled: [X1] }, [[apart, 'In progress']])
+  carrier.strip.heldWith = [apart + 1]
+  const rows = [carrier, rider(b, a, 'X999999'), rider(c, 9, X1), slip(apart, null), slip(apart + 1, null)]
+  for (const row of rows) {
+    row.strip.ownerCancel = row === carrier ? stop : { ...stop, parcel: a }
+    row.strip.ownerMembers = roster
+  }
+  const at = T0.toISOString(), settled = new Set<string>()
+  const read = vi.fn(async (ids: readonly string[]) => roster.filter(n => ids.includes(gid(n))).map(n => ({
+    ...as(n), closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED',
+    fulfillments: [{ id: 'f' + n, status: 'SUCCESS', createdAt: at, tracking: [{ company: 'DTDC', number: ' ' + X1.toLowerCase() }] }],
+  })))
+  const deps: WatchDeps = {
+    claim: async () => true, free: vi.fn(async () => {}), stamp: async () => at, setStamp: vi.fn(async () => {}), lastPrintAt: async () => null,
+    addedPages: async () => ({ waiting: [], printed: [] }), editedRows: async () => [], oldHoldRows: vi.fn(), sweepRows: vi.fn(),
+    updatedSince: async () => (settled.size ? roster : [a]).map(gid), readOrders: read,
+    rowsOf: async ids => rows.filter(r => ids.includes(r.order_id) && !settled.has(r.order_id))
+      .map(row => ({ ...row, held_at: null, lines: null, address_key: null })),
+    dropPages: async () => 0, saveRow: async (id, patch) => { if (patch.settled_at) settled.add(id) },
+    queuePage: vi.fn(), requestCancel: vi.fn(), raiseAlert: vi.fn(async () => 'raised' as const), record: vi.fn(async () => {}), markEdited: vi.fn(),
+  }
+  expect((await watch(T0, deps)).failed).toEqual([])
+  expect([...settled]).toEqual([gid(a)])
+  expect((await watch(new Date(T0.getTime() + 180000), deps)).failed).toEqual([])
+  expect(read).toHaveBeenLastCalledWith(roster.slice(1).map(gid))
+  expect([...settled]).toEqual(roster.map(gid))
+  expect(deps.raiseAlert).toHaveBeenCalledTimes(roster.length)
+  for (const n of roster) expect(deps.raiseAlert).toHaveBeenCalledWith({ kind: 'mismatch', orders: [n],
+    key: 'mismatch:f' + n, headline: `Qimati${n} was fulfilled with ${X1}, a cancelled number.` })
+})
+
+it('refreshes a confirmed owner row, rejects its stale fingerprint and records one new check', async () => {
+  const row = { ...owner, orderName: 'Qimati' + a, number: X1, members }
+  const stored = { id: 'list', day, rows: [row], checked_at: T0.toISOString(), checked_by: 'desk', printed_at: T0.toISOString(), auto_printed_at: T0.toISOString() }
+  const updated = vi.fn(), roster = stopped()
+  db.from.mockImplementation(table => {
+    const q = { select: () => q, eq: vi.fn(() => q), maybeSingle: async () => ({ data: structuredClone(stored) }),
+      in: () => ({ data: roster }), insert: async () => ({}), update: (patch: object) => {
+        updated(patch); Object.assign(stored, patch)
+        const write = { eq: (key: string, value: unknown) => { if (key === 'checked_at') expect(value).toBe(T0.toISOString()); return write }, select: () => ({ data: [{ id: 'list' }] }) }
+        return write
+      } }
+    return q
+  })
+  const nodes = members.map(n => ({ id: gid(n), fulfillmentOrders: { nodes: [] }, fulfillmentStatus: 'OPEN', financialStatus: 'PAID', tags: [] }))
+  db.graphql.mockResolvedValue({ nodes })
+  expect((await holdListFor(day))?.checkedAt).toBe(stored.checked_at)
+  Object.assign(nodes[0], { fulfillmentStatus: 'FULFILLED' })
+  Object.assign(nodes[1], { cancelledAt: T0.toISOString() })
+  Object.assign(nodes[2], { fulfillmentStatus: 'ON_HOLD', financialStatus: 'PENDING' })
+  const list = (await holdListFor(day))!
+  const warnings = [`Qimati${a}: already fulfilled`, `Qimati${b}: cancelled in Shopify, take its pieces out`, `Qimati${c}: on hold`, `Qimati${c}: not fully paid`]
+  expect(list).toMatchObject({ checkedAt: null, checkedBy: null, autoPrintedAt: T0.toISOString(), rows: [{ warnings }] })
+  const paper = renderHoldList(list)
+  for (const warning of warnings) expect(paper.indexOf(warning)).toBeGreaterThan(paper.indexOf('Porter'))
+  expect(updated).not.toHaveBeenCalled()
+  await expect(checkHoldList(day, 'desk', holdListDeps(), holdFingerprint([row]))).rejects.toThrow('list changed')
+  expect(await checkHoldList(day, 'desk', holdListDeps(), holdFingerprint(list.rows))).toBe('Hold list checked: 1 parcel.')
+  expect((await holdListFor(day))?.checkedAt).toBeTruthy()
+  expect(updated).toHaveBeenCalledOnce()
+  db.graphql.mockResolvedValue({ nodes: nodes.slice(1) })
+  roster[0].strip.ownerCancel = { ...stop, pickedUp: true }
+  const unread = (await holdListFor(day))!
+  expect(unread).toMatchObject({ ownerUnread: true, checkedAt: null, rows: [{ pickedUp: true }] })
+  expect(renderHoldList(unread)).toContain('Do not hand it over again: ask the owner.')
+})
+
+it('pickup overrides the generic instruction on paper, barcodes, locked claim and recovered team alert', async () => {
+  const words = `Qimati${a}: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.`
+  const slips = stopped()
+  for (const row of slips) row.strip.ownerCancel = { ...row.strip.ownerCancel!, pickedUp: true }
+  const w = world([], slips)
+  for (const code of [X1, ...slips.map(s => s.order_name)]) {
+    expect(await scanParcel(code, 'desk', { ...w.deps, ownerCancelNote })).toMatchObject({ say: words, fulfilled: 0 })
+  }
+  const live = world([shopOrder(a)], [slip(a, { number: X1 })])
+  live.deps.store.claimTracking = supabasePushStore().claimTracking
+  db.rpc.mockResolvedValueOnce({ data: 'pickup:7315:2:Porter' })
+  expect((await scanParcel(X1, 'desk', live.deps)).say).toBe(words)
+  const rows = holdList(day, [onHold(as(c))], [{ orderId: gid(c), orderNumber: c, mark: 'PACK', strip: slips[2].strip, heldAt: null }], [])
+  const html = renderHoldList({ day, id: 'list', rows, checkedAt: null, checkedBy: null, printedAt: null, printedBy: null, autoPrintedAt: null })
+  expect(html).toContain(words)
+  expect(html).not.toContain('DTDC booking cancelled')
+  expect(holdFingerprint(rows)).not.toBe(holdFingerprint([{ ...rows[0], pickedUp: undefined }]))
+  db.rpc.mockResolvedValueOnce({ data: [{ order_number: a, ...stop, picked_up: true }] })
+  await recoverPackedAlerts()
+  expect(raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ headline: words, key: 'owner_cancel_late:' + X1 }))
+})
+
+it('rechecks pickup wording after claiming a queued late alert', async () => {
+  const { resendDue } = await vi.importActual<typeof import('@/lib/flow/alerts')>('@/lib/flow/alerts')
+  const due: AlertRow = { id: 'late', key: 'owner_cancel_late:' + X1, kind: 'owner_cancel_late', orders: [a], channels: ['team'],
+    headline: 'Stop active. Take it out of the packed stack.', lines: [], tries: 1, sent: {}, created_at: T0.toISOString(),
+    next_try_at: T0.toISOString(), sent_at: null, resolved_at: null, resolved_by: null, resolution: null, note: null }
+  const headline = `Qimati${a}: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.`
+  const sent: string[] = []
+  const result = await resendDue({
+    now: () => T0, env: { BOT_ALERT_WEBHOOK_URL: 'https://test.invalid/', BOT_WEBHOOK_SECRET: 'test' },
+    post: async (_, init) => { sent.push(JSON.parse(String(init.body)).text); return Response.json({ ok: true }) },
+    store: { due: async () => [due], claim: async () => true, get: async () => ({ ...due, tries: 2, headline }),
+      save: vi.fn(), record: vi.fn(), insert: vi.fn(), open: vi.fn(), resolve: vi.fn() },
+  })
+  expect(result.sent).toBe(1)
+  expect(sent).toEqual([headline])
 })

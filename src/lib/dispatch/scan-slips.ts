@@ -76,10 +76,10 @@ export async function slipMarks(orderIds: readonly string[]): Promise<Map<string
   const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? fields + ',order_number,stop:strip->ownerCancel,members:strip->ownerMembers' : fields).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
   if (error) throw new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.')
   const marks = new Map<string, SlipMarks>()
-  for (const row of (data ?? []) as unknown as { order_number: number; stop?: { note: string; parcel?: number }; members?: number[]; order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
+  for (const row of (data ?? []) as unknown as { order_number: number; stop?: { note: string; parcel?: number; pickedUp?: boolean }; members?: number[]; order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
     const mark = row.takenOut
     const takenOut = mark && typeof mark === 'object' ? { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null } : null
-    marks.set(row.order_id, { ...(row.stop ? { stop: stopWords(row.stop.parcel ?? row.order_number, row.stop.note, false, (row.members?.length ?? 1) - 1) } : {}), takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
+    marks.set(row.order_id, { ...(row.stop ? { stop: stopWords(row.stop.parcel ?? row.order_number, row.stop.note, false, (row.members?.length ?? 1) - 1, row.stop.pickedUp) } : {}), takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
   }
   return marks
 }

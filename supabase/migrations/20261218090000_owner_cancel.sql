@@ -4,6 +4,7 @@ set local lock_timeout = '2s';
 alter table public.number_cancels
   add column note text,
   add column members integer[],
+  add column owner_pickup boolean not null default false,
   drop constraint number_cancels_reason_check,
   add constraint number_cancels_reason_check check (
     reason in ('club','hold','address','cancelled','courier','rebook','stale')
@@ -87,6 +88,8 @@ declare
   v_attempt record; v_verify jsonb := '{}'; v_checked uuid[] := '{}';
 begin
   if p_reason is distinct from 'owner' then return 'unknown'; end if;
+  -- Morning and a concurrent first stop must not both miss each other's uncommitted write.
+  perform pg_advisory_xact_lock_shared(hashtextextended(p_shop || ':tracked:picked', 0));
   p_members := coalesce(p_members, jsonb_build_object(p_order_id, p_order_number));
   -- Lock the entire proposed set in the same order as joins and claims, then take a fresh
   -- snapshot. A join that won the carrier lock requires a new Shopify read of the unit.
@@ -197,6 +200,10 @@ begin
     jsonb_build_object('number',p_number,'note',p_note,'at',v_at) ||
     case when order_id = p_order_id then '{}'::jsonb else jsonb_build_object('parcel',p_order_number) end)
     where shop_domain = p_shop and order_id = any(v_ids);
+  -- Morning may have seen this exact label before the owner requested the stop.
+  update public.number_cancels set owner_pickup = true where id = v_cancel and exists (
+    select 1 from public.order_flow_state where shop_domain = p_shop and key = 'tracked:picked'
+      and value->'parcels' ? (p_order_number::text || ':' || p_number));
   return case when cardinality(v_checked) > 0 then 'reconciled' else 'requested' end;
 end;
 $$;
@@ -268,7 +275,8 @@ begin
     order by order_id for update
   loop
     if s.strip ? 'ownerCancel' then
-      return (case when p_source is not null and s.strip->'ownerCancel'->>'number' = p_number then 'label:' else 'stop:' end)
+      return (case when s.strip->'ownerCancel'->>'pickedUp' = 'true' then 'pickup:'
+        when p_source is not null and s.strip->'ownerCancel'->>'number' = p_number then 'label:' else 'stop:' end)
         || coalesce(s.strip->'ownerCancel'->>'parcel',s.order_number::text) || ':'
         || (jsonb_array_length(s.strip->'ownerMembers') - 1) || ':' || (s.strip->'ownerCancel'->>'note');
     end if;
@@ -336,16 +344,62 @@ begin
 end;
 $$;
 
--- Serialize alert insertion and concurrent settlements on the same cancel, even when
--- the carrier settles first. Read the remaining slips in a fresh statement after the lock.
+-- A refusal or positive pickup observation is permanent. Keep every barcode and any pending
+-- alert on the same instruction, even if the carrier has already settled.
+create function public.flow_pickup_words(n integer) returns text language sql immutable security invoker
+set search_path = public, pg_temp as $$
+  select 'Qimati' || n || ': DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.';
+$$;
+create function public.flow_owner_pickup() returns trigger language plpgsql security invoker set search_path = public, pg_temp
+as $$
+begin
+  new.owner_pickup := true;
+  update public.slip_prints set strip = jsonb_set(strip,'{ownerCancel,pickedUp}','true')
+    where shop_domain = new.shop_domain and strip->'ownerCancel'->>'number' = new.number;
+  update public.flow_alerts set headline = public.flow_pickup_words(new.order_number), lines = '[]'
+    where shop_domain = new.shop_domain and kind = 'owner_cancel_late'
+      and key = 'owner_cancel_late:' || new.number and resolved_at is null;
+  return new;
+end;
+$$;
+create trigger owner_pickup before update of state, owner_pickup on public.number_cancels for each row
+  when (new.reason = 'owner' and not old.owner_pickup and (new.owner_pickup or new.state = 'picked_up'))
+  execute function public.flow_owner_pickup();
+
+create function public.flow_owner_evidence() returns trigger language plpgsql security invoker set search_path = public, pg_temp
+as $$
+begin
+  if tg_table_name = 'events' then
+    update public.number_cancels set owner_pickup = true where id = new.entity_id and reason = 'owner' and not owner_pickup;
+  else
+    perform pg_advisory_xact_lock(hashtextextended(new.shop_domain || ':tracked:picked', 0));
+    update public.number_cancels c set owner_pickup = true where c.shop_domain = new.shop_domain
+      and c.reason = 'owner' and not c.owner_pickup and new.value->'parcels' ? (c.order_number::text || ':' || c.number);
+  end if;
+  return null;
+end;
+$$;
+create trigger owner_pickup_event after insert on public.events for each row
+  when (new.entity_type = 'number_cancel' and new.event in ('cancel.kept','cancel.picked_up','cancel.left'))
+  execute function public.flow_owner_evidence();
+create trigger owner_pickup_morning after insert or update of value on public.order_flow_state for each row
+  when (new.key = 'tracked:picked') execute function public.flow_owner_evidence();
+
+-- Serialize alert insertion and settlements per label. A settlement already holds a slip,
+-- so must not lock the cancel row in reverse order to the pickup trigger.
 create function public.flow_owner_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp
 as $$
-declare v_number text := split_part(new.key,':',2);
+declare v_number text := split_part(new.key,':',2); v_pickup boolean;
 begin
-  perform 1 from public.number_cancels where shop_domain = new.shop_domain and reason = 'owner'
+  select owner_pickup into v_pickup from public.number_cancels where shop_domain = new.shop_domain and reason = 'owner'
     and order_number = new.orders[1] and number = v_number for update;
-  if found and exists (select 1 from public.slip_prints where shop_domain = new.shop_domain
-    and strip->'ownerCancel'->>'number' = v_number and settled_at is null) then return new; end if;
+  if not found then return null; end if;
+  perform pg_advisory_xact_lock(hashtextextended(new.shop_domain || ':owner:' || v_number, 0));
+  if exists (select 1 from public.slip_prints where shop_domain = new.shop_domain
+    and strip->'ownerCancel'->>'number' = v_number and settled_at is null) then
+    if v_pickup then new.headline := public.flow_pickup_words(new.orders[1]); new.lines := '[]'; end if;
+    return new;
+  end if;
   return null;
 end;
 $$;
@@ -356,8 +410,7 @@ create function public.flow_owner_settled() returns trigger language plpgsql sec
 as $$
 declare v_number text := new.strip->'ownerCancel'->>'number';
 begin
-  perform 1 from public.number_cancels where shop_domain = new.shop_domain and reason = 'owner'
-    and number = v_number for update;
+  perform pg_advisory_xact_lock(hashtextextended(new.shop_domain || ':owner:' || v_number, 0));
   if exists (select 1 from public.slip_prints where shop_domain = new.shop_domain
     and strip->'ownerCancel'->>'number' = v_number and settled_at is null) then return null; end if;
   with retired as (
@@ -379,19 +432,16 @@ create trigger owner_stop_settled after update of settled_at on public.slip_prin
 
 -- Reconcile by the request's IST date, even after midnight or courier settlement.
 create function public.flow_missing_owner_alerts(p_shop text)
-returns table(order_number integer, number text, note text)
+returns table(order_number integer, number text, note text, picked_up boolean)
 language sql stable security invoker set search_path = public, pg_temp
 as $$
-  select c.order_number, c.number, c.note from public.number_cancels c
+  select c.order_number, c.number, c.note, c.owner_pickup from public.number_cancels c
   left join public.hold_lists h on h.shop_domain = c.shop_domain
     and h.day = (c.created_at at time zone 'Asia/Kolkata')::date
   where c.shop_domain = p_shop and c.reason = 'owner'
     -- Pickup may already be known before the list cutoff, including a late morning read.
     and ((c.created_at at time zone 'Asia/Kolkata')::time >= time '16:31'
-      or exists (select 1 from public.order_flow_state f where f.shop_domain = c.shop_domain
-        and f.key = 'tracked:picked' and f.value->'parcels' ? (c.order_number::text || ':' || c.number))
-      or exists (select 1 from public.events e where e.entity_type = 'number_cancel' and e.entity_id = c.id
-        and e.event in ('cancel.kept','cancel.picked_up','cancel.left'))
+      or c.owner_pickup
       or (h.id is not null and not (h.rows @> jsonb_build_array(jsonb_build_object('section','owner','number',c.number)))))
     and exists (select 1 from public.slip_prints s where s.shop_domain = p_shop
       and s.strip->'ownerCancel'->>'number' = c.number and s.settled_at is null)
@@ -399,14 +449,16 @@ as $$
       and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_late:' || c.number);
 $$;
 
-revoke all on function public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
+revoke all on function public.flow_pickup_words(integer), public.flow_owner_pickup(), public.flow_owner_evidence(),
+  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
   public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
   public.flow_finish_tracking(text,uuid,uuid,text),
   public.flow_owner_patch(text,text,jsonb,jsonb),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
-grant execute on function public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
+grant execute on function public.flow_pickup_words(integer), public.flow_owner_pickup(), public.flow_owner_evidence(),
+  public.flow_missing_owner_alerts(text), public.flow_owner_alert(), public.flow_owner_settled(),
   public.flow_own_booking(text,text,jsonb), public.flow_owner_unit(text,text),
   public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb),
   public.flow_finish_tracking(text,uuid,uuid,text),

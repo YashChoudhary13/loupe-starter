@@ -120,15 +120,33 @@ select public.flow_claim_tracking('d222-r5',gen_random_uuid(),gen_random_uuid(),
 update public.number_cancels set state = 'done', done_at = now(),
   created_at = (current_date - 1 + time '16:31') at time zone 'Asia/Kolkata' where shop_domain = 'd222-r5';
 update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 2;
-select count(*) = 1 and bool_and(number = 'X123456' and order_number = 2) as recover_after_carrier
+select count(*) = 1 and bool_and(number = 'X123456' and order_number = 2 and not picked_up) as recover_after_carrier
   from public.flow_missing_owner_alerts('d222-r5');
 insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
 values ('d222-r5','owner_cancel_late','owner_cancel_late:X123456','Stop active',array[2],array['team'],now());
+-- Pickup after a queued alert changes its retry and every roster shape, including the settled carrier.
+savepoint pickup;
+update public.number_cancels set state = 'picked_up' where shop_domain = 'd222-r5';
+select count(*) = 5 and bool_and(strip->'ownerCancel' @> '{"pickedUp":true}') as whole_box_pickup
+  from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
+select count(*) = 1 and bool_and(headline =
+  'Qimati2: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.'
+  and lines = '[]' and next_try_at is not null) as retry_words from public.flow_alerts where shop_domain = 'd222-r5';
+select public.flow_claim_tracking(shop_domain,gen_random_uuid(),gen_random_uuid(),now(),order_id,order_id,
+  'X123456','DTDC','{}',array[order_id]) = 'pickup:2:4:Pickup' as pickup_refusal
+  from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
+rollback to pickup;
 update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number in (1,5,6);
 select count(*) = 1 and bool_and(resolved_at is null and next_try_at is not null) as one_left
   from public.flow_alerts where shop_domain = 'd222-r5';
 select count(*) = 0 as no_duplicate from public.flow_missing_owner_alerts('d222-r5');
+-- The watcher drops waiting pages as cancelled, then uses the ordinary settled_at write.
 update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 7;
+select count(*) = 0 as no_watcher_revisit from public.slip_prints
+  where shop_domain = 'd222-r5' and settled_at is null and strip ? 'ownerCancel';
+select public.flow_claim_tracking('d222-r5',gen_random_uuid(),gen_random_uuid(),now(),
+  'gid://shopify/Order/7','gid://shopify/Order/2','X123456','DTDC','{}',array['gid://shopify/Order/7'])
+  = 'label:2:4:Pickup' as still_refused_after_cancellation;
 select count(*) = 1 and bool_and(resolution = 'resolved' and resolved_at is not null and next_try_at is null) as retired
   from public.flow_alerts where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(e.actor = a.resolved_by and e.detail->>'key' = a.key) as retirement_event
@@ -158,12 +176,29 @@ select count(*) = 0 as already_listed from public.flow_missing_owner_alerts('d22
 insert into public.order_flow_state (shop_domain,key,value)
 values ('d222-r5','tracked:picked','{"parcels":["3:X111111","4:X123458"]}');
 select count(*) = 0 as unrelated_pickup from public.flow_missing_owner_alerts('d222-r5');
+savepoint morning;
 update public.order_flow_state set value = '{"parcels":["3:X123458"]}' where shop_domain = 'd222-r5';
-select count(*) = 1 as early_pickup from public.flow_missing_owner_alerts('d222-r5');
+select count(*) = 1 and bool_and(picked_up) as early_pickup from public.flow_missing_owner_alerts('d222-r5');
 delete from public.order_flow_state where shop_domain = 'd222-r5';
+select count(*) = 1 and bool_and(picked_up) as remembered from public.flow_missing_owner_alerts('d222-r5');
+rollback to morning;
 insert into public.events (entity_type,entity_id,event,detail,actor)
   select 'number_cancel',id,'cancel.left','{}','loupe' from public.number_cancels where shop_domain = 'd222-r5';
-select count(*) = 1 as pickup_during_cancel from public.flow_missing_owner_alerts('d222-r5');
+select count(*) = 1 and bool_and(picked_up) as pickup_during_cancel from public.flow_missing_owner_alerts('d222-r5');
+with stale as (
+  insert into public.flow_alerts (shop_domain,kind,key,headline,orders,channels,next_try_at)
+  values ('d222-r5','owner_cancel_late','owner_cancel_late:X123458','Old words',array[3],array['team'],now())
+  returning headline
+) select count(*) = 1 and bool_and(headline = public.flow_pickup_words(3)) as pickup_before_insert from stale;
+rollback to morning;
+update public.number_cancels set owner_pickup = true, state = 'due' where shop_domain = 'd222-r5';
+select count(*) = 1 and bool_and(picked_up) as refused_before_retry from public.flow_missing_owner_alerts('d222-r5');
+rollback to early;
+insert into public.order_flow_state (shop_domain,key,value)
+values ('d222-r5','tracked:picked','{"parcels":["3:X123458"]}');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'requested' as stop_after_pickup;
+select count(*) = 1 and bool_and(strip->'ownerCancel' @> '{"pickedUp":true}') as prior_pickup
+  from public.slip_prints where shop_domain = 'd222-r5' and order_number = 3;
 rollback to early;
 
 -- A failed owner read can be stored and retried without replacing an ordinary row.
@@ -333,6 +368,25 @@ with stale as (
 A5
 commit;
 
-B5 (discard the disposable copy after this)
+B5
+rollback;
+
+A6 (leave the new stop open while morning records pickup)
+begin;
+select public.flow_request_cancel('d222-lock','gid://shopify/Order/3',3,'DTDC','X123457','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/3":3,"gid://shopify/Order/2":2}') = 'requested' as stopped_during_morning;
+
+B6 (waits for A7)
+begin isolation level read committed;
+set local role service_role;
+insert into public.order_flow_state (shop_domain,key,value)
+values ('d222-lock','tracked:picked','{"parcels":["3:X123457"]}');
+
+A7
+commit;
+
+B7 (discard the disposable copy after this)
+select count(*) = 2 and bool_and(strip->'ownerCancel' @> '{"pickedUp":true}') as morning_saw_stop
+  from public.slip_prints where shop_domain = 'd222-lock' and order_number in (2,3);
 rollback;
 */

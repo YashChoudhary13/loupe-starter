@@ -71,3 +71,16 @@ it('keeps a warning-only list printable and never offers a stale check', () => {
   expect(html).toContain('action="/api/slips/hold-list"')
   expect(html).not.toMatch(/Nothing to print|All 0 set aside/)
 })
+
+it('shows the owner instruction first, followed by each member warning on one row', () => {
+  const warnings = ['Qimati1: on hold', 'Qimati2: not fully paid', 'Qimati3: cancelled in Shopify, take its pieces out', 'Qimati4: already fulfilled']
+  const row: HoldRow = { section: 'owner', orderName: 'Qimati1', courier: 'DTDC', number: 'X123456', members: [1, 2, 3, 4], reason: 'Porter', warnings }
+  for (const pickedUp of [false, true]) {
+    const html = render({ due: true, guarded: true, list: list({ rows: [{ ...row, pickedUp }] }) })
+    expect(html.match(/<li /g)).toHaveLength(1)
+    const first = pickedUp ? 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.' : 'X123456 · Porter'
+    expect(html).toContain(first)
+    for (const warning of warnings) expect(html.indexOf(warning)).toBeGreaterThan(html.indexOf(first))
+    expect(html.includes('DTDC booking cancelled')).toBe(!pickedUp)
+  }
+})

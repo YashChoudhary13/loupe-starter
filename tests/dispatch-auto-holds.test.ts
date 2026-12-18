@@ -115,3 +115,25 @@ describe('D217: an older order held after print', () => {
     expect([s.w.calls, s.w.events, s.w.parcels, s.alertCalls]).toEqual([[], [], [], []])
   })
 })
+
+it.each(['carrier', 'rider', 'unread'])('rechecks the stopped %s immediately before a live hold release', async shape => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const s = club(shape === 'rider' ? 2 : 1)
+    const scan = s.deps.scan, open = scan.openParcel, add = scan.addRow, read = scan.slipsByNumbers
+    let changed = false
+    scan.openParcel = async input => { const result = await open(input); changed = shape !== 'rider'; return result }
+    scan.addRow = async (...args) => { const result = await add(...args); changed = true; return result }
+    scan.slipsByNumbers = async numbers => {
+      if (!changed) return read(numbers)
+      if (shape === 'unread') throw new Error('unread')
+      const rows = await read(numbers)
+      for (const row of rows) row.strip.ownerCancel = { number: X, note: 'Porter' }
+      return rows
+    }
+    await autoFulfil(NOW, s.deps)
+    expect(changed).toBe(true)
+    expect(s.w.releaseHolds).not.toHaveBeenCalled()
+    expect(s.w.calls).toEqual(shape === 'rider' ? ['fulfil fo2'] : [])
+  } finally { vi.unstubAllEnvs() }
+})

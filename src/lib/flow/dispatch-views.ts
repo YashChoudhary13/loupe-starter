@@ -5,6 +5,7 @@ import { serverEnv } from '@/lib/env'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
+import { num } from '@/lib/slips/plan'
 import { CUTOFF_IST } from '@/lib/slips/auto'
 import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts } from './alerts'
@@ -12,6 +13,7 @@ import { istDay } from './day'
 import { holdListLate, listDue, type HoldList } from './hold-list'
 import { holdListFor } from './hold-list-store'
 import { nextWorkingDay } from './morning'
+import { ownerMembers } from './owner-members'
 import type { NumberCancel } from './cancels'
 import { openPages, PAGE_FIELDS, type SlipPage } from './pages'
 import { BY_HAND, cancelledUnsent, daySummaryOf, goneSlips, handRows, redRows, stopLine, type DayOrder, type DayPage, type DaySlip, type DaySummary, forRole, type HandRow, pickedOf, type PickedUp, type RedRow } from './summary'
@@ -110,7 +112,7 @@ async function jAnswers(day: string): Promise<{ picked: { dtdc: PickedUp | null;
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 /** R8.1 for one print day (R8.2: any day the date picker passes). */
-export async function daySummary(day: string, now = new Date()): Promise<DaySummary> {
+async function dayFacts(day: string, now: Date) {
   if (typeof day !== 'string' || !DAY.test(day) || Number.isNaN(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw new Error('Pick a day.')
   const { orders, complete } = await dayOrders(new ShopifyClient(), day)
   const ids = orders.map(order => order.id)
@@ -118,7 +120,21 @@ export async function daySummary(day: string, now = new Date()): Promise<DaySumm
     byOrderIds<DaySlip>('slip_prints', SLIP_FIELDS, ids), byOrderIds<DayPage>('slip_pages', PAGE_BITS, ids), parcelRowsOf(ids), resentIn(day), watchStamp(), jAnswers(day),
   ])
   const handed = new Set(parcels.filter(row => row.carrier === BY_HAND && row.status === 'fulfilled').map(row => row.order_id))
-  return daySummaryOf({ day, orders, slips, pages, handed, resent, watchAt, complete, now, ...j })
+  return { day, orders, slips, pages, handed, resent, watchAt, complete, now, ...j }
+}
+
+async function summarise(facts: Awaited<ReturnType<typeof dayFacts>>, open?: Awaited<ReturnType<typeof openFacts>>) {
+  if (!serverEnv.ownerCancel) return daySummaryOf(facts)
+  const units = [...facts.slips, ...open?.slips ?? []].filter(s => s.strip.ownerCancel)
+  const known = new Set([...facts.orders, ...open?.orders ?? []].map(o => num(o.name)))
+  const missing = [...new Set(units.flatMap(s => s.strip.ownerMembers ?? []).filter(n => !known.has(n)))]
+  const orders = await ownerMembers(missing)
+  for (const o of open?.orders ?? []) orders.set(num(o.name), o)
+  return daySummaryOf({ ...facts, otherMembers: orders, openStops: open?.slips })
+}
+
+export async function daySummary(day: string, now = new Date()): Promise<DaySummary> {
+  return summarise(await dayFacts(day, now))
 }
 
 /** Every open order, fresh, with its slip row and pages: one read per request, shared by the hand list and the red lists.
@@ -159,6 +175,7 @@ function stopLines(slips: DaySlip[]) {
   return serverEnv.ownerCancel ? { stopped: [...new Set(slips.flatMap(slip => stopLine(slip) ?? []))] } : {}
 }
 
+const CANCEL_FIELDS = 'id,order_id,order_number,courier,number,reason,state,tries,track_tries,next_try_at,last_error,lease_token,created_at,done_at'
 /** Every alert but the good news is red until someone marks it. */
 const RED_ALERTS = (Object.keys(ALERT_CHANNELS) as AlertKind[]).filter(kind => kind !== 'hold_list_none' && (kind !== 'owner_cancel_late' || serverEnv.ownerCancel))
 /** Every red source in one list. */
@@ -166,17 +183,18 @@ export async function redLists(): Promise<RedRow[]> {
   return (await redWork()).red
 }
 async function redWork() {
+  const table = db().from('number_cancels')
   const [open, red, address, cancels, alerts] = await Promise.all([
     openFacts(), openPages(),
     // A page being printed this moment is out in seconds; a stuck one comes from openPages.
     db().from('slip_pages').select(PAGE_FIELDS).eq('shop_domain', shop()).eq('kind', 'address').eq('state', 'queued').limit(300),
-    db().from('number_cancels').select('id,order_id,order_number,courier,number,reason,state,tries,track_tries,next_try_at,last_error,lease_token,created_at,done_at')
+    (serverEnv.ownerCancel ? table.select(`${CANCEL_FIELDS},owner_pickup`) : table.select(CANCEL_FIELDS))
       .eq('shop_domain', shop()).in('state', ['due', 'working']).not('last_error', 'is', null).limit(300),
     openAlerts(RED_ALERTS),
   ])
   if (address.error || cancels.error) throw new Error(READ_FAILED)
   const pages = [...red, ...((address.data ?? []) as unknown as SlipPage[]).filter(page => !red.some(other => other.id === page.id))]
-  return { red: redRows({ pages, cancels: (cancels.data ?? []) as NumberCancel[], alerts, open: open.orders, slips: open.slips }), ...stopLines(open.slips) }
+  return { red: redRows({ pages, cancels: (cancels.data ?? []) as NumberCancel[], alerts, open: open.orders, slips: open.slips }), open }
 }
 
 // --- what GET /api/dispatch/view answers, one tab at a time ------------------------------------------------------------
@@ -197,7 +215,7 @@ export async function holdView(now = new Date()): Promise<{ day: string; list: H
 /** The Day tab: the summary of a window day and, for today, every red item. `owner` (role admin) gets the Resolved / Not
  * resolved buttons; staff read the same list with no button (lead, 8 Dec). */
 export async function dayView(day: string, owner: boolean, now = new Date()): Promise<{ summary: DaySummary; red: RedRow[] | null }> {
-  const [summary, work] = await Promise.all([daySummary(day, now), day === istDay(now) ? redWork() : Promise.resolve(null)])
-  if (work?.stopped) summary.stopped = [...new Set([...(summary.stopped ?? []), ...work.stopped])]
+  const [facts, work] = await Promise.all([dayFacts(day, now), day === istDay(now) ? redWork() : Promise.resolve(null)])
+  const summary = await summarise(facts, work?.open)
   return { summary, red: work && forRole(work.red, owner) }
 }

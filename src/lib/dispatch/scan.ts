@@ -42,7 +42,7 @@ export interface ScanDeps extends PushDeps {
   liveSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows that list this number as cancelled. */
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
-  ownerCancelNote?(row: SlipPrintRow, number?: string): Promise<{ note: string; members?: number[] } | null>
+  ownerCancelNote?(row: SlipPrintRow, number?: string): Promise<{ note: string; members?: number[]; pickedUp?: boolean } | null>
   /** Slip rows holding this number as a further box or a re-send (D199, R5.5, R5.6), with their stored lines. Asked only
    * when the number is no slip's own and not cancelled, so a parcel of one box never asks it. */
   extraSlips(number: string): Promise<LinedSlipRow[]>
@@ -147,9 +147,9 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
   return found.again ? sendAgain(found, found.again, by, deps) : send(found, by, deps)
 }
 async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early> {
-  const cancelled = (row: SlipPrintRow, stop: { note: string; members?: number[] }): Early => ({
+  const cancelled = (row: SlipPrintRow, stop: { note: string; members?: number[]; pickedUp?: boolean }): Early => ({
     code: 'cancelled_number', detail: { order: row.order_name },
-    outcome: bookingStop(stopWords(stop.members?.[0] ?? row.strip.ownerCancel?.parcel ?? row.order_number, stop.note, true, (stop.members?.length ?? 1) - 1), number, row.order_name),
+    outcome: bookingStop(stopWords(stop.members?.[0] ?? row.strip.ownerCancel?.parcel ?? row.order_number, stop.note, true, (stop.members?.length ?? 1) - 1, stop.pickedUp), number, row.order_name),
   })
   const order = orderScan(number)
   if (order) {
@@ -425,7 +425,6 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
     !marked && sent.some(result => result.status === 'fulfilled') ? markPushed() : null,
     audited ? null : history(line => results.get(line.orderId)?.status ?? null),
   ])
-
   if (first.blocked) return bookingStop(first.message, p.number, carrying.orderName)
   const lines: ScanOutcomeLine[] = p.lines.map(line => {
     const result = SENDS.includes(line.kind) ? results.get(line.orderId) : undefined
@@ -443,8 +442,7 @@ async function send(p: Resolved, by: string, deps: ScanDeps): Promise<ScanOutcom
   return { ...card(notes ? 'amber' : 'green', 'Fulfilled', done, p.number, carrying.orderName, lines), fulfilled }
 }
 
-/** One order and its row in the parcel: the order as the classification read it, a held partner's hold released (R7.8),
- * then the shared push of one row. `statuses` null = the carrying order's own (`packedStatuses`). */
+/** Release only the checked OTHER holds (R7.8), then push one row. */
 async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly string[] | null, p: Resolved, by: string, deps: ScanDeps, recorded: Promise<void>[], beside?: (status: 'fulfilled' | 'failed') => Promise<unknown>): Promise<PushResult> {
   const name = line.orderName, parcelId = row.parcel_id
   const result = (status: PushResult['status'], message: string): PushResult => ({ orderId: line.orderId, orderName: name, status, message })
@@ -464,11 +462,13 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
     // Only a hold whose reason is OTHER is ever released (R7.8), checked again on the order this send uses.
     const reasons = unreleasable(order)
     if (reasons) return failRow(heldFor(name, reasons))
-    // A hold that is only a note word or a tag has nothing to release in Shopify. A lost answer is normal: the re-read decides,
-    // and a rescan finds the order released (lifted) and finishes it.
+    if (guardStops()) {
+      const fresh = await deps.slipsByNumbers([num(name)]).catch(() => [])
+      if (fresh.length !== 1 || fresh[0].order_id !== line.orderId) return failRow(`Could not check the stop for ${name}. Nothing was released.`)
+      const blocked = stoppedOrder(fresh)
+      if (blocked) return { ...result('failed', blocked), blocked: true }
+    }
     let refusal = ''
-    // Only the OTHER holds read a moment ago are named: a hold of another reason placed since is never freed, and leaves the
-    // order on hold, so nothing is sent for it.
     try { await deps.releaseHolds(onHold.map(item => ({ fulfillmentOrderId: item.id, holdIds: (item.holds ?? []).filter(hold => hold.reason === 'OTHER').map(hold => hold.id) }))) } catch (cause) { refusal = why(cause) }
     try { order = await deps.readOrder(line.orderId) }
     catch {

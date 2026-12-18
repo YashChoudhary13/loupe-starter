@@ -7,7 +7,10 @@ import { order } from './helpers/print-world'
 const db = vi.hoisted(() => ({ alert: vi.fn(), rpc: vi.fn(), insert: vi.fn(), from: vi.fn(), read: vi.fn() }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: db.alert }))
 vi.mock('server-only', () => ({}))
-vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {
+  config = { storeDomain: 'test' }
+  async graphql() { return { nodes: [{ id: gid(n), tags: [], financialStatus: 'PAID', fulfillmentStatus: 'UNFULFILLED', fulfillmentOrders: { nodes: [] } }] } }
+} }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: db.read }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ ...db, rpc: (fn: string, input: { p_number: string }) => fn === 'flow_owner_unit'
   ? { data: row.strip.tracking?.number === input.p_number ? [{ ...row, carrying: true, settled: 'settled_at' in row }] : [] }
@@ -274,6 +277,7 @@ describe('D222 after the number leaves the row', () => {
     const list = await printHoldList(cutoff, 'desk', { ...deps, openOrders: async () => ({ orders: [order(n)], truncated: false }),
       save: async (day, rows) => { stored = [...rows]; return { made: true, list: (await holdListFor(day))! } },
       markPrinted: async () => true, record: vi.fn() })
+    expect(list.ownerUnread).toBeFalsy()
     expect(list.rows).toEqual([{ orderName: 'Qimati10377', section: 'owner', courier: 'DTDC', number, reason: "Porter's pickup"  }])
     expect(renderHoldList(list)).toMatch(/DTDC booking cancelled: do not give to DTDC.*class=box.*10377.*X1000010377 · Porter.*pickup/)
   })

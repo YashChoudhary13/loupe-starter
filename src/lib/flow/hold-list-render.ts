@@ -1,7 +1,7 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
 import type { CourierId } from '@/lib/couriers/types'
-import { checkNote, holdName, holdSections, holdTotals, isCheck, OWNER_UNREAD, PULL, type CheckGap, type HoldList, type HoldRow } from './hold-list'
+import { checkNote, holdName, ownerLines, holdSections, holdTotals, isCheck, OWNER_UNREAD, PULL, type CheckGap, type HoldList, type HoldRow } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
  * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
@@ -34,7 +34,7 @@ function sheet(list: HoldList, late: boolean, backHref: string, paper: Paper): s
   const date = new Date(`${list.day}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
   const held = paper.count
   const sections = holdSections(list.rows).map(({ title, rows }) => {
-    const note = (row: HoldRow) => (isCheck(row.section) ? `<small>${esc(checkNote(row))}</small><small>${esc(PULL)}</small>` : row.section === 'owner' ? `<small style="overflow-wrap:anywhere">${esc(checkNote(row))}</small>` : row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : '')
+    const note = (row: HoldRow) => (isCheck(row.section) ? `<small>${esc(checkNote(row))}</small><small>${esc(PULL)}</small>` : row.section === 'owner' ? ownerLines(row).map(line => `<small style="overflow-wrap:anywhere">${esc(line)}</small>`).join('') : row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : '')
     const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no${row.members ? ' style="white-space:normal;font-size:20px"' : ''}>${esc(row.members ? holdName(row) : row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${note(row)}</td></tr>`).join('')
     return `<h2>${title} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')

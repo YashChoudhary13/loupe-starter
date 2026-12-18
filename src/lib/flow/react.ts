@@ -125,6 +125,7 @@ function compare(row: WatchRow, fresh: FlowOrder, from: number): Action[] {
   const assigned = clean(assignedNumber(row.strip)?.number)
   const fine = new Set([assigned, ...liveNumbers(row.strip).map(live => clean(live.number))].filter(Boolean))
   const cancelled = new Set([...(row.strip.tracking?.cancelled ?? []), ...(row.parcelCancelled ?? [])].map(clean))
+  if (guardStops() && row.strip.ownerCancel) cancelled.add(clean(row.strip.ownerCancel.number))
   return sentSince(fresh, from).flatMap((f): Action[] => {
     const used = f.tracking.map(info => clean(info.number)).filter(Boolean)
     const dead = used.find(number => cancelled.has(number))
@@ -171,6 +172,8 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   if (row.mark === 'BASELINE' && !stopped) return [] // printed before Loupe: no slip, no number of Loupe's
   const at = now.toISOString(), printed = Date.parse(row.printed_at)
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
+  if (stopped && fresh.cancelledAt) return [{ do: 'drop', reason: 'cancelled' },
+    ...compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom))), { do: 'settle', at }]
   if (fresh.fulfillmentStatus === 'FULFILLED' || sentSince(fresh, printed).length) {
     const alerts = compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom)))
     if (fresh.fulfillmentStatus !== 'FULFILLED') return alerts

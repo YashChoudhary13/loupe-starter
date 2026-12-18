@@ -4,7 +4,7 @@ import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slip
 import type { AlertRow } from './alerts'
 import type { NumberCancel } from './cancels'
 import { istDay, windowDay } from './day'
-import { guardStops, unitName } from './owner-stop'
+import { guardStops, pickupWords, unitName } from './owner-stop'
 import { assignedNumber, type HeldNumber } from './numbers'
 import type { SlipPage } from './pages'
 import { TOP_LINE, type AlertChannel, type AlertKind, type PageKind } from './types'
@@ -159,24 +159,41 @@ function companyCourier(sent: DayOrder['fulfillments']): CourierPlace | null {
   }
 }
 
-export function stopLine(slip: DaySlip): string | null {
+export type MemberFacts = HoldFacts & { financialStatus: string; cancelledAt?: string | null }
+export function memberWarnings(members: readonly number[], orders: ReadonlyMap<number, MemberFacts>): string[] {
+  return members.flatMap(n => {
+    const order = orders.get(n), prefix = `Qimati${n}: `
+    if (!order) return []
+    if (order.cancelledAt) return [prefix + 'cancelled in Shopify, take its pieces out']
+    if (order.fulfillmentStatus === 'FULFILLED') return [prefix + 'already fulfilled']
+    return [holdReason(order) && 'on hold', !PAID.has(order.financialStatus) && 'not fully paid',
+      order.fulfillmentStatus === 'PARTIALLY_FULFILLED' && 'partly fulfilled'].filter(Boolean).map(word => prefix + word)
+  })
+}
+
+export function stopLine(slip: DaySlip, orders?: ReadonlyMap<number, MemberFacts>): string | null {
   const stop = guardStops() && slip.strip.ownerCancel
-  return stop ? `${unitName(stop.parcel ?? slip.order_number, slip.strip.ownerMembers)} · DTDC booking cancelled (${stop.note}). Fulfil outside Loupe. Ask the owner.` : null
+  if (!stop) return null
+  const carrier = stop.parcel ?? slip.order_number, members = slip.strip.ownerMembers ?? [carrier]
+  const name = unitName(carrier, members)
+  const instruction = stop.pickedUp ? pickupWords(carrier) + (members.length > 1 ? '\n' + name : '')
+    : `${name} · DTDC booking cancelled (${stop.note}). Fulfil outside Loupe. Ask the owner.`
+  return [instruction, ...(orders ? memberWarnings(members, orders) : [])].join('\n')
 }
 
 /** The one place of an order (see `DaySummary`); first match wins. `handed`: Loupe's own By hand record (R6.5). */
 export function placeOf(o: DayOrder, slip: DaySlip | undefined, pages: readonly DayPage[], handed: boolean, now: Date): Placed {
-  if (cancelledOrRefunded(o)) return { place: 'cancelled' }
-  const stopped = slip && stopLine(slip)
+  const stopped = slip && guardStops() && slip.strip.ownerCancel
+  if (o.cancelledAt || (!stopped && cancelledOrRefunded(o))) return { place: 'cancelled' }
   const sent = o.fulfillments.filter(item => item.status !== 'CANCELLED' && (!stopped || !['ERROR', 'FAILURE'].includes(item.status)))
   const printed = slip && slip.mark !== 'BASELINE' ? slip : undefined
-  if (sent.length || o.fulfillmentStatus === 'FULFILLED') {
+  if ((!stopped && sent.length) || o.fulfillmentStatus === 'FULFILLED') {
     if (handed || sent.some(item => item.tracking.some(info => info.company === BY_HAND))) return { place: 'byHand' }
     const courier = (stopped ? null : printed && slipCourier(printed.strip)) ?? companyCourier(sent)
     if (stopped && courier?.place === 'dtdc') return { ...courier, booked: false, fulfilled: true }
     return { ...(courier ?? { place: 'noCourier' }), fulfilled: true }
   }
-  if (stopped) return { place: 'stopped', line: stopped }
+  if (stopped) return { place: 'stopped', line: stopLine(slip, new Map([[slip.order_number, o]]))! }
   if (held(o)) return { place: 'held' }
   if (!o.shippingAddress?.address1) return { place: 'needAddress' }
   const first = pages.filter(page => FIRST.has(page.kind))
@@ -191,6 +208,8 @@ export function placeOf(o: DayOrder, slip: DaySlip | undefined, pages: readonly 
 
 export interface DayFacts {
   day: string; orders: readonly DayOrder[]; slips: readonly DaySlip[]; pages: readonly DayPage[]
+  openStops?: readonly DaySlip[]
+  otherMembers?: ReadonlyMap<number, MemberFacts>
   /** Orders Loupe fulfilled By hand (its dispatch rows). */
   handed: ReadonlySet<string>; resent: number; watchAt: string | null; complete: boolean; now: Date
   /** Package J's answers for the day, when it has any. */
@@ -209,6 +228,9 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
     fulfilled: 0, sent: { x: 0, d: 0, roll: 0, delhivery: 0, indiaPost: 0, tirupati: 0, international: 0, noCourier: 0 }, left: { scan: 0, type: 0 }, needAddressOrders: [], names: [],
   }
   const slipOf = new Map(facts.slips.map(slip => [slip.order_id, slip])), pagesOf = byOrder(facts.pages)
+  const stops = new Map<string, DaySlip>()
+  const members = new Map(facts.otherMembers)
+  if (guardStops()) for (const order of facts.orders) members.set(num(order.name), order)
   for (const order of facts.orders) {
     if (windowDay(order.createdAt) !== facts.day) continue // the query is a little wider than the window; day.ts decides
     s.orders++
@@ -226,12 +248,21 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
           s.dtdc.outsideX = (s.dtdc.outsideX ?? 0) + 1
         s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'delhivery': s.delhivery[p.booked ? 'booked' : 'notBooked']++; s.delhivery[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
-      case 'stopped': if (!s.stopped?.includes(p.line)) (s.stopped ??= []).push(p.line); break
+      case 'stopped': {
+        const slip = slipOf.get(order.id)!
+        stops.set(slip.strip.ownerCancel!.number, slip)
+        break
+      }
       case 'redBooking': s.red.booking++; break
       case 'redAddress': s.red.address++; break
       default: s[p.place]++
     }
   }
+  for (const slip of facts.openStops ?? []) {
+    const stop = slip.strip.ownerCancel
+    if (stop && (stop.pickedUp || !stops.has(stop.number))) stops.set(stop.number, slip)
+  }
+  if (stops.size) s.stopped = [...stops.values()].map(slip => stopLine(slip, members)!)
   return s
 }
 
@@ -373,7 +404,7 @@ function pageRow(page: SlipPage): RedRow {
 }
 function cancelRow(cancel: NumberCancel): RedRow {
   return { kind: 'cancel', orderName: nameOf(cancel.order_number), since: cancel.created_at, actions: [],
-    reason: `${cancel.courier} has not cancelled ${cancel.number} yet${cancel.last_error ? ` (${cancel.last_error})` : ''}. Loupe tries again every 5 minutes; no parcel may leave with this number.` }
+    reason: guardStops() && cancel.reason === 'owner' && cancel.owner_pickup ? pickupWords(cancel.order_number) : `${cancel.courier} has not cancelled ${cancel.number} yet${cancel.last_error ? ` (${cancel.last_error})` : ''}. Loupe tries again every 5 minutes; no parcel may leave with this number.` }
 }
 function alertRow(alert: AlertRow): RedRow {
   return { kind: alert.kind, orderName: alert.orders.map(nameOf).join(', '), since: alert.created_at, reason: alert.headline, lines: alert.lines, alertId: alert.id, actions: ['resolve'],

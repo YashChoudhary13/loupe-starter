@@ -213,8 +213,11 @@ export async function resendDue(deps: AlertDeps, limit = RESEND_LIMIT): Promise<
       } else {
         const at = deps.now() // each alert's lease starts at its own claim, not at the run's start
         if (!(await deps.store.claim(row.id, row.tries, at.toISOString(), new Date(at.getTime() + LEASE_MS).toISOString()))) continue
+        // Pickup can replace a queued owner instruction after the due read.
+        const current = row.kind === 'owner_cancel_late' ? await deps.store.get(row.id) : row
+        if (!current || current.resolved_at) continue
         counts.tried++
-        settled = await deliver(row, row.tries + 1, deps)
+        settled = await deliver(current, row.tries + 1, deps)
       }
       if (settled.sent_at) counts.sent++
       else if (!settled.next_try_at) counts.failed++
