@@ -59,6 +59,8 @@ export function RedItem({ row, onMarked }: { row: RedRow; onMarked: () => void }
 export function DayBody({ data, today, onMarked }: { data: DayData; today: string; onMarked: () => void }) {
   const s = data.summary, isToday = s.day === today
   const red = data.red ?? [], counted = s.red.booking + s.red.address + s.red.mark
+  const action = (isToday ? red.length : counted) + (s.stopped?.length ?? 0)
+  const outside = s.dtdc.outsideX ?? 0, booked = s.dtdc.x - outside
   const dtdc = s.dtdc.x + s.dtdc.d + s.dtdc.roll, delhivery = s.delhivery.booked + s.delhivery.notBooked
   const typed = (label: string, n: number, sent: number) => n > 0 && <section className="border-t border-line py-3">
     <Line label={<b className="text-[16px]">{label}</b>} value={<>{n} <span className="text-[13px] font-normal text-ink-soft">{n === 1 ? 'order' : 'orders'}</span></>} />
@@ -66,22 +68,23 @@ export function DayBody({ data, today, onMarked }: { data: DayData; today: strin
   return <div className="grid gap-4">
     {!s.complete && <p role="alert" className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">More than 150 orders were placed in this window, so these counts are short.</p>}
     {s.watchStale && <p role="alert" className="rounded-panel bg-[#f6dcd9] p-3 text-[15px] text-[#9a1f18]">The order watcher has not run since {s.watchLastRun ? when(s.watchLastRun) : 'it was set up'}. New holds and changes are not being seen. Tell the owner.</p>}
-    {s.stopped?.map(line => <p key={line} className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
     <div aria-label="The day in numbers" className="flex flex-wrap gap-2">
-      {([[s.orders, 'orders', ''], [s.fulfilled, 'sent', 'bg-ink text-white'], [s.left.scan, 'booked, not sent', ''], [s.left.type, 'to type', ''], [isToday ? red.length : counted, 'need action', red.length || counted ? 'text-[#9a1f18]' : '']] as const).map(([n, label, tone]) =>
+      {([[s.orders, 'orders', ''], [s.fulfilled, 'sent', 'bg-ink text-white'], [s.left.scan, 'booked, not sent', ''], [s.left.type, 'to type', ''], [action, 'need action', red.length || counted || action ? 'text-[#9a1f18]' : '']] as const).map(([n, label, tone]) =>
         <span key={label} className={`inline-flex min-h-10 items-center gap-1.5 rounded-pill bg-surface px-4 text-[14px] ${tone}`}><b className="text-[17px] tabular-nums">{n}</b>{label}</span>)}
     </div>
     <div className="grid gap-4 min-[860px]:grid-cols-2 min-[860px]:items-start">
-      <section aria-label="Needs action" className={`rounded-card p-4 ${(isToday ? red.length : counted) ? 'border-2 border-[#b3261e] bg-surface' : 'bg-surface'}`}>
+      <section aria-label="Needs action" className={`rounded-card p-4 ${action ? 'border-2 border-[#b3261e] bg-surface' : 'bg-surface'}`}>
         <h3 className="text-[17px] font-semibold text-[#9a1f18]">Needs action</h3>
-        {isToday ? (red.length ? <ul className="mt-1">{red.map(row => <RedItem key={`${row.kind}-${row.alertId ?? row.pageId ?? row.orderName}-${row.since}`} row={row} onMarked={onMarked} />)}</ul> : <p className="mt-2 text-[15px] text-ink-soft">Nothing needs action.</p>)
+        {s.stopped?.map(line => <p key={line} className="mt-2 rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{line}</p>)}
+        {isToday ? (red.length ? <ul className="mt-1">{red.map(row => <RedItem key={`${row.kind}-${row.alertId ?? row.pageId ?? row.orderName}-${row.since}`} row={row} onMarked={onMarked} />)}</ul> : !action && <p className="mt-2 text-[15px] text-ink-soft">Nothing needs action.</p>)
           : <div className="mt-2"><Line label="Booking failed" value={s.red.booking} /><Line label="Address changed" value={s.red.address} /><Line label="In progress mark failed" value={s.red.mark} /></div>}
       </section>
       <section aria-label="By courier" className="rounded-card bg-surface p-4">
         <h3 className="text-[17px] font-semibold">By courier</h3>
         {dtdc > 0 && <section className="py-3">
           <Line label={<b className="text-[16px]">DTDC</b>} value={<>{dtdc} <span className="text-[13px] font-normal text-ink-soft">orders</span></>} />
-          {s.dtdc.x > 0 && <><Line label={`${s.dtdc.x} X, booked by Loupe`} value={`${s.sent.x} of ${s.dtdc.x} sent`} /><Meter part={s.sent.x} whole={s.dtdc.x} /></>}
+          {booked > 0 && <><Line label={`${booked} X, booked by Loupe`} value={`${s.sent.x - outside} of ${booked} sent`} /><Meter part={s.sent.x - outside} whole={booked} /></>}
+          {outside > 0 && <Line label={`${outside} X, fulfilled outside Loupe`} value="sent" />}
           {s.dtdc.d > 0 && <Line label={`${s.dtdc.d} D, not booked`} value={s.sent.d === s.dtdc.d ? 'all typed' : `${s.dtdc.d - s.sent.d} to type`} />}
           {s.dtdc.roll > 0 && <Line label={`${s.dtdc.roll} on a roll sticker`} value={s.sent.roll === s.dtdc.roll ? 'all typed' : `${s.dtdc.roll - s.sent.roll} to type`} />}
           <Line label="Picked up" value={picked(s.dtdc.pickedUp, isToday)} />

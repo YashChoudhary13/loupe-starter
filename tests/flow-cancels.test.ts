@@ -44,6 +44,19 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'done', done_at: NOW.toISOString(), track_tries: 1, last_error: null } }])
     expect(w.events).toEqual([{ id: 'c-X1', event: 'cancel.done' }]); expect(w.alerts).toEqual([])
   })
+  it('D222 saves pickup with done before a failed cancel.left event, including in shadow', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    vi.stubEnv('AUTO_FULFIL', 'shadow')
+    try {
+      const w = deps([cancel('X1', { reason: 'owner' })], fakeCourier('DTDC', { track: { X1: 'delivered' } }))
+      w.d.record = async (_, event) => { if (event === 'cancel.left') throw new Error('audit unavailable') }
+      await expect(runDueCancels(NOW, w.d)).rejects.toThrow('audit unavailable')
+      expect(w.settled).toEqual([{ id: 'c-X1', fields: expect.objectContaining({ state: 'done', had_parcel: true }) }])
+      const here = deps([cancel('X2', { reason: 'owner' })])
+      await runDueCancels(NOW, here.d)
+      expect(here.settled[0].fields).not.toHaveProperty('had_parcel')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('point 23: a cancel the courier accepted for a parcel that has left (picked up or later) alerts the owner once', async () => {
     for (const state of ['picked_up', 'returned'] as const) {
       const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery', { track: { '53190000000001': state } }))

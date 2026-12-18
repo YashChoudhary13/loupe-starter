@@ -25,7 +25,7 @@ import { supabaseServer } from '@/lib/supabase/server'
  * numbers first (`requestCancel`, a `cancel.requested` event each), as the watcher does; a second Send again cancels the
  * re-send's number not used yet.
  */
-export type ParcelCard = ParcelView & { alsoGoes: string[]; pickup?: string }
+export type ParcelCard = ParcelView & { alsoGoes: string[]; pickup?: string; pending?: boolean }
 type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: slipShopifyError(cause) })
@@ -70,14 +70,22 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
 async function pickupOf(f: ParcelFacts) {
   const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
   if (!stop) return
-  const { data, error } = await supabaseServer().rpc('flow_owner_pickup', { p_shop: shop(), p_order_id: f.order.id, p_number: stop.number })
+  const db = supabaseServer()
+  const { data: cancel, error: failed } = await db.from('number_cancels').select('state').eq('shop_domain', shop())
+    .eq('order_id', f.order.id).eq('reason', 'owner').eq('number', stop.number).single()
+  if (failed || !cancel) throw new Error('The DTDC cancel could not be checked. Reload and try again.')
+  const { data, error } = await db.rpc('flow_owner_pickup', { p_shop: shop(), p_order_id: f.order.id, p_number: stop.number })
   if (error || typeof data !== 'boolean') throw new Error('The DTDC pickup could not be checked. Reload and try again.')
-  if (data) return stop.number
+  const pickup = stop.number
+  if (data) return { pickup, stranded: pickupWarning(pickup) }
+  if (['due', 'working', 'tracking'].includes(cancel.state)) return {
+    pickup, pending: true, stranded: `DTDC has not confirmed the cancel of ${pickup} yet. Booking again may make a second parcel.`,
+  }
 }
 async function cardOf(f: ParcelFacts): Promise<ParcelCard> {
   const view = parcelView(f)
-  const pickup = await pickupOf(f)
-  if (pickup) return { ...view, pickup, stranded: pickupWarning(pickup), alsoGoes: [] }
+  const warning = await pickupOf(f)
+  if (warning) return { ...view, ...warning, alsoGoes: [] }
   if (view.why.resend) return { ...view, alsoGoes: [] }
   const others = await partnerNumbers(num(f.order.name), (f.row.strip.with ?? []).map(item => item.number))
   const rows = others.length ? await loadRowsByNumbers(others) : []
@@ -119,12 +127,12 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
       }
       const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
       if (stop) {
-        const pickup = await pickupOf(f)
-        if (pickup && acknowledged !== pickup) return { ok: false, message: pickupWarning(pickup) }
+        const warning = await pickupOf(f)
+        if (warning && acknowledged !== warning.pickup) return { ok: false, message: warning.stranded }
         const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_shop: shop(), p_order_id: f.order.id,
           p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by, p_acknowledged: acknowledged ?? null })
         if (error || !data) throw new Error('The courier could not be changed. Reload and try again.')
-        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier, ...(pickup ? { acknowledged: pickup } : {}) } }, by)
+        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier, ...(warning ? { acknowledged: warning.pickup } : {}) } }, by)
         revalidatePath('/dispatch/print')
       } else if (await page(f, 'courier', by, { courier }) === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }
     } catch (cause) {

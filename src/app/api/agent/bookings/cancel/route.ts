@@ -21,6 +21,10 @@ export async function POST(request: Request) {
   if (typeof expected !== 'string' || !/^X[0-9A-Z]{5,29}$/.test(expected)) return bad('Send the DTDC X number as printed.')
   if (!note) return bad("Send a reason of 1 to 40 characters. Use A-Z, a-z, spaces and - ' , . only. No digits or @.")
   if (body.resolved !== undefined && typeof body.resolved !== 'boolean') return bad('Send resolved as true only after checking DTDC.')
+  const separate = body.separate
+  if (separate !== undefined && (!Array.isArray(separate) || !separate.length || separate.some(n =>
+    !Number.isSafeInteger(n) || n < 1 || n > 2_147_483_647 || n === order) || new Set(separate).size !== separate.length))
+    return bad('Name separate orders only after the owner confirms they travel apart.')
   const name = `Qimati${order}`
   const success = (number: string, state = 'requested', reconciled = false) => Response.json({ ok: true, order, number, state,
     ...(reconciled ? { reconciled: true, message: 'Loupe checked earlier sends in Shopify after at least 10 minutes and confirmed this order is unfulfilled.' } : {}) }, { headers })
@@ -57,7 +61,7 @@ export async function POST(request: Request) {
     if (row.settled_at) return bad(`${name}'s slip is already settled. Nothing was cancelled.`, 409)
     const checks: Record<string, 'fulfilled' | 'unfulfilled'> = {}
     const cancel = () => requestCancel({ orderId: row.order_id, orderNumber: order, courier: 'DTDC', number, reason: 'owner',
-      note, deliberate: true, by: 'agent', resolved: body.resolved === true, readAt, checks: { ...checks } })
+      note, separate, deliberate: true, by: 'agent', resolved: body.resolved === true, readAt, checks: { ...checks } })
     let state = await cancel()
     if (state.startsWith('verify:')) {
       // SQL names only attempts already ten minutes old. Re-read after that boundary, including

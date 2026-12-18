@@ -18,7 +18,7 @@ export type HoldSection = CheckSection | 'owner' | 'brought' | 'window' | 'older
 /** No customer details. Only an owner cancellation carries the owner's reason in place of fixed words. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
  * tracking number on the parcel's label, to find it in the packed stack. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; held?: HoldRow }
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; held?: HoldRow; replacement?: string | null }
 /** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
  * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
  * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
@@ -45,7 +45,33 @@ export const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES,
 /** The one thing a person does with every parcel on the last check (the owner, 16 Dec). */
 export const PULL = 'Take it out of the packed stack. Put it with the hold parcels.'
 /** A check line's small words: the tracking number on its label, then its reason in fixed words. */
-export const checkNote = (row: HoldRow): string => (row.number ? `${row.number} · ${row.reason}` : row.reason)
+export function checkNote(row: HoldRow): string {
+  const note = row.number ? `${row.number} · ${row.reason}` : row.reason
+  if (row.replacement === undefined) return note
+  return note + (row.replacement ? ` · Booked again as ${row.replacement}: take off the old label only.` : ' · Courier changed: take off the old label.')
+}
+
+/** A label check stays on the snapshot. Only the live stop holds the parcel. */
+export function ownerLine(row: HoldRow, strip: SlipStrip): HoldRow {
+  const current = { ...row }
+  if (strip.ownerCancel?.number === row.number) delete current.replacement
+  else current.replacement = strip.tracking?.number || strip.ownerCancel?.number || null
+  return current
+}
+export function holdTotals(rows: readonly HoldRow[]) {
+  const labels = rows.filter(row => row.replacement !== undefined).length
+  const held = rows.some(row => row.section === 'owner')
+    ? new Set(rows.filter(row => row.replacement === undefined).map(row => row.parcel ?? num(row.orderName))).size : rows.length
+  return { held, ...(labels ? { labels } : {}) }
+}
+export function holdSections(rows: readonly HoldRow[]) {
+  return SECTION_ORDER.flatMap(section => {
+    const group = rows.filter(row => row.section === section)
+    const sections = [{ title: SECTION[section], rows: group.filter(row => row.replacement === undefined) }]
+    if (section === 'owner') sections.push({ title: 'Old labels to remove', rows: group.filter(row => row.replacement !== undefined) })
+    return sections.filter(part => part.rows.length)
+  })
+}
 
 /** The courier as the slip names it. Never "CHECK COURIER" on paper (R1.9). */
 export function courierWord(slip: HoldSlip | undefined): string {
@@ -114,13 +140,10 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
     if (labels.has(number)) continue
     const strip = slipOf.get(order_id)?.strip
     labels.add(number)
-    const current = strip?.ownerCancel?.number === number
-    const replacement = strip?.tracking?.number || strip?.ownerCancel?.number
-    const reason = !strip || current ? note : note + (replacement
-      ? ` · Booked again as ${replacement}: take off the old label only.` : ' · Courier changed: take off the old label.')
-    const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason }
-    rows.push(row)
-    if (current) cancelled.set(order_id, row)
+    const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason: note }
+    const line = strip ? ownerLine(row, strip) : row
+    rows.push(line)
+    if (strip?.ownerCancel?.number === number) cancelled.set(order_id, line)
   }
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
@@ -206,7 +229,7 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   const check = deps.check ? await deps.check(day) : null
   const rows = check ? [...check.rows.filter(row => !held.some(other => other.section !== 'owner' && other.orderName === row.orderName)), ...held] : held
   const { list, made } = await deps.save(day, rows, by)
-  if (made) await deps.record(list.id, 'hold_list.made', { day, held: rows.length, ...count(rows) }, by)
+  if (made) await deps.record(list.id, 'hold_list.made', { day, ...holdTotals(rows), ...count(rows) }, by)
   return list
 }
 
@@ -218,12 +241,17 @@ export async function printHoldList(now: Date, by: string, deps: HoldListDeps, {
   const today = istDay(now)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today || (auto && day !== today)) throw new HoldListRefused('Reload Dispatch and try again.')
   if (day === today && !listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
-  const list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
+  let list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
   if (!list) throw new HoldListRefused('No hold list was made that day.')
   if (!printable(list)) throw new HoldListRefused(day === today ? 'No held orders today. Nothing to print.' : 'No held orders that day. Nothing to print.')
   if (auto && !(await deps.markAutoPrinted(day))) throw new HoldListRefused('The office PC already printed today\'s hold list.')
   const first = await deps.markPrinted(day, by)
-  await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, held: list.rows.length, ...(auto ? { auto } : {}) }, by)
+  // Cover a reversal between the initial read and the print stamp. Later changes owe a paper correction.
+  if (first && list.rows.some(row => row.section === 'owner')) {
+    list = await deps.load(day)
+    if (!list) throw new HoldListRefused('The hold list could not be checked. Print it again.')
+  }
+  await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, ...holdTotals(list.rows), ...(auto ? { auto } : {}) }, by)
   return first ? { ...list, printedAt: now.toISOString(), printedBy: by } : list
 }
 
@@ -237,8 +265,9 @@ export async function checkHoldList(day: string, by: string, deps: HoldListStore
   const already = (who: string | null, at: string | null) => `Already checked${who ? ` by ${who}` : ''}${at ? ` at ${istClock(new Date(at))} IST` : ''}.`
   if (list.checkedAt) return already(list.checkedBy, list.checkedAt)
   if (!(await deps.markChecked(day, by))) { const again = await deps.load(day); return already(again?.checkedBy ?? null, again?.checkedAt ?? null) }
-  await deps.record(list.id, 'hold_list.checked', { day, held: list.rows.length }, by)
-  return `Hold list checked: ${plural(list.rows.length, 'order')}.`
+  const totals = holdTotals(list.rows)
+  await deps.record(list.id, 'hold_list.checked', { day, ...totals }, by)
+  return totals.labels ? `Hold list checked. ${totals.held} set aside. Old labels removed: ${totals.labels}.` : `Hold list checked: ${plural(totals.held, 'order')}.`
 }
 
 /** The cron at 16:31 and 17:00 IST (one route, both times; alert keys make a repeat a no-op). It makes the list if
@@ -253,16 +282,17 @@ export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(in
     await deps.alert({ kind: 'hold_list_none', key: `hold_list_none:${day}`, headline: 'Hold list: none today' })
     return { day, held: 0, alert: 'hold_list_none' }
   }
+  const totals: { held: number | null; labels?: number } = list ? holdTotals(list.rows) : { held: null }
   if (istMinutes(now) >= CHECK_BY && !list?.checkedAt) {
     await deps.alert({
       kind: 'hold_list_unchecked', key: `hold_list_unchecked:${day}`, headline: 'Hold list not checked by 5:00 pm',
       lines: list
-        ? [`${plural(list.rows.length, 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Sent to the printer at ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
+        ? [`${plural(totals.held ?? 0, 'held order')}${totals.labels ? ` and ${plural(totals.labels, 'label check')}` : ''} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Sent to the printer at ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
         : [`Loupe could not make today's hold list: ${failed}`, 'Use Print hold list in Dispatch.'],
       orders: list?.rows.map(row => num(row.orderName)),
     })
-    return { day, held: list?.rows.length ?? null, alert: 'hold_list_unchecked', ...(failed ? { failed } : {}) }
+    return { day, ...totals, alert: 'hold_list_unchecked', ...(failed ? { failed } : {}) }
   }
   if (!list) throw new Error(failed ?? 'The hold list could not be made.')
-  return { day, held: list.rows.length, printed: !!list.printedAt, checked: !!list.checkedAt }
+  return { day, ...totals, printed: !!list.printedAt, checked: !!list.checkedAt }
 }

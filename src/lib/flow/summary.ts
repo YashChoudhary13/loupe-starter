@@ -38,7 +38,7 @@ const STALE_CLAIM_MS = 5 * 60_000
 export interface DaySummary {
   stopped?: string[]
   day: string; watchLastRun: string | null; watchStale: boolean; orders: number; complete: boolean
-  dtdc: { booked: number; notBooked: number; x: number; d: number; roll: number; fulfilled: number; notFulfilled: number; pickedUp: PickedUp | null }
+  dtdc: { outsideX?: number; booked: number; notBooked: number; x: number; d: number; roll: number; fulfilled: number; notFulfilled: number; pickedUp: PickedUp | null }
   /** `pickedUp` and `pickupToday` are the courier checks' answers (package J, `order_flow_state`): null while there is none. */
   delhivery: { booked: number; notBooked: number; pickedUp: PickedUp | null; fulfilled: number; notFulfilled: number; pickupToday: boolean | null }
   indiaPost: number; tirupati: number; international: number; byHand: number; noCourier: number
@@ -172,7 +172,9 @@ export function placeOf(o: DayOrder, slip: DaySlip | undefined, pages: readonly 
   const printed = slip && slip.mark !== 'BASELINE' ? slip : undefined
   if (sent.length || o.fulfillmentStatus === 'FULFILLED') {
     if (handed || sent.some(item => item.tracking.some(info => info.company === BY_HAND))) return { place: 'byHand' }
-    return { ...((stopped ? null : printed && slipCourier(printed.strip)) ?? companyCourier(sent) ?? { place: 'noCourier' }), fulfilled: true }
+    const courier = (stopped ? null : printed && slipCourier(printed.strip)) ?? companyCourier(sent)
+    if (stopped && courier?.place === 'dtdc') return { ...courier, booked: false, fulfilled: true }
+    return { ...(courier ?? { place: 'noCourier' }), fulfilled: true }
   }
   if (stopped) return { place: 'stopped', line: stopped }
   if (held(o)) return { place: 'held' }
@@ -219,7 +221,10 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
     if (courier in s.sent && p.fulfilled) s.sent[courier as SentPlace]++
     else if (courier in s.sent && courier !== 'noCourier') s.left[scanSends(p) ? 'scan' : 'type']++
     switch (p.place) {
-      case 'dtdc': s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
+      case 'dtdc':
+        if (p.series === 'x' && p.fulfilled && !p.booked && guardStops() && slipOf.get(order.id)?.strip.ownerCancel)
+          s.dtdc.outsideX = (s.dtdc.outsideX ?? 0) + 1
+        s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'delhivery': s.delhivery[p.booked ? 'booked' : 'notBooked']++; s.delhivery[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'stopped': (s.stopped ??= []).push(p.line); break
       case 'redBooking': s.red.booking++; break
@@ -391,7 +396,7 @@ function pairRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
   /** The courier a club decision compares (2.4 p13): X, a roll sticker and an old unbooked DTDC slip are one; D is not. */
   const courier = (o: SlipOrder): string | null => {
     const strip = slipOf.get(o.id)?.strip
-    if (!strip) return null
+    if (!strip || (guardStops() && strip.ownerCancel && !assignedNumber(strip))) return null
     const hand = handCourier(strip)
     if (!hand) return assignedNumber(strip)?.courier === 'Delhivery' ? 'Delhivery' : 'DTDC X'
     return hand === 'Roll sticker' || hand === 'DTDC' ? 'DTDC X' : hand

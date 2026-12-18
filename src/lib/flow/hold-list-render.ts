@@ -1,7 +1,7 @@
 import { esc } from '@/lib/slips/render'
 import { istClock } from '@/lib/slips/auto'
 import type { CourierId } from '@/lib/couriers/types'
-import { SECTION, checkNote, isCheck, PULL, SECTION_ORDER, type CheckGap, type HoldList, type HoldRow } from './hold-list'
+import { checkNote, holdSections, holdTotals, isCheck, PULL, type CheckGap, type HoldList, type HoldRow } from './hold-list'
 
 /** The hold list on paper (D197, R4.6): read standing, with a pen. The count on top, then per section a tick box, the
  * order number large and the courier beside it; "PRINTED LATE" beside the date when this paper goes out after 5:00 pm.
@@ -18,7 +18,10 @@ export const gapLine = (gap: CheckGap): string => `The check could not be comple
 /** `late`: this paper goes out after 5:00 pm of its day (`holdListLate`). With the last check's lines on it (D215, AUTO_FULFIL
  * on) the count says "to check"; with the switch off it is byte for byte the paper it always was. */
 export function renderHoldList(list: HoldList, late = false, backHref = '/dispatch'): string {
-  return sheet(list, late, backHref, HOLD_PAPER(`${list.rows.length} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`))
+  const { held, labels } = holdTotals(list.rows)
+  const paper = HOLD_PAPER(labels ? `${held} held · ${labels} label check${labels === 1 ? '' : 's'}` : `${held} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`)
+  if (labels) paper.end = 'Tick each line. Remove old labels. Set aside only the parcels marked to stay. Press Hold list checked in Dispatch.'
+  return sheet(list, late, backHref, paper)
 }
 /** D215: a courier's last check before its pickup, printed by the office PC only when it has a line (or could not be
  * completed). The hold list's look; its header names the courier and "before the pickup". */
@@ -30,12 +33,10 @@ export function renderCourierCheck(list: HoldList, courier: CourierId, backHref 
 function sheet(list: HoldList, late: boolean, backHref: string, paper: Paper): string {
   const date = new Date(`${list.day}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })
   const held = paper.count
-  const sections = SECTION_ORDER.map(section => {
-    const rows = list.rows.filter(row => row.section === section)
-    if (!rows.length) return ''
+  const sections = holdSections(list.rows).map(({ title, rows }) => {
     const note = (row: HoldRow) => (isCheck(row.section) ? `<small>${esc(checkNote(row))}</small><small>${esc(PULL)}</small>` : row.section === 'owner' ? `<small style="overflow-wrap:anywhere">${esc(checkNote(row))}</small>` : row.parcel ? `<small>in ${esc(String(row.parcel))}&#39;s parcel: lift the hold or take it out</small>` : '')
     const lines = rows.map(row => `<tr><td class=box><i></i></td><td class=no>${esc(row.orderName.replace(/\D/g, '') || row.orderName)}</td><td class=co>${esc(row.courier)}${note(row)}</td></tr>`).join('')
-    return `<h2>${SECTION[section]} · ${rows.length}</h2><table>${lines}</table>`
+    return `<h2>${title} · ${rows.length}</h2><table>${lines}</table>`
   }).join('')
   const gap = list.check ? `<p style="margin:8mm 0 0;padding:2mm 3mm;border:2px solid #000;font-size:15px;font-weight:700">${esc(gapLine(list.check))}</p>` : ''
   const printed = list.printedAt ? ` · printed ${esc(istClock(new Date(list.printedAt)))} IST${list.printedBy ? ` by ${esc(list.printedBy)}` : ''}` : ''

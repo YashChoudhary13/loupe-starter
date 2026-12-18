@@ -18,6 +18,17 @@ describe('the Hold list tab (D196, R4.7, R4.8)', () => {
     expect(html).toMatch(/DTDC booking cancelled: do not give to DTDC.*Qimati10377.*X1000010377 · Porter &amp; pickup/)
     expect(html).toContain('All 1 set aside · Hold list checked')
   })
+  it('D222 counts old labels separately with or without an active stop', () => {
+    const old = { section: 'owner' as const, orderName: 'Qimati1', courier: 'DTDC', number: 'X100001', reason: 'Porter', replacement: 'X100002' }
+    const html = render({ due: true, list: list({ rows: [old] }) })
+    expect(html).toContain('0 held · 1 label check')
+    expect(html).toContain('Old labels removed: 1 · Hold list checked')
+    expect(html).toContain('Booked again as X100002')
+    expect(html).not.toMatch(/All .* set aside|do not give to DTDC|set its parcel aside/)
+    const mixed = render({ due: true, late: true, list: list({ rows: [old, { ...old, number: 'X100002', replacement: undefined }] }) })
+    expect(mixed).toContain('All 1 set aside · Old labels removed: 1 · Hold list checked')
+    expect(mixed).toContain('Not checked by 5:00 pm.')
+  })
   it('says where the day is, and lets the button be pressed only on a printed list not yet checked', () => {
     expect(holdState({ list: null, due: false, late: false })).toMatchObject({ tone: 'wait', press: false })
     expect(holdState({ list: list({ printedAt: null }), due: true, late: false })).toMatchObject({ tone: 'look', press: false, print: true })

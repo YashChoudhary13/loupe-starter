@@ -73,6 +73,8 @@ describe('daySummary', () => {
       const line = 'Qimati1 · DTDC booking cancelled (Porter): ask the owner. Change courier, or fulfilled by the owner.'
       expect(await handView()).toMatchObject({ rows: [], stopped: [line] })
       expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, dtdc: { x: 0 }, stopped: [line] })
+      m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'DTDC', number: 'X100002' }] }] })], null))
+      expect(await daySummary(day)).toMatchObject({ fulfilled: 1, sent: { x: 1 }, dtdc: { booked: 0, notBooked: 1, outsideX: 1 } })
       m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'Delhivery', number: '12345678901234' }] }] })], null))
       expect(await daySummary(day)).toMatchObject({ fulfilled: 1, sent: { x: 0, delhivery: 1 } })
     } finally { vi.unstubAllEnvs() }

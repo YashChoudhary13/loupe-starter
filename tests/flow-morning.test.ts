@@ -114,9 +114,11 @@ describe('morningCheck (D200)', () => {
     try {
       const stopped = (n: number, settled_at: string | null = null) => slip(n, '', TWO_DAYS, { settled_at, strip: strip('', { ownerCancel: { number: 'X100001', note: 'Porter' } }) })
       const w = world(fakeCourier('DTDC'), [stopped(1), stopped(2, YESTERDAY), stopped(3)], [fulfilled(1, 'OTHER'), order(3)])
+      w.state.set('tracked:picked', { parcels: ['3:X100001', '3:X100002', '4:X100001'] })
       w.setOpen([1, 2, 3].map(n => ({ id: String(n), orders: [n] })))
       expect(await morningCheck(MORNING, w.deps)).toMatchObject({ closed: 2, still: 0, read: { DTDC: { asked: 0 } } })
       expect(w.closed).toEqual(['1', '2'])
+      expect(w.state.get('tracked:picked')).toEqual({ parcels: ['3:X100001'] })
     } finally { vi.unstubAllEnvs() }
   })
   it('raises each alert once: a second run of the same morning raises nothing new', async () => {

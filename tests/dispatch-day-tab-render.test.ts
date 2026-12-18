@@ -18,6 +18,18 @@ describe('the Day tab (D196, R8, R6.6, R6.7)', () => {
     expect(staff).not.toMatch(/>Resolved<\/button>/)
     expect(render([])).toContain('Nothing needs action.')
   })
+  it('D222 counts active stops and separates outside X fulfilments from Loupe bookings', () => {
+    const s = summary()
+    s.stopped = ['Qimati1 · DTDC booking cancelled']
+    Object.assign(s.dtdc, { x: 1, outsideX: 1 })
+    s.sent.x = 1
+    const html = render([], s)
+    expect(html).not.toMatch(/Nothing needs action|booked by Loupe/)
+    expect(html).toContain('1</b>need action')
+    expect(html).toContain('1 X, fulfilled outside Loupe')
+    s.dtdc.x++
+    expect(render([], s)).toMatch(/1 X, booked by Loupe.*0 of 1 sent/)
+  })
   it('shows package J\'s answers: picked-up counts, Delhivery\'s pickup booked or not, a dash until checked', () => {
     const s = summary({ picked: { dtdc: { picked: 9, waiting: 1, at: '2026-12-09T03:30:00Z' }, delhivery: null }, pickupToday: true })
     s.dtdc.x = 10; s.delhivery.booked = 4

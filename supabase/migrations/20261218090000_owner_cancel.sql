@@ -3,6 +3,8 @@ set local lock_timeout = '2s';
 
 alter table public.number_cancels
   add column note text,
+  add column had_parcel boolean not null default false,
+  add column reversed_at timestamptz,
   drop constraint number_cancels_reason_check,
   add constraint number_cancels_reason_check check (
     reason in ('club','hold','address','cancelled','courier','rebook','stale')
@@ -37,11 +39,13 @@ alter table public.flow_alerts drop constraint flow_alerts_kind_check,
 
 create function public.flow_request_cancel(p_shop text, p_order_id text, p_order_number integer,
   p_courier text, p_number text, p_reason text, p_by text, p_note text,
-  p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}')
+  p_resolved boolean default false, p_read_at timestamptz default null, p_checks jsonb default '{}',
+  p_separate integer[] default '{}')
 returns text language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
 declare
   v_strip jsonb;
+  v_cancel uuid;
   v_partners text;
   v_page record;
   v_refs text[] := '{}';
@@ -104,21 +108,54 @@ begin
   end loop;
   if v_verify <> '{}' then return 'verify:' || v_verify::text; end if;
 
-  select string_agg(n::text, ',' order by n) into v_partners from (
-    select order_number as n from public.slip_prints where shop_domain = p_shop
-      and (strip->'ridesOn'->>'order' = p_order_number::text or strip->'ridesOn'->>'number' = p_number)
-    union select (w->>'number')::integer from jsonb_array_elements(v_strip->'with') w
-    union select h::integer from jsonb_array_elements_text(v_strip->'heldWith') h
-  ) partners where n <> p_order_number;
+  -- As in scan-plan.separateStop, a real ride or an explicit packing decision wins.
+  -- Lock the partner rows before deciding. Missing, duplicate or unreadable evidence stays blocked.
+  with listed as (
+    select n, bool_or(held) as held from (
+      select (w->>'number')::integer n, w->>'status' = 'HOLD' held from jsonb_array_elements(v_strip->'with') w
+      union all select h::integer, true from jsonb_array_elements_text(v_strip->'heldWith') h
+    ) names where n <> p_order_number group by n
+  ), locked as materialized (
+    select order_number n, strip s, settled_at from public.slip_prints
+      where shop_domain = p_shop and order_id <> p_order_id and (order_number in (select n from listed)
+        or strip->'ridesOn'->>'order' = p_order_number::text or strip->'ridesOn'->>'number' = p_number)
+      order by order_id for update
+  ), partners as (
+    select n, held, s, settled_at, s->'ridesOn' ride, s->'tracking' t, count(s) over (partition by n) copies
+      from listed full join locked using (n)
+  )
+  select array_to_string(array_agg(distinct n order by n), ',') into v_partners from partners
+  where (case
+    when copies <> 1 then false
+    when ride is not null and ride <> 'null'::jsonb then
+      jsonb_typeof(ride->'order') = 'number' and ride->>'order' ~ '^[1-9][0-9]*$'
+      and jsonb_typeof(ride->'number') = 'string' and ride->>'number' <> ''
+      and ride->>'order' <> p_order_number::text and ride->>'number' <> p_number
+    when s->>'parcelOf' = p_order_number::text or t->>'number' = p_number then false
+    else settled_at is not null or (jsonb_typeof(t->'number') = 'string' and nullif(t->>'number','') <> p_number)
+      or (s->'ownerCancel'->>'number' <> p_number and t->'cancelled' ? (s->'ownerCancel'->>'number'))
+      or (held and (n > p_order_number or s->'apart' @> jsonb_build_array(p_order_number)
+        or s->>'parcelOf' = n::text))
+      -- Only a historical listing with no packing decision can be resolved by the owner.
+      or (n = any(p_separate) and s->>'parcelOf' is null and v_strip->>'parcelOf' is null)
+    end) is not true;
   if v_partners is not null then return 'club:' || v_partners; end if;
 
   -- Use the time after lock waits for both the list window and the late alert.
   v_at := clock_timestamp();
-  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at)
-  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note, v_at)
-  on conflict (shop_domain, courier, number) do nothing;
+  insert into public.number_cancels (shop_domain, order_id, order_number, courier, number, reason, created_by, note, created_at, had_parcel)
+  values (p_shop, p_order_id, p_order_number, p_courier, p_number, p_reason, p_by, p_note, v_at,
+    exists (select 1 from public.order_flow_state where shop_domain = p_shop and key = 'tracked:picked'
+      and value->'parcels' ? (p_order_number::text || ':' || p_number)))
+  on conflict (shop_domain, courier, number) do nothing returning id into v_cancel;
   if not found then return 'already'; end if;
 
+  -- An owner-confirmed exception must never commit without its audit.
+  if cardinality(p_separate) > 0 then
+    insert into public.events (entity_type, entity_id, event, detail, actor, created_at)
+      values ('number_cancel', v_cancel, 'cancel.requested', jsonb_build_object('order', p_order_number,
+        'courier', p_courier, 'number', p_number, 'reason', p_reason, 'separate', p_separate), p_by, v_at);
+  end if;
   if cardinality(v_refs) > 0 then
     insert into public.events (entity_type, entity_id, event, detail, actor, created_at)
       select 'slip_page', id, 'cancel.reference_resolved',
@@ -148,8 +185,9 @@ returns boolean language sql stable security invoker set search_path = public, p
 as $$
   select exists (select 1 from public.number_cancels c
     where c.shop_domain = p_shop and c.order_id = p_order_id and c.number = p_number and c.reason = 'owner'
-      and (c.state = 'picked_up' or exists (select 1 from public.events e
-        where e.entity_type = 'number_cancel' and e.entity_id = c.id and e.event = 'cancel.left')));
+      and (c.had_parcel or c.state = 'picked_up' or exists (select 1 from public.order_flow_state f
+        where f.shop_domain = c.shop_domain and f.key = 'tracked:picked'
+          and f.value->'parcels' ? (c.order_number::text || ':' || c.number))));
 $$;
 
 -- Only the admin Change courier action calls this. A failed insert rolls back the reversal.
@@ -157,16 +195,24 @@ create function public.flow_owner_change(p_shop text, p_order_id text, p_order_n
   p_number text, p_courier text, p_by text, p_acknowledged text default null)
 returns uuid language plpgsql volatile security invoker set search_path = public, pg_temp
 as $$
-declare v_page uuid;
+declare v_page uuid; v_state text;
 begin
   update public.slip_prints set strip = strip - 'ownerCancel'
    where shop_domain = p_shop and order_id = p_order_id and order_number = p_order_number
      and strip->'ownerCancel'->>'number' = p_number;
   if not found then raise exception 'The cancellation changed'; end if;
-  perform 1 from public.number_cancels where shop_domain = p_shop and order_id = p_order_id
-    and number = p_number and reason = 'owner' for update;
-  if p_acknowledged is distinct from p_number and public.flow_owner_pickup(p_shop, p_order_id, p_number)
+  update public.number_cancels set reversed_at = clock_timestamp()
+   where shop_domain = p_shop and order_id = p_order_id and number = p_number and reason = 'owner'
+   returning state into v_state;
+  if not found then raise exception 'The cancellation changed'; end if;
+  if p_acknowledged is distinct from p_number and
+    (v_state in ('due','working','tracking') or public.flow_owner_pickup(p_shop, p_order_id, p_number))
   then raise exception 'Confirm pickup before booking again'; end if;
+  -- Retry and the open-alert list must no longer tell staff to pull the replacement.
+  update public.flow_alerts set headline = 'Qimati' || p_order_number || ': cancelled DTDC label ' ||
+      p_number || ' superseded. Take off that label only. Check the new slip.'
+    where shop_domain = p_shop and kind = 'owner_cancel_late' and key = 'owner_cancel_late:' || p_number
+      and resolved_at is null;
   insert into public.slip_pages (shop_domain, order_id, order_number, kind, detail, created_by)
     values (p_shop, p_order_id, p_order_number, 'courier', jsonb_build_object('courier', p_courier), p_by)
     returning id into v_page;
@@ -293,10 +339,10 @@ $$;
 
 -- Reconcile by the request's IST date, even after midnight or courier settlement.
 create function public.flow_missing_owner_alerts(p_shop text)
-returns table(order_number integer, number text, note text)
+returns table(order_number integer, number text, note text, correction boolean, keep_back boolean)
 language sql stable security invoker set search_path = public, pg_temp
 as $$
-  select c.order_number, c.number, c.note from public.number_cancels c
+  select c.order_number, c.number, c.note, false, false from public.number_cancels c
   left join public.hold_lists h on h.shop_domain = c.shop_domain
     and h.day = (c.created_at at time zone 'Asia/Kolkata')::date
   where c.shop_domain = p_shop and c.reason = 'owner'
@@ -305,11 +351,24 @@ as $$
         and (h.made_at <= c.created_at or exists (select 1 from public.slip_prints s where s.shop_domain = p_shop
           and s.order_id = c.order_id and s.strip->'ownerCancel'->>'number' = c.number))))
     and not exists (select 1 from public.flow_alerts a where a.shop_domain = p_shop
-      and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_late:' || c.number);
+      and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_late:' || c.number)
+  union all
+  -- One correction per reversal, even if several days carried this stop.
+  select c.order_number, c.number, c.note, true, paper.keep_back from public.number_cancels c
+  cross join lateral (
+    select exists (select 1 from jsonb_array_elements(h.rows) r where r->>'orderName' = 'Qimati' || c.order_number
+      and (r->>'section' <> 'owner' or r ? 'held')) as keep_back
+    from public.hold_lists h where h.shop_domain = c.shop_domain and h.printed_at <= c.reversed_at
+      and h.rows @> jsonb_build_array(jsonb_build_object('section','owner','number',c.number))
+    order by h.printed_at desc limit 1
+  ) paper
+  where c.shop_domain = p_shop and c.reason = 'owner' and c.reversed_at is not null
+    and not exists (select 1 from public.flow_alerts a where a.shop_domain = p_shop
+      and a.kind = 'owner_cancel_late' and a.key = 'owner_cancel_reversed:' || c.number);
 $$;
 
 revoke all on function public.flow_missing_owner_alerts(text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,integer[]),
   public.flow_finish_tracking(text,uuid,uuid,text),
   public.flow_owner_pickup(text,text,text),
   public.flow_owner_change(text,text,integer,text,text,text,text),
@@ -317,7 +376,7 @@ revoke all on function public.flow_missing_owner_alerts(text),
   public.flow_owner_book(text,uuid,uuid,text,integer,text,text,jsonb,jsonb,text[],jsonb,text,integer[]),
   public.flow_claim_tracking(text,uuid,uuid,timestamptz,text,text,text,text,text[],text[]) from public, anon, authenticated;
 grant execute on function public.flow_missing_owner_alerts(text),
-  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb),
+  public.flow_request_cancel(text,text,integer,text,text,text,text,text,boolean,timestamptz,jsonb,integer[]),
   public.flow_finish_tracking(text,uuid,uuid,text),
   public.flow_owner_pickup(text,text,text),
   public.flow_owner_change(text,text,integer,text,text,text,text),

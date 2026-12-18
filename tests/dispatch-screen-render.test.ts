@@ -24,6 +24,24 @@ describe('Dispatch screen', () => {
     expect(html).toContain('Push 0 parcels'); expect(html).toContain('Select all staged (1)')
     expect(html).toContain('<option value="DTDC" selected="">DTDC</option>')
   })
+  it.each([1, 2])('D222 protects the whole staged parcel when order %i is stopped, including grouping shortcuts', n => {
+    const stop = `Qimati${n}: DTDC booking cancelled (Porter). Ask the owner.`
+    const p = props({ stops: { [order(n).id]: stop } })
+    p.open.push({ ...p.open[0], id: 'other', orders: [item(3, 0)] as never })
+    const html = render(p)
+    expect(html).toContain(stop)
+    expect(html).toContain('Clear X1234567')
+    expect(html).toContain('Discard staged parcel')
+    expect(html).toContain('Ungroup Qimati2')
+    expect(html).toContain('Select all staged (1)')
+    expect(html).not.toMatch(/(?:Tracking number for|Carrier for|Select|parcel of) Qimati[12]|Group them into one parcel/)
+    expect(html).toContain('Tracking number for Qimati3')
+  })
+  it('D222 shows the stop without any entry control even before staging', () => {
+    const html = render(props({ stops: { [order(3).id]: 'Qimati3: DTDC booking cancelled (Porter). Ask the owner.' } }))
+    expect(html).toContain('Qimati3: DTDC booking cancelled (Porter). Ask the owner.')
+    expect(html).not.toMatch(/(?:Tracking number for|Carrier for|Select|parcel of) Qimati3/)
+  })
   it('puts the scan field above the list (D191)', () => {
     const html = render(props())
     expect(html).toMatch(/Scan a parcel[\s\S]*aria-label="Tracking number"[\s\S]*Use phone camera instead[\s\S]*In progress · /)

@@ -3,7 +3,8 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { serverEnv } from '@/lib/env'
-import { holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
+import { num } from '@/lib/slips/plan'
+import { ownerLine, holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
 import { gapOf } from './last-check'
 import { holdListCheck, loadCheck } from './last-check-store'
 import { ownerCancelsIn } from './owner-cancel'
@@ -18,6 +19,32 @@ const toList = (raw: Raw): HoldList => ({ id: raw.id, day: raw.day, rows: raw.ro
  * nothing (the check's own alert went to the owner and the team). Off: the list as it always was. */
 async function withGap(list: HoldList): Promise<HoldList> {
   if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.flatMap(row => row.section !== 'owner' ? [row] : row.held ? [row.held] : []) }
+  else if (list.rows.some(row => row.section === 'owner')) {
+    const numbers = [...new Set(list.rows.filter(row => row.section === 'owner').map(row => num(row.orderName)))]
+    const live = new Map<number, HoldSlip['strip']>()
+    for (let start = 0; start < numbers.length; start += 200) {
+      const { data, error } = await supabaseServer().from('slip_prints').select('order_number,strip')
+        .eq('shop_domain', shop()).in('order_number', numbers.slice(start, start + 200))
+      if (error) throw new Error(READ_FAILED)
+      for (const row of data ?? []) {
+        if (live.has(row.order_number)) throw new Error(READ_FAILED)
+        live.set(row.order_number, row.strip)
+      }
+    }
+    const labels = new Set(list.rows.filter(row => row.section === 'owner').map(row => row.number))
+    list = { ...list, rows: list.rows.flatMap(row => {
+      if (row.section !== 'owner') return [row]
+      const strip = live.get(num(row.orderName))
+      if (!strip) throw new Error(READ_FAILED)
+      const line = ownerLine(row, strip)
+      const stop = strip.ownerCancel
+      if (stop && !labels.has(stop.number)) {
+        labels.add(stop.number)
+        return [line, { ...row, number: stop.number, reason: stop.note, replacement: undefined }]
+      }
+      return !stop && row.held ? [line, row.held] : [line]
+    }) }
+  }
   if (serverEnv.autoFulfil !== 'on') return list
   const gap = gapOf(await loadCheck('all', list.day).catch(cause => { console.error('hold list: last check not read', cause instanceof Error ? cause.message : String(cause)); return null }))
   return gap ? { ...list, check: gap } : list

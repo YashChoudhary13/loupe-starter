@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { daySummaryOf, handRows, paperTravellers, placeOf, redRows, type DayFacts, type DayOrder, type DayPage, type DaySlip, type DaySummary } from '@/lib/flow/summary'
 import type { AlertRow } from '@/lib/flow/alerts'
 import type { NumberCancel } from '@/lib/flow/cancels'
@@ -285,6 +285,16 @@ describe('the red lists', () => {
     cancels: [cancel], alerts: [alert, owner], open, slips,
   })
 
+  it('D222 never infers DTDC X for a stopped slip without a live number', () => {
+    const partner = slip(751, { carrier: 'DTDC', ownerCancel: { number: 'X1000751', note: 'Porter' } })
+    const pairs = () => redRows({ pages: [], cancels: [], alerts: [], open: open.slice(-2), slips: [slips[2], partner] })
+    try {
+      vi.stubEnv('OWNER_CANCEL', 'on')
+      expect(pairs()).toEqual([])
+      vi.stubEnv('OWNER_CANCEL', undefined)
+      expect(pairs()[0].reason).toContain('different courier')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('gathers every source in one list, longest waiting first', () => {
     expect(rows.map(row => [row.kind, row.orderName, row.actions])).toEqual([
       ['booking', 'Qimati700', ['retry', 'roll']], ['check', 'Qimati701', ['retry', 'roll']], ['answer_lost', 'Qimati702', ['retry']], ['booking', 'Qimati703', []],

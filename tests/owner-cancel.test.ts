@@ -22,7 +22,7 @@ import { ownerNote, requestCancel } from '@/lib/flow/cancels'
 import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { handRows } from '@/lib/flow/summary'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
-import { ensureHoldList, holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
+import { checkNote, ensureHoldList, holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
@@ -105,6 +105,12 @@ describe('D222 agent cancellation', () => {
     expect(db.read).toHaveBeenCalledTimes(1)
     expect(db.rpc).toHaveBeenCalledTimes(1)
   })
+  it('only forwards named separate partners, with the agent audit', async () => {
+    for (const separate of [true, [n], ['1'], [0], [1, 1]]) expect((await post({ ...body, separate })).status).toBe(400)
+    expect((await post({ ...body, separate: [n + 1] })).status).toBe(200)
+    expect(db.rpc).toHaveBeenCalledWith('flow_request_cancel', expect.objectContaining({ p_separate: [n + 1] }))
+    expect(db.insert).not.toHaveBeenCalled() // SQL writes the event once, atomically.
+  })
   it('reports a historical reference and accepts only an explicit boolean acknowledgement', async () => {
     db.rpc.mockResolvedValueOnce({ data: 'reference:Qimati10377-2' })
     expect((await (await post()).json()).error).toBe('An earlier booking request for this order never got its answer (Qimati10377-2). Check DTDC for it, then cancel again with `resolved: true`.')
@@ -132,7 +138,7 @@ describe('D222 agent cancellation', () => {
     vi.setSystemTime(new Date('2026-12-19T11:01:00Z'))
     expect((await post({ ...body, number })).status).toBe(200)
     expect(db.alert).toHaveBeenCalledExactlyOnceWith({ kind: 'owner_cancel_late', key: `owner_cancel_late:${number}`, orders: [n],
-      headline: 'Qimati10377: DTDC booking cancelled (own pickup). Take it out of the packed stack.' })
+      headline: 'Qimati10377: DTDC booking X1000010377 cancelled (own pickup). Stop active. Take it out of the packed stack.' })
     expect(ALERT_CHANNELS.owner_cancel_late).toEqual(['team'])
     await post({ ...body, number })
     expect(new Set(db.alert.mock.calls.map(([input]) => input.key))).toEqual(new Set([`owner_cancel_late:${number}`]))
@@ -169,6 +175,7 @@ describe('D222 agent cancellation', () => {
     vi.stubEnv('CRON_SECRET', secret)
     vi.stubEnv('OWNER_CANCEL', 'guard')
     vi.setSystemTime(new Date('2026-12-19T00:00:00Z'))
+    row = slip(n, { number: 'X1000010378', cancelled: [number] })
     let missing = true
     db.rpc.mockImplementation(async fn => ({ data: fn === 'flow_missing_owner_alerts' && missing ? [{ ...owner, order_number: n, state: 'done' }] : [] }))
     const run = () => cron(new Request('https://test.invalid/', { method: 'POST', headers: { 'x-cron-secret': secret } }))
@@ -176,7 +183,7 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledWith('flow_missing_owner_alerts', { p_shop: 'test' })
     missing = false
     expect((await run()).status).toBe(200)
-    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n] }))
+    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n], headline: expect.stringContaining(number + ' superseded') }))
     vi.stubEnv('OWNER_CANCEL', 'invalid')
     db.rpc.mockClear()
     expect((await run()).status).toBe(200)
@@ -282,8 +289,8 @@ describe('D222 after the number leaves the row', () => {
       { ...owner, created_at: '2026-12-17T11:01:00.000Z', note: 'Porter\'s pickup' }, { ...owner, created_at: '2026-12-17T11:00:59.999Z' }]
     const deps = holdListDeps()
     expect(await deps.ownerCancels!(day)).toHaveLength(1)
-    const list = await printHoldList(cutoff, 'desk', { ...deps, load: async () => null, openOrders: async () => ({ orders: [order(n)], truncated: false }),
-      save: async (day, rows) => ({ made: true, list: { id: 'l', day, rows: [...rows], printedAt: null, printedBy: null, checkedAt: null, checkedBy: null, autoPrintedAt: null } }),
+    const list = await printHoldList(cutoff, 'desk', { ...deps, openOrders: async () => ({ orders: [order(n)], truncated: false }),
+      save: async (day, rows) => { stored = [...rows]; return { made: true, list: (await holdListFor(day))! } },
       markPrinted: async () => true, record: vi.fn() })
     expect(list.rows).toEqual([{ orderName: 'Qimati10377', section: 'owner', courier: 'DTDC', number, reason: "Porter's pickup"  }])
     expect(renderHoldList(list)).toMatch(/DTDC booking cancelled: do not give to DTDC.*class=box.*10377.*X1000010377 · Porter.*pickup/)
@@ -298,7 +305,7 @@ describe('D222 after the number leaves the row', () => {
     expect(stored.map(r => r.section)).toEqual(['owner', 'window'])
     delete row.strip.ownerCancel
     expect(holdList(day, held, slips, [owner]).map(r => r.section)).toEqual(['owner', 'window', 'window'])
-    expect(holdList(day, held, slips, [owner])[0].reason).toMatch(/Booked again as X1000010378: take off the old label only[.]$/)
+    expect(checkNote(holdList(day, held, slips, [owner])[0])).toMatch(/Booked again as X1000010378: take off the old label only[.]$/)
     vi.stubEnv('OWNER_CANCEL', undefined)
     expect((await holdListFor(day))?.rows).toEqual(holdList(day, held, slips))
   })

@@ -11,7 +11,7 @@ import type { PushResult } from '@/lib/dispatch/push'
 import { ScanPanel } from './ScanPanel'
 
 /** `foot` (D196): the list sits closed at the foot of the Hand list tab, under the tab frame's own heading and Scan. */
-export interface DispatchScreenProps { orders: DispatchOrderSummary[]; qcPassed: Record<string, boolean>; open: ParcelRow[]; recent: ParcelRow[]; truncated: boolean; ordersLoaded: boolean; error?: string; foot?: boolean }
+export interface DispatchScreenProps { stops?: Record<string, string>; orders: DispatchOrderSummary[]; qcPassed: Record<string, boolean>; open: ParcelRow[]; recent: ParcelRow[]; truncated: boolean; ordersLoaded: boolean; error?: string; foot?: boolean }
 
 const when = (value: string) => new Date(value).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const field = 'min-w-0 rounded-pill bg-chip px-4 py-2 text-[13px] focus:outline-2 focus:outline-ink disabled:opacity-40'
@@ -24,7 +24,7 @@ function QcBadge({ passed }: { passed: boolean }) {
   </span>
 }
 
-export function DispatchScreen({ orders, qcPassed, open, recent, truncated, ordersLoaded, error, foot = false }: DispatchScreenProps) {
+export function DispatchScreen({ stops = {}, orders, qcPassed, open, recent, truncated, ordersLoaded, error, foot = false }: DispatchScreenProps) {
   const router = useRouter()
   const rows = useMemo(() => buildRows(orders, qcPassed, open), [orders, qcPassed, open])
   const duplicates = useMemo(() => duplicateTracking(rows), [rows])
@@ -44,7 +44,8 @@ export function DispatchScreen({ orders, qcPassed, open, recent, truncated, orde
   const dialogRef = useRef<HTMLDialogElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
-  const staged = rows.filter(isStaged)
+  const blocked = (row: DispatchRowModel) => stops[row.order.id] || row.children.some(child => stops[child.orderId])
+  const staged = rows.filter(row => !blocked(row) && isStaged(row))
   const chosen = staged.filter(row => selected.has(row.order.id))
   const chosenOrders = chosen.reduce((sum, row) => sum + 1 + row.children.length, 0)
   const note = (id: string, message: string) => setMessages(current => ({ ...current, [id]: message }))
@@ -109,10 +110,21 @@ export function DispatchScreen({ orders, qcPassed, open, recent, truncated, orde
         const locked = rowLocked(row.status, pushing)
         // Part of this parcel is already with a customer: its number can only be discarded, never re-typed.
         const frozen = parcelFrozen(row.parcel)
+        if (blocked(row)) return <div key={id} className="rounded-panel border border-chip bg-white p-3 text-[14px]">
+          <p className="font-semibold">{stops[id] || row.order.name}</p>
+          {row.children.map(child => <p key={child.orderId}>{stops[child.orderId] || child.orderName}{' '}
+            <button type="button" className="underline" disabled={locked || child.status === 'pushing'} onClick={() => act(id, () => ungroupOrderAction(child.orderId))}>Ungroup {child.orderName}</button>
+          </p>)}
+          {row.parcel && <div className="mt-2 flex gap-3">
+            {!frozen && row.parcel.tracking_number && <button type="button" disabled={locked} className="underline" onClick={() => save(row, '')}>Clear {row.parcel.tracking_number}</button>}
+            <button type="button" disabled={locked} className="underline" onClick={() => act(id, () => discardParcelAction(row.parcel!.id))}>Discard staged parcel</button>
+          </div>}
+          {messages[id] && <p role="alert">{messages[id]}</p>}
+        </div>
         const tracking = drafts[id] ?? row.parcel?.tracking_number ?? ''
         const carrier = row.parcel?.carrier ?? detectCarrier(normalizeTracking(tracking)) ?? ''
-        const sharing = row.parcel?.tracking_number && duplicates.has(row.parcel.tracking_number) ? rows.filter(other => other.order.id !== id && other.parcel?.tracking_number === row.parcel!.tracking_number) : []
-        const candidates = adding === id ? rows.filter(other => other.order.id !== id && other.listed && other.children.length === 0 && other.status !== 'pushing' && other.order.name.toLowerCase().includes(search.trim().toLowerCase()))
+        const sharing = row.parcel?.tracking_number && duplicates.has(row.parcel.tracking_number) ? rows.filter(other => !blocked(other) && other.order.id !== id && other.parcel?.tracking_number === row.parcel!.tracking_number) : []
+        const candidates = adding === id ? rows.filter(other => !blocked(other) && other.order.id !== id && other.listed && other.children.length === 0 && other.status !== 'pushing' && other.order.name.toLowerCase().includes(search.trim().toLowerCase()))
           .sort((a, b) => Number(b.order.addressKey === row.order.addressKey) - Number(a.order.addressKey === row.order.addressKey)).slice(0, 8) : []
         return <div key={id} className="rounded-panel border border-chip bg-white p-3 md:p-4">
           <div className="grid items-center gap-3 md:grid-cols-[auto_auto_minmax(0,1.2fr)_minmax(0,1fr)_170px_minmax(0,1.4fr)_auto]">

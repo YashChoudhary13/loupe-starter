@@ -4,6 +4,48 @@ import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 import { by, tones, X, X2 } from './helpers/scan-case'
 import type { SlipPrintRow } from '@/lib/slips/types'
 
+it.each(['held', 'taken out'])('D222 names a staged partner %s before confirm, leaving the unset scan unchanged', async state => {
+  const partner = slip(7328, null)
+  if (state === 'taken out') partner.strip.takenOut = { order: 7319, number: X }
+  const w = world([shopOrder(7319), shopOrder(7328, state === 'held' ? 'ON_HOLD' : 'IN_PROGRESS')],
+    [slip(7319, { number: X }, [[7328, 'In progress']]), partner])
+  w.stage(X, [7319, 7328])
+  try {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    const stop = await scanParcel(X, by, w.deps)
+    expect(stop.say).toBe('Qimati7328 is still grouped with this parcel on the Hand list. Ungroup it, then scan again.')
+    expect(stop.confirm).toBeUndefined()
+    expect(w.fulfil).not.toHaveBeenCalled()
+    const reversed = world([...w.shop.values()], [slip(7319, { number: X }, [[7328, 'In progress']]), partner])
+    reversed.stage(X, [7328, 7319])
+    expect((await scanParcel(X, by, reversed.deps)).say).toBe(`Ungroup Qimati7319 on the Hand list and clear ${X} from Qimati7328, then scan again.`)
+    vi.stubEnv('OWNER_CANCEL', undefined)
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.sends).toBe(1)
+    expect((await scanParcel(X, by, w.deps, sheet.confirm)).fulfilled).toBe(1)
+    expect(w.rows.map(row => row.status)).toEqual(['fulfilled', 'staged'])
+  } finally { vi.unstubAllEnvs() }
+})
+
+it('D222 admits only the carrier after staff ungroup the excluded order and rescan', async () => {
+  const w = world([shopOrder(7319), shopOrder(7328, 'ON_HOLD')],
+    [slip(7319, { number: X }, [[7328, 'In progress']]), slip(7328, null)])
+  w.stage(X, [7319, 7328])
+  w.deps.store.claimTracking = async ({ item, requestId, now, members }) => {
+    expect(members).toEqual([gid(7319)])
+    return await w.deps.store.claim(item!.id, requestId!, now) ? 'claimed' : 'busy'
+  }
+  vi.stubEnv('OWNER_CANCEL', 'on')
+  try {
+    expect((await scanParcel(X, by, w.deps)).say).toContain('Ungroup')
+    w.rows.pop()
+    const sheet = await scanParcel(X, by, w.deps)
+    expect(sheet.sends).toBe(1)
+    expect((await scanParcel(X, by, w.deps, sheet.confirm)).fulfilled).toBe(1)
+    expect(w.fulfil).toHaveBeenCalledTimes(1)
+  } finally { vi.unstubAllEnvs() }
+})
+
 describe('a newer order the carrying slip recorded as held, now riding on its number (review M1)', () => {
   // 7319 printed before the print queue, its slip (old style) listing the customer's newer order 7328 as HOLD. 7328's hold
   // was lifted while 7319 was still in the office, so 7328 now rides on 7319's number: its pieces are in this box.

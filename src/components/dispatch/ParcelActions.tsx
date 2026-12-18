@@ -46,7 +46,7 @@ export function ParcelActions() {
     </form>
     {message && <p role="status" className="mt-3 text-[13px]">{message}</p>}
     {view && <div className="mt-3 rounded-panel border border-chip bg-white p-3 text-[13px]">
-      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `left the office ${view.left}` : view.pickup ? 'picked up by DTDC' : 'in the office'}</p>
+      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `left the office ${view.left}` : view.pending ? 'waiting for DTDC' : view.pickup ? 'picked up by DTDC' : 'in the office'}</p>
       {view.stranded && <p role="alert" className="mt-2 text-amber">{view.stranded}</p>}
       <ul className="mt-3 grid gap-2">{(['courier', 'box', 'resend'] as const).map(action => <li key={action} className="flex flex-wrap items-center gap-2">
         <button type="button" className={`${pill} ${asking === action ? 'bg-ink text-white' : 'bg-chip text-ink'}`} disabled={busy || !!view.why[action]} onClick={() => setAsking(asking === action ? null : action)}>{NAME[action]}</button>

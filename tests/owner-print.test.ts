@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addressKey } from '@/lib/slips/dtdc'
-import { holdList } from '@/lib/flow/hold-list'
+import { checkNote, holdList, holdTotals } from '@/lib/flow/hold-list'
 import { react } from '@/lib/flow/react'
 import { decideParcel } from '@/lib/slips/club'
 import { printSlips } from '@/lib/slips/print'
@@ -99,12 +99,13 @@ describe('D222 print queue', () => {
     const later = () => holdList('2026-12-09', [own], slips, [])
     strip.ownerCancel = { ...stop, number: X2, at: T0.toISOString() }
     expect(holdList('2026-12-07', [], slips, [next, first, next])).toMatchObject([
-      { number: X2, reason: stop.note }, { number: stop.number, reason: stop.note + ' · Booked again as ' + X2 + ': take off the old label only.' },
+      { number: X2, reason: stop.note }, { number: stop.number, replacement: X2 },
     ])
+    expect(holdTotals(holdList('2026-12-07', [], slips, [next, first]))).toEqual({ held: 1, labels: 1 })
     expect(later()).toMatchObject([{ number: X2, reason: stop.note }])
     expect(holdList('2026-12-09', [], slips, [])).toEqual([])
     delete strip.ownerCancel
-    expect(holdList('2026-12-07', [], slips, [first])[0].reason).toMatch(/Courier changed: take off the old label[.]$/)
+    expect(checkNote(holdList('2026-12-07', [], slips, [first])[0])).toMatch(/Courier changed: take off the old label[.]$/)
     expect(later()).toEqual([])
   })
   it('uses the paper decision for a held partner released apart, even on the original packing list', async () => {
@@ -207,10 +208,17 @@ it('protects attempted failures and the whole claimed parcel after edits', () =>
   expect(sql).toContain("coalesce(request_id, id) = any(v_checked) and status = 'pushing'")
   expect(sql).toMatch(/order_id = any\(p_members\)[^;]*order by order_id for update[^;]*ownerCancel/)
 })
-it('requires acknowledgement of the exact picked-up label under lock, even after cancel.left', () => {
-  expect(sql).toContain("c.state = 'picked_up' or exists")
-  expect(sql).toContain("e.entity_id = c.id and e.event = 'cancel.left'")
-  expect(sql).toMatch(/reason = 'owner' for update;\s*if p_acknowledged is distinct from p_number and public.flow_owner_pickup/)
+it('latches the exact morning key and locks the cancel before checking pickup or pending state', () => {
+  expect(sql).toContain("value->'parcels' ? (p_order_number::text || ':' || p_number)")
+  expect(sql).toContain("c.had_parcel or c.state = 'picked_up'")
+  expect(sql).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
+  expect(sql).toMatch(/update public.number_cancels set reversed_at[\s\S]*returning state into v_state;[\s\S]*p_acknowledged is distinct from p_number and\s*\(v_state in \('due','working','tracking'\) or public.flow_owner_pickup/)
+})
+it('locks historical partners and gives a ride and explicit parcel precedence over separate evidence', () => {
+  const check = sql.split('with listed as')[1].split("return 'club:'")[0]
+  expect(check).toMatch(/order by order_id for update[\s\S]*ride->>'order' <> p_order_number::text and ride->>'number' <> p_number/)
+  expect(check).toMatch(/s->>'parcelOf' = p_order_number::text[\s\S]*settled_at is not null[\s\S]*s->'apart'[\s\S]*any\(p_separate\)/)
+  expect(sql).toMatch(/if cardinality\(p_separate\) > 0 then[^;]*'cancel.requested'[^;]*'separate', p_separate\), p_by, v_at/)
 })
 it('looks for missing alerts on the original IST day independently of courier state', () => {
   const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]
@@ -219,4 +227,6 @@ it('looks for missing alerts on the original IST day independently of courier st
   expect(recover).toContain('h.made_at <= c.created_at')
   expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
   expect(recover).not.toContain('c.state')
+  expect(recover).toContain('h.printed_at <= c.reversed_at')
+  expect(recover).toContain("a.key = 'owner_cancel_reversed:' || c.number")
 })

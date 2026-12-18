@@ -56,11 +56,22 @@ export async function warnPacked(order: number, number: string, note: string, re
 export async function recoverPackedAlerts() {
   const { data, error } = await supabaseServer().rpc('flow_missing_owner_alerts', { p_shop: shop() })
   if (error) throw new Error('The late cancellations could not be checked.')
-  await Promise.all(data.map((row: { order_number: number; number: string; note: string }) => warn(row.order_number, row.number, row.note)))
+  await Promise.all(data.map((row: { order_number: number; number: string; note: string; correction: boolean; keep_back: boolean }) => warn(row.order_number, row.number, row.note, row.correction, row.keep_back)))
 }
 
-async function warn(order: number, number: string, note: string) {
-  const result = await raiseAlert({ kind: 'owner_cancel_late', key: `owner_cancel_late:${number}`, orders: [order],
-    headline: `Qimati${order}: DTDC booking cancelled (${note}). Take it out of the packed stack.` })
+async function warn(order: number, number: string, note: string, correction = false, keepBack = false) {
+  const { data, error } = await supabaseServer().from('slip_prints').select('strip')
+    .eq('shop_domain', shop()).eq('order_number', order).maybeSingle()
+  if (error || !data) throw new Error('The current booking could not be checked.')
+  const strip = data.strip as SlipPrintRow['strip'], active = strip.ownerCancel?.number
+  const replacement = strip.tracking?.number
+  const changed = replacement ? `booked again as ${replacement}` : 'courier changed'
+  const instruction = active ? `The stop on ${active} still applies.` : keepBack ? 'Follow the other hold instructions.' : 'Check the new slip.'
+  const headline = active === number
+    ? `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
+    : correction ? `Qimati${order}: ${changed}. Take off the old label ${number} only${replacement && !active && !keepBack ? '; the parcel goes.' : '. ' + instruction}`
+      : `Qimati${order}: cancelled DTDC label ${number} superseded. Take off that label only. ${instruction}`
+  const key = `${correction ? 'owner_cancel_reversed' : 'owner_cancel_late'}:${number}`
+  const result = await raiseAlert({ kind: 'owner_cancel_late', key, orders: [order], headline })
   if (result === 'failed') throw new Error('The team alert could not be recorded.')
 }

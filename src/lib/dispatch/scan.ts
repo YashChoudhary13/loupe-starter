@@ -23,11 +23,7 @@ export type ScanTone = 'green' | 'amber' | 'red'
 export interface ScanOutcomeLine { orderName: string; tone: ScanTone | 'plain'; say: string }
 export interface ScanOutcome {
   tone: ScanTone; title: string; say: string; number: string
-  /** The carrying order, shown in big type beside the number. */
-  order: string | null
-  lines: ScanOutcomeLine[]
-  /** Present when one confirm tap is needed; sent back unchanged with "Fulfil N orders". */
-  confirm?: ScanExpectation
+  order: string | null; lines: ScanOutcomeLine[]; confirm?: ScanExpectation
   bookingStopped?: true
   sends?: number
   fulfilled: number
@@ -84,6 +80,7 @@ interface Resolved { number: string; carrier: Carrier; anchorId: string | null; 
   /** A re-send (R5.6): the numbers the parcel left with before; each order's fulfilment that carries one takes `number`. */
   again?: readonly string[] }
 interface Early { outcome: ScanOutcome; code: string; parcelId?: string | null; detail?: Record<string, unknown> }
+const claimMember = (line: ScanLine) => line.carrying || SENDS.includes(line.kind) || line.kind === 'already'
 const bookingStop = (say: string, number: string, order: string): ScanOutcome => ({ ...stop(say, number, order), bookingStopped: true })
 const card = (tone: ScanTone, title: string, say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []): ScanOutcome => ({ tone, title, say, number, order, lines, fulfilled: 0 })
 const stop = (say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []) => card('red', 'Stop', say, number, order, lines)
@@ -135,6 +132,9 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
     const notes = lines.some(line => line.kind !== 'already')
     return scanned(card(notes ? 'amber' : 'green', 'Already fulfilled', `Nothing left to fulfil for ${number}.`, number, order, shown(lines)), 'already', anchorId, { orders })
   }
+  const extra = guardStops() && [...found.rows.values()].find(row => row.status !== 'fulfilled' && !lines.some(line => line.orderId === row.order_id && claimMember(line)))
+  if (extra && extra.position === 0) return scanned(stop(`Ungroup ${order} on the Hand list and clear ${number} from ${extra.order_name}, then scan again.`, number, order), 'typed_elsewhere', anchorId)
+  if (extra) return scanned(stop(`${extra.order_name} is still grouped with this parcel on the Hand list. Ungroup it, then scan again.`, number, order), 'typed_elsewhere', anchorId)
   if (step === 'confirm' && !confirmed) {
     const sends = lines.filter(line => SENDS.includes(line.kind)).length
     const outcome: ScanOutcome = { ...card('amber', 'Confirm', `Read each order, then fulfil ${sends} order${sends === 1 ? '' : 's'} with ${number}.`, number, order, shown(lines)), confirm: expectationOf(number, lines), sends }
@@ -494,6 +494,6 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
-  const members = p.lines.filter(l => l.carrying || SENDS.includes(l.kind) || l.kind === 'already').map(l => l.orderId)
+  const members = p.lines.filter(claimMember).map(l => l.orderId)
   return unsent(await pushRow(row, plan, p.carrier, p.number, deps, { members, boxes: p.boxes, source: p.lines[0].orderId }, SCAN_STEP, beside))
 }

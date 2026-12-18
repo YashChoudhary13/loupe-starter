@@ -27,6 +27,7 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   deliberate?: true
   note?: string
   resolved?: boolean
+  separate?: number[]
   readAt?: string
   checks?: Record<string, 'fulfilled' | 'unfulfilled'>
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
@@ -79,13 +80,14 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 }
 async function queue(input: CancelInput): Promise<CancelAnswer> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? {
-    p_note: ownerNote(input.note), p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
+    p_note: ownerNote(input.note), p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {}, ...(input.separate ? { p_separate: input.separate } : {}),
   } : {}) })
   if (!error && input.reason === 'owner' && (data === 'busy' || data === 'printing' || data === 'sent' ||
     (typeof data === 'string' && /^(club:\d+(,\d+)*$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer
   const reconciled = input.reason === 'owner' && data === 'reconciled'
   if (error || (!reconciled && data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
-  if (reconciled || data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
+  // SQL records a confirmed separation inside the stop transaction.
+  if ((reconciled || data === 'requested') && !input.separate?.length) await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
 }
 
@@ -131,7 +133,7 @@ export interface CancelDeps {
   /** At most `limit` cancels due now, each leased to this run for 120 s. */
   claim(token: string, limit: number): Promise<NumberCancel[]>
   /** Writes the outcome while the lease is still this run's; false when another run took the row. */
-  settle(id: string, token: string, fields: { state: CancelState; next_try_at?: string; last_error?: string | null; done_at?: string | null; track_tries?: number }): Promise<boolean>
+  settle(id: string, token: string, fields: { state: CancelState; next_try_at?: string; last_error?: string | null; done_at?: string | null; track_tries?: number; had_parcel?: true }): Promise<boolean>
   couriers: Couriers
   alert(input: AlertInput): Promise<unknown>
   record(cancelId: string, event: string, detail: Record<string, unknown>): Promise<void>
@@ -148,6 +150,7 @@ export interface CancelDeps {
   budgetMs?: number
 }
 export interface CancelRun { due: number; done: number; retried: number; pickedUp: number; gaveUp: number }
+const pickupFact = (cancel: NumberCancel) => serverEnv.ownerCancel && cancel.reason === 'owner' ? { had_parcel: true as const } : {}
 const why = (cause: unknown) => (cause instanceof Error ? cause.message : 'The courier did not answer.').slice(0, 300)
 
 export async function runDueCancels(now: Date, deps: CancelDeps): Promise<CancelRun> {
@@ -200,7 +203,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
         return
       }
       if (kept || numbers.some(n => answers?.get(n)?.state === 'proven')) {
-        if (!(await deps.settle(cancel.id, token, { state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
+        if (!(await deps.settle(cancel.id, token, { ...pickupFact(cancel), state: 'picked_up', done_at: at, last_error: 'the courier has the parcel: not cancelled' }))) return
         run.pickedUp++
         await deps.record(cancel.id, 'cancel.kept', what)
         // Re-check 7, item 2: the request took these numbers off the slip, so Loupe's hand list refuses them; until a guarded write
@@ -237,9 +240,10 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       if (await deps.settle(cancel.id, token, { state: last ? 'done' : 'tracking', done_at: cancel.done_at ?? at, track_tries: reads, last_error: `tracking not read: ${read}`, ...(last ? {} : { next_try_at: new Date(now.getTime() + RETRY_MS).toISOString() }) })) { if (last) run.done++; else run.retried++ }
       return
     }
-    if (!(await deps.settle(cancel.id, token, { state: 'done', done_at: cancel.done_at ?? at, track_tries: reads, last_error: null }))) return
+    const left = read.state !== 'booked' && read.state !== 'cancelled'
+    if (!(await deps.settle(cancel.id, token, { ...(left ? pickupFact(cancel) : {}), state: 'done', done_at: cancel.done_at ?? at, track_tries: reads, last_error: null }))) return
     run.done++
-    if (read.state === 'booked' || read.state === 'cancelled') return
+    if (!left) return
     run.pickedUp++
     await deps.record(cancel.id, 'cancel.left', { ...what, tracked: read.state, raw: read.raw })
     await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} cancelled ${cancel.number} (Qimati${cancel.order_number}), but its parcel reads "${read.raw}": it may have left with a cancelled number.`, lines: [`Why it was cancelled: ${cancel.reason}.`, 'Check the parcel with the courier; Loupe does nothing more.'], orders: [cancel.order_number] })
@@ -256,7 +260,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       return
     }
     if (state === 'picked_up' || state === 'delivered' || state === 'returned') {
-      if (!(await deps.settle(cancel.id, token, { state: 'picked_up', last_error: error, done_at: at }))) return
+      if (!(await deps.settle(cancel.id, token, { ...pickupFact(cancel), state: 'picked_up', last_error: error, done_at: at }))) return
       run.pickedUp++
       await deps.record(cancel.id, 'cancel.picked_up', { ...what, error, tracked: state })
       await deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${cancel.courier}:${cancel.number}`, headline: `${cancel.courier} has picked up Qimati${cancel.order_number}'s parcel, but its number ${cancel.number} was meant to be cancelled.`, lines: [`Why it was cancelled: ${cancel.reason}.`, `The courier said: ${error}`, 'Loupe does nothing more; check the parcel with the courier.'], orders: [cancel.order_number] })
