@@ -22,7 +22,7 @@ export async function retryProgressAction(batchId: string): Promise<State> {
     if (!batch) throw new Error('This batch no longer exists. Reload Print slips.')
     const rows = batch.pages?.length ? await rowsOf(batch.pages.map(page => page.order_id)) : batch.rows
     const client = new ShopifyClient()
-    const result = await retryProgress(batchId, rows, by, { readOrders: ids => readOrders(client, ids), store: { setProgress, record }, reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined) })
+    const result = await retryProgress(batchId, rows, by, { readOrders: ids => readOrders(client, ids), store: { rows: rowsOf, setProgress, record }, reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined) })
     revalidatePath('/dispatch/print')
     return { ok: result.failed.length === 0, message: result.failed.length ? `${result.fixed} marked; still failing: ${result.failed.map(item => `${item.name} (${item.error})`).join('; ')}` : result.fixed ? `${result.fixed} order${result.fixed === 1 ? '' : 's'} marked In progress.` : 'Nothing to retry.' }
   } catch (cause) { return { ok: false, message: slipShopifyError(cause) } }

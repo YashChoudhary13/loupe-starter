@@ -156,6 +156,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
   const token = deps.newToken(), started = Date.now(), budget = deps.budgetMs ?? BUDGET_MS
   const run: CancelRun = { due: 0, done: 0, retried: 0, pickedUp: 0, gaveUp: 0 }
   const owner = (c: NumberCancel) => serverEnv.ownerCancel && c.reason === 'owner'
+  const evidenceFor = (c: NumberCancel) => owner(c) ? 'owner' as const : undefined
   const pickup = (c: NumberCancel) => deps.alert({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:${c.courier}:${c.number}`,
     headline: pickupWords(c.order_number), orders: [c.order_number] })
 
@@ -186,7 +187,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
       const lates = numbers.map(n => lateCancel(cancel.courier, booked.get(n), now)), until = lates.find((late): late is Date => late instanceof Date), list = numbers.join(', ')
       // D222: pickup proof calls a cancelled trail unknown. Check DTDC before the overnight wait or unread alert.
       if (cancel.reason === 'owner' && serverEnv.ownerCancel && courier && (until || lates.includes('ask'))) {
-        const status = await courier.track([cancel.number]).then(found => found.get(cancel.number)?.state, () => undefined)
+        const status = await courier.track([cancel.number], evidenceFor(cancel)).then(found => found.get(cancel.number)?.state, () => undefined)
         if (status === 'picked_up' || status === 'delivered' || status === 'returned') kept = true
         if (status === 'cancelled') {
           if (await deps.settle(cancel.id, token, { state: 'done', last_error: null, done_at: at })) { run.done++; await deps.record(cancel.id, 'cancel.done', what) }
@@ -237,12 +238,12 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
     try {
       if (!courier) throw new Error(`${cancel.courier} is not set up in Loupe, so the number cannot be cancelled from here.`)
       if (!cancel.done_at) {
-        await courier.cancel(cancel.number)
+        await courier.cancel(cancel.number, evidenceFor(cancel))
         await deps.record(cancel.id, 'cancel.done', what)
       }
     } catch (cause) { error = why(cause); await refused(cancel, error, cause instanceof CourierError && cause.kind === 'order'); return }
     // Point 23: cancelled at the courier; one read says whether the parcel had already left.
-    const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number]).then(found => { const one = found.get(cancel.number); return one && one.state !== 'unknown' ? one : `no status (${one?.raw ?? 'not in the answer'})` }, (cause: unknown) => why(cause)) // an unknown read is not read (flow-j, 8 Dec): never "picked up"
+    const reads = cancel.track_tries + 1, read = await courier!.track([cancel.number], evidenceFor(cancel)).then(found => { const one = found.get(cancel.number); return one && one.state !== 'unknown' ? one : `no status (${one?.raw ?? 'not in the answer'})` }, (cause: unknown) => why(cause)) // an unknown read is not read (flow-j, 8 Dec): never "picked up"
     if (typeof read === 'string') {
       const last = reads >= TRACK_READS
       if (await deps.settle(cancel.id, token, { state: last ? 'done' : 'tracking', done_at: cancel.done_at ?? at, track_tries: reads, last_error: `tracking not read: ${read}`, ...(last ? {} : { next_try_at: new Date(now.getTime() + RETRY_MS).toISOString() }) })) { if (last) run.done++; else run.retried++ }
@@ -264,7 +265,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
     const courier = deps.couriers[cancel.courier]
     const at = now.toISOString(), what = { order: cancel.order_number, courier: cancel.courier, number: cancel.number, reason: cancel.reason, tries: cancel.tries }
     // R4.3: refused. Has the courier got the parcel? Then the owner is told once and Loupe does nothing more.
-    const state = courier ? await courier.track([cancel.number]).then(found => found.get(cancel.number)?.state, () => undefined) : undefined
+    const state = courier ? await courier.track([cancel.number], evidenceFor(cancel)).then(found => found.get(cancel.number)?.state, () => undefined) : undefined
     // review-b N5: a refusal of a number the courier reads as cancelled (a second send, or a cancel done by hand) is done.
     if (state === 'cancelled') {
       if (await deps.settle(cancel.id, token, { ...evidence, state: 'done', last_error: error, done_at: at })) { run.done++; await deps.record(cancel.id, 'cancel.done', { ...what, note: `refused (${error}), already cancelled` }) }

@@ -1,3 +1,4 @@
+import { retryableMark } from '@/lib/slips/progress'
 import { currentOperator, requireOperatorWith } from '@/lib/auth/authorize'
 import { holdListDueToday } from '@/lib/flow/hold-list-store'
 import { courierCheckDueNow } from '@/lib/flow/last-check-store'
@@ -56,7 +57,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
       const numbers = numbersOf(batch)
       const printedIds = new Set(batch.pages?.length ? batch.pages.map(page => page.order_id) : batch.rows.map(row => row.order_id))
       return { id: batch.id, printedBy: batch.printed_by, printedAt: batch.printed_at, count: batch.order_count, fromNumber: batch.from_number, first: numbers[0] ?? null, last: numbers.at(-1) ?? null,
-        baseline: batch.rows.filter(row => row.mark === 'BASELINE').length, failed: batch.rows.filter(row => row.progress === 'failed' && printedIds.has(row.order_id)).map(row => ({ name: row.order_name, error: row.progress_error ?? '' })),
+        baseline: batch.rows.filter(row => row.mark === 'BASELINE').length, failed: batch.rows.filter(row => retryableMark(row) && printedIds.has(row.order_id)).map(row => ({ name: row.order_name, error: row.progress_error ?? '' })),
         ...(watched ? { paper: batch.acked_at ? (batch.paper?.state === 'closed' ? 'closed with no paper: each order has a newer slip' : 'on paper') : batch.handed_count ? 'sent to the printer, not on paper yet' : 'not on paper yet',
           atPrinter: !batch.acked_at && AT_PRINTER.has(batch.paper?.state ?? '') } : {}) }
     })

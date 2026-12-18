@@ -1,3 +1,4 @@
+import { retryableMark } from '@/lib/slips/progress'
 import { personKey } from '@/lib/slips/club'
 import { customers, holdReason, isHeld, num, PAID, type HoldFacts } from '@/lib/slips/plan'
 import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slips/types'
@@ -419,7 +420,7 @@ function markRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
   const orderOf = new Map(open.map(order => [order.id, order]))
   return slips.flatMap(slip => {
     const order = orderOf.get(slip.order_id)
-    if (slip.progress !== 'failed' || !order || held(order) || inProgress(order)) return []
+    if (!retryableMark(slip) || !order || held(order) || inProgress(order)) return []
     return [{ kind: 'mark' as const, orderName: order.name, since: slip.printed_at ?? order.createdAt, actions: [],
       reason: `Shopify did not take its In progress mark${slip.progress_error ? ` (${slip.progress_error})` : ''}. Retry the mark on Print slips.` }]
   })

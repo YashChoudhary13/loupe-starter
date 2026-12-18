@@ -62,7 +62,7 @@ it.each([[false, true], [true, true], [false, false], [true, false]])('never mar
   }
   expect(m.reportProgress).not.toHaveBeenCalled()
   expect(m.setProgress).not.toHaveBeenCalled()
-  await retryProgress(id, [{ ...row, progress: 'failed' }], 'desk', { ...m, store: m })
+  await retryProgress(id, [{ ...row, progress: 'failed' }], 'desk', { ...m, store: { ...m, rows: m.rowsOf } })
   expect(m.reportProgress).not.toHaveBeenCalled()
   expect(m.setProgress).not.toHaveBeenCalled()
   const copy = await one()
@@ -110,4 +110,56 @@ it.each(['single', 'batch'])('checks the carrier before saying Travels with on a
     expect(html.includes(number)).toBe(live === number)
     expect(html.includes('Do not send with this slip.')).toBe(live !== number)
   }
+})
+
+it.each(['confirmation', 'retry', 'recovery'])('skips a stop committed during the Shopify read for %s', async path => {
+  const w = printWorld({ open: [own] })
+  seedRow(w, own, {})
+  const row = { ...w.row(1), progress: 'failed' as const }
+  m.loadBatch.mockResolvedValue({ id, printed_at: T0.toISOString(), printed_by: 'pc', acked_at: null, rows: [],
+    pages: [{ order_id: own.id, kind: 'slip', detail: {}, booked_number: null }] })
+  m.rowsOf.mockResolvedValue([row])
+  m.readOrders.mockImplementation(async () => {
+    m.rowsOf.mockResolvedValue([{ ...row, strip: { ...row.strip, ownerCancel: { number, note: 'Porter', parcel: 2 } } }])
+    return [own]
+  })
+  if (path === 'confirmation') {
+    await confirmPaper(id, 'pc', 'paper', {}, { ...m, load: m.loadBatch, rows: m.rowsOf, claim: async () => true, clearPending: vi.fn() })
+  } else if (path === 'retry') {
+    expect(await retryProgress(id, [row], 'desk', { ...m, store: { ...m, rows: m.rowsOf } })).toEqual({ fixed: 0, failed: [] })
+  } else {
+    const res = await batch(request, { params: Promise.resolve({ batch: id }) })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toContain(words)
+  }
+  expect(m.readOrders).toHaveBeenCalledOnce()
+  expect(m.rowsOf.mock.invocationCallOrder.at(-1)).toBeGreaterThan(m.readOrders.mock.invocationCallOrder[0])
+  expect(m.reportProgress).not.toHaveBeenCalled()
+  expect(m.setProgress).not.toHaveBeenCalled()
+})
+
+it.each(['batch', 'single'])('refreshes an unnumbered %s row and drops the old mark warning', async kind => {
+  const w = printWorld({ open: [own] })
+  seedRow(w, own, {})
+  const row = { ...w.row(1), progress: 'failed' }
+  m.loadBatch.mockResolvedValue({ id, printed_at: T0.toISOString(), acked_at: T0.toISOString(), rows: [row] })
+  m.loadRowByNumber.mockResolvedValue(row)
+  m.rowsOf.mockResolvedValue([{ ...row, strip: { ...row.strip, ownerCancel: { number, note: 'Porter', parcel: 2 } } }])
+  const res = kind === 'single' ? await one() : await batch(request, { params: Promise.resolve({ batch: id }) })
+  expect(res.status).toBe(200)
+  const html = await res.text()
+  expect(html).toContain(words)
+  expect(html).not.toContain('mark by hand or use Retry')
+})
+
+it('checks again between Shopify fulfilment orders on the same retry', async () => {
+  const w = printWorld({ open: [own] })
+  seedRow(w, own, {})
+  const row = w.row(1)
+  m.readOrders.mockResolvedValue([{ ...own, fulfillmentOrders: [...own.fulfillmentOrders, { ...own.fulfillmentOrders[0], id: 'fo2' }] }])
+  m.rowsOf.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, strip: { ...row.strip, ownerCancel: { number, note: 'Porter' } } }])
+  const result = await retryProgress(id, [{ ...row, progress: 'failed' }], 'desk', { ...m, store: { ...m, rows: m.rowsOf } })
+  expect(m.reportProgress).toHaveBeenCalledOnce()
+  expect(result).toEqual({ fixed: 0, failed: [] })
+  expect(m.setProgress).not.toHaveBeenCalled()
 })

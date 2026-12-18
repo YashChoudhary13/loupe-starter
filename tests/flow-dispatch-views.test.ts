@@ -43,6 +43,16 @@ describe('the window of a print day', () => {
 })
 
 describe('daySummary', () => {
+  it.each([true, false])('Day still fails a primary Shopify read (window %s)', async window => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      m.graphql.mockImplementation(async (query: string) => {
+        if (query.includes('LoupeDayOrders') === window) throw new Error('primary read failed')
+        return page([], null)
+      })
+      await expect(dayView('2026-12-07', false, new Date('2026-12-07T09:00:00Z'))).rejects.toThrow('primary read failed')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('reads the window\'s orders in at most 3 calls of 50 and says when there were more', async () => {
     m.graphql.mockResolvedValueOnce(page([raw(1, '2026-12-07T05:00:00Z')], 'c1')).mockResolvedValueOnce(page([], 'c2')).mockResolvedValueOnce(page([], 'c3'))
     const summary = await daySummary('2026-12-07', new Date('2026-12-07T09:00:00Z'))

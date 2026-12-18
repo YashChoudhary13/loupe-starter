@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { dtdcCourier } from '@/lib/couriers/dtdc'
 import { fakeCourier } from '@/lib/couriers/fake'
 import type { Courier, Tracked } from '@/lib/couriers/types'
 import type { FlowOrder } from '@/lib/flow/react'
@@ -111,6 +112,17 @@ function world(courier: Courier, slips: MorningSlip[], orders: FlowOrder[]) {
 }
 
 describe('morningCheck (D200)', () => {
+  it.each([undefined, 'guard', 'on'])('preserves only matching pickup evidence for a future stop with OWNER_CANCEL=%s', async setting => {
+    vi.stubEnv('OWNER_CANCEL', setting)
+    try {
+      const courier = dtdcCourier({ apiKey: 'test', customerCode: 'test', serviceType: 'PRIORITY', senderPhone: '' },
+        async url => Response.json(String(url).endsWith('X1') ? { status: 'booked_at_hub', reference_number: 'X1' }
+          : { status: 'pickup_completed', reference_number: 'X3' }))
+      const w = world(courier, [slip(1, 'X1'), slip(2, 'X2')], [order(1), order(2)])
+      await morningCheck(MORNING, w.deps)
+      expect(w.state.get('tracked:picked')).toEqual({ parcels: [setting ? '1:X1' : '2:X2'] })
+    } finally { vi.unstubAllEnvs() }
+  })
   it('D222 closes every stopped office alert, including an open unfulfilled member', async () => {
     vi.stubEnv('OWNER_CANCEL', 'guard')
     try {
@@ -235,25 +247,32 @@ it('retires an existing office instruction on stop, leaves Day clear, and ignore
   } finally { vi.unstubAllEnvs() }
 })
 
-it('uses the remaining digest members for both the first delivery and a claimed retry', async () => {
+it.each([false, true])('Day, delivery and retry use the stored former-rider digest (late insert %s)', async late => {
   vi.stubEnv('OWNER_CANCEL', 'guard')
   try {
     const { raise, resendDue } = await import('@/lib/flow/alerts')
     const [digest] = digests('left_without_scan', '2026-12-08', [
-      { courier: 'DTDC', orders: [1], number: 'X1' }, { courier: 'DTDC', orders: [10], number: 'X10' },
-    ], new Set())
+      { courier: 'DTDC', orders: [1, 2, 3], number: 'X1' }, { courier: 'DTDC', orders: [10], number: 'X10' },
+    ], new Set(late ? [] : [1]))
+    expect(digest.lines?.[0]).toContain('Qimati2 + Qimati3 X1')
     const due = { ...digest, id: 'a', tries: 1, sent: {}, channels: ['owner'], resolved_at: null } as import('@/lib/flow/alerts').AlertRow
-    const trimmed = { ...due, orders: [10], headline: 'Qimati10 left without the fulfilment scan.', lines: ['DTDC: Qimati10 X10'] }
+    // D222-checks.sql exercises both trigger paths. Here a stop can also land between insert/claim and delivery.
+    const lines = ['DTDC: Qimati2 X2', 'Qimati3: its parcel changed. Ask the owner.', 'DTDC: Qimati10 X10', 'Type each listed tracking number at the scan in Dispatch.']
+    const trimmed = { ...due, orders: [2, 3, 10], headline: '3 orders left without the fulfilment scan.', lines }
+    const { redRows } = await import('@/lib/flow/summary')
+    expect(redRows({ alerts: [trimmed], pages: [], cancels: [], open: [], slips: [] })).toMatchObject([{ orderName: 'Qimati2, Qimati3, Qimati10', lines }])
     const post = vi.fn(async () => Response.json({ ok: true }))
     const deps = { now: () => MORNING, post, env: { ALERT_TELEGRAM_BOT_TOKEN: '123:test', ALERT_TELEGRAM_CHAT_ID: '1' },
-      store: { insert: async () => due, due: async () => [due], claim: async () => true, get: async () => trimmed,
+      store: { insert: async () => late ? trimmed : due, due: async () => [due], claim: async () => true, get: async () => trimmed,
         record: vi.fn(), save: vi.fn(), open: vi.fn(), resolve: vi.fn() } }
     expect(await raise(digest, deps)).toBe('raised')
     expect(await resendDue(deps)).toMatchObject({ tried: 1, sent: 1 })
     expect(post).toHaveBeenCalledTimes(2)
     for (const call of post.mock.calls) {
       expect(JSON.stringify(call)).toContain('Qimati10 X10')
-      expect(JSON.stringify(call)).not.toContain('Qimati1 X1')
+      expect(JSON.stringify(call)).toContain('Qimati2 X2')
+      expect(JSON.stringify(call)).toContain('its parcel changed. Ask the owner.')
+      expect(JSON.stringify(call)).not.toMatch(/\bX1\b/)
     }
   } finally { vi.unstubAllEnvs() }
 })

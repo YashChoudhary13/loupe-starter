@@ -1,5 +1,5 @@
-import { guardStops } from '@/lib/flow/owner-stop'
 import { BASE, consignment, readCancel, readLabel, TIMEOUT_MS, type DtdcConfig } from '@/lib/slips/dtdc'
+import { DTDC_PRE_PICKUP, DTDC_PROOF } from './proof'
 import { CourierError, type Courier, type CourierLabel, type ParcelSpec, type Tracked } from './types'
 
 /**
@@ -101,17 +101,18 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
       const label: CourierLabel = { courier: 'DTDC', ...readLabel(new Uint8Array(await response.arrayBuffer())) }
       return label
     },
-    cancel: async number => {
+    cancel: async (number, evidence) => {
       const response = await call(`${BASE}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ AWBNo: [number], customerCode: config.customerCode }) })
       if (response.status === 401 || response.status === 403 || response.status >= 500) throw new CourierError('account', `DTDC answered ${response.status} to the cancel.`, `HTTP_${response.status}`)
       type Label = { reference_number?: string; message?: unknown; reason?: unknown; success?: boolean }
       const answer = await json(response) as { failures?: Label[]; successConsignments?: Label[]; error?: unknown; status?: string; success?: boolean } | null
-      if (guardStops()) {
+      if (evidence === 'owner') {
         // A single-label request needs an unambiguous answer. The legacy parser falls back to the first failure.
         const failed = answer?.failures ?? [], sent = answer?.successConsignments ?? []
         const why = failed[0]?.message || failed[0]?.reason
         const refused = failed.length === 1 && failed[0]?.reference_number === number && failed[0].success !== true
           && typeof why === 'string' && why.trim() && !sent.length
+          && ![failed[0].message, failed[0].reason].some(text => typeof text === 'string' && /rate[ _-]*limit|too[ _-]*many[ _-]*requests|\b429\b/i.test(text))
         const confirmed = !failed.length && answer?.success !== false && (sent.length === 1
           ? sent[0]?.reference_number === number && sent[0].success !== false : !sent.length && answer?.status === 'OK' && answer.success === true)
         if (!response.ok || answer?.error || !Array.isArray(failed) || !Array.isArray(sent) || !(refused || confirmed))
@@ -123,13 +124,21 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
         throw new CourierError('order', said, /BOOKING_NOT_SYNCED/i.test(said) ? 'BOOKING_NOT_SYNCED' : 'REFUSED')
       }
     },
-    track: async numbers => {
+    track: async (numbers, evidence) => {
       const out = new Map<string, Tracked>()
       for (const number of numbers) {
         const response = await call(`${BASE}/track?reference_number=${encodeURIComponent(number)}`, { method: 'GET' })
         // Live, 8 Dec 2026: no `data` key; `status` and `events` (newest first, `event_time` in epoch ms) at the top.
-        const answer = (await json(response)) as { status?: unknown; events?: { event_time?: unknown }[] } | null
+        const answer = (await json(response)) as { reference_number?: unknown; status?: unknown; error?: unknown; events?: { type?: string; event_time?: unknown }[] } | null
         const raw = typeof answer?.status === 'string' ? answer.status : '', time = answer?.events?.[0]?.event_time
+        if (evidence === 'owner') {
+          if (!response.ok || answer?.error || answer?.reference_number !== number) continue
+          // Pickup can precede the current status. Only physical scans for this X count.
+          const picked = DTDC_PROOF.has(raw) || (Array.isArray(answer.events) && answer.events.some(event => DTDC_PROOF.has(event?.type ?? '')))
+          const state = picked ? 'picked_up' : raw === 'cancelled' ? 'cancelled' : DTDC_PRE_PICKUP.has(raw) ? 'booked' : 'unknown'
+          out.set(number, { state, raw, at: null })
+          continue
+        }
         out.set(number, { state: response.ok ? trackedState(raw) : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof time === 'number' && Number.isFinite(time) ? new Date(time).toISOString() : null })
       }
       return out

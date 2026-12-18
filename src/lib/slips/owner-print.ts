@@ -22,17 +22,19 @@ export function separateCancelled(ctx: Ctx, same: string[], pages: SlipPage[]): 
 
 // Check the number actually going to paper, after all batch and progress writes. Never substitute a later label.
 export async function refreshCancelled(rows: readonly SlipDocumentRow[], read: Ctx['deps']['store']['rows'], byNumber: (numbers: number[]) => Promise<SlipPrintRow[]>, booked?: Record<string, string>) {
-  const chosen = rows.flatMap(row => {
-    const printed = printedNumber(row.strip, row.page)
-    return printed ? [{ row, ...printed }] : []
-  })
-  if (!chosen.length) return
-  const fresh = new Map((await read(chosen.map(({ row }) => row.order_id))).map(row => [row.order_id, row.strip]))
-  const riders = [...new Set(chosen.flatMap(item => item.rides ?? []))]
+  if (!rows.length) return
+  const chosen = rows.map(row => ({ row, printed: printedNumber(row.strip, row.page) }))
+  const riders = [...new Set(chosen.flatMap(item => item.printed?.rides ?? []))]
   const carriers = new Map((riders.length ? await byNumber(riders) : []).map(row => [row.order_number, row.strip]))
-  for (const { row, number, rides } of chosen) {
+  const fresh = new Map((await read(rows.map(row => row.order_id))).map(row => [row.order_id, row.strip]))
+  for (const { row, printed } of chosen) {
     const strip = fresh.get(row.order_id)
     if (!strip) throw new Error('The booking could not be checked. Reprint the batch.')
+    if (!printed) {
+      if (strip.ownerCancel) row.strip = strip
+      continue
+    }
+    const { number, rides } = printed
     const live = row.page?.kind === 'resend' ? strip.tracking?.resent?.at(-1)?.number : printedNumber(strip, row.page)?.number
     const carrier = rides && carriers.get(rides)
     const travels = !rides || (strip.ridesOn?.order === rides && carrier && !carrier.ownerCancel && carrier.tracking?.number === number && !carrier.tracking.cancelled?.includes(number))

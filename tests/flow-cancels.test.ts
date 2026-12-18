@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
 import { dtdcCourier } from '@/lib/couriers/dtdc'
 import { fakeCourier } from '@/lib/couriers/fake'
 import { CourierError } from '@/lib/couriers/types'
-import type { Picked } from '@/lib/couriers/proof'
+import { DTDC_PROOF, type Picked } from '@/lib/couriers/proof'
 import { GIVE_UP_MS, RETRY_MS, requestCancel, runDueCancels, supabaseCancelDeps, type CancelDeps, type NumberCancel } from '@/lib/flow/cancels'
 
 const NOW = new Date('2026-12-07T09:00:00Z')
@@ -302,6 +302,8 @@ it.each([
   [200, '{"failures":[{"reference_number":"X2","message":"refused"}]}', false],
   [200, '{"failures":[{"reference_number":"X1"}]}', false], [200, '{"status":"OK"}', false],
   [200, '{"failures":[{"reference_number":"X1","reason":"refused"}],"successConsignments":[{"reference_number":"X1"}]}', false],
+  [200, '{"failures":[{"reference_number":"X1","message":"Rate limit exceeded"}]}', false],
+  [200, '{"failures":[{"reference_number":"X1","message":"Failed","reason":"RATE_LIMITED"}]}', false],
   [200, '{"failures":[{"reference_number":"X1","message":"refused"}]}', true],
 ] as const)('DTDC cancel HTTP %i %s only counts an explicit refusal for this X', async (status, body, evidence) => {
   vi.stubEnv('OWNER_CANCEL', 'guard')
@@ -312,5 +314,71 @@ it.each([
     expect((await runDueCancels(NOW, w.d)).retried).toBe(1)
     expect(w.settled[0].fields.owner_pickup).toBe(evidence || undefined)
     expect(w.alerts).toEqual([])
+  } finally { vi.unstubAllEnvs() }
+})
+
+const accepted = { successConsignments: [{ reference_number: 'X1' }] }
+const dtdc = (answer: unknown, tracking: unknown) => dtdcCourier(
+  { apiKey: 'test', customerCode: 'test', serviceType: 'PRIORITY', senderPhone: '' },
+  async url => Response.json(String(url).endsWith('/cancel') ? answer : tracking))
+
+it.each([...DTDC_PROOF])('an accepted owner cancel followed by %s on this X warns against handover', async status => {
+  vi.stubEnv('OWNER_CANCEL', 'on')
+  try {
+    const w = deps([cancel('X1', { reason: 'owner' })])
+    w.d.couriers = { DTDC: dtdc(accepted, { reference_number: 'X1', status }) }
+    w.d.alert = vi.fn()
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, pickedUp: 1 })
+    expect(w.settled[0].fields).toMatchObject({ state: 'done', owner_pickup: true })
+    expect(w.d.alert).toHaveBeenCalledWith(expect.objectContaining({
+      headline: 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.',
+    }))
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([undefined, 'X2', 'X1'])('checks the tracking reference %s even when a hub scan precedes cancellation', async reference_number => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const w = deps([cancel('X1', { reason: 'owner' })])
+    w.d.couriers = { DTDC: dtdc(accepted, { reference_number, status: 'cancelled', events: [{ type: 'booked_at_hub', event_time: +NOW }] }) }
+    await runDueCancels(NOW, w.d)
+    expect(w.settled[0].fields.state).toBe(reference_number === 'X1' ? 'done' : 'tracking')
+    expect(w.settled[0].fields.owner_pickup).toBe(reference_number === 'X1' ? true : undefined)
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([undefined, 'guard', 'on'])('keeps ordinary DTDC hold answers and the two-hour ending with OWNER_CANCEL=%s', async setting => {
+  vi.stubEnv('OWNER_CANCEL', setting)
+  try {
+    const run = async (answer: unknown, age = RETRY_MS) => {
+      const w = deps([cancel('X1', { created_at: new Date(+NOW - age).toISOString() })])
+      w.d.couriers = { DTDC: dtdc(answer, { status: 'booked_at_hub', reference_number: 'X1' }) }
+      await runDueCancels(NOW, w.d)
+      expect(w.settled[0].fields).not.toHaveProperty('owner_pickup')
+      return w
+    }
+    expect((await run({ status: 'OK' })).settled[0].fields).toMatchObject({ state: 'done', track_tries: 1, last_error: null })
+    for (const message of ['BOOKING_NOT_SYNCED', 'Rate limit exceeded']) {
+      const failure = { failures: [{ reference_number: 'X1', message }] }
+      const retry = await run(failure, GIVE_UP_MS - 1)
+      expect(retry.settled[0].fields).toMatchObject({ state: 'due', last_error: expect.stringContaining(message), next_try_at: new Date(+NOW + RETRY_MS).toISOString() })
+      expect(retry.alerts).toEqual([])
+      const last = await run(failure, GIVE_UP_MS)
+      expect(last.settled[0].fields.state).toBe('gave_up')
+      expect(last.alerts).toEqual([{ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X1' }])
+    }
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each(['guard', 'on'])('ends a rate-limited owner cancel without inferring pickup from another X (%s)', async setting => {
+  vi.stubEnv('OWNER_CANCEL', setting)
+  try {
+    const w = deps([cancel('X1', { reason: 'owner', created_at: new Date(+NOW - GIVE_UP_MS).toISOString() })])
+    w.d.couriers = { DTDC: dtdc({ failures: [{ reference_number: 'X1', message: 'Rate limit exceeded' }] },
+      { reference_number: 'X2', status: 'delivered' }) }
+    await runDueCancels(NOW, w.d)
+    expect(w.settled[0].fields.state).toBe('gave_up')
+    expect(w.settled[0].fields).not.toHaveProperty('owner_pickup')
+    expect(w.alerts).toEqual([{ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X1' }])
   } finally { vi.unstubAllEnvs() }
 })

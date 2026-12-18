@@ -19,8 +19,9 @@ export interface Courier {
   book(parcel: ParcelSpec): Promise<string>                   // the number, or CourierError; never retries inside (the caller owns R2.2)
   findByReference(reference: string): Promise<string | null>  // after an 'unknown'; null when not found or not supported
   label(number: string): Promise<CourierLabel>                // a label that cannot be read never costs the number
-  cancel(number: string): Promise<void>                       // resolves only when the courier says cancelled
-  track(numbers: readonly string[]): Promise<Map<string, Tracked>>   // shown and alerted on only (R6.7)
+  /** Owner evidence requires an unambiguous DTDC answer for the exact label. */
+  cancel(number: string, evidence?: 'owner'): Promise<void>
+  track(numbers: readonly string[], evidence?: 'owner'): Promise<Map<string, Tracked>>
   balance?(): Promise<number>                                 // rupees in the prepaid wallet (Delhivery, R2.5)
 }
 export type Couriers = Partial<Readonly<Record<CourierId, Courier>>>

@@ -5799,12 +5799,15 @@ queues the DTDC cancellation, records `cancel.requested` with actor and roster, 
 writes the same stop and roster on all slips. Existing rides stay intact. The block starts immediately.
 
 In that transaction retire open send, scan and handover instructions with the normal resolution
-and `flow.alert_resolved` event. Keep other orders and labels in the same morning digest. Keep
-pickup warnings but replace obsolete fulfilment directions with an owner check. After locking
+and `flow.alert_resolved` event. Match both the members and the exact stopped X, even when
+a morning digest omits the carrier. For an existing or late digest, show a former rider’s own
+live number or “Qimati<n>: its parcel changed. Ask the owner.” Keep unrelated parcels intact.
+Only include a typing instruction if tracking numbers remain. Keep pickup warnings but replace
+obsolete fulfilment directions with an owner check. After locking
 the slips, pages and send attempts, the stop takes the shop’s exclusive `dispatch-alerts` advisory
 lock before updating alert rows. Inserts of those instructions take the shared lock and read stops
-without locking slips. First delivery and retries reread the stored words. Day reads alerts after
-the slips. The next morning skips stopped members even if Shopify still shows them open.
+and current bookings without taking row locks. First delivery and retries reread the stored words.
+Day reads alerts after the slips. The next morning skips stopped members even if Shopify still shows them open.
 
 An unanswered booking request blocks the stop for 30 minutes. After that, check the reference with
 DTDC before retrying with `resolved: true`. Loupe audits the reference and page. Guarded sends have
@@ -5833,6 +5836,9 @@ prints shows only STOP and the reason. Its frozen receipt consumes no address, h
 placement or item change. A printed page, including a quiet release, keeps its claim through
 finalisation. A stop seeing that claim returns the printing refusal. Slip and progress writes
 check the stop under the slip row lock, and a refused slip write skips Shopify progress.
+Confirmation, recovery printing and Retry marking reread the slip before each Shopify In progress
+mutation. A stopped slip gets no mark or retry prompt. Reprints check every output row for a stop
+immediately before rendering, including rows with no printable number.
 With automatic fulfilment live, Loupe rereads the member’s stop immediately before releasing
 its Shopify holds. A stopped or unreadable member gets no release.
 
@@ -5841,8 +5847,13 @@ the box from the packed stack. The cancellation job recovers missed alerts acros
 for pickup evidence even before cutoff. A DTDC refusal, pickup or later tracking status takes
 precedence across the box, including queued alert retries. The instruction becomes
 “Qimati<n>: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.”
-Only an explicit DTDC refusal for that X or tracking at pickup or later counts. Rate limits,
-unreadable answers and ambiguous or unrelated failures follow the ordinary fault retry path.
+For an owner cancel, count an explicit DTDC refusal for that X or a matching tracking answer
+whose status or event is in `DTDC_PROOF`, including `booked_at_hub`. An accepted cancellation
+can still have pickup evidence. A missing or different tracking reference proves nothing.
+Rate limits, including HTTP 200 item errors, and ambiguous answers follow the fault retry path.
+With the guard active, new morning X observations use the same reference and pickup checks
+because a later stop inherits them. Ordinary cancels keep the original parser and tracking rules
+under every switch setting.
 
 #### Sending by hand
 
@@ -5868,6 +5879,10 @@ Run [the rollback and two-session checks](D222-checks.sql) on a fresh database c
 across all workers. Unset preserves the original behaviour at `5d375c4`. `on` accepts new stops.
 `guard` returns 404 for new requests and keeps the protections, displays and alert recovery.
 **After the first real stop, never go below `guard`.**
+
+Day still fails if Shopify fails its primary window or open-order query. Only supplemental
+member reads can recover individually. A stopped order with ten or more fulfilments always
+hits the watcher’s read cap and never settles automatically. Reconcile it manually.
 
 Shopify can still release a hold if a stop commits between the last read and the release mutation.
 The final send claim blocks fulfilment. A stop cannot recall paper already rendering, an alert

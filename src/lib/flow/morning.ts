@@ -238,7 +238,10 @@ export async function morningCheck(now: Date, deps: MorningDeps): Promise<Mornin
   const until = clock() + READ_MS, read: MorningOutcome['read'] = {}, states = new Map<string, Tracked>()
   await Promise.all(couriers.map(async courier => {
     const numbers = [...wanted].filter(([, id]) => id === courier.id).map(([number]) => number), words: Record<string, number> = {}
-    for (const [number, tracked] of await readStates(courier, numbers, until, { clock, sleep })) { states.set(number, tracked); const word = tracked.raw.split(':')[0]; words[word] = (words[word] ?? 0) + 1 }
+    // A concurrent or later stop inherits tracked:picked. Validate each DTDC X before saving it.
+    const reader = guardStops() && courier.id === 'DTDC'
+      ? { id: courier.id, track: (part: readonly string[]) => courier.track(part, part[0]?.startsWith('X') ? 'owner' : undefined) } : courier
+    for (const [number, tracked] of await readStates(reader, numbers, until, { clock, sleep })) { states.set(number, tracked); const word = tracked.raw.split(':')[0]; words[word] = (words[word] ?? 0) + 1 }
     read[courier.id] = { asked: numbers.length, words }
   }))
   const found = judge({ now, slips, orders, states, picked, printed: await deps.printed([...wanted.keys()]), couriers: couriers.map(courier => courier.id) })

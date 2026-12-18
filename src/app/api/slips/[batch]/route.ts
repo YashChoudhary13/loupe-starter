@@ -56,7 +56,7 @@ export async function GET(request: Request, context: Context) {
     const client = new ShopifyClient(), orders = await readOrders(client, [...new Set(rows.map(row => row.order_id))])
     // A batch never on paper (point 37): this is its first paper, so the orders its request did not mark are marked now.
     // D212: with the paper watch on they are marked once the printer confirms this paper, never here.
-    const recovery = batch.acked_at === null && !paperWatchOn() ? await markRecovered(rows, orders, actorFor(operator), { reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined), setProgress }) : null
+    const recovery = batch.acked_at === null && !paperWatchOn() ? await markRecovered(rows, orders, actorFor(operator), { rows: rowsOf, reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined), setProgress }) : null
     await record(batchId, 'slips.reprinted', { pages: rows.length, left, ...(recovery ? { recovery: true, marked: recovery.marked, failed: recovery.failed.map(item => item.name) } : {}) }, actorFor(operator))
     if (serverEnv.ownerCancel) await refreshCancelled(rows, rowsOf, loadRowsByNumbers)
     const html = renderSlipDocument({ rows, orders, title: `Qimati packing slips ${batch.printed_at.slice(0, 10)}`, printedBy: batch.printed_by, printedAt: batch.printed_at, backHref: '/dispatch/print', notes: left.length ? [`Not reprinted: ${left.join('; ')}.`] : [] })

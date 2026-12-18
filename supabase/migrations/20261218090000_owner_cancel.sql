@@ -2,8 +2,7 @@
 set local lock_timeout = '2s';
 
 alter table public.number_cancels
-  add column note text,
-  add column members integer[],
+  add column note text, add column members integer[],
   add column owner_pickup boolean not null default false,
   drop constraint number_cancels_reason_check,
   add constraint number_cancels_reason_check check (
@@ -15,11 +14,8 @@ alter table public.number_cancels
 
 -- No FK to staging: a clear, discard, regroup or takeover cannot erase a send.
 create table public.dispatch_send_attempts (
-  request_id uuid primary key,
-  shop_domain text not null,
-  order_id text not null,
-  members text[] not null,
-  number text,
+  request_id uuid primary key, shop_domain text not null, order_id text not null,
+  members text[] not null, number text,
   started_at timestamptz not null default clock_timestamp(),
   outcome text check (outcome in ('fulfilled','refused','unfulfilled')),
   closed_at timestamptz,
@@ -183,10 +179,8 @@ begin
           'outcomes', jsonb_object_agg(request_id, outcome)), p_by, v_at
       from public.dispatch_send_attempts where request_id = any(v_checked);
   end if;
-  if public.flow_set_tracking(p_shop, p_order_id,
-    jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number))) is null then
-    raise exception 'The slip could not be updated';
-  end if;
+  if public.flow_set_tracking(p_shop, p_order_id, jsonb_build_object('number', '', 'cancelled', jsonb_build_array(p_number)))
+    is null then raise exception 'The slip could not be updated'; end if;
   update public.slip_prints set strip = strip || jsonb_build_object('ownerMembers', v_members, 'ownerCancel',
     jsonb_build_object('number',p_number,'note',p_note,'at',v_at) ||
     case when order_id = p_order_id then '{}'::jsonb else jsonb_build_object('parcel',p_order_number) end)
@@ -195,7 +189,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_shop || ':dispatch-alerts', 0));
   with changed as (
     update public.flow_alerts set orders = orders where shop_domain = p_shop and resolved_at is null
-      and orders && v_members and kind in ('still_in_office','left_without_scan','fulfilled_still_here','picked_up_while_cancelling')
+      and (orders && v_members or p_number = any(regexp_split_to_array(key || ' ' || headline || ' ' || lines::text,'[^A-Za-z0-9]+')))
+      and kind in ('still_in_office','left_without_scan','fulfilled_still_here','picked_up_while_cancelling')
     returning id, kind, key, resolution, resolved_by, resolved_at
   )
   insert into public.events (entity_type, entity_id, event, detail, actor, created_at)
@@ -228,9 +223,7 @@ begin
        and s.strip->'tracking'->>'number' is distinct from p_patch->'ridesOn'->>'number'
     then raise exception 'The carrying number changed'; end if;
   end loop;
-  if p_tracking is not null then
-    return public.flow_set_tracking(p_shop, p_order_id, p_tracking, p_patch);
-  end if;
+  if p_tracking is not null then return public.flow_set_tracking(p_shop, p_order_id, p_tracking, p_patch); end if;
   return public.flow_patch_strip(p_shop, p_order_id, p_patch);
 end; $$;
 
@@ -337,8 +330,7 @@ end; $$;
 
 -- A refusal or positive pickup observation is permanent. Keep every barcode and any pending
 -- alert on the same instruction, even if the carrier has already settled.
-create function public.flow_pickup_words(n integer) returns text language sql immutable security invoker
-set search_path = public, pg_temp as $$
+create function public.flow_pickup_words(n integer) returns text language sql immutable security invoker set search_path = public, pg_temp as $$
   select 'Qimati' || n || ': DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.';
 $$;
 create function public.flow_owner_pickup() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
@@ -374,26 +366,24 @@ create trigger owner_pickup_morning after insert or update of value on public.or
 
 -- Rebuild each morning parcel by exact order number. A courier line can hold several labels.
 create function public.flow_dispatch_alert() returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
-declare remaining integer[]; who text;
+declare remaining integer[]; who text; retired text[]; mentions_stop boolean; has_labels boolean;
 begin
   if tg_op = 'INSERT' then perform pg_advisory_xact_lock_shared(hashtextextended(new.shop_domain || ':dispatch-alerts', 0)); end if;
   remaining := array(select n from unnest(new.orders) with ordinality u(n,i) where not exists (
     select 1 from public.slip_prints s where s.shop_domain = new.shop_domain and s.order_number = n and s.strip ? 'ownerCancel') order by i);
-  if remaining = new.orders then return new; end if;
-  if new.kind = 'picked_up_while_cancelling' then
+  retired := array(select number from public.number_cancels where shop_domain = new.shop_domain and reason = 'owner');
+  mentions_stop := retired && regexp_split_to_array(new.key || ' ' || new.headline || ' ' || new.lines::text,'[^A-Za-z0-9]+');
+  if remaining = new.orders and not mentions_stop then return new; end if;
+  if new.kind = 'still_in_office' then remaining := '{}'; end if;
+  if new.kind = 'picked_up_while_cancelling' or starts_with(new.key,'left_without_scan:auto:') then
+    -- Keep pickup and hold warnings but remove obsolete fulfilment or scanner directions.
     if new.lines->> -1 like 'Fulfil Qimati%' then new.lines := jsonb_set(new.lines,'{-1}','"Ask the owner."'); end if;
-    return new;
-  end if;
-  if starts_with(new.key,'left_without_scan:auto:') then
-    -- Scan failures can quote the scanner's retry instruction. Keep proof and hold warnings.
-    if new.key ~ ':(failed|partner|stop)$' and new.lines::text ~* '(scan |fulfil |send it|hand .*over today|type .*number|by hand)' then
-      new.lines := '["Check the parcel with the owner."]';
-    end if;
+    if new.lines::text ~* '(scan |fulfil |send |hand .*over|type |by hand)' then new.lines := '["Check the parcel with the owner."]'; end if;
     return new;
   end if;
   if new.key ~ '^left_without_scan:[0-9]+$' then
     -- Print slips names the newer order only as context. Only the older one is to be fulfilled.
-    if new.orders[1] = any(remaining) then new.orders := remaining; new.lines := new.lines - 0; return new; end if;
+    if new.orders[1] = any(remaining) and not mentions_stop then new.orders := remaining; new.lines := new.lines - 0; return new; end if;
     remaining := '{}';
   end if;
   if cardinality(remaining) = 0 then
@@ -405,14 +395,25 @@ begin
   who := case when cardinality(remaining) = 1 then 'Qimati' || remaining[1] else cardinality(remaining) || ' orders' end;
   if new.kind = 'left_without_scan' then
     new.headline := who || ' left without the fulfilment scan.';
-    select coalesce(jsonb_agg(courier || ': ' || names || ' ' || label order by i,j),'[]') into new.lines
-    from (select i,j,split_part(line,': ',1) courier, regexp_replace(parcel,'^Qimati[0-9]+( [+] Qimati[0-9]+)* ','') label,
-        string_agg('Qimati' || m[1], ' + ' order by k) names
+    -- Preserve unrelated parcels. For a retired label only the former rider's own live booking can replace it.
+    with listed as (
+      select i,j,k,m[1] as n,split_part(line,': ',1) courier,retired && regexp_split_to_array(parcel,'[^A-Za-z0-9]+') stopped,
+        regexp_replace(parcel,'^Qimati[0-9]+( [+] Qimati[0-9]+)* ','') label
       from jsonb_array_elements_text(new.lines) with ordinality l(line,i),
         string_to_table(split_part(line,': ',2),', ') with ordinality p(parcel,j),
-        regexp_matches(parcel,'Qimati([0-9]+)','g') with ordinality r(m,k)
-      where line ~ '^(DTDC|Delhivery): ' and m[1] = any(remaining::text[]) group by i,j,line,parcel) kept;
-    new.lines := new.lines || '["Type each listed number at the scan in Dispatch."]'::jsonb;
+        regexp_matches(parcel,'Qimati([0-9]+)','g') with ordinality r(m,k) where line ~ '^(DTDC|Delhivery): '
+    ), choices as (
+      select i,j,k,u.n,case when stopped then coalesce(t->>'courier','DTDC') else courier end courier,
+        case when stopped then case when t->>'number' ~ '^[A-Z0-9]+$' and not (t->>'number' = any(retired))
+          and not coalesce(t->'cancelled' ? (t->>'number'),false) then t->>'number' end else label end label
+      from unnest(remaining) u(n) left join listed l on l.n = u.n::text
+      left join lateral (select strip->'tracking' t from public.slip_prints where shop_domain = new.shop_domain and order_number = u.n) s on l.stopped
+    ), kept as (
+      select i,j,min(k) pos,courier,label,string_agg('Qimati' || n,' + ' order by k) names
+      from choices group by i,j,courier,label,case when label is null then n end
+    ) select jsonb_agg(coalesce(courier || ': ' || names || ' ' || label,names || ': its parcel changed. Ask the owner.') order by i,j,pos,names),
+      bool_or(label is not null) into new.lines,has_labels from kept;
+    if has_labels then new.lines := new.lines || '["Type each listed tracking number at the scan in Dispatch."]'::jsonb; end if;
   else
     new.headline := who || case when cardinality(remaining) = 1 then ' is' else ' are' end || ' fulfilled but still here.';
     new.lines := '["Look for the listed orders in the office and hand them over today."]';

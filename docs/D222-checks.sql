@@ -3,29 +3,16 @@
 -- Review 19, section 4. Expect four true results and no permission, overload or row-type error.
 begin;
 set local role service_role;
-
 select count(*) = 0 from public.slip_claim_due('d222-empty', gen_random_uuid());
-
-select count(*) = 0 from public.slip_claim_one(
-  'd222-empty', gen_random_uuid(), 'gid://shopify/Order/1'
-);
-
-select count(*) = 0 from public.slip_claim_waiting(
-  'd222-empty', gen_random_uuid(),
-  array['gid://shopify/Order/1']
-);
-
+select count(*) = 0 from public.slip_claim_one('d222-empty', gen_random_uuid(), 'gid://shopify/Order/1');
+select count(*) = 0 from public.slip_claim_waiting('d222-empty', gen_random_uuid(), array['gid://shopify/Order/1']);
 select count(*) = 0 from public.flow_claim_cancels('d222-empty', gen_random_uuid());
-
 rollback;
 
 -- All statements below use an empty synthetic shop. Every boolean result should be true.
 begin;
 set local role service_role;
-
-with batch as (
-  insert into public.slip_batches (shop_domain, printed_by) values ('d222-r5', 'test') returning id
-)
+with batch as (insert into public.slip_batches (shop_domain, printed_by) values ('d222-r5', 'test') returning id)
 insert into public.slip_prints (batch_id, shop_domain, order_id, order_name, order_number, mark, strip)
 select batch.id, 'd222-r5', 'gid://shopify/Order/' || n, 'Qimati' || n, n, 'PACK', s::jsonb
 from batch cross join (values
@@ -34,7 +21,7 @@ from batch cross join (values
   (3, '{"tracking":{"number":"X123458"}}'),
   (4, '{"tracking":{"number":"X123459"}}'),
   (5, '{"ridesOn":{"order":9,"number":"X123456"}}'),
-  (6, '{}'), (7, '{}')
+  (6, '{}'), (7, '{}'), (8, '{"tracking":{"number":"","cancelled":["X888888"]}}')
 ) slips(n,s);
 
 -- Both kinds of reverse link, with and heldWith, but never the separately booked 3.
@@ -89,9 +76,11 @@ select 'd222-r5',k,ky,'Original instruction',ns,array['owner'],words::jsonb,now(
  ('still_in_office','still_in_office:2',array[2],'["Send it, hold it or cancel it"]'),
  ('left_without_scan','left_without_scan:1',array[1,3],'["Context","Fulfil it by hand in Dispatch"]'),
  ('left_without_scan','left_without_scan:morning:d:2',array[2,5,3,10],'["DTDC: Qimati2 + Qimati5 X123456, Qimati3 X123458, Qimati10 X10","Type each number"]'),
+ -- The former riders alone can be listed if morning already told the carrier.
+ ('left_without_scan','left_without_scan:morning:d:3',array[3,8,4],'["DTDC: Qimati3 + Qimati8 X123456, Qimati4 X123459","Type each number"]'),
  ('fulfilled_still_here','fulfilled_still_here:morning:d:6',array[6,4],'["DTDC: 2 parcels not picked up","Hand them over"]'),
  ('picked_up_while_cancelling','picked_up_while_cancelling:DTDC:7:not_sent',array[7],'["Fulfil Qimati7 in Shopify with X123456."]'),
- ('left_without_scan','left_without_scan:auto:2:X123456:failed',array[2],'["Why: Scan it again."]'),
+ ('left_without_scan','left_without_scan:auto:3:X123456:failed',array[3],'["Why: Scan it again."]'),
  ('mismatch','mismatch:keep',array[1],'["Check the mismatch"]')
 ) a(k,ky,ns,words);
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
@@ -103,15 +92,27 @@ select count(*) = 2 and bool_and(e.actor = a.resolved_by and e.detail->>'key' = 
 select count(*) = 1 and bool_and(orders = array[3,10] and headline = '2 orders left without the fulfilment scan.'
   and lines @> '["DTDC: Qimati3 X123458","DTDC: Qimati10 X10"]' and lines::text not like '%X123456%'
   and next_try_at is not null and resolved_at is null) as mixed_scan from public.flow_alerts where shop_domain = 'd222-r5' and key = 'left_without_scan:morning:d:2';
+insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines,next_try_at)
+values ('d222-r5','left_without_scan','left_without_scan:morning:late:2','Scan',array[2,3,8,4],array['owner'],
+  '["DTDC: Qimati2 + Qimati3 + Qimati8 X123456, Qimati4 X123459","Type each number"]',now());
+select count(*) = 2 and bool_and(orders = array[3,8,4] and headline = '3 orders left without the fulfilment scan.'
+  and lines = '["DTDC: Qimati3 X123458","Qimati8: its parcel changed. Ask the owner.","DTDC: Qimati4 X123459","Type each listed tracking number at the scan in Dispatch."]'
+  and next_try_at is not null and resolved_at is null) as former_riders
+  from public.flow_alerts where shop_domain = 'd222-r5' and key in ('left_without_scan:morning:d:3','left_without_scan:morning:late:2');
+with late as (
+  insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines)
+  values ('d222-r5','left_without_scan','left_without_scan:morning:late:8','Scan',array[8],array['owner'],'["DTDC: Qimati8 X123456"]') returning lines
+) select count(*) = 1 and bool_and(lines = '["Qimati8: its parcel changed. Ask the owner."]') as no_scan from late;
 select count(*) = 1 and bool_and(orders = array[4] and headline = 'Qimati4 is fulfilled but still here.' and resolved_at is null)
   as mixed_handover from public.flow_alerts where shop_domain = 'd222-r5' and kind = 'fulfilled_still_here';
 select count(*) = 2 and bool_and(lines::text not like '%Scan it again%' and lines::text not like '%Fulfil Qimati%') as safer_words
-  from public.flow_alerts where shop_domain = 'd222-r5' and key in ('picked_up_while_cancelling:DTDC:7:not_sent','left_without_scan:auto:2:X123456:failed');
+  from public.flow_alerts where shop_domain = 'd222-r5' and key in ('picked_up_while_cancelling:DTDC:7:not_sent','left_without_scan:auto:3:X123456:failed');
 select count(*) = 1 and bool_and(resolved_at is null and lines = '["Check the mismatch"]') as mismatch_kept
   from public.flow_alerts where shop_domain = 'd222-r5' and kind = 'mismatch';
 with late as (
   insert into public.flow_alerts(shop_domain,kind,key,headline,orders,channels,lines)
   values ('d222-r5','still_in_office','still_in_office:7','Send',array[7],array['owner'],'[]'),
+    ('d222-r5','still_in_office','still_in_office:3','Send',array[3],array['owner'],'["Number: DTDC X123456","Send it"]'),
     ('d222-r5','fulfilled_still_here','fulfilled_still_here:morning:d:1','Hand over',array[1,5],array['owner'],'[]'),
     ('d222-r5','left_without_scan','left_without_scan:morning:d:6','Scan',array[6,4],array['owner'],'["DTDC: Qimati6 X123456, Qimati4 X123459"]')
   returning orders,lines

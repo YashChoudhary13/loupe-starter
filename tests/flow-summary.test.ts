@@ -285,6 +285,16 @@ describe('the red lists', () => {
     cancels: [cancel], alerts: [alert, owner], open, slips,
   })
 
+  it('omits a stopped failed mark from Day while preserving the unset list', () => {
+    const stopped = slip(730, { ownerCancel: { number: 'X1', note: 'Porter' } }, 'PACK', 'failed')
+    const marks = () => redRows({ pages: [], cancels: [], alerts: [], open: [open[0]], slips: [stopped] })
+    try {
+      vi.stubEnv('OWNER_CANCEL', 'guard')
+      expect(marks()).toEqual([])
+      vi.stubEnv('OWNER_CANCEL', undefined)
+      expect(marks()[0].kind).toBe('mark')
+    } finally { vi.unstubAllEnvs() }
+  })
   it('D222 never infers DTDC X for a stopped slip without a live number', () => {
     const partner = slip(751, { carrier: 'DTDC', ownerCancel: { number: 'X1000751', note: 'Porter' } })
     const pairs = () => redRows({ pages: [], cancels: [], alerts: [], open: open.slice(-2), slips: [slips[2], partner] })

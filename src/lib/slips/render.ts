@@ -1,3 +1,4 @@
+import { retryableMark } from './progress'
 import { guardStops, pickupWords } from '@/lib/flow/owner-stop'
 import bwipjs from 'bwip-js/node'
 import type { CourierId, CourierLabel } from '@/lib/couriers/types'
@@ -149,7 +150,7 @@ export function renderSlipDocument(doc: SlipDocument): string {
   const rows = doc.rows.filter(row => row.mark !== 'BASELINE').sort((a, b) => a.order_number - b.order_number)
   const slips = rows.map(row => slip(row, byId.get(row.order_id))).join('')
   const missing = rows.filter(row => !byId.has(row.order_id)).map(row => row.order_name)
-  const failed = rows.filter(row => row.progress === 'failed').map(row => row.order_name)
+  const failed = rows.filter(row => retryableMark(row)).map(row => row.order_name)
   // A slip printed before D192 may carry D184's warning: it has no number and needs a sticker from the roll.
   const unbooked = rows.filter(row => row.strip.tracking?.error && !row.strip.tracking.number).map(row => `${row.order_name} (${row.strip.tracking!.error})`)
   const first = rows[0] ? num(rows[0].order_name) : 0, last = rows.length ? num(rows[rows.length - 1].order_name) : 0

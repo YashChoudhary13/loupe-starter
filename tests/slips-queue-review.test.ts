@@ -121,6 +121,7 @@ describe('the recovery print marks what the first print did not (the lead, after
     const orders = [order(1), order(2, { fulfillmentOrders: [{ id: 'fo2', status: 'IN_PROGRESS', holdReasons: [] }] }), order(3), order(4, { note: 'hold please' }), order(5, { financialStatus: 'PENDING' }), order(6), order(7), order(8)]
     const rows = [row(1, 'slip'), row(2, 'released'), row(3, 'added', 'CLUB'), row(4, 'slip'), row(5, 'slip'), row(6, 'address'), row(7, 'slip', 'HOLD'), row(8, 'slip')]
     const result = await markRecovered(rows, orders, 'office-pc', {
+      rows: async () => { throw new Error('Unexpected stop read') },
       reportProgress: async id => { if (id === 'fo8') throw new Error('Shopify refused.'); reported.push(id) },
       setProgress: async (orderId, progress) => { stored[orderId] = progress },
     })
