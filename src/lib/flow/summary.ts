@@ -161,7 +161,7 @@ function companyCourier(sent: DayOrder['fulfillments']): CourierPlace | null {
 
 export function stopLine(slip: DaySlip): string | null {
   const stop = guardStops() && slip.strip.ownerCancel
-  return stop ? `${unitName(stop.parcel ?? slip.order_number, slip.strip.ownerMembers)} · DTDC booking cancelled (${stop.note}): ask the owner. Change courier, or fulfilled by the owner.` : null
+  return stop ? `${unitName(stop.parcel ?? slip.order_number, slip.strip.ownerMembers)} · DTDC booking cancelled (${stop.note}). Fulfil outside Loupe. Ask the owner.` : null
 }
 
 /** The one place of an order (see `DaySummary`); first match wins. `handed`: Loupe's own By hand record (R6.5). */

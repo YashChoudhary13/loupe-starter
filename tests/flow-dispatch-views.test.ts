@@ -70,7 +70,7 @@ describe('daySummary', () => {
         with: [], heldWith: [], carrier: 'DTDC', tracking: { number: '', cancelled: ['X100001'] }, ownerCancel: { number: 'X100001', note: 'Porter' } } }
       m.tables.slip_prints = { data: [stopped] }
       m.graphql.mockResolvedValue(page([current], null))
-      const line = 'Qimati1 · DTDC booking cancelled (Porter): ask the owner. Change courier, or fulfilled by the owner.'
+      const line = 'Qimati1 · DTDC booking cancelled (Porter). Fulfil outside Loupe. Ask the owner.'
       expect(await handView()).toMatchObject({ rows: [], stopped: [line] })
       expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, dtdc: { x: 0 }, stopped: [line] })
       m.graphql.mockResolvedValue(page([raw(1, at, { fulfillments: [{ status: 'SUCCESS', trackingInfo: [{ company: 'DTDC', number: 'X100002' }] }] })], null))
@@ -88,7 +88,7 @@ describe('daySummary', () => {
         m.tables.slip_prints = { data: orders.map((o, i) => ({ order_id: o.id, order_name: o.name, order_number: ids[i], mark: 'CLUB',
           strip: { with: [], heldWith: [], ownerMembers: [1, 2, 3], ownerCancel: { number: 'X100001', note: 'Porter', parcel: ids[i] === 1 ? undefined : 1 } } })) }
         m.graphql.mockResolvedValue(page(orders, null))
-        const stopped = ['Qimati1 with 2, 3 · DTDC booking cancelled (Porter): ask the owner. Change courier, or fulfilled by the owner.']
+        const stopped = ['Qimati1 with 2, 3 · DTDC booking cancelled (Porter). Fulfil outside Loupe. Ask the owner.']
         expect(await handView()).toMatchObject({ rows: [], stopped })
         expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, stopped })
       }

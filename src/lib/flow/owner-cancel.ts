@@ -23,7 +23,6 @@ export async function ownerCancelsIn(day: string): Promise<OwnerCancel[]> {
   return data ?? []
 }
 
-/* After Change courier the old label still carries its own reason. */
 export async function ownerCancelFor(orderId: string, number: string, member?: number): Promise<OwnerCancel | null> {
   if (!serverEnv.ownerCancel) return null
   const { data, error } = await cancels().eq('number', number)
@@ -56,20 +55,11 @@ export async function warnPacked(order: number, number: string, note: string, re
 export async function recoverPackedAlerts() {
   const { data, error } = await supabaseServer().rpc('flow_missing_owner_alerts', { p_shop: shop() })
   if (error) throw new Error('The late cancellations could not be checked.')
-  await Promise.all(data.map((row: { order_number: number; number: string; note: string; correction: boolean }) => warn(row.order_number, row.number, row.note, row.correction)))
+  await Promise.all(data.map((row: Pick<OwnerCancel, 'order_number' | 'number' | 'note'>) => warn(row.order_number, row.number, row.note)))
 }
 
-async function warn(order: number, number: string, note: string, correction = false) {
-  let headline = `Qimati${order}: old label ${number} is cancelled; take it off. Follow the current slip and the hold list.`
-  if (!correction) {
-    const { data, error } = await supabaseServer().from('slip_prints').select('strip')
-      .eq('shop_domain', shop()).eq('order_number', order).maybeSingle()
-    if (error || !data) throw new Error('The current booking could not be checked.')
-    const active = (data.strip as SlipPrintRow['strip']).ownerCancel?.number
-    correction = active !== number
-    if (!correction) headline = `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
-  }
-  const key = `${correction ? 'owner_cancel_reversed' : 'owner_cancel_late'}:${number}`
-  const result = await raiseAlert({ kind: 'owner_cancel_late', key, orders: [order], headline })
+async function warn(order: number, number: string, note: string) {
+  const headline = `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
+  const result = await raiseAlert({ kind: 'owner_cancel_late', key: `owner_cancel_late:${number}`, orders: [order], headline })
   if (result === 'failed') throw new Error('The team alert could not be recorded.')
 }

@@ -20,6 +20,7 @@ vi.mock('@/lib/slips/paper-watch', async original => ({
 }))
 import { GET as single } from '@/app/api/slips/order/[number]/route'
 import { GET as batch } from '@/app/api/slips/[batch]/route'
+import { retryProgress } from '@/lib/slips/progress'
 import { confirmPaper } from '@/lib/slips/paper-watch'
 
 const id = '12345678-1234-1234-1234-123456789abc', request = new Request('https://test.invalid/')
@@ -37,13 +38,13 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllEnvs())
 
-it.each([false, true])('recovers an instruction without marking the release In progress (watch %s)', async watched => {
+it.each([[false, true], [true, true], [false, false], [true, false]])('never marks a stopped release In progress (watch %s, frozen %s)', async (watched, frozen) => {
   m.paperWatchOn.mockReturnValue(watched)
   const w = printWorld({ open: [own] })
   seedRow(w, own, { carrier: 'DTDC', ownerCancel: { number, note: 'Porter' }, tracking: { number: '', addressKey: '', cancelled: [number] } })
   const row = w.row(1)
   const stored: SlipBatchRow = { id, printed_at: T0.toISOString(), printed_by: 'pc', acked_at: null, from_number: null, order_count: 1, rows: [],
-    pages: [{ id: 'p', order_id: own.id, order_number: 1, kind: 'released', detail: { frozen: number }, booked_number: null, printed_at: T0.toISOString(), printed_mark: 'PACK' }] }
+    pages: [{ id: 'p', order_id: own.id, order_number: 1, kind: 'released', detail: frozen ? { frozen: number } : {}, booked_number: frozen ? null : number, printed_at: T0.toISOString(), printed_mark: 'PACK' }] }
   m.loadBatch.mockResolvedValue(stored)
   m.rowsOf.mockResolvedValue([row])
   m.loadRowByNumber.mockResolvedValue(row)
@@ -57,8 +58,11 @@ it.each([false, true])('recovers an instruction without marking the release In p
     expect(m.reportProgress).not.toHaveBeenCalled()
     m.slipPaper.mockResolvedValueOnce('not yet')
     expect((await one()).status).toBe(409)
-    await confirmPaper(id, 'pc', 'paper', {}, { ...m, load: m.loadBatch, rows: m.rowsOf, claim: async () => true, clearPending: vi.fn() })
+    await confirmPaper(id, 'pc', 'paper', {}, { ...m, load: m.loadBatch, rows: m.rowsOf, claim: async (_, due) => { expect(due).toEqual([]); return true }, clearPending: vi.fn() })
   }
+  expect(m.reportProgress).not.toHaveBeenCalled()
+  expect(m.setProgress).not.toHaveBeenCalled()
+  await retryProgress(id, [{ ...row, progress: 'failed' }], 'desk', { ...m, store: m })
   expect(m.reportProgress).not.toHaveBeenCalled()
   expect(m.setProgress).not.toHaveBeenCalled()
   const copy = await one()

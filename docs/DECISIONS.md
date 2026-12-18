@@ -5771,115 +5771,75 @@ that would club wait together for the youngest. From 16:20 IST (the 16:30 cutoff
 everything due. A person’s print and pages already in the queue go through as before. Print slips lists the waiting
 order numbers. The switch takes whole minutes and defaults to off when unset, blank, zero or invalid.
 
-### D222 — Stop a DTDC booking before hand-over (2026-12-18)
+### D222 — A stopped DTDC parcel leaves only outside Loupe (2026-12-18)
 
-With `OWNER_CANCEL=on`, POST `/api/agent/bookings/cancel` stops one unsettled, unfulfilled Loupe DTDC X
-booking of any age. Read the slip first. Send `order`, the exact `number` and `note`. Retry with the same three
-values to read the queue state. Never substitute a later booking. Use an operational reason of 1–40 ASCII
-letters, spaces, hyphens, apostrophes, commas or periods after trimming spaces. Never include customer details.
+**The whole box stops together.** The cancelled X and every order in the box are permanently
+blocked in Loupe. The owner decides how the box leaves. Neither a courier response nor a later
+change to an order releases it.
 
-Retrying the exact request reads that label’s saved state even after a replacement prints. A working page or
-an unanswered booking request less than 30 minutes old prevents cancellation. For an older unanswered
-reference check DTDC first, then retry with `resolved: true`. The stop transaction records the reference,
-page, authenticated actor (`agent`) and time in `cancel.reference_resolved`. If a resolved Add box page
-stays red, open Print slips and press **Retry** on that page. Let the stopped page clear before using
-Change courier.
+#### Requesting a stop
 
-Stop the whole parcel. Send any member's order number with the carrier's X. The carrier comes first in
-the answer's `members`, then the other order numbers in ascending order. Include every slip whose
-`ridesOn` points to that order or X, plus each unbooked order in the carrier's `with` or `heldWith`.
-A separate booking or a ride elsewhere takes precedence over a stale list. `parcelOf` alone adds nobody.
-Read Shopify for each member. Lock all proposed slips in `order_id` order, check membership again and
-refuse the whole request if it changed, a slip is missing or any member fails a check. Record one cancel
-and the same roster on every slip. Write `cancel.requested` with that roster, actor and cancel ID in
-the same transaction, including after a reconciliation. Each non-carrier's `ownerCancel.parcel` names
-the carrier. Leave `ridesOn` intact. Later orders plan without stopped members. QC reads stops afresh.
+With `OWNER_CANCEL=on`, read the slip and POST to `/api/agent/bookings/cancel` with any member’s
+`order`, the carrier’s exact DTDC X as `number`, and the owner’s operational reason as `note`.
+Use 1–40 ASCII letters, spaces, hyphens, apostrophes, commas or periods after trimming spaces.
+Never include customer details. Retry with the same three values to read the saved queue state.
 
-Loupe never fulfils a stopped member. A listed order with its own live number, cancelled-number history
-or waiting first, release, address, club or courier page travels separately. Only an explicit ride can
-put a previously booked order back in a box. A scan checks the ride against both carrier and label
-and repeats the check under the claim lock, even for an order with no booking history. A removed ride
-needs a current listing and no independent booking evidence. Refuse the scan when either rider query
-returns 50 rows. An order already fulfilled on this number or one of its boxes remains in the claim.
-An order fulfilled elsewhere does not. Neither rule permits a scan to discard a staged row.
-With the switch unset the ordinary address-cancellation gap reproduced at 5d375c4 remains (see `tests/owner-gap.test.ts`). Fixing it outside the guard is a separate decision.
+Loupe accepts a single live X booking of any age. The carrier comes first in `members`, followed
+by the other order numbers in ascending order. Include rides pointing to the carrier or the X and
+unbooked orders in its `with` or `heldWith`. A separate live booking takes precedence. A stale list
+alone cannot reclaim an order with booking history, a pending placement page or a ride elsewhere.
+`parcelOf` alone adds nobody.
 
-If the scan excludes a staged partner, ungroup the named row on the Hand list and scan again. This
-keeps the claim's full membership check. With the switch unset, confirming sends the carrier and leaves
-the excluded partner staged. A stopped group in All In progress orders offers only cleanup actions.
+Shopify must confirm every member is unfulfilled. A missing slip, a settled member, an unknown or
+partial status, a standing fulfilment, an extra box or a working page blocks the stop. Loupe locks
+the proposed slips in order ID order, checks the roster again and refuses any change. One transaction
+queues the DTDC cancellation, records `cancel.requested` with actor and roster, retires the X and
+writes the same stop and roster on all slips. Existing rides stay intact. The block starts immediately.
 
-Each guarded send claim saves its request, order, members, number and time independently of staging.
-Clear, discard, regroup and the 120-second takeover leave that history intact. A confirmed fulfilment or
-definite pre-send refusal closes only its own attempt. Finished groups release unsent former partners.
-After ten minutes the cancel route can reconcile open attempts. It reads Shopify again for the order and
-each actual send target, checks the same requests under lock and reports reconciliation in the response.
-The same transaction records each reconciled request ID and outcome in `cancel.attempts_reconciled`.
-A failed read or ambiguous fulfilment leaves the attempt open. An extra box still prevents a stop.
+An unanswered booking request blocks the stop for 30 minutes. After that, check the reference with
+DTDC before retrying with `resolved: true`. Loupe audits the reference and page. Guarded sends have
+a separate attempt ledger that survives staging changes and takeover. An uncertain send blocks the
+stop for at least ten minutes. Loupe then rereads every member and actual send target in Shopify,
+checks the same attempts under lock and records the reconciled outcomes. Ambiguous results stay open.
 
-The stop and permanent cancelled-number history are saved together. Day, Hand list and the hold list show
-one stop per parcel, naming the original members even if some have since left. A stopped placement page
-prints just the instruction. Its batch receipt keeps the kind, detail and stopped X in `detail.frozen`.
-It never counts as placement, changes the address hash, clears a hold or take-out, or marks In progress.
-The watcher recognises the receipt for this X. Item edits retain their own workflow.
+#### At the desk
 
-**A stopped box leaves as one unit.** At the stop, save each member's full scanner address hash
-(including address line two and city), open and unfulfilled status, payment and hold decisions,
-Shopify hold codes, hold mark and take-out. Store no address or note text in these facts.
+Day, the Hand list and the hold list identify one stopped parcel with its original members. The
+hold list gives cancelled DTDC bookings their own section with the X and the owner’s reason.
+It keeps the window’s labels, then carries the box on later lists while a member remains open.
+If the label read fails or is incomplete, ask the owner before handing anything to DTDC. The PC
+prints one warning copy. Loupe preserves the ordinary holds and retries the missing labels. Print
+the complete copy and check the current instructions on paper before confirming in Dispatch.
 
-Only an admin can use Change courier on the carrier. Read every original member in Shopify again,
-including orders no longer listed as open. Check the fresh facts against the stop in the action and
-again under the slip, cancel and page locks. Every member must still be open, unfulfilled, paid,
-at the original shared dispatch address and eligible to travel with unchanged holds. An older held
-rider can still go under the usual release rules. Refuse any take-out, unpaid balance, outstanding
-release, frozen instruction for this X, queued or working page, red or question. A conflicting
-historical ride also requires a person. Use only a number Loupe books with DTDC or Delhivery.
+A scan of the X or a member barcode stops. Typed sends, By hand in Loupe, automatic fulfilment,
+Change courier, Add box, Send again, booking and joining another parcel are blocked. A page that
+prints shows only STOP and the reason. Its frozen receipt consumes no address, hold, take-out,
+placement or item change. Even a batch made before the stop cannot mark a stopped order In progress.
 
-For an unchanged box, clear every stop together, keep the rides, link listing-only members to the
-carrier and queue one courier page. Record `cancel.reversed` with actor, X, roster, courier,
-acknowledgement and page in that transaction. Check the carrier's live number before reprinting
-a rider's travel instruction. Never restore a placement page or split a stopped box.
+From 16:31 IST or when a stop misses the day’s snapshot, `owner_cancel_late` tells the team to pull
+the box from the packed stack. The cancellation job recovers missed alerts across days and checks
+for pickup evidence even before cutoff. If DTDC has the parcel, check with the courier. A successful
+request alone does not prove that DTDC cancelled the booking or returned the parcel.
 
-**Staff** keep a changed box together and ask the owner. **Owner** check the contents and fulfil
-its orders by hand outside Loupe. Change courier names the affected member and leaves the box stopped.
+#### Sending by hand
 
-> This box changed while it was stopped: Qimati&lt;n&gt;: address changed. Loupe cannot send it again by itself. Ask the owner: its orders are fulfilled by hand.
+1. Keep the box together. Ask the owner to verify its contents and whereabouts. If DTDC may have
+   it, check with DTDC before arranging another handover.
+2. Remove the cancelled label. Arrange Delhivery, own pickup or Porter directly outside Loupe.
+3. Record fulfilment for each order in Shopify with the actual delivery details. The watcher drops
+   waiting work and settles each member only when Shopify shows it fully fulfilled. Day counts the
+   outside fulfilment under Shopify’s courier. The remaining members stay stopped even if the carrier
+   settles first. The last settlement resolves the late alert and cancels its retries. The X stays blocked.
 
-The cancel row keeps pickup evidence for that exact order and X from the morning check and the worker's
-settlement. Change courier requires confirmation for that X if DTDC has or had the parcel or the cancel
-is still due, working or tracking. It also requires confirmation if retries run out or DTDC tracking
-never reports the number as cancelled. This includes a number still shown as booked.
-The owner can also fulfil outside Loupe. Day counts the outside fulfilment under Shopify’s courier
-and lists active stops under Needs action. Each fulfilled member settles independently. The watcher
-drops its waiting work and the morning job closes its office alert. Frozen receipts remain as print
-history with no work due. The rest stay stopped.
+#### Rollout and limits
 
-The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
-counts as one old label to remove. With protections enabled, count distinct held parcels even on lists
-without owner lines. With the switch unset, keep counting orders.
-Later lists carry only active stops on open orders. Keep the snapshot, including ordinary holds and
-Keep back instructions. On each display and print, read the current stop, replacement number or courier
-change for each owner line. If the owner read fails, keep the stored rows and show and print the following
-warning once at the top, even on an empty list.
+Run [the rollback and two-session checks](D222-checks.sql) on a fresh database copy. Use one setting
+across all workers. Unset preserves the original behaviour at `5d375c4`. `on` accepts new stops.
+`guard` returns 404 for new requests and keeps the protections, displays and alert recovery.
+**After the first real stop, never go below `guard`.**
 
-> Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.
-
-Treat a truncated window as unread. If the read failed during creation, `hold_lists.owner_unread`
-keeps the missing labels due for recovery without rebuilding the ordinary holds. The office PC claims
-one warning copy per day through `warning_printed_at`. Leave the complete automatic print due until
-the read succeeds. Do not confirm an unread list. With protections enabled, compare the rows shown
-in Dispatch with the same read used for the check. If any instruction changed, record nothing and
-show the fresh list for another confirmation.
-
-From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
-applies. The route tries immediately. An active alert can be inserted only after locking the carrier
-and checking that the same X is still stopped. The three-minute number-cancels job recovers missing alerts across
-days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
-or a late alert exists, even if delivery is pending. Retire the old retry and queue its correction in one
-SQL statement. A send already in flight cannot be recalled. If recovery first sees the stop after reversal, use
-the same `owner_cancel_reversed` key immediately. A later stop or hold can still apply. The correction reads
-
-> Qimati&lt;n&gt;: old label &lt;number&gt; is cancelled; take it off. Follow the current slip and the hold list.
-
-Run [the rollback and two-session checks](D222-checks.sql) on a database copy before rollout. Use one setting across all workers.
-`on` opens the route and enforces stops. `guard` returns 404 and keeps all protections, alerts and displays.
-Other settings use the original paths. **After the first real stop, never go below `guard`.**
+Loupe cannot recall printed paper or an alert already in flight. Shopify reads and local locks are
+separate, so outside changes can race a request. A guarded scan rechecks rides under the claim lock
+and refuses either rider query at 50 rows. If a staged partner was excluded, ungroup it before
+rescanning. An old listing can still block a separately booked order scanned first. The ordinary
+address-cancellation gap with the switch unset remains. Guarded scan latency at volume is unmeasured.

@@ -20,12 +20,11 @@ import { supabasePushStore } from '@/lib/dispatch/store'
 import { supabasePrintStore } from '@/lib/slips/store'
 import { POST as cron } from '@/app/api/cron/number-cancels/route'
 import { POST } from '@/app/api/agent/bookings/cancel/route'
-import { addressHash } from '@/lib/flow/numbers'
 import { ownerNote, requestCancel } from '@/lib/flow/cancels'
 import { ownerCancelNote } from '@/lib/flow/owner-cancel'
 import { handRows } from '@/lib/flow/summary'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
-import { checkNote, ensureHoldList, holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
+import { ensureHoldList, holdList, printHoldList, SECTION_ORDER, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
@@ -96,18 +95,9 @@ describe('D222 agent cancellation', () => {
     expect((await post({ order: n, number, note: 'Porter' })).status).toBe(409)
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
       p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_members: { [gid(n)]: n },
-      p_facts: { [gid(n)]: { address: addressHash(shopOrder(n)), open: true, unfulfilled: true, paid: true, held: false, holds: [] } }, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
+      p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
     })
     expect(db.insert).not.toHaveBeenCalled()
-  })
-  it('replays only the exact old request even when another courier has replaced the X', async () => {
-    await post()
-    cancels[0].state = 'done'
-    row = slip(n, { number: '12345678901234', courier: 'Delhivery' })
-    expect(await (await post()).json()).toEqual({ ...success, state: 'done' })
-    expect((await post({ ...body, note: 'Different' })).status).toBe(409)
-    expect(db.read).toHaveBeenCalledTimes(1)
-    expect(db.rpc).toHaveBeenCalledTimes(1)
   })
   it('reports a historical reference and accepts only an explicit boolean acknowledgement', async () => {
     db.rpc.mockResolvedValueOnce({ data: 'reference:Qimati10377-2' })
@@ -173,7 +163,6 @@ describe('D222 agent cancellation', () => {
     vi.stubEnv('CRON_SECRET', secret)
     vi.stubEnv('OWNER_CANCEL', 'guard')
     vi.setSystemTime(new Date('2026-12-19T00:00:00Z'))
-    row = slip(n, { number: 'X1000010378', cancelled: [number] })
     let missing = true
     db.rpc.mockImplementation(async fn => ({ data: fn === 'flow_missing_owner_alerts' && missing ? [{ ...owner, order_number: n, state: 'done' }] : [] }))
     const run = () => cron(new Request('https://test.invalid/', { method: 'POST', headers: { 'x-cron-secret': secret } }))
@@ -181,7 +170,7 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledWith('flow_missing_owner_alerts', { p_shop: 'test' })
     missing = false
     expect((await run()).status).toBe(200)
-    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_reversed:' + number, orders: [n], headline: 'Qimati10377: old label X1000010377 is cancelled; take it off. Follow the current slip and the hold list.' }))
+    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n], headline: 'Qimati10377: DTDC booking X1000010377 cancelled (own pickup). Stop active. Take it out of the packed stack.' }))
     vi.stubEnv('OWNER_CANCEL', 'invalid')
     db.rpc.mockClear()
     expect((await run()).status).toBe(200)
@@ -259,17 +248,12 @@ describe('D222 after the number leaves the row', () => {
     expect(w.fulfil).not.toHaveBeenCalled()
     expect(w.updateTracking).not.toHaveBeenCalled()
   })
-  it('only explicit reversal retires the order warning, while the old label still stops', async () => {
+  it('keeps the order and old label blocked even if a different number appears', async () => {
     row.strip.tracking!.number = 'X1000010378'
     expect((await scans()).every(result => result.say.includes('own pickup'))).toBe(true)
     const w = world([shopOrder(n)], [row])
     expect((await scanParcel('X1000010378', 'desk', { ...w.deps, ownerCancelNote })).say).toBe(blocked)
     expect(w.fulfil).not.toHaveBeenCalled()
-    delete row.strip.ownerCancel
-    expect((await scans()).map(result => result.say)).toEqual([
-      'Qimati10377: DTDC booking cancelled (own pickup). Do not give it to DTDC.',
-      'That is the order barcode. Scan the tracking barcode.',
-    ])
   })
   it.each(['due', 'done', 'picked_up'] as const)('never offers or fulfils a stopped Hand receipt (%s)', async state => {
     cancels[0].state = state
@@ -301,9 +285,6 @@ describe('D222 after the number leaves the row', () => {
     row.strip.tracking!.number = 'X1000010378'
     stored = holdList(day, held, slips, [owner])
     expect(stored.map(r => r.section)).toEqual(['owner', 'window'])
-    delete row.strip.ownerCancel
-    expect(holdList(day, held, slips, [owner]).map(r => r.section)).toEqual(['owner', 'window', 'window'])
-    expect(checkNote(holdList(day, held, slips, [owner])[0])).toMatch(/Booked again as X1000010378: take off the old label only[.]$/)
     vi.stubEnv('OWNER_CANCEL', undefined)
     expect((await holdListFor(day))?.rows).toEqual(holdList(day, held, slips))
   })

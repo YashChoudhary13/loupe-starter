@@ -18,10 +18,9 @@ export const gapLine = (gap: CheckGap): string => `The check could not be comple
 /** `late`: this paper goes out after 5:00 pm of its day (`holdListLate`). With the last check's lines on it (D215, AUTO_FULFIL
  * on) the count says "to check"; with the switch off it is byte for byte the paper it always was. */
 export function renderHoldList(list: HoldList, late = false, backHref = '/dispatch'): string {
-  const { held, labels } = holdTotals(list.rows)
-  const paper = HOLD_PAPER(labels ? `${held} held · ${labels} label check${labels === 1 ? '' : 's'}` : `${held} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`)
-  if (labels) paper.end = 'Tick each line. Remove old labels. Set aside only the parcels marked to stay. Press Hold list checked in Dispatch.'
-  if (list.ownerUnread) paper.end = 'Check the updated list in Dispatch before confirming.'
+  const { held } = holdTotals(list.rows)
+  const paper = HOLD_PAPER(`${held} ${list.rows.some(row => isCheck(row.section)) ? 'to check' : 'held'}`)
+  if (list.ownerUnread) paper.end = 'Print the complete list before confirming in Dispatch.'
   return sheet(list, late, backHref, paper)
 }
 /** D215: a courier's last check before its pickup, printed by the office PC only when it has a line (or could not be

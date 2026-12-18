@@ -301,8 +301,8 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
       if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
     } else {
-      // An instruction goes in the batch. Only its later placement can change the order.
-      if (guardStops() && done.strip.ownerCancel && DECIDES.has(done.page.kind)) done.page.detail = { ...done.page.detail, frozen: done.strip.ownerCancel.number }
+      // The batch keeps the instruction. It consumes no placement or item changes.
+      if (guardStops() && done.strip.ownerCancel) done.page.detail = { ...done.page.detail, frozen: done.strip.ownerCancel.number }
       else if (done.page.kind === 'released' && process.env.RELEASE_STRIP === 'on') {
         const dead = ctx.rows.get(done.order.id)?.paperNumber, cancelled = (ctx.strips.get(done.order.id) ?? done.strip).tracking?.cancelled ?? []
         done.page.detail = { ...done.page.detail, bare: true, ...(dead && cancelled.includes(dead) ? { dead } : {}) }

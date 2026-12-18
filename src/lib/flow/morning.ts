@@ -113,7 +113,7 @@ export function judge({ now, slips, orders, states, picked, printed, couriers }:
     const parcel = assignedNumber(slip.strip), order = orders.get(slip.order_id)
     if (slip.settled_at || (order && (isOut(order, slip) || cancelledOrRefunded(order)))) gone.push(slip.order_number)
     if (!parcel) {
-      // A morning read can finish after the stop committed. Retain that exact observation until reversal.
+      // A morning read can finish after the stop committed. Keep that exact observation for late-alert recovery.
       const stop = guardStops() && slip.strip.ownerCancel
       if (stop && picked.has(entryOf(slip.order_number, stop.number))) keep.push(entryOf(slip.order_number, stop.number))
       continue

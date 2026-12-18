@@ -41,21 +41,13 @@ it.each([undefined, 'guard', 'on'])('ordinary address cancellation gap (OWNER_CA
   expect((await scan(w, w.row(a).strip.tracking!.number, rows(w), true)).sent).toEqual(mode ? [a] : [a, b])
 })
 
-it.each(['guard', 'on'])('sends A alone when B is stopped, reversed and queued, then rebooked (%s)', async mode => {
+it.each(['guard', 'on'])('sends A alone when B is stopped on its own booking (%s)', async mode => {
   vi.stubEnv('OWNER_CANCEL', mode)
   const w = await separated()
   const number = w.row(b).strip.tracking!.number
   const scanA = async () => (await scan(w, w.row(a).strip.tracking!.number, rows(w), true)).sent
   await w.store.requestCancel({ orderId: gid(b), orderNumber: b, courier: 'DTDC', number, reason: 'owner', by: 'agent' })
   w.row(b).strip.ownerCancel = { number, note: 'Pickup' }
-  expect(await scanA()).toEqual([a])
-  delete w.row(b).strip.ownerCancel
-  await w.store.queuePage({ orderId: gid(b), orderNumber: b, kind: 'courier', detail: { courier: 'DTDC' }, by: 'owner' })
-  expect(await scanA()).toEqual([a])
-  w.advance(60_000)
-  await print(w)
-  expect(w.row(b).strip.tracking?.number).toMatch(/^X/)
-  expect(w.row(b).strip.tracking?.number).not.toBe(number)
   expect(await scanA()).toEqual([a])
 })
 

@@ -177,6 +177,7 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
     if (stopped) alerts.unshift({ do: 'drop', reason: 'fulfilled' })
     return [...alerts, { do: 'settle', at }]
   }
+  if (stopped && gone(fresh)) return [{ do: 'drop', reason: 'cancelled' }]
   const live = liveNumbers(row.strip), riders = stopped ? [] : row.riders ?? []
   // A rider already fulfilled with this parcel's number (the Shopify app, one order at a time): the parcel has left too.
   const leftWith = new Set(riders.flatMap(r => (r.order ? sentSince(r.order, printed) : []).flatMap(f => f.tracking.map(info => clean(info.number)))))

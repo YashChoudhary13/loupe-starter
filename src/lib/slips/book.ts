@@ -69,8 +69,8 @@ const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kin
 export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const ready = await workPage(page, ctx), row = ready && ctx.rows.get(ready.order.id)
   if (!ready) return forget(ctx, page) // B3: a page that does not print takes nothing out
-  if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
   if (ctx.separate?.has(ready.order.id)) return ready
+  if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
   if (ready.quiet) forget(ctx, page) // B3: no paper, so it takes nothing out
   for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
   return { ...ready, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
@@ -80,6 +80,7 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const order = page.kind === 'resend' ? ctx.byId.get(page.order_id) : ctx.open.get(page.order_id) ?? separate
   const row = ctx.rows.get(page.order_id)
   if (!order || !row || (page.kind === 'resend' && order.cancelledAt)) return drop(ctx, page, gone(ctx, page))
+  if (separate) return { page, order, mark: heldNow(order) ? 'HOLD' : 'PACK', strip: row.strip, booked: null }
   // R1.3: not fully paid counts as held: never booked, no slip. The watcher (E) marks it held and queues "Hold -> In
   // progress" once it is paid. Any page but a first slip drops when its order is held again (point 15); a club page
   // passes to the next rider, its order marked held (point 18).
@@ -89,12 +90,11 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
-  if (separate && page.kind !== 'added') return { page, order, mark: heldNow(order) ? 'HOLD' : 'PACK', strip: row.strip, booked: null }
   const waits = await rideWaits(ctx, page, order); if (waits !== undefined) return waits // D215 round 4, 4(c)
   if (FIRST.includes(page.kind) || page.kind === 'courier') await morningReads(ctx, order) // D215 re-check 5, before any club rule
   if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
-  const planned = separate ? undefined : ctx.planned.get(order.id)
+  const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
   let strip = ctx.strips.get(order.id) ?? row.strip
   // The club lines are the parcel's (`paper.ts`): a first page carries plan()'s facts until C decides; a page that decides

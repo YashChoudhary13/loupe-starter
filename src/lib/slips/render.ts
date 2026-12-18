@@ -121,7 +121,7 @@ function items(order: SlipOrder, page: DocumentPage | undefined): string {
  * `print.ts`) is the order and "Hold -> In progress" on top, the strip and the label (the old header for a courier without
  * one), no items: the desk takes the parcel from the hold section and labels it, and never packs it again. */
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
-  if (guardStops() && row.strip.ownerCancel && row.page?.kind !== 'added') return `<section class="slip PACK" data-order="${esc(row.order_name)}"><div class=topline>${esc(row.order_name)}</div><div class=mark>${strip(row.mark, row.strip)}</div></section>`
+  if (guardStops() && row.strip.ownerCancel) return `<section class="slip PACK" data-order="${esc(row.order_name)}"><div class=topline>${esc(row.order_name)}</div><div class=mark>${strip(row.mark, row.strip)}</div></section>`
   const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll, bare = kind === 'released' && !!row.page?.detail.bare
   // Design 2.4 point 11: an edit that only took pieces out says so on top.
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length

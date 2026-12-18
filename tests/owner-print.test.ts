@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addressKey } from '@/lib/slips/dtdc'
-import { checkNote, holdList, holdTotals } from '@/lib/flow/hold-list'
+import { holdList } from '@/lib/flow/hold-list'
 import { react } from '@/lib/flow/react'
 import { decideParcel } from '@/lib/slips/club'
 import { printSlips } from '@/lib/slips/print'
@@ -51,7 +51,7 @@ describe('D222 print queue', () => {
     expect(out.rows[0].page?.number).toBeNull()
     expect(slip(out.rows[0], own)).toContain(words)
   })
-  it.each(['reversed', 'changed', 'cancelled'])('suppresses stale X after the last batch write (%s)', async state => {
+  it.each(['changed', 'cancelled'])('suppresses stale X after the last batch write (%s)', async state => {
     const w = printWorld({ open: [own] })
     const record = w.store.record
     let old = ''
@@ -61,7 +61,7 @@ describe('D222 print queue', () => {
       const t = w.row(n).strip.tracking!
       old = t.number
       if (state !== 'changed') t.cancelled = [old]
-      if (state !== 'cancelled') t.number = state === 'reversed' ? '' : 'X1999999999'
+      if (state !== 'cancelled') t.number = 'X1999999999'
     }
     const out = await printSlips('pc', null, w.deps)
     expect(old).toMatch(/^X/)
@@ -82,6 +82,14 @@ describe('D222 print queue', () => {
     expect(saved).toHaveBeenCalledWith(expect.objectContaining({ packed: [n] }))
     expect(w.dtdc!.calls.book[0].packed?.map(o => o.id)).toEqual([own.id])
   })
+  it('does not settle a stopped member on a cancellation, refund or partial fulfilment', () => {
+    const w = printWorld({ open: [own] })
+    seedRow(w, own, stopped)
+    for (const change of [{ cancelledAt: T0.toISOString() }, { financialStatus: 'REFUNDED' }, { fulfillmentStatus: 'PARTIALLY_FULFILLED' }]) {
+      const fresh = { ...own, closed: false, cancelledAt: null, fulfillments: [], ...change }
+      expect(react(w.row(n), fresh, T0, { compareFrom: T0.toISOString(), officeClosed: false }).some(a => a.do === 'settle')).toBe(false)
+    }
+  })
   it('settles an outside fulfilment and drops the stop from later open-order lists', () => {
     const w = printWorld({ open: [] })
     seedRow(w, own, stopped)
@@ -92,25 +100,6 @@ describe('D222 print queue', () => {
     const slips = [{ orderId: own.id, orderNumber: n, mark: w.row(n).mark, strip: w.row(n).strip, heldAt: null }]
     expect(holdList('2026-12-07', [], slips, [{ order_id: own.id, order_number: n, ...stop }])).toHaveLength(1)
     expect(holdList('2026-12-08', [], slips, [])).toEqual([])
-  })
-  it('retains every label in the window and carries only an active open stop forward', () => {
-    const w = printWorld({ open: [own] })
-    seedRow(w, own, stopped)
-    const strip = w.row(n).strip
-    const first = { order_id: own.id, order_number: n, ...stop }, next = { ...first, number: X2 }
-    const slips = [{ orderId: own.id, orderNumber: n, mark: 'PACK' as const, strip, heldAt: null }]
-    expect(holdList('2026-12-07', [], [], [first])).toMatchObject([{ orderName: own.name, number: stop.number }])
-    const later = () => holdList('2026-12-09', [own], slips, [])
-    strip.ownerCancel = { ...stop, number: X2, at: T0.toISOString() }
-    expect(holdList('2026-12-07', [], slips, [next, first, next])).toMatchObject([
-      { number: X2, reason: stop.note }, { number: stop.number, replacement: X2 },
-    ])
-    expect(holdTotals(holdList('2026-12-07', [], slips, [next, first]))).toEqual({ held: 1, labels: 1 })
-    expect(later()).toMatchObject([{ number: X2, reason: stop.note }])
-    expect(holdList('2026-12-09', [], slips, [])).toEqual([])
-    delete strip.ownerCancel
-    expect(checkNote(holdList('2026-12-07', [], slips, [first])[0])).toMatch(/Courier changed: take off the old label[.]$/)
-    expect(later()).toEqual([])
   })
   it('uses the paper decision for a held partner released apart, even on the original packing list', async () => {
     const w = printWorld({ open: [as(7319), onHold(as(7328))], decide: decideParcel }), old = new Map<number, Lists>()
@@ -214,12 +203,6 @@ it('protects attempted failures and the whole claimed parcel after edits', () =>
   expect(sql).toContain("coalesce(request_id, id) = any(v_checked) and status = 'pushing'")
   expect(sql).toMatch(/order_id = any\(p_members\)[^;]*order by order_id for update[^;]*ownerCancel/)
 })
-it('latches the exact morning key and locks the cancel before checking pickup or pending state', () => {
-  expect(sql).toContain("value->'parcels' ? (p_order_number::text || ':' || p_number)")
-  expect(sql).toContain("c.had_parcel or c.state = 'picked_up'")
-  expect(sql).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
-  expect(sql).toMatch(/update public.number_cancels set reversed_at[\s\S]*returning state, cancel_confirmed, id, members into v_state, v_confirmed, v_cancel, v_members;[\s\S]*p_acknowledged is distinct from p_number and\s*\(v_state <> 'done' or not v_confirmed or public.flow_owner_pickup/)
-})
 it('rechecks the Shopify membership after ordered locks, before any reconciliation', () => {
   const check = sql.slice(sql.indexOf('create function public.flow_owner_unit'), sql.indexOf('insert into public.dispatch_send_attempts'))
   expect(check).toContain("jsonb_array_elements(c.strip->'with')")
@@ -235,32 +218,27 @@ it('looks for missing alerts on the original IST day independently of courier st
   const recover = sql.split('create function public.flow_missing_owner_alerts')[1].split('$$;')[0]
   expect(recover).toContain("h.day = (c.created_at at time zone 'Asia/Kolkata')::date")
   expect(recover).toContain("::time >= time '16:31'")
-  expect(recover).toContain('h.made_at <= c.created_at')
+  expect(recover).toContain("f.value->'parcels' ? (c.order_number::text || ':' || c.number)")
+  expect(recover).toContain("e.event in ('cancel.kept','cancel.picked_up','cancel.left')")
+  expect(recover).toContain('s.settled_at is null')
   expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
   expect(recover).not.toContain('c.state')
-  expect(recover).toContain('h.printed_at <= c.reversed_at')
-  expect(recover).toContain("late.key = 'owner_cancel_late:' || c.number")
-  expect(recover).toContain("a.key = 'owner_cancel_reversed:' || c.number")
 })
 
 it('records the roster and retires the retry in the statements that own the transitions', () => {
   expect(sql).toMatch(/'number_cancel', v_cancel, 'cancel.requested'[^;]*'members',v_members[^;]*p_by, v_at/)
-  expect(sql).toMatch(/with retired as \([^;]*next_try_at = null, resolved_at = clock_timestamp\(\)[^;]*insert into public.flow_alerts[^;]*'owner_cancel_reversed:'[\s\S]*?from retired[^;]*on conflict/)
-})
-it('checks frozen and waiting pages under lock and gives a listing-only member a ride', () => {
-  const change = sql.split('create function public.flow_owner_change')[1].split('$$;')[0]
-  expect(change).toMatch(/from public.slip_pages[^;]*for update;[\s\S]*p.detail->>'frozen' = p_number/)
-  expect(change).not.toMatch(/rejoin|replacement|p_apart/)
-  expect(change.match(/insert into public.slip_pages/g)).toHaveLength(1)
-  expect(change).toContain("s.strip->>'takenOut' is not null")
-  expect(change).toMatch(/strip - 'ownerCancel' - 'ownerMembers'[^;]*strip->>'ridesOn' is null[^;]*'order',p_order_number,'number',p_number/)
+  expect(sql).toMatch(/with retired as \([^;]*next_try_at = null, resolved_at = clock_timestamp\(\)[^;]*insert into public.events[^;]*'flow.alert_resolved'[^;]*from retired/)
 })
 it('checks a current ride before consulting history, then requires a listing if the ride disappeared', () => {
   const claim = sql.split('create function public.flow_claim_tracking')[1].split('$$;')[0]
   expect(claim).toMatch(/case when m.strip->>'ridesOn' is not null then[^;]*is distinct from v_source::text[^;]*is distinct from p_number\s+else public.flow_own_booking[^;]*c.strip->'with'/)
 })
 
-it('locks the current stop before accepting an active alert insert, leaving corrections alone', () => {
-  expect(sql).toMatch(/function public.flow_owner_alert\(\)[^$]*\$\$[^;]*strip->'ownerCancel'->>'number' = split_part\(new.key,':',2\) for update;\s*if found then return new; end if;\s*return null;/)
-  expect(sql).toMatch(/before insert on public.flow_alerts[^;]*split_part\(new.key,':',1\) = 'owner_cancel_late'/)
+it('serializes late alerts and settlement, checking all members after the same lock', () => {
+  for (const name of ['flow_owner_alert', 'flow_owner_settled']) {
+    const body = sql.split(`create function public.${name}()`)[1].split('$$;')[0]
+    expect(body).toMatch(/from public.number_cancels[^;]*number = v_number for update;[^;]*from public.slip_prints[^;]*strip->'ownerCancel'->>'number' = v_number and settled_at is null/)
+  }
+  expect(sql).toContain('before insert on public.flow_alerts')
+  expect(sql).toContain('after update of settled_at on public.slip_prints')
 })

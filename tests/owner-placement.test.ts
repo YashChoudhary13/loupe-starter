@@ -65,3 +65,20 @@ it('freezes club and courier work together, preserving the original detail', asy
   expect(out.rows.map(r => r.page?.kind).sort()).toEqual(['club', 'courier'])
   expect(w.pagesOf(b).filter(p => p.detail.frozen === X1).map(p => p.detail.courier)).toEqual(['DTDC', 'DTDC'])
 })
+it.each(['added', 'box', 'resend', 'club'] as const)('prints only the instruction for queued %s work on a stopped, unpaid rider', async kind => {
+  const w = printWorld({ open: [as(a), as(b)], decide: decideParcel })
+  await print(w)
+  stop(w)
+  swap(w, b, o => ({ ...o, financialStatus: 'PARTIALLY_PAID' }))
+  w.row(b).strip.edited = true
+  const before = structuredClone(w.row(b)), reported = [...w.state.reported]
+  await w.store.queuePage({ orderId: gid(b), orderNumber: b, kind, by: 'desk' })
+  const out = await print(w)
+  expect(out.rows[0]?.page?.detail.frozen).toBe(X1)
+  const html = slip(out.rows[0], as(b))
+  expect(html).toContain('<b>STOP</b>')
+  expect(html).not.toMatch(/Order edited|Items|Ship to|Travels with/)
+  expect(out.booked).toEqual({})
+  expect(w.row(b)).toEqual(before)
+  expect(w.state.reported).toEqual(reported)
+})

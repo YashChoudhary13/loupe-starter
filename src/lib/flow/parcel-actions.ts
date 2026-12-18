@@ -77,12 +77,16 @@ export const resendCourier = (strip: SlipStrip): CourierId => assignedNumber(str
 /** Every courier but the one the slip names. A roll sticker, or a number cancelled with no new slip yet, can be booked again. */
 export const courierChoices = (strip: SlipStrip): SlipCarrier[] => SLIP_CARRIERS.filter(courier => courier !== strip.carrier || !!strip.roll || numberCancelled(strip))
 
+export function stoppedParcel(row: Pick<StoredRow, 'order_number' | 'strip'>): string | null {
+  const stop = guardStops() && row.strip.ownerCancel
+  return stop ? `Qimati${stop.parcel ?? row.order_number}: DTDC booking cancelled (${stop.note}). Loupe does not send this parcel again. Its orders are fulfilled by hand: ask the owner.` : null
+}
+
 /** Why the owner cannot do this now; null when they can. `to`: the courier Change courier would move the parcel to. */
 export function whyNot(action: ParcelAction, f: ParcelFacts, to?: SlipCarrier): string | null {
   const { order, waiting } = f, n = order.name, strip = f.row.strip
-  const stop = guardStops() && strip.ownerCancel
-  if (stop && action !== 'courier') return 'DTDC booking cancelled. Ask the owner.'
-  if (stop && stop.parcel) return `Change the courier on Qimati${stop.parcel}: it carries this order.`
+  const stop = stoppedParcel(f.row)
+  if (stop) return stop
   if (cancelledOrRefunded(order)) return `${n} is ${order.cancelledAt ? 'cancelled' : 'refunded'}.`
   if (action === 'resend') return whyNotAgain(f)
   const box = action === 'box', then = box ? 'add the box' : 'change its courier'
@@ -125,8 +129,6 @@ function whyNotAgain(f: ParcelFacts): string | null {
   return notBooking(f, courier)
 }
 
-export const pickupWarning = (number: string) => `DTDC already has this parcel (${number}). Booking again makes a second parcel.`
-
 export function parcelView(f: ParcelFacts): ParcelView {
   const strip = f.row.strip, t = strip.tracking, rides = strip.ridesOn
   return {
@@ -137,7 +139,7 @@ export function parcelView(f: ParcelFacts): ParcelView {
     left: hasLeft(f) ? how(f.order) : null,
     why: { courier: whyNot('courier', f), box: whyNot('box', f), resend: whyNot('resend', f) },
     choices: courierChoices(strip).map(id => ({ id, name: COURIER_NAME[id] })),
-    live: liveNumbers(strip).map(live => live.number), unused: unusedResend(strip, f.order), stranded: stranded(f),
+    live: liveNumbers(strip).map(live => live.number), unused: unusedResend(strip, f.order), stranded: stoppedParcel(f.row) ? null : stranded(f),
   }
 }
 function stranded(f: ParcelFacts): string | null {

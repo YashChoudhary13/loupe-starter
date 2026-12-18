@@ -5,16 +5,16 @@ import { refuseByHand } from '@/lib/dispatch/by-hand'
 import { scanParcel } from '@/lib/dispatch/scan'
 import { supabasePushStore } from '@/lib/dispatch/store'
 import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
-import { ownerCancelNote } from '@/lib/flow/owner-cancel'
-import { holdList, holdTotals, underlying } from '@/lib/flow/hold-list'
+import { ownerCancelNote, ownerCancelsIn } from '@/lib/flow/owner-cancel'
+import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
+import { checkHoldList, ensureHoldList, holdFingerprint, holdListDue, holdList, holdTotals, printHoldList, underlying, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { react } from '@/lib/flow/react'
 import { watch, type WatchDeps } from '@/lib/flow/watch'
-import { boxFacts } from '@/lib/flow/owner-box'
 import { decideParcel } from '@/lib/slips/club'
 import { printedNumber } from '@/lib/slips/render'
 import { NOW, PICKED, setup } from './helpers/auto-world'
-import { as, onHold, print, rows, scan, X1 } from './helpers/club-world'
+import { as, onHold, print, X1 } from './helpers/club-world'
 import { printWorld, T0 } from './helpers/print-world'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 
@@ -53,19 +53,22 @@ it.each(members)('accepts Qimati%i and checks every member before the single car
   expect(db.read.mock.calls.map(call => call[1])).toEqual(members.map(gid))
   expect(db.rpc).toHaveBeenCalledTimes(2)
   expect(db.rpc).toHaveBeenLastCalledWith('flow_request_cancel', expect.objectContaining({ p_order_id: gid(a), p_order_number: a,
-    p_number: X1, p_members: Object.fromEntries(members.map(n => [gid(n), n])),
-    p_facts: Object.fromEntries(members.map(n => [gid(n), boxFacts(shopOrder(n))])) }))
+    p_number: X1, p_members: Object.fromEntries(members.map(n => [gid(n), n])) }))
 })
-it('replays by a former rider after reversal without cancelling a new booking', async () => {
-  const saved = { order_id: gid(a), order_number: a, members, number: X1, note, state: 'done' }
-  db.from.mockImplementation(table => {
-    const q = { select: () => q, order: () => q, eq: () => q,
-      maybeSingle: async () => ({ data: table === 'slip_prints' ? slip(b, { number: 'X999999' }) : saved }) }
-    return q
-  })
-  expect(await (await post(b)).json()).toEqual({ ok: true, order: a, members, number: X1, state: 'done' })
-  expect(db.rpc).not.toHaveBeenCalled()
-  expect(db.read).not.toHaveBeenCalled()
+it.each(['', 'UNKNOWN', 'PARTIALLY_FULFILLED', 'active fulfilment'])('requires positive evidence from the last rider (%s)', async status => {
+  const last = status === 'active fulfilment' ? shopOrder(c, 'OPEN', { fulfillments: [{ id: 'f', status: 'SUCCESS', tracking: [] }] }) : shopOrder(c, status)
+  db.read.mockImplementation(async (_, id) => id === gid(c) ? last : shopOrder(a))
+  const response = await post(b)
+  expect(response.status).toBe(409)
+  expect((await response.json()).error).toContain('Qimati7317')
+  expect(db.rpc.mock.calls.map(([fn]) => fn)).toEqual(['flow_owner_unit'])
+})
+it('rejects an unknown status on the reconciliation read as well', async () => {
+  db.rpc.mockResolvedValueOnce({ data: unit }).mockResolvedValueOnce({ data: 'verify:' + JSON.stringify({ first: gid(c) }) })
+  for (const n of [...members, a, b]) db.read.mockResolvedValueOnce(shopOrder(n))
+  db.read.mockResolvedValueOnce(shopOrder(c, 'UNKNOWN'))
+  expect((await (await post(a)).json()).error).toContain('could not confirm Qimati7317 is unfulfilled')
+  expect(db.rpc).toHaveBeenCalledTimes(2)
 })
 it('rejects the listed separate X and names a fulfilled member before a write', async () => {
   expect((await post(apart)).status).toBe(409)
@@ -178,7 +181,7 @@ it('outside fulfilment drops waiting work before each settlement and leaves no r
   expect(await watch(new Date(T0.getTime() + 180000), deps)).toMatchObject({ failed: [], changed: 0 })
   for (const call of [deps.queuePage, deps.requestCancel, deps.raiseAlert]) expect(call).not.toHaveBeenCalled()
 })
-it('plans a later order outside the stop, then rebooks the carrier with its original riders', async () => {
+it('plans a later order outside the stop without changing the stopped unit', async () => {
   const w = printWorld({ open: members.map(n => as(n)), decide: decideParcel, delhivery: {} })
   await print(w)
   expect(w.row(a).strip.tracking?.number).toBe(X1)
@@ -191,16 +194,9 @@ it('plans a later order outside the stop, then rebooks the carrier with its orig
   for (const n of members) {
     const strip = w.row(n).strip
     if (n !== a) expect(strip.ridesOn?.order).toBe(a)
-    delete strip.ownerCancel
-    delete strip.ownerMembers
+    expect(strip.ownerMembers).toEqual(members)
+    expect(strip.ownerCancel?.number).toBe(X1)
   }
-  await w.store.queuePage({ orderId: gid(a), orderNumber: a, by: 'owner', kind: 'courier', detail: { courier: 'Delhivery' } })
-  w.advance(60_000)
-  await print(w)
-  const next = w.row(a).strip.tracking!.number
-  expect(next).toBeTruthy()
-  for (const n of [b, c]) expect(w.row(n).strip.ridesOn).toMatchObject({ order: a, number: next })
-  expect((await scan(w, next, rows(w), true)).sent).toEqual(members)
 })
 
 it.each(['elsewhere', 'here', 'staged'])('B3 checks actual claim members for a partner fulfilled %s', async state => {
@@ -220,4 +216,63 @@ it.each(['elsewhere', 'here', 'staged'])('B3 checks actual claim members for a p
     expect(w.calls).toEqual([`fulfil fo${a}`])
     expect(db.rpc).toHaveBeenCalledWith('flow_claim_tracking', expect.objectContaining({ p_members: (state === 'here' ? [a, b] : [a]).map(gid) }))
   }
+})
+
+const number = 'X123456', now = new Date(day + 'T11:03:00Z')
+const owner: HoldRow = { orderName: 'Qimati1', number, reason: 'Porter', courier: 'DTDC', section: 'owner' }
+const warning = 'Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.'
+it('persists a failed window read through cron, view and automatic print, then fills only the missing labels', async () => {
+  let stored: Record<string, unknown> | null = null, failing = true, warned = false
+  db.from.mockImplementation(table => {
+    if (table === 'hold_lists') {
+      const query = {
+        select: () => query, eq: () => query, maybeSingle: async () => ({ data: stored }),
+        upsert: (row: object) => { stored = { ...row, id: 'list', printed_at: null }; return { select: () => ({ data: [stored] }) } },
+        update: (patch: object) => { Object.assign(stored!, patch); return query },
+      }
+      return query
+    }
+    if (table === 'number_cancels') {
+      const query = { select: () => query, eq: () => query, order: () => query, gte: () => query,
+        lt: () => failing ? { error: {} } : { count: 1, data: [{ order_id: 'one', order_number: 1, note: owner.reason, number }] } }
+      return query
+    }
+    throw new Error(table)
+  })
+  const deps = { ...holdListDeps(), record: vi.fn(), openOrders: vi.fn(async () => ({ orders: [], truncated: false })),
+    markWarningPrinted: async () => { if (warned) return false; warned = true; return true },
+    markAutoPrinted: vi.fn(async () => true), markPrinted: vi.fn(async () => { Object.assign(stored!, { printed_at: now.toISOString() }); return true }),
+    markChecked: vi.fn(async () => true) }
+  expect(await ensureHoldList(day, 'cron', deps)).toMatchObject({ rows: [], ownerUnread: true })
+  expect(stored).toMatchObject({ owner_unread: true })
+  expect((await holdListFor(day))?.ownerUnread).toBe(true)
+  const print = () => printHoldList(now, 'pc', deps, { auto: true })
+  expect(renderHoldList(await print())).toContain(warning)
+  expect(renderHoldList(await printHoldList(now, 'desk', deps))).toContain(warning)
+  expect(deps.markPrinted).not.toHaveBeenCalled()
+  expect(deps.markAutoPrinted).not.toHaveBeenCalled()
+  await expect(print()).rejects.toThrow('already printed')
+  expect(holdListDue(now, { rows: [], autoPrintedAt: null, ownerUnread: true, warningPrinted: true })).toBe(false)
+  failing = false
+  expect((await holdListFor(day))?.rows).toEqual([owner])
+  expect(stored).toMatchObject({ rows: [], owner_unread: true })
+  const confirm = () => checkHoldList(day, 'desk', { ...deps, load: holdListFor }, holdFingerprint([owner]))
+  await expect(confirm()).rejects.toThrow('Print the hold list first')
+  expect(deps.markChecked).not.toHaveBeenCalled()
+  const retry = await print()
+  expect(renderHoldList(retry)).not.toContain(warning)
+  expect(stored).toMatchObject({ owner_unread: false, rows: [owner] })
+  expect(retry.rows).toEqual([owner])
+  await expect(checkHoldList(day, 'desk', deps, holdFingerprint([]))).rejects.toThrow('The list changed')
+  expect(await confirm()).toBe('Hold list checked: 1 parcel.')
+  expect(deps.markPrinted).toHaveBeenCalledOnce()
+  expect(deps.openOrders).toHaveBeenCalledOnce()
+  expect(deps.markAutoPrinted).toHaveBeenCalledOnce()
+})
+
+it.each([2, null, undefined])('rejects an incomplete window or missing count (%s)', async count => {
+  const q = { select: vi.fn(() => q), eq: () => q, order: () => q, gte: () => q, lt: () => ({ count, data: [owner] }) }
+  db.from.mockReturnValue(q)
+  await expect(ownerCancelsIn(day)).rejects.toThrow('could not be read')
+  expect(q.select).toHaveBeenCalledWith(expect.any(String), { count: 'exact' })
 })

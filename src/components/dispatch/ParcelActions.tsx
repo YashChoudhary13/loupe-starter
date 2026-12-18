@@ -25,12 +25,11 @@ export function ParcelActions() {
     setMessage([said, answer.ok ? '' : answer.message].filter(Boolean).join(' '))
   }
   const act = (action: ParcelAction) => start(async () => {
-    const answer = action === 'courier' ? (courier ? await changeCourierAction(number, courier, view?.pickup) : { ok: false, message: 'Pick a courier.' })
+    const answer = action === 'courier' ? (courier ? await changeCourierAction(number, courier) : { ok: false, message: 'Pick a courier.' })
       : action === 'box' ? await addBoxAction(number) : await sendAgainAction(number, view?.alsoGoes ?? [])
     await refresh(number, answer.message) // what the owner sees next is read fresh: a cancelled number with no page behind it shows
   })
   const question = (action: ParcelAction, card: ParcelCard): string => {
-    if (action === 'courier' && card.pickup) return 'Confirm that you want to book a second parcel.'
     if (action === 'courier') return `${card.live.length ? `${card.live.join(' and ')} ${card.live.length > 1 ? 'are' : 'is'} cancelled now, and a` : 'A'} new slip with the courier you pick prints with the next print.`
     if (action === 'box') return `A second ${card.courier} number for ${card.order} is booked and printed with the next print.`
     const others = card.alsoGoes.length ? ` It also carried ${card.alsoGoes.join(', ')}: they get the new number too.` : ''
@@ -46,7 +45,7 @@ export function ParcelActions() {
     </form>
     {message && <p role="status" className="mt-3 text-[13px]">{message}</p>}
     {view && <div className="mt-3 rounded-panel border border-chip bg-white p-3 text-[13px]">
-      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `left the office ${view.left}` : view.pending ? 'waiting for DTDC' : view.unconfirmed ? 'cancel unconfirmed' : view.pickup ? 'picked up by DTDC' : 'in the office'}</p>
+      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `left the office ${view.left}` : 'in the office'}</p>
       {view.stranded && <p role="alert" className="mt-2 text-amber">{view.stranded}</p>}
       <ul className="mt-3 grid gap-2">{(['courier', 'box', 'resend'] as const).map(action => <li key={action} className="flex flex-wrap items-center gap-2">
         <button type="button" className={`${pill} ${asking === action ? 'bg-ink text-white' : 'bg-chip text-ink'}`} disabled={busy || !!view.why[action]} onClick={() => setAsking(asking === action ? null : action)}>{NAME[action]}</button>
@@ -56,7 +55,7 @@ export function ParcelActions() {
             <option value="">Pick a courier</option>{view.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
           </select>}
           <span>{question(action, view)}</span>
-          <button type="button" className={`${pill} bg-ink text-white`} disabled={busy || (action === 'courier' && !courier)} onClick={() => act(action)}>{action === 'courier' && view.pickup ? 'Yes, book a second parcel' : `Yes, ${NAME[action].toLowerCase()}`}</button>
+          <button type="button" className={`${pill} bg-ink text-white`} disabled={busy || (action === 'courier' && !courier)} onClick={() => act(action)}>Yes, {NAME[action].toLowerCase()}</button>
           <button type="button" className={`${pill} bg-chip text-ink`} disabled={busy} onClick={() => setAsking(null)}>No</button>
         </div>}
       </li>)}</ul>

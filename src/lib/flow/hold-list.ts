@@ -19,8 +19,8 @@ export type HoldSection = CheckSection | 'owner' | 'brought' | 'window' | 'older
 /** No customer details. Only an owner cancellation carries the owner's reason in place of fixed words. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
  * tracking number on the parcel's label, to find it in the packed stack. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; members?: number[]; held?: HoldRow; otherHolds?: HoldRow[]; replacement?: string | null }
-/** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; members?: number[]; held?: HoldRow; otherHolds?: HoldRow[] }
+/** `printedAt/By`: first complete copy sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
  * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
  * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
 export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; autoPrintedAt: string | null; checkedAt: string | null; checkedBy: string | null; check?: CheckGap; ownerUnread?: true; warningPrinted?: true }
@@ -48,9 +48,7 @@ export const SECTION: Readonly<Record<HoldSection, string>> = { ...CHECK_TITLES,
 export const PULL = 'Take it out of the packed stack. Put it with the hold parcels.'
 /** A check line's small words: the tracking number on its label, then its reason in fixed words. */
 export function checkNote(row: HoldRow): string {
-  const note = row.number ? `${row.number} · ${row.reason}` : row.reason
-  if (row.replacement === undefined) return note
-  return note + (row.replacement ? ` · Booked again as ${row.replacement}: take off the old label only.` : ' · Courier changed: take off the old label.')
+  return row.number ? `${row.number} · ${row.reason}` : row.reason
 }
 
 export const holdName = (row: HoldRow) => row.members?.length ? unitName(num(row.orderName), row.members) : row.orderName
@@ -60,32 +58,19 @@ function rememberHold(owner: HoldRow, row: HoldRow) {
 }
 export const underlying = (row: HoldRow) => row.held ? [row.held, ...(row.otherHolds ?? [])] : []
 
-/** A label check stays on the snapshot. Only the live stop holds the parcel. */
-export function ownerLine(row: HoldRow, strip: SlipStrip): HoldRow {
-  const current = { ...row }
-  if (strip.ownerCancel?.number === row.number) delete current.replacement
-  else current.replacement = strip.tracking?.number || strip.ownerCancel?.number || null
-  return current
-}
-// Object keys distinguish an active stop (replacement absent) from a courier change (null).
 export function holdFingerprint(rows: readonly HoldRow[]): string {
-  return JSON.stringify(rows.map(({ orderName, section, number, parcel, members, courier, reason, replacement }) =>
-    ({ orderName, section, number, parcel, members, courier, reason, replacement })))
+  return JSON.stringify(rows.map(({ orderName, section, number, parcel, members, courier, reason }) =>
+    ({ orderName, section, number, parcel, members, courier, reason })))
 }
 export function holdTotals(rows: readonly HoldRow[], guarded = guardStops()) {
-  const labels = rows.filter(row => row.replacement !== undefined).length
-  const held = guarded
-    ? new Set(rows.filter(row => row.replacement === undefined).map(row => row.parcel ?? num(row.orderName))).size : rows.length
-  return { held, ...(labels ? { labels } : {}) }
+  return { held: guarded ? new Set(rows.map(row => row.parcel ?? num(row.orderName))).size : rows.length }
 }
 export function holdSections(rows: readonly HoldRow[]) {
   // Retain the last check in the snapshot, but don't print a second instruction for the same stopped X.
-  const stopped = new Set(rows.filter(row => row.section === 'owner' && row.replacement === undefined).map(row => row.number))
+  const stopped = new Set(rows.filter(row => row.section === 'owner').map(row => row.number))
   return SECTION_ORDER.flatMap(section => {
     const group = rows.filter(row => row.section === section && !(isCheck(section) && row.number && stopped.has(row.number)))
-    const sections = [{ title: SECTION[section], rows: group.filter(row => row.replacement === undefined) }]
-    if (section === 'owner') sections.push({ title: 'Old labels to remove', rows: group.filter(row => row.replacement !== undefined) })
-    return sections.filter(part => part.rows.length)
+    return group.length ? [{ title: SECTION[section], rows: group }] : []
   })
 }
 
@@ -160,13 +145,10 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
     const unit = members ?? (strip?.ownerCancel?.number === number ? strip.ownerMembers : undefined)
     labels.add(number)
     const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason: note, ...(unit && unit.length > 1 ? { members: unit } : {}) }
-    const line = strip ? ownerLine(row, strip) : row
-    rows.push(line)
-    if (strip?.ownerCancel?.number === number) {
-      for (const n of unit ?? [order_number]) {
-        const member = byNumber.get(n)
-        if (member) cancelled.set(member.orderId, line)
-      }
+    rows.push(row)
+    for (const n of unit ?? [order_number]) {
+      const member = byNumber.get(n)
+      if (member) cancelled.set(member.orderId, row)
     }
   }
   for (const o of orders) {
@@ -253,9 +235,6 @@ export async function ensureHoldList(day: string, by: string, deps: HoldListDeps
   if (deps.ownerCancels) {
     try {
       cancels = await deps.ownerCancels(day)
-      const open = new Set(ids)
-      const extra = [...new Set(cancels.map(c => c.order_id).filter(id => !open.has(id)))]
-      if (extra.length) slips.push(...await deps.slips(extra))
     } catch {
       ownerUnread = true
       cancels ??= []
@@ -278,22 +257,16 @@ export async function printHoldList(now: Date, by: string, deps: HoldListDeps, {
   const today = istDay(now)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today || (auto && day !== today)) throw new HoldListRefused('Reload Dispatch and try again.')
   if (day === today && !listDue(now)) throw new HoldListRefused('The hold list is made after 4:30 pm, when the day\'s orders close.')
-  let list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
+  const list = day === today ? await ensureHoldList(day, by, deps) : await deps.load(day)
   if (!list) throw new HoldListRefused('No hold list was made that day.')
   if (!printable(list)) throw new HoldListRefused(day === today ? 'No held orders today. Nothing to print.' : 'No held orders that day. Nothing to print.')
-  const refresh = list.rows.some(row => row.section === 'owner') && !list.ownerUnread
-  const claim = async () => {
-    if (!(await deps.markAutoPrinted(day))) throw new HoldListRefused('The office PC already printed today\'s hold list.')
+  if (list.ownerUnread) {
+    if (auto && !await deps.markWarningPrinted?.(day)) throw new HoldListRefused('The office PC already printed today’s warning.')
+    await deps.record(list.id, 'hold_list.warning_printed', { day, ...holdTotals(list.rows), auto }, by)
+    return list
   }
-  if (auto && !refresh && !list.ownerUnread) await claim()
+  if (auto && !await deps.markAutoPrinted(day)) throw new HoldListRefused("The office PC already printed today's hold list.")
   const first = await deps.markPrinted(day, by)
-  // Cover a reversal during the first stamp. Only a complete copy consumes the PC's claim.
-  if (first && refresh) {
-    try { list = await deps.load(day) ?? { ...list, ownerUnread: true } }
-    catch { list = { ...list, ownerUnread: true } }
-  }
-  if (auto && refresh && !list.ownerUnread) await claim()
-  if (auto && list.ownerUnread && !await deps.markWarningPrinted?.(day)) throw new HoldListRefused('The office PC already printed today’s warning.')
   await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, ...holdTotals(list.rows), ...(auto ? { auto } : {}) }, by)
   return first ? { ...list, printedAt: now.toISOString(), printedBy: by } : list
 }
@@ -312,7 +285,7 @@ export async function checkHoldList(day: string, by: string, deps: HoldListStore
   if (!(await deps.markChecked(day, by))) { const again = await deps.load(day); return already(again?.checkedBy ?? null, again?.checkedAt ?? null) }
   const totals = holdTotals(list.rows)
   await deps.record(list.id, 'hold_list.checked', { day, ...totals }, by)
-  return totals.labels ? `Hold list checked. ${totals.held} set aside. Old labels removed: ${totals.labels}.` : `Hold list checked: ${plural(totals.held, guardStops() ? 'parcel' : 'order')}.`
+  return `Hold list checked: ${plural(totals.held, guardStops() ? 'parcel' : 'order')}.`
 }
 
 /** The cron at 16:31 and 17:00 IST (one route, both times; alert keys make a repeat a no-op). It makes the list if
@@ -327,12 +300,12 @@ export async function runHoldListCron(now: Date, deps: HoldListDeps & { alert(in
     await deps.alert({ kind: 'hold_list_none', key: `hold_list_none:${day}`, headline: 'Hold list: none today' })
     return { day, held: 0, alert: 'hold_list_none' }
   }
-  const totals: { held: number | null; labels?: number } = list ? holdTotals(list.rows) : { held: null }
+  const totals = list ? holdTotals(list.rows) : { held: null }
   if (istMinutes(now) >= CHECK_BY && !list?.checkedAt) {
     await deps.alert({
       kind: 'hold_list_unchecked', key: `hold_list_unchecked:${day}`, headline: 'Hold list not checked by 5:00 pm',
       lines: list
-        ? [`${plural(totals.held ?? 0, guardStops() ? 'held parcel' : 'held order')}${totals.labels ? ` and ${plural(totals.labels, 'label check')}` : ''} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Sent to the printer at ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
+        ? [`${plural(totals.held ?? 0, guardStops() ? 'held parcel' : 'held order')} on today's list; nobody pressed Hold list checked in Dispatch.`, list.printedAt ? `Sent to the printer at ${istClock(new Date(list.printedAt))} IST.` : 'It was not printed. Use Print hold list in Dispatch.']
         : [`Loupe could not make today's hold list: ${failed}`, 'Use Print hold list in Dispatch.'],
       orders: list?.rows.map(row => num(row.orderName)),
     })

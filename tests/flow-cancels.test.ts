@@ -44,19 +44,6 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'done', done_at: NOW.toISOString(), track_tries: 1, last_error: null } }])
     expect(w.events).toEqual([{ id: 'c-X1', event: 'cancel.done' }]); expect(w.alerts).toEqual([])
   })
-  it('D222 saves pickup with done before a failed cancel.left event, including in shadow', async () => {
-    vi.stubEnv('OWNER_CANCEL', 'guard')
-    vi.stubEnv('AUTO_FULFIL', 'shadow')
-    try {
-      const w = deps([cancel('X1', { reason: 'owner' })], fakeCourier('DTDC', { track: { X1: 'delivered' } }))
-      w.d.record = async (_, event) => { if (event === 'cancel.left') throw new Error('audit unavailable') }
-      await expect(runDueCancels(NOW, w.d)).rejects.toThrow('audit unavailable')
-      expect(w.settled).toEqual([{ id: 'c-X1', fields: expect.objectContaining({ state: 'done', had_parcel: true }) }])
-      const here = deps([cancel('X2', { reason: 'owner' })])
-      await runDueCancels(NOW, here.d)
-      expect(here.settled[0].fields).not.toHaveProperty('had_parcel')
-    } finally { vi.unstubAllEnvs() }
-  })
   it('point 23: a cancel the courier accepted for a parcel that has left (picked up or later) alerts the owner once', async () => {
     for (const state of ['picked_up', 'returned'] as const) {
       const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery', { track: { '53190000000001': state } }))
@@ -120,15 +107,6 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, retried: 0 })
     expect(w.settled[0]!.fields).toMatchObject({ state: 'done', last_error: 'Consignment not found' }); expect(w.alerts).toEqual([])
   })
-  it.each(['unknown', 'booked', 'cancelled'] as const)('D222 only confirms an explicit cancelled result on the last read (%s)', async state => {
-    vi.stubEnv('OWNER_CANCEL', 'guard')
-    try {
-      const w = deps([cancel('X1', { reason: 'owner', track_tries: 2, done_at: NOW.toISOString() })], fakeCourier('DTDC', { track: { X1: state } }))
-      await runDueCancels(NOW, w.d)
-      expect(w.settled[0].fields.state).toBe('done')
-      expect(!!w.settled[0].fields.cancel_confirmed).toBe(state === 'cancelled')
-    } finally { vi.unstubAllEnvs() }
-  })
   it('D222: an external DTDC cancel is done even at the overnight and morning pickup checks', async () => {
     vi.stubEnv('OWNER_CANCEL', 'on')
     try {
@@ -136,7 +114,7 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
         const w = deps([cancel('X1', { reason: 'owner' })], fakeCourier('DTDC', { track: { X1: 'cancelled' } }))
         w.d.proof = async () => new Map([['X1', { state: 'unknown', why: 'cancelled at the courier' }]])
         expect(await runDueCancels(at, w.d)).toMatchObject({ done: 1, retried: 0 })
-        expect(w.settled[0].fields).toMatchObject({ state: 'done', cancel_confirmed: true })
+        expect(w.settled[0].fields).toMatchObject({ state: 'done' })
         expect(w.courier.calls.cancel).toEqual([]); expect(w.alerts).toEqual([])
       }
     } finally { vi.unstubAllEnvs() }

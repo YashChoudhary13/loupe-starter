@@ -8,6 +8,7 @@ import { readOrders, reportProgress } from '@/lib/shopify/slip-orders'
 import { FACES } from '@/lib/faces/faces'
 import { istClock } from './auto'
 import { isHeld } from './plan'
+import { stoppedForProgress } from './progress'
 import { markRecovered, type PrintDeps, type PrintStore } from './print'
 import { claimPaper, clearPending, loadBatch, paperBatches, record, rowsOf, savePaper, setProgress, type PaperBatch } from './store'
 import type { Hand, Paper, PaperState, SlipBatchRow } from './types'
@@ -283,7 +284,7 @@ export async function confirmPaper(batchId: string, by: string, event: string, d
   // Held is judged by the mark the page printed with (a page that printed HOLD never marks, review 3 finding 5), and an order
   // Loupe still holds (`held_at`: its release has not printed, e.g. it waits for its carrying slip's paper) is never marked
   // through another page, such as its Order edited page (finding 4).
-  const rows = [...byOrder.values()].flatMap(page => { const row = stored.get(page.order_id); return row && !row.held_at ? [{ ...row, mark: (page.printed_mark as typeof row.mark | null | undefined) ?? row.mark, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }] : [] })
+  const rows = [...byOrder.values()].flatMap(page => { const row = stored.get(page.order_id); return row && !row.held_at && !stoppedForProgress(row) ? [{ ...row, mark: (page.printed_mark as typeof row.mark | null | undefined) ?? row.mark, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }] : [] })
   const due = rows.filter(row => row.mark !== 'BASELINE' && !isHeld(row.mark)).map(row => row.order_id)
   if (!(await deps.claim(batchId, due, by))) return false
   let result: { marked: string[]; failed: { name: string; error: string }[] }

@@ -1,3 +1,4 @@
+import { guardStops } from '@/lib/flow/owner-stop'
 import { heldNow, isHeld } from './plan'
 import type { PrintDeps, PrintStore } from './print'
 import type { Mark, Progress, SlipDocumentRow, SlipOrder } from './types'
@@ -17,6 +18,9 @@ export async function markInProgress(order: SlipOrder, mark: Mark | 'BASELINE', 
   return { progress: 'marked', error: null }
 }
 
+type ProgressRow = Pick<SlipDocumentRow, 'order_id' | 'order_name' | 'mark' | 'page'> & { strip?: SlipDocumentRow['strip'] }
+export const stoppedForProgress = (row: Pick<ProgressRow, 'strip'>) => guardStops() && !!row.strip?.ownerCancel
+
 /** The pages whose print marks the order In progress: a first slip, a release that goes now (R4.5), an edit's added part (point 39). */
 const MARKING = new Set(['slip', 'released', 'added'])
 /** The lead, after the twin's restart proof: the office PC's print of a batch that was never on paper (the recovery print)
@@ -25,12 +29,12 @@ const MARKING = new Set(['slip', 'released', 'added'])
  * progress already is left as it is; a failed mark is stored for the batch's Retry, as at the first print. */
 /** `every` (D212, a confirmation on paper, lead's ruling 4): a page of any other kind marks its order too, but only an order
  * not In progress at all yet (its first slip's mark never happened), so an edit's added part stays OPEN until its own page. */
-export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_id' | 'order_name' | 'mark' | 'page'>[], orders: readonly SlipOrder[], by: string,
+export async function markRecovered(rows: readonly ProgressRow[], orders: readonly SlipOrder[], by: string,
   deps: { reportProgress: PrintDeps['reportProgress']; setProgress: PrintStore['setProgress'] }, every = false): Promise<{ marked: string[]; failed: { name: string; error: string }[] }> {
   const byId = new Map(orders.map(order => [order.id, order])), note = `Packing slip printed from Loupe by ${by}`
   const marked: string[] = [], failed: { name: string; error: string }[] = []
   const unmarked = (id: string) => !byId.get(id)?.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
-  const todo = rows.filter(row => !row.page?.detail.frozen && (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
+  const todo = rows.filter(row => !row.page?.detail.frozen && !stoppedForProgress(row) && (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
   for (let start = 0; start < todo.length; start += MARK_AT_ONCE) {
     await Promise.all(todo.slice(start, start + MARK_AT_ONCE).map(async row => {
       const result = await markInProgress(byId.get(row.order_id)!, row.mark, note, deps.reportProgress)
@@ -43,8 +47,8 @@ export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_
 }
 
 /** Marks again every order whose In-progress write failed. */
-export async function retryProgress(batchId: string, rows: readonly { order_id: string; order_name: string; mark: Mark | 'BASELINE'; progress: Progress }[], by: string, deps: { readOrders: PrintDeps['readOrders']; reportProgress: PrintDeps['reportProgress']; store: Pick<PrintStore, 'setProgress' | 'record'> }): Promise<{ fixed: number; failed: { name: string; error: string }[] }> {
-  const pending = rows.filter(row => row.progress === 'failed')
+export async function retryProgress(batchId: string, rows: readonly (ProgressRow & { progress: Progress })[], by: string, deps: { readOrders: PrintDeps['readOrders']; reportProgress: PrintDeps['reportProgress']; store: Pick<PrintStore, 'setProgress' | 'record'> }): Promise<{ fixed: number; failed: { name: string; error: string }[] }> {
+  const pending = rows.filter(row => row.progress === 'failed' && !stoppedForProgress(row))
   if (!pending.length) return { fixed: 0, failed: [] }
   const orders = new Map((await deps.readOrders(pending.map(row => row.order_id))).map(order => [order.id, order]))
   const failed: { name: string; error: string }[] = []

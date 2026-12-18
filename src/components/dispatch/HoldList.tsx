@@ -23,11 +23,6 @@ export function holdState(data: Pick<HoldData, 'list' | 'due' | 'late'>): { tone
   if (list?.ownerUnread) return { tone: 'stop', say: OWNER_UNREAD, press: false, print: true }
   if (list?.checkedAt) return { tone: 'ok', say: `Checked${list.checkedBy ? ` by ${list.checkedBy}` : ''} at ${clock(list.checkedAt)}.`, press: false, print: true }
   if (list && !list.rows.length) return { tone: 'ok', say: 'No held orders today. Nothing to print or check.', press: false, print: false }
-  if (list?.rows.some(row => row.replacement !== undefined)) return {
-    tone: late ? 'stop' : 'look', press: !!list.printedAt, print: true,
-    say: (late ? 'Not checked by 5:00 pm. The owner was told on the bot. ' : '') + (list.printedAt ? '' : 'Print the hold list. ') +
-      'Tick each line. Remove old labels. Set aside only the parcels marked to stay, then press the button.',
-  }
   if (late) return { tone: 'stop', say: 'Not checked by 5:00 pm. The owner was told on the bot. Tick each one on the paper, set it aside, then press the button.', press: !!list?.printedAt, print: true }
   if (!list?.printedAt) return { tone: 'look', say: 'Print the hold list, tick each order on the paper and set its parcel aside, then press the button. Due by 5:00 pm.', press: false, print: true }
   return { tone: 'look', say: 'Tick each order on the paper and set its parcel aside, then press the button. Due by 5:00 pm.', press: true, print: true }
@@ -41,8 +36,8 @@ export function HoldList({ shown, onDue }: { shown: boolean; onDue: (due: boolea
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
   useEffect(() => { if (data) onDue(holdDue(data)) }, [data, onDue])
   const rows = data?.list?.rows ?? [], state = data && holdState(data)
-  const { held, labels } = holdTotals(rows, !!data?.guarded)
-  const confirm = [held || !labels ? `All ${held} set aside` : '', labels ? `Old labels removed: ${labels}` : '', 'Hold list checked'].filter(Boolean).join(' · ')
+  const { held } = holdTotals(rows, !!data?.guarded)
+  const confirm = `All ${held} set aside · Hold list checked`
   const check = () => {
     if (!data) return
     setBusy(true); setMessage(null)
@@ -54,7 +49,7 @@ export function HoldList({ shown, onDue }: { shown: boolean; onDue: (due: boolea
   return <div className="mt-4 grid gap-4 min-[860px]:grid-cols-[minmax(0,1fr)_300px] min-[860px]:items-start">
     <div className="grid gap-4">
       <div><h2 className="text-[22px] font-semibold">Hold list</h2>
-        <p className="mt-1 max-w-[60ch] text-[15px] text-ink-soft">{labels ? `${held} held · ${labels} label check${labels === 1 ? '' : 's'}. Tick each line on the paper.` : 'Every held order of the day, as on the paper. Tick them on the paper, not here.'}</p></div>
+        <p className="mt-1 max-w-[60ch] text-[15px] text-ink-soft">Every held order of the day, as on the paper. Tick them on the paper, not here.</p></div>
       {error && <p role="alert" className="rounded-panel bg-[#f5ead2] p-3 text-[15px] text-[#76520f]">{error} <button type="button" onClick={reload} className="underline">Try again</button></p>}
       {!data && !error && <p className="text-[15px] text-ink-soft">{loading ? 'Reading the hold list…' : ''}</p>}
       {state && <p role="status" className={`rounded-card p-4 text-[16px] font-semibold ${BANNER[state.tone]}`}>{state.say}</p>}
