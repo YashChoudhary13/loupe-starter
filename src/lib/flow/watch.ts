@@ -321,7 +321,7 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     // ponytail: a row whose only live number is a box (package I) is swept by its window day only.
     sweepRows: async ({ days, printedSince }) => {
       const live = await read<WatchRow>(unsettled().neq('strip->tracking->>number', '').order('printed_at', { ascending: false }).limit(1000))
-      if (serverEnv.ownerCancel) live.push(...await read<WatchRow>(unsettled().not('strip->ownerCancel', 'is', null).limit(1000)))
+      if (serverEnv.ownerCancel) live.push(...await read<WatchRow>(prints(ROW).is('settled_at', null).not('strip->ownerCancel', 'is', null).limit(1000)))
       const paged = unique((await read<{ order_id: string }>(db().from('slip_pages').select('order_id').eq('shop_domain', shop).gte('printed_at', printedSince).limit(1000))).map(page => page.order_id))
       const recent = [...await read<WatchRow>(unsettled().in('window_day', [...days]).limit(1000)), ...await byIds(paged)]
       const ridden = unique((await read<{ on: string }>(prints('on:strip->ridesOn->>order').is('settled_at', null).not('strip->ridesOn', 'is', null).limit(1000))).map(rider => Number(rider.on)))

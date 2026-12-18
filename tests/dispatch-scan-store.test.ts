@@ -106,3 +106,15 @@ describe('the scan\'s slip reads carry the stored lines (ED2), no read of their 
     expect(await scanLiveSlips('')).toEqual([]); expect(await scanRowsByNumbers([])).toEqual([]); expect(db.calls).toEqual([])
   })
 })
+
+it('reads waiting first pages only under the guard and names a stopped rider’s whole unit at push', async () => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const partner = { order_id: 'b', order_number: 2, strip: {} }
+    db.queue.push({ data: [partner] }, { data: [{ order_id: 'b' }] })
+    expect(await scanRowsByNumbers([2])).toMatchObject([{ waitingBooking: true }])
+    expect(db.calls).toContainEqual({ table: 'slip_pages', method: 'in', args: ['kind', ['slip', 'released', 'address', 'club', 'courier']] })
+    db.queue.push({ data: [{ ...partner, stop: { note: 'Porter', parcel: 1 }, members: [1, 2, 3] }] })
+    expect((await slipMarks(['b'])).get('b')?.stop).toBe('Qimati1 + 2 more: DTDC booking cancelled (Porter). Ask the owner.')
+  } finally { vi.unstubAllEnvs() }
+})

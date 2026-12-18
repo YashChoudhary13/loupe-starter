@@ -167,16 +167,17 @@ function edits(row: WatchRow, fresh: FlowOrder, ctx: WatchContext): Action[] {
  * turn and stops at the first that fails, so a number is cancelled before anything else, and the row's own mark
  * (`held_at`, `settled_at`) is written last, after the work it stands for. */
 export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchContext): Action[] {
-  if (row.mark === 'BASELINE') return [] // printed before Loupe: no slip, no number of Loupe's
+  const stopped = guardStops() && row.strip.ownerCancel
+  if (row.mark === 'BASELINE' && !stopped) return [] // printed before Loupe: no slip, no number of Loupe's
   const at = now.toISOString(), printed = Date.parse(row.printed_at)
   // The parcel has left (RULES §0): never cancel its number now; only check the number it left with.
   if (fresh.fulfillmentStatus === 'FULFILLED' || sentSince(fresh, printed).length) {
     const alerts = compare(row, fresh, Math.max(printed, Date.parse(ctx.compareFrom)))
     if (fresh.fulfillmentStatus !== 'FULFILLED') return alerts
-    if (guardStops() && row.strip.ownerCancel) alerts.unshift({ do: 'drop', reason: 'fulfilled' })
+    if (stopped) alerts.unshift({ do: 'drop', reason: 'fulfilled' })
     return [...alerts, { do: 'settle', at }]
   }
-  const live = liveNumbers(row.strip), riders = row.riders ?? []
+  const live = liveNumbers(row.strip), riders = stopped ? [] : row.riders ?? []
   // A rider already fulfilled with this parcel's number (the Shopify app, one order at a time): the parcel has left too.
   const leftWith = new Set(riders.flatMap(r => (r.order ? sentSince(r.order, printed) : []).flatMap(f => f.tracking.map(info => clean(info.number)))))
   if (live.some(n => leftWith.has(clean(n.number)))) return gone(fresh) ? [{ do: 'drop', reason: 'cancelled' }, { do: 'settle', at }] : []
@@ -190,14 +191,14 @@ export function react(row: WatchRow, fresh: FlowOrder, now: Date, ctx: WatchCont
   // D215 partner round 5, item e: with AUTO_FULFIL on there is no hand-over scan to say "Cancelled, take its items out" (R7.7), so
   // a printed rider cancelled before it left is told at once, at any hour (inside the departure window with the line for a parcel gone).
   // Ruling 5 (c, owner, 16 Dec): no piece is taken out of a clubbed parcel, and a cancelled order's pieces must not ship: the whole parcel waits.
-  const rides = row.strip.ridesOn, told: Action[] = ctx.autoFulfil && rides && !live.length && cancelledUnsent(fresh) ? [{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:cancelled`, headline: `${row.order_name} was cancelled and is packed in Qimati${rides.order}'s parcel (${rides.number}).`, lines: ['Keep the whole parcel back.', ...(lateHold(rides.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : []), 'Ask the owner.'], orders: [row.order_number] } }] : []
+  const rides = !stopped && row.strip.ridesOn, told: Action[] = ctx.autoFulfil && rides && !live.length && cancelledUnsent(fresh) ? [{ do: 'alert', alert: { kind: 'hold_after_cutoff', key: `hold_after_cutoff:${row.order_number}:${windowDay(now)}:cancelled`, headline: `${row.order_name} was cancelled and is packed in Qimati${rides.order}'s parcel (${rides.number}).`, lines: ['Keep the whole parcel back.', ...(lateHold(rides.courier, undefined, now) ? ['If the parcel has already left, tell the owner.'] : []), 'Ask the owner.'], orders: [row.order_number] } }] : []
   if (gone(fresh)) return [...cancel('cancelled'), { do: 'drop', reason: 'cancelled' }, ...club, ...(cancelledUnsent(fresh) ? handOver(row) : []), ...told, ...(club.length ? [] : [{ do: 'settle', at } as Action])]
   if (heldReason(fresh)) { // R4.1, R3.8: a carrying order too; its riders wait with it
     // Ruling 5 (owner, 16 Dec 22:30), AUTO_FULFIL on: no piece is taken out of a clubbed parcel; its newest order (the highest order
     // number among its carrier and riders) decides for it all. An older order held while the newest goes is cancelled, told and
     // marked in nothing: the parcel goes complete, P3's job releasing that hold. A rider's parcel unknown: it is told as the newest.
     // Holds only (lead, 16 Dec): an order not fully paid does not ship (R1.3) and keeps the rules from before, the alerts too.
-    const on = row.strip.ridesOn, rider = !!on && !live.length, hold = !!holdReason(fresh) && PAID.has(fresh.financialStatus)
+    const on = !stopped && row.strip.ridesOn, rider = !!on && !live.length, hold = !!holdReason(fresh) && PAID.has(fresh.financialStatus)
     const clubbed = !!ctx.autoFulfil && hold && (rider || (live.length > 0 && (riders.length > 0 || row.strip.with.length > 0)))
     const top = Math.max(...(rider ? row.parcelOrders ?? [row.order_number] : [row.order_number, ...riders.map(r => r.order_number)]))
     if (clubbed && top > row.order_number) {

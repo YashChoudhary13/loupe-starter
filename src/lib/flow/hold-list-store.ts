@@ -4,18 +4,18 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { serverEnv } from '@/lib/env'
 import { num } from '@/lib/slips/plan'
-import { holdList, ownerLine, holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
+import { holdList, ownerLine, underlying, holdListDueNow, type HoldList, type HoldListDeps, type HoldListStore, type HoldRow, type HoldSlip } from './hold-list'
 import { gapOf } from './last-check'
 import { holdListCheck, loadCheck } from './last-check-store'
 import { ownerCancelsIn } from './owner-cancel'
 
 /** `hold_lists` and the slip rows the hold list reads (D197). One list per shop and day. */
 const FIELDS = 'id,day,rows,printed_at,printed_by,auto_printed_at,checked_at,checked_by'
-const GUARDED_FIELDS = `${FIELDS},owner_unread`
+const GUARDED_FIELDS = `${FIELDS},owner_unread,warning_printed_at`
 const READ_FAILED = 'The hold list could not be read. Reload and try again.'
 const shop = () => new ShopifyClient().config.storeDomain
-interface Raw { owner_unread?: boolean; id: string; day: string; rows: HoldRow[]; printed_at: string | null; printed_by: string | null; auto_printed_at: string | null; checked_at: string | null; checked_by: string | null }
-const toList = (raw: Raw): HoldList => ({ id: raw.id, day: raw.day, rows: raw.rows, printedAt: raw.printed_at, printedBy: raw.printed_by, autoPrintedAt: raw.auto_printed_at, checkedAt: raw.checked_at, checkedBy: raw.checked_by })
+interface Raw { warning_printed_at?: string | null; owner_unread?: boolean; id: string; day: string; rows: HoldRow[]; printed_at: string | null; printed_by: string | null; auto_printed_at: string | null; checked_at: string | null; checked_by: string | null }
+const toList = (raw: Raw): HoldList => ({ ...(raw.warning_printed_at ? { warningPrinted: true as const } : {}), id: raw.id, day: raw.day, rows: raw.rows, printedAt: raw.printed_at, printedBy: raw.printed_by, autoPrintedAt: raw.auto_printed_at, checkedAt: raw.checked_at, checkedBy: raw.checked_by })
 // A failed window read must survive the cron-to-PC handoff, even on an otherwise empty list.
 // Complete only the missing labels once. Never rebuild the ordinary holds from later orders.
 async function completeWindow(list: HoldList, persist: boolean): Promise<HoldList> {
@@ -52,9 +52,9 @@ async function refreshOwners(list: HoldList): Promise<HoldList> {
     const stop = strip.ownerCancel
     if (stop && !labels.has(stop.number)) {
       labels.add(stop.number)
-      return [line, { ...row, number: stop.number, reason: stop.note, replacement: undefined }]
+      return [line, { ...row, orderName: `Qimati${stop.parcel ?? num(row.orderName)}`, members: strip.ownerMembers, number: stop.number, reason: stop.note, replacement: undefined }]
     }
-    return !stop && row.held ? [line, row.held] : [line]
+    return !stop ? [line, ...underlying(row)] : [line]
   }) }
 }
 
@@ -62,7 +62,7 @@ async function refreshOwners(list: HoldList): Promise<HoldList> {
  * nothing (the check's own alert went to the owner and the team). Off: the list as it always was. */
 async function withGap(raw: Raw, mode: 'read' | 'recover' | 'made'): Promise<HoldList> {
   let list = toList(raw)
-  if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.flatMap(row => row.section !== 'owner' ? [row] : row.held ? [row.held] : []) }
+  if (!serverEnv.ownerCancel) list = { ...list, rows: list.rows.flatMap(row => row.section !== 'owner' ? [row] : underlying(row)) }
   else if (mode === 'made' && raw.owner_unread) list.ownerUnread = true
   else {
     try {
@@ -83,7 +83,7 @@ async function load(day: string, mode: 'read' | 'recover' = 'read'): Promise<Hol
   return data ? withGap(data as Raw, mode) : null
 }
 /** Sets `<what>_at` (and `<what>_by`) only while empty, so the first print, the PC's one copy and the first press are the ones kept. */
-async function markOnce(day: string, what: 'printed' | 'auto_printed' | 'checked', by: string | null): Promise<boolean> {
+async function markOnce(day: string, what: 'printed' | 'auto_printed' | 'warning_printed' | 'checked', by: string | null): Promise<boolean> {
   const { data, error } = await supabaseServer().from('hold_lists').update({ [`${what}_at`]: new Date().toISOString(), ...(by ? { [`${what}_by`]: by } : {}) })
     .eq('shop_domain', shop()).eq('day', day).is(`${what}_at`, null).select('id')
   if (error) throw new Error(`The hold list could not be marked ${what.replace('_', ' ')}. Try again.`)
@@ -104,6 +104,7 @@ export const holdListStore: HoldListStore = {
   },
   markPrinted: (day, by) => markOnce(day, 'printed', by),
   markAutoPrinted: day => markOnce(day, 'auto_printed', null),
+  markWarningPrinted: day => markOnce(day, 'warning_printed', null),
   markChecked: (day, by) => markOnce(day, 'checked', by),
   async record(listId, event, detail, by) {
     const { error } = await supabaseServer().from('events').insert({ entity_type: 'hold_list', entity_id: listId, event, detail, actor: by })

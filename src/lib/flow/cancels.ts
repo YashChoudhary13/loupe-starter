@@ -28,13 +28,14 @@ export interface CancelInput { orderId: string; orderNumber: number; courier: Co
   note?: string
   resolved?: boolean
   readAt?: string
+  members?: Record<string, number>
   checks?: Record<string, 'fulfilled' | 'unfulfilled'>
   /** Re-check 4: the orders riding on this number, named by the kept-number alert. */
   riders?: readonly number[]
   /** Re-check 4: a print request's deadline (epoch ms); `lateChange`'s courier read stops there, as the release's does. */
   until?: number }
 /** 'morning', 'unread' (D215 seam C): not cancelled, nothing moved; the page that wanted it waits (`WAITS`, react.ts). */
-export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread' | 'busy' | 'printing' | 'sent' | 'reconciled' | `verify:${string}` | `reference:${string}` | `club:${string}`
+export type CancelAnswer = 'requested' | 'already' | 'unknown' | 'kept' | 'morning' | 'unread' | 'busy' | 'printing' | 'sent' | 'reconciled' | `verify:${string}` | `reference:${string}` | `${'busy' | 'sent' | 'printing' | 'changed'}:${number}`
 const WHY: Readonly<Record<CancelReason, string>> = { address: 'its address changed', courier: 'its courier changed', cancelled: 'it was cancelled in Shopify', club: 'a club rule moved it', rebook: 'a club rule moved it', hold: 'it was put on hold', stale: 'its booking was replaced', owner: 'the owner cancelled its DTDC booking' }
 export function ownerNote(value: unknown): string | null {
   const note = typeof value === 'string' ? value.replace(/^ +| +$/g, '') : ''
@@ -79,10 +80,10 @@ export async function requestCancel(input: CancelInput): Promise<CancelAnswer> {
 }
 async function queue(input: CancelInput): Promise<CancelAnswer> {
   const { data, error } = await supabaseServer().rpc('flow_request_cancel', { p_shop: shop(), p_order_id: input.orderId, p_order_number: input.orderNumber, p_courier: input.courier, p_number: input.number, p_reason: input.reason, p_by: input.by, ...(input.reason === 'owner' ? {
-    p_note: ownerNote(input.note), p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
+    p_note: ownerNote(input.note), p_members: input.members, p_read_at: input.readAt, p_resolved: input.resolved === true, p_checks: input.checks ?? {},
   } : {}) })
   if (!error && input.reason === 'owner' && (data === 'busy' || data === 'printing' || data === 'sent' ||
-    (typeof data === 'string' && /^(club:\d+(,\d+)*$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer
+    (typeof data === 'string' && /^((busy|sent|printing|changed):\d+$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer
   const reconciled = input.reason === 'owner' && data === 'reconciled'
   if (error || (!reconciled && data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
   if (reconciled || data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)

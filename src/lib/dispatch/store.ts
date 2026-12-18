@@ -268,8 +268,8 @@ export function supabasePushStore(): PushStore {
         p_now: now.toISOString(), p_order_id: item?.order_id ?? source, p_source: source ?? null, p_number: number, p_carrier: carrier, p_boxes: [...boxes] })
       if (!error && (data === 'claimed' || data === 'busy')) return data
       if (!error && data === 'blocked') return { blocked: 'This booking was cancelled or changed. Do not send this parcel. Check Dispatch.' }
-      const stopped = !error && typeof data === 'string' && /^(stop|label):(\d+):(.+)$/.exec(data)
-      if (stopped) return { blocked: stopWords(Number(stopped[2]), stopped[3], stopped[1] === 'label') }
+      const stopped = !error && typeof data === 'string' && /^(stop|label):(\d+):(?:(\d+):)?(.+)$/.exec(data)
+      if (stopped) return { blocked: stopWords(Number(stopped[2]), stopped[4], stopped[1] === 'label', Number(stopped[3] ?? 0)) }
       // No mutation follows an unconfirmed claim. If the RPC committed, release just that request.
       if (item && requestId) await finishAttempt(item.id, requestId, null)
       throw new Error('The push could not be started. Try again.')

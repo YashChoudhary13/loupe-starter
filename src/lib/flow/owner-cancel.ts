@@ -8,35 +8,35 @@ import { istDay } from './day'
 import { ownerNote, type CancelState } from './cancels'
 import { listDue, windowOpens } from './hold-list'
 
-export interface OwnerCancel { order_id: string; order_number: number; number: string; note: string; state: CancelState; created_at: string }
+export interface OwnerCancel { members?: number[]; order_id: string; order_number: number; number: string; note: string; state: CancelState; created_at: string }
 const shop = () => new ShopifyClient().config.storeDomain
 const failed = 'The cancelled bookings could not be read. Try again.'
-const cancels = () => supabaseServer().from('number_cancels').select('order_id,order_number,courier,number,reason,note,state,created_at')
+const cancels = (window = false) => supabaseServer().from('number_cancels').select('order_id,order_number,courier,number,reason,note,state,created_at,members', window ? { count: 'exact' } : {})
   .eq('shop_domain', shop()).order('created_at', { ascending: false })
 
 /** D222: the request takes the label out of use immediately, including while the courier call is due. */
 export async function ownerCancelsIn(day: string): Promise<OwnerCancel[]> {
   const opens = windowOpens(day)
-  const { data, error } = await cancels().eq('reason', 'owner').eq('courier', 'DTDC')
+  const { data, error, count } = await cancels(true).eq('reason', 'owner').eq('courier', 'DTDC')
     .gte('created_at', new Date(opens).toISOString()).lt('created_at', new Date(opens + 86_400_000).toISOString())
-  if (error) throw new Error(failed)
+  if (error || (count != null && count !== data?.length)) throw new Error(failed)
   return data ?? []
 }
 
 /* After Change courier the old label still carries its own reason. */
-export async function ownerCancelFor(orderId: string, number: string): Promise<OwnerCancel | null> {
+export async function ownerCancelFor(orderId: string, number: string, member?: number): Promise<OwnerCancel | null> {
   if (!serverEnv.ownerCancel) return null
-  const { data, error } = await cancels().eq('order_id', orderId).eq('number', number)
+  const { data, error } = await cancels().eq('number', number)
     .eq('reason', 'owner').eq('courier', 'DTDC').maybeSingle()
   if (error) throw new Error(failed)
-  return data && ownerNote(data.note) ? data : null
+  return data && (data.order_id === orderId || (member && data.members?.includes(member))) && ownerNote(data.note) ? data : null
 }
 
-export async function ownerCancelNote(row: SlipPrintRow, number?: string): Promise<string | null> {
+export async function ownerCancelNote(row: SlipPrintRow, number?: string): Promise<{ note: string; members?: number[] } | null> {
   if (!serverEnv.ownerCancel) return null
-  if (!number || number === row.strip.ownerCancel?.number) return row.strip.ownerCancel?.note ?? null
+  if (!number || number === row.strip.ownerCancel?.number) return row.strip.ownerCancel ? { note: row.strip.ownerCancel.note, members: row.strip.ownerMembers } : null
   if (!row.strip.tracking?.cancelled?.includes(number)) return null
-  return (await ownerCancelFor(row.order_id, number))?.note ?? null
+  return ownerCancelFor(row.order_id, number)
 }
 
 /** Check after commit, including a request that crossed the cutoff. The alert key survives a lost response. */
@@ -66,7 +66,8 @@ async function warn(order: number, number: string, note: string, correction = fa
       .eq('shop_domain', shop()).eq('order_number', order).maybeSingle()
     if (error || !data) throw new Error('The current booking could not be checked.')
     const active = (data.strip as SlipPrintRow['strip']).ownerCancel?.number
-    if (active === number) headline = `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
+    correction = active !== number
+    if (!correction) headline = `Qimati${order}: DTDC booking ${number} cancelled (${note}). Stop active. Take it out of the packed stack.`
   }
   const key = `${correction ? 'owner_cancel_reversed' : 'owner_cancel_late'}:${number}`
   const result = await raiseAlert({ kind: 'owner_cancel_late', key, orders: [order], headline })

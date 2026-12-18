@@ -8,7 +8,7 @@ import { againLine, bookedNumbers, leftWith } from '@/lib/flow/parcel-actions'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, separateStop, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, separateBooking, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
@@ -42,7 +42,7 @@ export interface ScanDeps extends PushDeps {
   liveSlips(number: string): Promise<LinedSlipRow[]>
   /** Slip rows that list this number as cancelled. */
   cancelledSlips(number: string): Promise<SlipPrintRow[]>
-  ownerCancelNote?(row: SlipPrintRow, number?: string): Promise<string | null>
+  ownerCancelNote?(row: SlipPrintRow, number?: string): Promise<{ note: string; members?: number[] } | null>
   /** Slip rows holding this number as a further box or a re-send (D199, R5.5, R5.6), with their stored lines. Asked only
    * when the number is no slip's own and not cancelled, so a parcel of one box never asks it. */
   extraSlips(number: string): Promise<LinedSlipRow[]>
@@ -146,9 +146,9 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
  * waves (what needs only the number, then what needs the slip, then the partners), each wave side by side; the checks
  * run in the same order as one by one, with the same answers. */
 async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early> {
-  const cancelled = (row: SlipPrintRow, note: string): Early => ({
+  const cancelled = (row: SlipPrintRow, stop: { note: string; members?: number[] }): Early => ({
     code: 'cancelled_number', detail: { order: row.order_name },
-    outcome: bookingStop(stopWords(row.order_number, note, true), number, row.order_name),
+    outcome: bookingStop(stopWords(stop.members?.[0] ?? row.strip.ownerCancel?.parcel ?? row.order_number, stop.note, true, (stop.members?.length ?? 1) - 1), number, row.order_name),
   })
   const order = orderScan(number)
   if (order) {
@@ -183,9 +183,9 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
     }
     const active = stoppedOrder([gone])
     if (active) return { code: 'cancelled_number', outcome: bookingStop(active, number, gone.order_name) }
-    // Where the order went: the parcel it rides on (R3.3), else a live slip whose `with` lists it.
+    // A cancelled booking is evidence of a separate parcel. Only a real ride can name its new carrier under the guard.
     const rides = ridesOnOf(gone)
-    const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)
+    const carrier = rides ? (await deps.slipsByNumbers([rides.order]))[0] : guardStops() ? undefined : (await deps.slipsListing(gone.order_number)).find(row => row.order_id !== gone.order_id)
     const now = rides ? { name: carrier?.order_name ?? `Order ${rides.order}`, number: rides.number } : carrier ? { name: carrier.order_name, number: carrier.strip.tracking!.number } : null
     const travels = now ? ` ${gone.order_name} now travels with ${now.name} (${now.number}).` : ''
     return { code: 'cancelled_number', detail: { order: gone.order_name, travels_with: now?.name ?? null }, outcome: stop('This number was cancelled. Do not send this parcel with this slip.', number, gone.order_name, [{ orderName: gone.order_name, tone: 'red', say: `It was ${gone.order_name}'s number.${travels}` }]) }
@@ -236,7 +236,7 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
       }),
       ...riders.map(row => ({ number: row.order_number, rows: [row], heldAtPrint: false, rider: true })),
     ]
-    const partners = guardStops() ? named.filter(p => p.rider || p.rows.length !== 1 || !separateStop(p.rows[0], slip.order_number, number, p.heldAtPrint)) : named
+    const partners = guardStops() ? named.filter(p => p.rider || p.rows.length !== 1 || !separateBooking(p.rows[0], slip.order_number, number, p.heldAtPrint)) : named
     const ids = partners.flatMap(item => (item.rows.length === 1 ? [item.rows[0].order_id] : []))
     return {
       partners, ids,

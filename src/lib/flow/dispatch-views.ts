@@ -156,7 +156,7 @@ async function handWork(now: Date) {
 }
 
 function stopLines(slips: DaySlip[]) {
-  return serverEnv.ownerCancel ? { stopped: slips.flatMap(slip => stopLine(slip) ?? []) } : {}
+  return serverEnv.ownerCancel ? { stopped: [...new Set(slips.flatMap(slip => stopLine(slip) ?? []))] } : {}
 }
 
 /** Every alert but the good news is red until someone marks it. */

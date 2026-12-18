@@ -161,6 +161,7 @@ describe('one print a day', () => {
     vi.stubEnv('OWNER_CANCEL', 'guard')
     try {
       const w = world([O(201), O(202)], [S(201), S(202, { heldWith: [201], ...live() }, null, 'CLUB')])
+      w.deps.markWarningPrinted = async () => true
       w.deps.ownerCancels = async () => { throw new Error('unread') }
       const paper = await printHoldList(IST('16:31'), 'pc', w.deps, { auto: true })
       expect(names(paper.rows)).toEqual([201, 202])

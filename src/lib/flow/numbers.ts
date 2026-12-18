@@ -3,6 +3,7 @@ import type { CourierId } from '@/lib/couriers/types'
 import { addressKey } from '@/lib/slips/dtdc'
 import { item } from '@/lib/slips/plan'
 import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
+import { guardStops } from './owner-stop'
 import type { PageLine } from './types'
 
 /** Which numbers a slip row holds, which number its parcel travels on, and the references of new bookings (D192); what
@@ -19,6 +20,7 @@ export function liveNumbers(strip: SlipStrip): HeldNumber[] {
  * order it rides on (R3.3). null = Loupe assigned none (D tracking, Tirupati, India Post, International, roll sticker,
  * a held or red slip). */
 export function assignedNumber(strip: SlipStrip): HeldNumber | null {
+  if (guardStops() && strip.ownerCancel) return null
   const courier = strip.tracking?.courier ?? 'DTDC', resent = strip.tracking?.resent?.at(-1)
   if (resent) return { courier: resent.courier ?? courier, number: resent.number }
   if (strip.tracking?.number) return { courier, number: strip.tracking.number }

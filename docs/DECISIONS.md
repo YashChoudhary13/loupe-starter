@@ -5785,15 +5785,21 @@ page, authenticated actor (`agent`) and time in `cancel.reference_resolved`. If 
 stays red, open Print slips and press **Retry** on that page. Let the stopped page clear before using
 Change courier.
 
-Only a parcel that is alone can be stopped. Under lock, refuse any other order listed in the slip’s
-`with` or `heldWith`, any rider on the X, and any other unsettled slip pointing to this parcel through
-`parcelOf` or `ridesOn`. Even an old listing, another booking or evidence of packing apart cannot
-clear the refusal. Put the orders on hold in Shopify instead. A stopped order cannot host a later join.
+Stop the whole parcel. Send any member's order number with the carrier's X. The carrier comes first in
+the answer's `members`, then the other order numbers in ascending order. Include every slip whose
+`ridesOn` points to that order or X, plus each unbooked order in the carrier's `with` or `heldWith`.
+A separate booking or a ride elsewhere takes precedence over a stale list. `parcelOf` alone adds nobody.
+Read Shopify for each member. Lock all proposed slips in `order_id` order, check membership again and
+refuse the whole request if it changed, a slip is missing or any member fails a check. Record one cancel
+and the same roster on every slip. Each non-carrier's `ownerCancel.parcel` names the carrier. Leave
+`ridesOn` intact. Later orders plan without stopped members. QC reads stops afresh.
 
-Loupe never fulfils a stopped order. Every dispatch path checks the parcel under lock, including riders
-a scan will add later. An old list on **another** carrier does not itself make the stopped order a rider.
-When its own slip proves it travels apart, the scan excludes that stopped order and can send the carrier.
-QC reuses its open-order cache and reads stops afresh.
+Loupe never fulfils a stopped member. A listed order with its own live number, cancelled-number history
+or waiting first, release, address, club or courier page travels separately. Only an explicit ride can
+put a previously booked order back in a box. A scan checks the ride against both carrier and label
+and repeats the check under the claim lock. This also covers the gap after Change courier, before
+the replacement prints. With the switch unset the ordinary address-cancellation gap reproduced at
+5d375c4 remains (see `tests/owner-gap.test.ts`). Fixing it outside the guard is a separate decision.
 
 If the scan excludes a staged partner, ungroup the named row on the Hand list and scan again. This
 keeps the claim's full membership check. With the switch unset, confirming sends the carrier and leaves
@@ -5805,18 +5811,21 @@ definite pre-send refusal closes only its own attempt. Finished groups release u
 After ten minutes the cancel route can reconcile open attempts. It reads Shopify again for the order and
 each actual send target, checks the same requests under lock and reports reconciliation in the response.
 The same transaction records each reconciled request ID and outcome in `cancel.attempts_reconciled`.
-A failed read or ambiguous fulfilment leaves the attempt open. A club or extra box still prevents a stop.
+A failed read or ambiguous fulfilment leaves the attempt open. An extra box still prevents a stop.
 
 The stop and permanent cancelled-number history are saved together. Pages and reprints show the instruction
-without a label and follow the usual paper and In progress rules. Day and Hand list show the stop separately
-from work to type. Only an admin using Change courier clears the stop and queues a new page atomically.
+without a label and follow the usual paper and In progress rules. Day, Hand list and the hold list show
+one stop per parcel, naming the original members even if some have since left. Only an admin using
+Change courier on the carrier clears every stop and queues one page. The same transaction records
+`cancel.reversed` with the actor, old X, members, courier, acknowledgement and page. Existing riders
+stay with the carrier for the replacement.
 The cancel row keeps pickup evidence for that exact order and X from the morning check and the worker's
 settlement. Change courier requires confirmation for that X if DTDC has or had the parcel or the cancel
 is still due, working or tracking. It also requires confirmation if retries run out or DTDC tracking
 never reports the number as cancelled. This includes a number still shown as booked.
 The owner can also fulfil outside Loupe. Day counts the outside fulfilment under Shopify’s courier
-and lists active stops under Needs action. The watcher drops waiting pages and settles the slip,
-and the morning job closes its office alert.
+and lists active stops under Needs action. Each fulfilled member settles independently. The watcher
+drops its waiting pages and the morning job closes its office alert. The rest stay stopped.
 
 The safety list keeps every X stopped in its window, including multiple labels for one order. A reversal
 counts as one old label to remove. With protections enabled, count distinct held parcels even on lists
@@ -5828,16 +5837,18 @@ warning once at the top, even on an empty list.
 
 > Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.
 
-If the window read failed during creation, `hold_lists.owner_unread` keeps the missing labels due for
-recovery without rebuilding the ordinary holds. Leave the office PC’s automatic print due until the
-read succeeds. Do not confirm an unread list. With protections enabled, compare the rows shown in
-Dispatch with the same read used for the check. If any instruction changed, record nothing and show
-the fresh list for another confirmation.
+Treat a truncated window as unread. If the read failed during creation, `hold_lists.owner_unread`
+keeps the missing labels due for recovery without rebuilding the ordinary holds. The office PC claims
+one warning copy per day through `warning_printed_at`. Leave the complete automatic print due until
+the read succeeds. Do not confirm an unread list. With protections enabled, compare the rows shown
+in Dispatch with the same read used for the check. If any instruction changed, record nothing and
+show the fresh list for another confirmation.
 
 From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
 applies. The route tries immediately. The three-minute number-cancels job recovers missing alerts across
 days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
-or a late alert exists, even if delivery is pending. A later stop or hold can still apply. The correction reads
+or a late alert exists, even if delivery is pending. If recovery first sees the stop after reversal, use
+the same `owner_cancel_reversed` key immediately. A later stop or hold can still apply. The correction reads
 
 > Qimati&lt;n&gt;: old label &lt;number&gt; is cancelled; take it off. Follow the current slip and the hold list.
 

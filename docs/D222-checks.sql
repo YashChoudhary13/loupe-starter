@@ -56,58 +56,90 @@ with batch as (
 insert into public.slip_prints (batch_id, shop_domain, order_id, order_name, order_number, mark, strip)
 select batch.id, 'd222-r5', 'gid://shopify/Order/' || n, 'Qimati' || n, n, 'PACK', s::jsonb
 from batch cross join (values
-  (1, '{"tracking":{"number":"X123457"},"ridesOn":{"order":2,"number":"X123456"}}'),
-  (2, '{"tracking":{"number":"X123456"},"with":[{"number":1,"status":"HOLD"}],"heldWith":[1]}'),
+  (1, '{"ridesOn":{"order":2,"number":"X111111"}}'),
+  (2, '{"tracking":{"number":"X123456"},"with":[{"number":3},{"number":6},{"number":6}],"heldWith":[7]}'),
   (3, '{"tracking":{"number":"X123458"}}'),
-  (4, '{"tracking":{"number":"X123459"}}')
+  (4, '{"tracking":{"number":"X123459"}}'),
+  (5, '{"ridesOn":{"order":9,"number":"X123456"}}'),
+  (6, '{}'), (7, '{}')
 ) slips(n,s);
 
 insert into public.order_flow_state (shop_domain,key,value)
 values ('d222-r5','tracked:picked','{"parcels":["2:X123456","3:X111111","4:X123458"]}');
 
--- B1 and B2: neither an old listing nor the ordinary snapshot can lead to a stopped carrier.
+-- Both kinds of reverse link, with and heldWith, but never the separately booked 3.
+select array_agg(order_number order by carrying desc, order_number) = array[2,1,5,6,7] as unit
+  from public.flow_owner_unit('d222-r5','X123456');
+-- A stale preflight is refused under the locks. No partial stop.
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'unknown' as changed;
 savepoint club;
-update public.slip_prints set strip = '{}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as older_hold_blocks;
-insert into public.hold_lists (shop_domain,day,rows,made_by)
-values ('d222-r5',current_date,'[{"section":"window","orderName":"Qimati1","parcel":2}]','test');
-update public.slip_prints set strip = strip - 'with' where shop_domain = 'd222-r5' and order_number = 2;
-update public.slip_prints set strip = '{"apart":[2],"tracking":{"number":"X123457"}}', settled_at = now()
-  where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as held_list_alone_blocks;
-update public.slip_prints set strip = (strip - 'heldWith') || '{"with":[{"number":9},{"number":1},{"number":2},{"number":1}]}'
-  where shop_domain = 'd222-r5' and order_number = 2;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1,9' as listed_even_if_missing;
+update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 6;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'changed:6' as settled;
+update public.slip_prints set settled_at = null where shop_domain = 'd222-r5' and order_number = 6;
+insert into public.slip_pages (shop_domain,order_id,order_number,kind,state,booking_ref,created_by)
+values ('d222-r5','gid://shopify/Order/1',1,'added','working','Qimati1-2','test');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'printing:1' as printing;
+update public.slip_pages set state = 'dropped' where shop_domain = 'd222-r5';
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'printing:1' as recent_reference;
+update public.slip_pages set booking_asked_at = now() - interval '31 minutes' where shop_domain = 'd222-r5';
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'reference:1:Qimati1-2' as unresolved;
+update public.slip_pages set booking_ref = null where shop_domain = 'd222-r5';
+savepoint recent;
+insert into public.dispatch_send_attempts(request_id,shop_domain,order_id,members,number)
+values ('00000000-0000-0000-0000-000000000003','d222-r5','gid://shopify/Order/7',array['gid://shopify/Order/7'],'X999999');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'busy:7' as busy;
+rollback to recent;
+insert into public.dispatch_send_attempts(request_id,shop_domain,order_id,members,number,started_at)
+values ('00000000-0000-0000-0000-000000000003','d222-r5','gid://shopify/Order/7',array['gid://shopify/Order/7'],'X999999',now() - interval '11 minutes');
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') like 'verify:%' as verify;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}', p_checks => '{"00000000-0000-0000-0000-000000000003":"fulfilled"}') = 'sent:7' as sent;
 select count(*) = 0 as no_stop from public.number_cancels where shop_domain = 'd222-r5';
-select not (strip ? 'ownerCancel') and strip->'tracking'->>'number' = 'X123456' as unchanged
-  from public.slip_prints where shop_domain = 'd222-r5' and order_number = 2;
+select count(*) = 0 as unchanged from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
 rollback to club;
 
--- Reverse links alone suffice, even when the rider has a live number of its own.
-update public.slip_prints set strip = strip - 'with' - 'heldWith' where shop_domain = 'd222-r5' and order_number = 2;
-update public.slip_prints set strip = '{"ridesOn":{"order":9,"number":"X123456"}}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as ride_number_blocks;
-update public.slip_prints set strip = '{"ridesOn":{"order":2,"number":"X111111"}}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as ride_order_blocks;
-update public.slip_prints set strip = '{"parcelOf":2,"tracking":{"number":"X123457"}}' where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'club:1' as parcel_blocks;
-update public.slip_prints set settled_at = now() where shop_domain = 'd222-r5' and order_number = 1;
-select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup') = 'requested' as alone;
-update public.slip_prints set settled_at = null, strip = '{"with":[{"number":3}],"tracking":{"number":"X123457"}}'
-  where shop_domain = 'd222-r5' and order_number = 1;
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/2',2,'DTDC','X123456','owner','agent','Pickup',
+  p_members => '{"gid://shopify/Order/2":2,"gid://shopify/Order/1":1,"gid://shopify/Order/5":5,"gid://shopify/Order/6":6,"gid://shopify/Order/7":7}') = 'requested' as stopped;
+select count(*) = 1 and bool_and(order_number = 2 and members = array[2,1,5,6,7]) as one_cancel
+  from public.number_cancels where shop_domain = 'd222-r5';
+select count(*) = 5 and count(distinct strip->'ownerCancel'->>'at') = 1
+  and bool_and(strip->'ownerMembers' = '[2,1,5,6,7]' and strip->'ownerCancel' @> '{"number":"X123456","note":"Pickup"}'
+    and case when order_number = 2 then not (strip->'ownerCancel' ? 'parcel') and strip->'tracking'->>'number' = ''
+      and strip->'tracking'->'cancelled' ? 'X123456' else strip->'ownerCancel'->>'parcel' = '2' end) as all_stopped
+  from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
+select strip = '{"tracking":{"number":"X123458"}}' as own_booking_untouched
+  from public.slip_prints where shop_domain = 'd222-r5' and order_number = 3;
+select public.flow_claim_tracking('d222-r5',gen_random_uuid(),gen_random_uuid(),now(),order_id,null,'D123456','DTDC','{}',array[order_id])
+  = 'stop:2:4:Pickup' as each_hand_refused from public.slip_prints where shop_domain = 'd222-r5' and strip ? 'ownerCancel';
+do $$
+begin
+  perform public.flow_owner_change('d222-r5','gid://shopify/Order/1',1,'X123456','DTDC','test','X123456');
+  raise exception 'unexpected rider change';
+exception when raise_exception then
+  if sqlerrm <> 'The cancellation changed' then raise; end if;
+end $$;
 -- A later join cannot make a stopped order host another parcel.
 do $$
 begin
-  perform public.flow_owner_patch('d222-r5','gid://shopify/Order/1','{"parcelOf":2}',null);
+  perform public.flow_owner_patch('d222-r5','gid://shopify/Order/4','{"parcelOf":2}',null);
   raise exception 'unexpected join';
 exception when raise_exception then
   if sqlerrm <> 'Owner cancelled this booking' then raise; end if;
 end $$;
-select not (strip ? 'parcelOf') as no_join from public.slip_prints where shop_domain = 'd222-r5' and order_number = 1;
+select not (strip ? 'parcelOf') as no_join from public.slip_prints where shop_domain = 'd222-r5' and order_number = 4;
 -- An old list on another carrier is not itself a ride.
 select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123458','owner','agent','Pickup') = 'requested' as queued;
 select not public.flow_owner_pickup('d222-r5','gid://shopify/Order/3','X123458') as no_cross_match;
 
+-- Make these two pre-cutoff, independent of the clock of the test run.
+update public.number_cancels set created_at = (current_date + time '10:00') at time zone 'Asia/Kolkata'
+  where shop_domain = 'd222-r5';
 -- Remove the rolling cache. A non-pickup settlement must not erase an earlier positive.
 update public.order_flow_state set value = '{"parcels":[]}' where shop_domain = 'd222-r5' and key = 'tracked:picked';
 update public.number_cancels set state = 'done', done_at = now() where shop_domain = 'd222-r5' and order_number = 2;
@@ -142,6 +174,18 @@ values ('d222-r5',current_date,'[{"section":"owner","orderName":"Qimati3","numbe
 insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
 values ('d222-r5','owner_cancel_late','owner_cancel_late:X123456','Stop active',array['team']);
 select public.flow_owner_change('d222-r5','gid://shopify/Order/2',2,'X123456','DTDC','test','X123456') is not null as acknowledged;
+select count(*) = 5 and bool_and(not (strip ?| array['ownerCancel','ownerMembers'])) as cleared_together
+  from public.slip_prints where shop_domain = 'd222-r5' and order_number in (2,1,5,6,7);
+select strip->'ownerCancel'->>'number' = 'X123458' as separate_stop_remains
+  from public.slip_prints where shop_domain = 'd222-r5' and order_number = 3;
+select count(*) = 2 as rides_preserved from public.slip_prints where shop_domain = 'd222-r5'
+  and ((order_number = 1 and strip->'ridesOn' = '{"order":2,"number":"X111111"}')
+    or (order_number = 5 and strip->'ridesOn' = '{"order":9,"number":"X123456"}'));
+select count(*) = 1 and bool_and(e.actor = 'test' and e.detail = jsonb_build_object('number','X123456',
+    'members',array[2,1,5,6,7],'courier','DTDC','acknowledged','X123456','page',p.id)) as reversal_event
+  from public.events e join public.number_cancels c on c.id = e.entity_id
+  join public.slip_pages p on p.shop_domain = c.shop_domain and p.order_id = c.order_id and p.kind = 'courier'
+  where c.shop_domain = 'd222-r5' and c.order_number = 2 and e.event = 'cancel.reversed';
 select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123458','DTDC','test','X123458') is not null as unprinted_change;
 select headline = 'Qimati2: old label X123456 is cancelled; take it off. Follow the current slip and the hold list.' as retry_safe from public.flow_alerts where shop_domain = 'd222-r5';
 select count(*) = 1 and bool_and(number = 'X123456') as one_printed_correction
@@ -178,11 +222,21 @@ from public.flow_missing_owner_alerts('d222-r5') where correction;
 insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
 values ('d222-r5','owner_cancel_late','owner_cancel_reversed:X123459','Corrected',array['team']);
 select count(*) = 0 as late_no_repeat from public.flow_missing_owner_alerts('d222-r5') where correction;
+-- The route never saved the late alert. Recovery sees an already reversed stop once.
+delete from public.flow_alerts where shop_domain = 'd222-r5' and key like '%:X123459';
+select count(*) = 1 and bool_and(correction) as recovered_as_correction from public.flow_missing_owner_alerts('d222-r5') where number = 'X123459';
+insert into public.flow_alerts (shop_domain,kind,key,headline,channels)
+values ('d222-r5','owner_cancel_late','owner_cancel_reversed:X123459','Corrected',array['team']);
+select count(*) = 0 as recovered_once from public.flow_missing_owner_alerts('d222-r5') where number = 'X123459';
 rollback to late_stop;
 
 -- A failed owner read can be stored and retried without replacing an ordinary row.
 savepoint unread;
 update public.hold_lists set owner_unread = true where shop_domain = 'd222-r5' and day = current_date;
+update public.hold_lists set warning_printed_at = now() where shop_domain = 'd222-r5' and day = current_date and warning_printed_at is null;
+with second as (update public.hold_lists set warning_printed_at = now() where shop_domain = 'd222-r5'
+  and day = current_date and warning_printed_at is null returning id)
+select count(*) = 0 as one_warning from second;
 update public.hold_lists set owner_unread = false, rows = rows || '[{"section":"owner","number":"X123459"}]'::jsonb
   where shop_domain = 'd222-r5' and day = current_date and owner_unread;
 select not owner_unread and jsonb_array_length(rows) = 2 and auto_printed_at is null as retryable
@@ -209,6 +263,40 @@ from public.events e join public.number_cancels c on c.id = e.entity_id where c.
   and c.order_number = 4 and e.actor = 'agent' and e.event = 'cancel.attempts_reconciled';
 select count(*) = 1 and bool_and(status = 'failed') as interrupted_closed from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
 rollback to attempts;
+
+-- B1. A's stale list must never authorize B, even with a stale classification at claim.
+savepoint b1;
+update public.slip_prints set strip = strip || '{"with":[{"number":3}]}' where shop_domain = 'd222-r5' and order_number = 4;
+with parcel as (
+  insert into public.dispatch_parcels (shop_domain,tracking_number,carrier,staged_by)
+  values ('d222-r5','X123459','DTDC','test') returning id
+)
+insert into public.dispatch_parcel_orders (parcel_id,shop_domain,order_id,order_name)
+select id,'d222-r5','gid://shopify/Order/4','Qimati4' from parcel;
+-- 3 already has the queued replacement from the reversal above.
+select array_agg(order_number) = array[4] as separate_while_queued from public.flow_owner_unit('d222-r5','X123459');
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'blocked' as queued from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+update public.slip_pages set state = 'dropped' where shop_domain = 'd222-r5' and order_number = 3;
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'blocked' as history_alone from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+update public.slip_prints set strip = jsonb_set(strip,'{tracking,number}','"X123499"') where shop_domain = 'd222-r5' and order_number = 3;
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'blocked' as rebooked from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+select public.flow_request_cancel('d222-r5','gid://shopify/Order/3',3,'DTDC','X123499','owner','agent','Pickup') = 'requested' as stopped_again;
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'stop:3:0:Pickup' as active_stop from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+select public.flow_owner_change('d222-r5','gid://shopify/Order/3',3,'X123499','DTDC','test','X123499') is not null as reversed_again;
+update public.slip_prints set strip = '{}' where shop_domain = 'd222-r5' and order_number = 3;
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'blocked' as page_alone from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+select count(*) = 0 as no_stale_send from public.dispatch_send_attempts where shop_domain = 'd222-r5';
+update public.slip_prints set strip = '{"ridesOn":{"order":4,"number":"X123459"},"tracking":{"cancelled":["X123499"]}}'
+  where shop_domain = 'd222-r5' and order_number = 3;
+select array_agg(order_number order by carrying desc) = array[4,3] as joined_by_ride from public.flow_owner_unit('d222-r5','X123459');
+select public.flow_claim_tracking(shop_domain,id,gen_random_uuid(),now(),order_id,order_id,'X123459','DTDC','{}',
+  array[order_id,'gid://shopify/Order/3']) = 'claimed' as real_ride from public.dispatch_parcel_orders where shop_domain = 'd222-r5';
+rollback to b1;
 
 -- Unrelated staged work stays protected. No attempt until membership matches.
 with parcel as (

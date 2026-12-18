@@ -69,7 +69,7 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
 }
 async function pickupOf(f: ParcelFacts) {
   const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
-  if (!stop) return
+  if (!stop || stop.parcel) return
   const db = supabaseServer()
   const { data: cancel, error: failed } = await db.from('number_cancels').select('state,cancel_confirmed').eq('shop_domain', shop())
     .eq('order_id', f.order.id).eq('reason', 'owner').eq('number', stop.number).single()

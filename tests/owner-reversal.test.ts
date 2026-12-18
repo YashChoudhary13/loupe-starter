@@ -4,7 +4,7 @@ import { holdView } from '@/lib/flow/dispatch-views'
 import { checkHoldList, ensureHoldList, holdFingerprint, holdListDue, holdTotals, printHoldList, type HoldRow } from '@/lib/flow/hold-list'
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { holdListDeps, holdListFor } from '@/lib/flow/hold-list-store'
-import { recoverPackedAlerts } from '@/lib/flow/owner-cancel'
+import { ownerCancelsIn, recoverPackedAlerts } from '@/lib/flow/owner-cancel'
 
 const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), alert: vi.fn() }))
 vi.mock('server-only', () => ({}))
@@ -143,7 +143,7 @@ it('shows and prints the stored instructions if the live slip is missing, and re
 
 it('returns paper after a failed post-stamp read and lets the PC claim the recovered list once', async () => {
   const load = vi.fn(holdListFor)
-  const deps = { ...holdListDeps(), load, record: vi.fn(), markAutoPrinted: vi.fn(async () => true),
+  const deps = { ...holdListDeps(), load, record: vi.fn(), markWarningPrinted: async () => true, markAutoPrinted: vi.fn(async () => true),
     markPrinted: vi.fn(async () => false).mockImplementationOnce(async () => {
       load.mockRejectedValueOnce(new Error('unread'))
       return true
@@ -162,7 +162,7 @@ it('returns paper after a failed post-stamp read and lets the PC claim the recov
 })
 
 it('persists a failed window read through cron, view and automatic print, then fills only the missing labels', async () => {
-  let stored: Record<string, unknown> | null = null, failing = true
+  let stored: Record<string, unknown> | null = null, failing = true, warned = false
   const from = db.from.getMockImplementation()!
   db.from.mockImplementation(table => {
     if (table === 'hold_lists') {
@@ -181,6 +181,7 @@ it('persists a failed window read through cron, view and automatic print, then f
     return from(table)
   })
   const deps = { ...holdListDeps(), record: vi.fn(), openOrders: vi.fn(async () => ({ orders: [], truncated: false })),
+    markWarningPrinted: async () => { if (warned) return false; warned = true; return true },
     markAutoPrinted: vi.fn(async () => true), markPrinted: vi.fn(async () => true) }
   expect(await ensureHoldList(day, 'cron', deps)).toMatchObject({ rows: [], ownerUnread: true })
   expect(stored).toMatchObject({ owner_unread: true })
@@ -188,6 +189,8 @@ it('persists a failed window read through cron, view and automatic print, then f
   const print = () => printHoldList(now, 'pc', deps, { auto: true })
   expect(renderHoldList(await print())).toContain(warning)
   expect(deps.markAutoPrinted).not.toHaveBeenCalled()
+  await expect(print()).rejects.toThrow('already printed')
+  expect(holdListDue(now, { rows: [], autoPrintedAt: null, ownerUnread: true, warningPrinted: true })).toBe(false)
   failing = false
   expect((await holdView(now)).list?.rows).toEqual([owner])
   expect(stored).toMatchObject({ rows: [], owner_unread: true })
@@ -197,4 +200,11 @@ it('persists a failed window read through cron, view and automatic print, then f
   expect(retry.rows).toEqual([owner])
   expect(deps.openOrders).toHaveBeenCalledOnce()
   expect(deps.markAutoPrinted).toHaveBeenCalledOnce()
+})
+
+it('rejects a truncated window even when the request itself succeeded', async () => {
+  const q = { select: vi.fn(() => q), eq: () => q, order: () => q, gte: () => q, lt: () => ({ count: 2, data: [owner] }) }
+  db.from.mockReturnValue(q)
+  await expect(ownerCancelsIn(day)).rejects.toThrow('could not be read')
+  expect(q.select).toHaveBeenCalledWith(expect.any(String), { count: 'exact' })
 })

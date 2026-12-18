@@ -7,6 +7,7 @@ import { courierRefused, handTravellers } from '@/lib/slips/paper'
 import { heldNow, holdReason, PAID } from '@/lib/slips/plan'
 import type { StoredRow } from '@/lib/slips/print'
 import { SLIP_CARRIERS, type SlipCarrier, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
+import { guardStops } from './owner-stop'
 import { assignedNumber, liveNumbers } from './numbers'
 import type { FlowOrder } from './react'
 import { BY_HAND, cancelledOrRefunded, FIRST_PAGES, handCourier, numberCancelled } from './summary'
@@ -79,6 +80,9 @@ export const courierChoices = (strip: SlipStrip): SlipCarrier[] => SLIP_CARRIERS
 /** Why the owner cannot do this now; null when they can. `to`: the courier Change courier would move the parcel to. */
 export function whyNot(action: ParcelAction, f: ParcelFacts, to?: SlipCarrier): string | null {
   const { order, waiting } = f, n = order.name, strip = f.row.strip
+  const stop = guardStops() && strip.ownerCancel
+  if (stop && action !== 'courier') return 'DTDC booking cancelled. Ask the owner.'
+  if (stop && stop.parcel) return `Change the courier on Qimati${stop.parcel}: it carries this order.`
   if (cancelledOrRefunded(order)) return `${n} is ${order.cancelledAt ? 'cancelled' : 'refunded'}.`
   if (action === 'resend') return whyNotAgain(f)
   const box = action === 'box', then = box ? 'add the box' : 'change its courier'

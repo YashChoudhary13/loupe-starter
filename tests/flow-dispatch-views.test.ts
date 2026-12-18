@@ -79,6 +79,21 @@ describe('daySummary', () => {
       expect(await daySummary(day)).toMatchObject({ fulfilled: 1, sent: { x: 0, delhivery: 1 } })
     } finally { vi.unstubAllEnvs() }
   })
+  it('shows one stop across Day and Hand even when just one rider is open', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    try {
+      const at = '2026-12-07T05:00:00Z', day = at.slice(0, 10)
+      for (const ids of [[1, 2, 3], [3]]) {
+        const orders = ids.map(n => raw(n, at, { displayFulfillmentStatus: 'IN_PROGRESS', fulfillments: [] }))
+        m.tables.slip_prints = { data: orders.map((o, i) => ({ order_id: o.id, order_name: o.name, order_number: ids[i], mark: 'CLUB',
+          strip: { with: [], heldWith: [], ownerMembers: [1, 2, 3], ownerCancel: { number: 'X100001', note: 'Porter', parcel: ids[i] === 1 ? undefined : 1 } } })) }
+        m.graphql.mockResolvedValue(page(orders, null))
+        const stopped = ['Qimati1 with 2, 3 · DTDC booking cancelled (Porter): ask the owner. Change courier, or fulfilled by the owner.']
+        expect(await handView()).toMatchObject({ rows: [], stopped })
+        expect((await dayView(day, false, new Date(at))).summary).toMatchObject({ left: { type: 0, scan: 0 }, stopped })
+      }
+    } finally { vi.unstubAllEnvs() }
+  })
   it('refuses a day that is not a date before any read', async () => {
     for (const day of ['2026-02-30', '07-12-2026', '', 'today']) await expect(daySummary(day)).rejects.toThrow('Pick a day.')
     expect(m.graphql).not.toHaveBeenCalled()

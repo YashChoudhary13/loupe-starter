@@ -204,21 +204,21 @@ function partnerVerdict(order: DispatchOrderDetail, number: string, carrier: Car
 }
 
 /** A slip row as the doors read it: with the lines its last first slip or Order edited page wrote (absent on old rows). */
-export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null; settled_at?: string | null }
+export type LinedSlipRow = SlipPrintRow & { lines?: readonly StoredLine[] | null; settled_at?: string | null; waitingBooking?: boolean }
 
 const heldApart = (heldAtPrint: boolean, older: boolean) => heldAtPrint && !older
 
-/** Old packing lists also named orders that stayed out. A ride or a box stated on
- * the partner's own paper takes precedence over its earlier cancelled numbers. */
-export function separateStop(row: LinedSlipRow, carrier: number, number: string, heldAtPrint: boolean): boolean {
-  if (!row.strip.ownerCancel) return false
+/** Only a ride can put a separately booked order back into a historical listing. */
+export function separateBooking(row: LinedSlipRow, carrier: number, number: string, heldAtPrint: boolean): boolean {
   const { strip } = row
   const ride = ridesOnOf(row)
+  if (!ride && (strip.tracking?.cancelled?.length || row.waitingBooking)) return true
+  if (!strip.ownerCancel) return false
   if (strip.ridesOn) return !!ride && ride.order !== carrier && ride.number !== number
   if (strip.parcelOf === carrier) return false
   if (row.settled_at) return true
   const own = strip.tracking
-  return !!(own?.number && own.number !== number) || !!own?.cancelled?.some(n => n !== number && n === strip.ownerCancel?.number)
+  return !!(own?.number && own.number !== number)
     || heldApart(heldAtPrint, row.order_number < carrier) || (heldAtPrint && (!!strip.apart?.includes(carrier) || strip.parcelOf === row.order_number))
 }
 /** ED2 (lead, 8 Dec), the watcher's own rule at every door: edited when the slip row carries `edited: true`, or the order's

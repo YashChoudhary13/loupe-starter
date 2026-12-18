@@ -4,7 +4,7 @@ import { BRINGS_HELD, holdReason, num, paid } from '@/lib/slips/plan'
 import { NEED_ADDRESS, type Mark, type SlipOrder, type SlipStrip } from '@/lib/slips/types'
 import { istDay, windowDay } from './day'
 import type { OwnerCancel } from './owner-cancel'
-import { guardStops } from './owner-stop'
+import { guardStops, unitName } from './owner-stop'
 import { handCourier } from './summary'
 import type { AlertInput } from './types'
 
@@ -19,11 +19,11 @@ export type HoldSection = CheckSection | 'owner' | 'brought' | 'window' | 'older
 /** No customer details. Only an owner cancellation carries the owner's reason in place of fixed words. `parcel`: the order
  * whose parcel holds this order's items (R7.9), so staff know which parcel to open. `number` (D215, the last check): the
  * tracking number on the parcel's label, to find it in the packed stack. */
-export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; held?: HoldRow; replacement?: string | null }
+export interface HoldRow { orderName: string; courier: string; reason: string; section: HoldSection; parcel?: number; number?: string; members?: number[]; held?: HoldRow; otherHolds?: HoldRow[]; replacement?: string | null }
 /** `printedAt/By`: first sent to a printer anywhere. `autoPrintedAt`: the office PC's own copy, at most one a day. `check`
  * (D215, AUTO_FULFIL on): the last check made with the list could not be completed: `unchecked` parcels were not checked, or
  * (`unread`) none could be read. Not a column: the store reads it from `order_flow_state` with the list. */
-export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; autoPrintedAt: string | null; checkedAt: string | null; checkedBy: string | null; check?: CheckGap; ownerUnread?: true }
+export interface HoldList { id: string; day: string; rows: HoldRow[]; printedAt: string | null; printedBy: string | null; autoPrintedAt: string | null; checkedAt: string | null; checkedBy: string | null; check?: CheckGap; ownerUnread?: true; warningPrinted?: true }
 export const OWNER_UNREAD = 'Cancelled DTDC bookings could not be read. Ask the owner before giving any parcel to DTDC.'
 export interface CheckGap { unchecked: number; unread?: true }
 /** Something to put on paper: a line, or the line saying the last check could not be completed (never a silent short list). */
@@ -53,6 +53,13 @@ export function checkNote(row: HoldRow): string {
   return note + (row.replacement ? ` · Booked again as ${row.replacement}: take off the old label only.` : ' · Courier changed: take off the old label.')
 }
 
+export const holdName = (row: HoldRow) => row.members?.length ? unitName(num(row.orderName), row.members) : row.orderName
+function rememberHold(owner: HoldRow, row: HoldRow) {
+  if (!owner.held) owner.held = row
+  else (owner.otherHolds ??= []).push(row)
+}
+export const underlying = (row: HoldRow) => row.held ? [row.held, ...(row.otherHolds ?? [])] : []
+
 /** A label check stays on the snapshot. Only the live stop holds the parcel. */
 export function ownerLine(row: HoldRow, strip: SlipStrip): HoldRow {
   const current = { ...row }
@@ -62,8 +69,8 @@ export function ownerLine(row: HoldRow, strip: SlipStrip): HoldRow {
 }
 // Object keys distinguish an active stop (replacement absent) from a courier change (null).
 export function holdFingerprint(rows: readonly HoldRow[]): string {
-  return JSON.stringify(rows.map(({ orderName, section, number, parcel, courier, reason, replacement }) =>
-    ({ orderName, section, number, parcel, courier, reason, replacement })))
+  return JSON.stringify(rows.map(({ orderName, section, number, parcel, members, courier, reason, replacement }) =>
+    ({ orderName, section, number, parcel, members, courier, reason, replacement })))
 }
 export function holdTotals(rows: readonly HoldRow[], guarded = guardStops()) {
   const labels = rows.filter(row => row.replacement !== undefined).length
@@ -72,8 +79,10 @@ export function holdTotals(rows: readonly HoldRow[], guarded = guardStops()) {
   return { held, ...(labels ? { labels } : {}) }
 }
 export function holdSections(rows: readonly HoldRow[]) {
+  // Retain the last check in the snapshot, but don't print a second instruction for the same stopped X.
+  const stopped = new Set(rows.filter(row => row.section === 'owner' && row.replacement === undefined).map(row => row.number))
   return SECTION_ORDER.flatMap(section => {
-    const group = rows.filter(row => row.section === section)
+    const group = rows.filter(row => row.section === section && !(isCheck(section) && row.number && stopped.has(row.number)))
     const sections = [{ title: SECTION[section], rows: group.filter(row => row.replacement === undefined) }]
     if (section === 'owner') sections.push({ title: 'Old labels to remove', rows: group.filter(row => row.replacement !== undefined) })
     return sections.filter(part => part.rows.length)
@@ -121,7 +130,7 @@ const HELD_AT_MARGIN = 15 * 60_000
  * A listed order whose items sit in another parcel names it (R7.9): the parcel it rides on, or a newer CLUB slip that
  * told the packer "bring from hold". The courier is then that parcel's. A parcel numbered by hand brings a held order only
  * while `BRINGS_HELD.hand` says so (lead, 7 Dec): until then such an order is listed plainly, under its own courier. */
-export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'order_number' | 'number' | 'note'>[]): HoldRow[] {
+export function holdList(day: string, orders: readonly SlipOrder[], slips: readonly HoldSlip[], cancels?: readonly Pick<OwnerCancel, 'order_id' | 'order_number' | 'number' | 'note' | 'members'>[]): HoldRow[] {
   const opens = windowOpens(day)
   const slipOf = new Map(slips.map(slip => [slip.orderId, slip]))
   const orderOf = new Map(orders.map(order => [order.id, order]))
@@ -143,15 +152,22 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
   const labels = new Set<string>(), cancelled = new Map<string, HoldRow>()
   // Open slips also supply active stops if the window read failed. Exclude later windows.
   const active = cancels ? slips.flatMap(({ orderId, orderNumber, strip }) => strip.ownerCancel?.at && Date.parse(strip.ownerCancel.at) < opens + 86_400_000 && orderOf.has(orderId)
-    ? [{ order_id: orderId, order_number: orderNumber, ...strip.ownerCancel }] : []) : []
-  for (const { order_id, order_number, number, note } of [...(cancels ?? []), ...active]) {
+    ? [{ order_id: orderId, order_number: strip.ownerCancel.parcel ?? orderNumber, members: strip.ownerMembers, ...strip.ownerCancel }] : []) : []
+  const byNumber = new Map(slips.map(slip => [slip.orderNumber, slip]))
+  for (const { order_id, order_number, number, note, members } of [...(cancels ?? []), ...active]) {
     if (labels.has(number)) continue
-    const strip = slipOf.get(order_id)?.strip
+    const strip = byNumber.get(order_number)?.strip ?? slipOf.get(order_id)?.strip
+    const unit = members ?? (strip?.ownerCancel?.number === number ? strip.ownerMembers : undefined)
     labels.add(number)
-    const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason: note }
+    const row: HoldRow = { orderName: `Qimati${order_number}`, courier: 'DTDC', section: 'owner', number, reason: note, ...(unit && unit.length > 1 ? { members: unit } : {}) }
     const line = strip ? ownerLine(row, strip) : row
     rows.push(line)
-    if (strip?.ownerCancel?.number === number) cancelled.set(order_id, line)
+    if (strip?.ownerCancel?.number === number) {
+      for (const n of unit ?? [order_number]) {
+        const member = byNumber.get(n)
+        if (member) cancelled.set(member.orderId, line)
+      }
+    }
   }
   for (const o of orders) {
     const placed = windowDay(o.createdAt), slip = slipOf.get(o.id)
@@ -160,13 +176,13 @@ export function holdList(day: string, orders: readonly SlipOrder[], slips: reado
       : placed < day && (held(o) || !paid(o)) && slip?.heldAt && Date.parse(slip.heldAt) >= opens - HELD_AT_MARGIN ? 'older' : null
     const owner = cancelled.get(o.id)
     if (!section || (!brought && travels(o))) {
-      if (owner && (held(o) || !paid(o))) owner.held = { orderName: o.name, courier: courierWord(slip), reason: reasonWord(o), section: section ?? 'older' }
+      if (owner && (held(o) || !paid(o))) rememberHold(owner, { orderName: o.name, courier: courierWord(slip), reason: reasonWord(o), section: section ?? 'older' })
       continue
     }
     const inside = brought ?? (slip?.strip.ridesOn ? undefined : host(o))
     const parcel = slip?.strip.ridesOn?.order ?? inside?.orderNumber
     const row = { orderName: o.name, courier: courierWord(inside ?? slip), reason: reasonWord(o), section, ...(parcel ? { parcel } : {}) }
-    if (owner) owner.held = row
+    if (owner) rememberHold(owner, row)
     else rows.push(row)
   }
   const rank = (row: HoldRow) => { const known = COURIER_ORDER.indexOf(row.courier); return known < 0 ? COURIER_ORDER.length : known }
@@ -179,7 +195,7 @@ export const listDue = (now: Date): boolean => istMinutes(now) > CUTOFF_IST
  * its copy. A print from Dispatch does not count: its dialog may have been cancelled on a phone. From 16:31 to midnight,
  * so a PC switched on at 16:50 (or 18:00) still prints it the same evening; the next morning it does not print
  * yesterday's list by itself (Dispatch offers it, `printHoldList` with a day). */
-export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'autoPrintedAt' | 'check' | 'ownerUnread'> | null, make = true): boolean => listDue(now) && (list ? printable(list) && !list.autoPrintedAt : make)
+export const holdListDue = (now: Date, list: Pick<HoldList, 'rows' | 'autoPrintedAt' | 'check' | 'ownerUnread' | 'warningPrinted'> | null, make = true): boolean => listDue(now) && (list ? printable(list) && !list.autoPrintedAt && !(list.ownerUnread && list.warningPrinted) : make)
 /** The Print slips auto page asks this on every read. Never throws: a failed read prints nothing, and the 5:00 pm alert
  * still fires for a list nobody checked. Before 16:31 it reads nothing. `make` false (D215, AUTO_FULFIL on): the PC prints
  * only a list the 16:31 cron made, so it never runs the last check a second time beside the cron's. */
@@ -206,6 +222,7 @@ export interface HoldListStore {
   markPrinted(day: string, by: string): Promise<boolean>
   /** Sets auto_printed_at only while empty; true for the office PC's one copy of the day. */
   markAutoPrinted(day: string): Promise<boolean>
+  markWarningPrinted?(day: string): Promise<boolean>
   /** Sets checked_at/by only while empty; true for the first press. */
   markChecked(day: string, by: string): Promise<boolean>
   record(listId: string, event: string, detail: Record<string, unknown>, by: string): Promise<void>
@@ -276,6 +293,7 @@ export async function printHoldList(now: Date, by: string, deps: HoldListDeps, {
     catch { list = { ...list, ownerUnread: true } }
   }
   if (auto && refresh && !list.ownerUnread) await claim()
+  if (auto && list.ownerUnread && !await deps.markWarningPrinted?.(day)) throw new HoldListRefused('The office PC already printed today’s warning.')
   await deps.record(list.id, first ? 'hold_list.printed' : 'hold_list.reprinted', { day, ...holdTotals(list.rows), ...(auto ? { auto } : {}) }, by)
   return first ? { ...list, printedAt: now.toISOString(), printedBy: by } : list
 }

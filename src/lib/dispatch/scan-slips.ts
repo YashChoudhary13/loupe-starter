@@ -2,8 +2,9 @@ import 'server-only'
 import { guardStops, stopWords } from '@/lib/flow/owner-stop'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { FIRST_PAGES, WAITING_STATES } from '@/lib/flow/summary'
 import type { SlipMarks } from './push'
-import type { LinedSlipRow } from './scan-plan'
+import { ridesOnOf, type LinedSlipRow } from './scan-plan'
 
 /**
  * Riders (R3.3, order-flow package B): a newer order that joins a parcel whose slip already printed gets no number of its
@@ -26,7 +27,17 @@ export async function scanRowsByNumbers(orderNumbers: readonly number[]): Promis
   if (!orderNumbers.length) return []
   const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? ROW_FIELDS + ',settled_at' : ROW_FIELDS).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_number', [...orderNumbers])
   if (error) throw new Error(READ_FAILED)
-  return (data ?? []) as unknown as LinedSlipRow[]
+  const rows = (data ?? []) as unknown as LinedSlipRow[]
+  if (!guardStops()) return rows
+  const ids = rows.filter(r => !ridesOnOf(r) && !r.strip.tracking?.number && !r.strip.tracking?.cancelled?.length).map(r => r.order_id)
+  if (ids.length) {
+    const pages = await supabaseServer().from('slip_pages').select('order_id', { count: 'exact' })
+      .eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids).in('kind', FIRST_PAGES).in('state', WAITING_STATES)
+    if (pages.error || (pages.count != null && pages.count !== pages.data?.length)) throw new Error(READ_FAILED)
+    const waiting = new Set(pages.data?.map(p => p.order_id))
+    for (const row of rows) if (waiting.has(row.order_id)) row.waitingBooking = true
+  }
+  return rows
 }
 /** Slip rows holding this number as a further box or a re-send (D199), with their stored lines: two jsonb containments,
  * the form `cancelledSlips` uses. */
@@ -61,13 +72,13 @@ export async function ridersOf(number: string, carryingOrderNumber: number): Pro
 export async function slipMarks(orderIds: readonly string[]): Promise<Map<string, SlipMarks>> {
   if (!orderIds.length) return new Map()
   const fields = 'order_id,lines,takenOut:strip->takenOut,edited:strip->edited'
-  const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? fields + ',order_number,stop:strip->ownerCancel' : fields).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
+  const { data, error } = await supabaseServer().from('slip_prints').select(guardStops() ? fields + ',order_number,stop:strip->ownerCancel,members:strip->ownerMembers' : fields).eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', [...orderIds])
   if (error) throw new Error('Printed slips could not be read, so nothing was pushed. Reload and try again.')
   const marks = new Map<string, SlipMarks>()
-  for (const row of (data ?? []) as unknown as { order_number: number; stop?: { note: string }; order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
+  for (const row of (data ?? []) as unknown as { order_number: number; stop?: { note: string; parcel?: number }; members?: number[]; order_id: string; lines: SlipMarks['lines']; takenOut: { order?: unknown; number?: unknown } | null; edited: unknown }[]) {
     const mark = row.takenOut
     const takenOut = mark && typeof mark === 'object' ? { order: Number(mark.order), number: typeof mark.number === 'string' ? mark.number : null } : null
-    marks.set(row.order_id, { ...(row.stop ? { stop: stopWords(row.order_number, row.stop.note) } : {}), takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
+    marks.set(row.order_id, { ...(row.stop ? { stop: stopWords(row.stop.parcel ?? row.order_number, row.stop.note, false, (row.members?.length ?? 1) - 1) } : {}), takenOut, edited: row.edited === true, lines: Array.isArray(row.lines) ? row.lines : null })
   }
   return marks
 }

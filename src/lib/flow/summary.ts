@@ -4,7 +4,7 @@ import type { SlipCarrier, SlipOrder, SlipPrintRow, SlipStrip } from '@/lib/slip
 import type { AlertRow } from './alerts'
 import type { NumberCancel } from './cancels'
 import { istDay, windowDay } from './day'
-import { guardStops } from './owner-stop'
+import { guardStops, unitName } from './owner-stop'
 import { assignedNumber, type HeldNumber } from './numbers'
 import type { SlipPage } from './pages'
 import { TOP_LINE, type AlertChannel, type AlertKind, type PageKind } from './types'
@@ -161,7 +161,7 @@ function companyCourier(sent: DayOrder['fulfillments']): CourierPlace | null {
 
 export function stopLine(slip: DaySlip): string | null {
   const stop = guardStops() && slip.strip.ownerCancel
-  return stop ? `${slip.order_name} · DTDC booking cancelled (${stop.note}): ask the owner. Change courier, or fulfilled by the owner.` : null
+  return stop ? `${unitName(stop.parcel ?? slip.order_number, slip.strip.ownerMembers)} · DTDC booking cancelled (${stop.note}): ask the owner. Change courier, or fulfilled by the owner.` : null
 }
 
 /** The one place of an order (see `DaySummary`); first match wins. `handed`: Loupe's own By hand record (R6.5). */
@@ -226,7 +226,7 @@ export function daySummaryOf(facts: DayFacts): DaySummary {
           s.dtdc.outsideX = (s.dtdc.outsideX ?? 0) + 1
         s.dtdc[p.series]++; s.dtdc[p.booked ? 'booked' : 'notBooked']++; s.dtdc[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
       case 'delhivery': s.delhivery[p.booked ? 'booked' : 'notBooked']++; s.delhivery[p.fulfilled ? 'fulfilled' : 'notFulfilled']++; break
-      case 'stopped': (s.stopped ??= []).push(p.line); break
+      case 'stopped': if (!s.stopped?.includes(p.line)) (s.stopped ??= []).push(p.line); break
       case 'redBooking': s.red.booking++; break
       case 'redAddress': s.red.address++; break
       default: s[p.place]++
@@ -290,7 +290,7 @@ export async function goneSlips<T extends Pick<DaySlip, 'order_number' | 'strip'
  * it out of the box. Only that parcel moves (an order no slip of it named stays as it was), and it moves whole even when
  * the new carrier's own slip is older than part of it. Among orders that may travel the paper decides as before. */
 export function paperTravellers<T extends Pick<DaySlip, 'order_id' | 'order_number' | 'mark' | 'strip'>>(carrying: T, slips: readonly T[], travels: (slip: T) => boolean): T[] {
-  const all = [carrying, ...slips.filter(slip => slip.order_id !== carrying.order_id)], stays = new Set(all.filter(slip => !travels(slip)).map(slip => slip.order_number))
+  const all = [carrying, ...slips.filter(slip => slip.order_id !== carrying.order_id && !(guardStops() && slip.strip.ownerCancel))], stays = new Set(all.filter(slip => !travels(slip)).map(slip => slip.order_number))
   // HM (lead): a slip by hand states its parcel (`parcelOf`); F reads that. SHAPE: a slip printed before the key has none and
   // is read by the shape of its list, as before; this branch goes once no open slip lacks the key.
   const stated = (slip: T) => slip.strip.parcelOf ?? undefined
@@ -396,7 +396,7 @@ function pairRows(open: readonly SlipOrder[], slips: readonly DaySlip[]): RedRow
   /** The courier a club decision compares (2.4 p13): X, a roll sticker and an old unbooked DTDC slip are one; D is not. */
   const courier = (o: SlipOrder): string | null => {
     const strip = slipOf.get(o.id)?.strip
-    if (!strip || (guardStops() && strip.ownerCancel && !assignedNumber(strip))) return null
+    if (!strip || (guardStops() && strip.ownerCancel)) return null
     const hand = handCourier(strip)
     if (!hand) return assignedNumber(strip)?.courier === 'Delhivery' ? 'Delhivery' : 'DTDC X'
     return hand === 'Roll sticker' || hand === 'DTDC' ? 'DTDC X' : hand

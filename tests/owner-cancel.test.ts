@@ -9,7 +9,9 @@ vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: db.alert }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
 vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: db.read }))
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => db }))
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ ...db, rpc: (fn: string, input: { p_number: string }) => fn === 'flow_owner_unit'
+  ? { data: row.strip.tracking?.number === input.p_number ? [{ ...row, carrying: true, settled: 'settled_at' in row }] : [] }
+  : db.rpc(fn, input) }) }))
 import { ALERT_CHANNELS } from '@/lib/flow/types'
 import { autoFulfil } from '@/lib/dispatch/auto'
 import { setup, NOW, PICKED } from './helpers/auto-world'
@@ -33,7 +35,7 @@ const post = (input: unknown = body, auth = secret) => POST(new Request('https:/
   method: 'POST', headers: { authorization: 'Bearer ' + auth }, body: JSON.stringify(input),
 }))
 const blocked = 'Qimati10377: DTDC booking cancelled (own pickup). Ask the owner.'
-const success = { ok: true, order: n, number, state: 'requested' }
+const success = { ok: true, order: n, members: [n], number, state: 'requested' }
 const now = new Date('2026-12-18T09:00:00Z'), cutoff = new Date('2026-12-18T11:01:00Z')
 const owner = { shop_domain: 'test', order_id: gid(n), order_number: n, courier: 'DTDC', number, reason: 'owner', note: 'own pickup', state: 'due' as 'due' | 'done' | 'picked_up', created_at: now.toISOString() }
 let row: SlipPrintRow, cancels: typeof owner[], stored: HoldRow[] | null
@@ -92,7 +94,7 @@ describe('D222 agent cancellation', () => {
     expect(db.alert).not.toHaveBeenCalled()
     expect((await post({ order: n, number, note: 'Porter' })).status).toBe(409)
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
-      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
+      p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_members: { [gid(n)]: n }, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
     })
     expect(db.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'cancel.requested', actor: 'agent', detail: { order: n, courier: 'DTDC', number, reason: 'owner' } }))
   })
@@ -107,7 +109,7 @@ describe('D222 agent cancellation', () => {
   })
   it('reports a historical reference and accepts only an explicit boolean acknowledgement', async () => {
     db.rpc.mockResolvedValueOnce({ data: 'reference:Qimati10377-2' })
-    expect((await (await post()).json()).error).toBe('An earlier booking request for this order never got its answer (Qimati10377-2). Check DTDC for it, then cancel again with `resolved: true`.')
+    expect((await (await post()).json()).error).toBe('Qimati10377: An earlier booking request for this order never got its answer (Qimati10377-2). Check DTDC for it, then cancel again with `resolved: true`.')
     expect((await post({ ...body, resolved: 'true' })).status).toBe(400)
     expect((await post({ ...body, resolved: true })).status).toBe(200)
     expect(db.rpc).toHaveBeenLastCalledWith('flow_request_cancel', expect.objectContaining({ p_resolved: true, p_by: 'agent' }))
@@ -177,15 +179,15 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledWith('flow_missing_owner_alerts', { p_shop: 'test' })
     missing = false
     expect((await run()).status).toBe(200)
-    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_late:' + number, orders: [n], headline: 'Qimati10377: old label X1000010377 is cancelled; take it off. Follow the current slip and the hold list.' }))
+    expect(db.alert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'owner_cancel_reversed:' + number, orders: [n], headline: 'Qimati10377: old label X1000010377 is cancelled; take it off. Follow the current slip and the hold list.' }))
     vi.stubEnv('OWNER_CANCEL', 'invalid')
     db.rpc.mockClear()
     expect((await run()).status).toBe(200)
     expect(db.rpc.mock.calls.map(([fn]) => fn)).toEqual(['flow_claim_cancels'])
   })
-  it('reports a locked claim or names every rider and listed partner from SQL', async () => {
+  it('reports the locked send or page refusal', async () => {
     for (const [data, words] of [['busy', 'A fulfilment with this number was attempted and its result is not known. Check the order in Shopify.'],
-      ['printing', 'A page of this order is printing. Try again in a minute.'], ['club:10378,10379', 'Qimati10377 shares or shared a parcel with Qimati10378, Qimati10379. Loupe stops only a parcel that is alone. Put the orders on hold in Shopify instead.']]) {
+      ['printing', 'A page of this order is printing. Try again in a minute.']]) {
       db.rpc.mockResolvedValueOnce({ data })
       const response = await post()
       expect(response.status).toBe(409)
@@ -193,12 +195,12 @@ describe('D222 agent cancellation', () => {
     }
     expect(db.insert).not.toHaveBeenCalled()
   })
-  it('refuses D stickers, Delhivery, riders, ambiguous boxes and absent or dead numbers without writing', async () => {
+  it('refuses D stickers, Delhivery, orphaned riders, ambiguous boxes and absent or dead numbers without writing', async () => {
     const d = slip(n, null); d.strip.dTracking = true
     for (const [candidate, words] of [
       [d, 'D sticker'], [slip(n, { number: 'D1000010377' }), 'D sticker'],
       [slip(n, { courier: 'Delhivery', number: '12345678901234' }), 'Delhivery'],
-      [rider(n, 10375, number), 'Qimati10375'], [slip(n, null), 'no live'],
+      [rider(n, 10375, number), 'no live'], [slip(n, null), 'no live'],
       [slip(n, { cancelled: [number] }), 'no live'], [slip(n, { number, boxes: [{ number: 'X1000010378' }] }), 'multiple boxes'],
     ] as const) {
       row = candidate

@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { POST } from '@/app/api/agent/bookings/cancel/route'
+import { autoFulfil } from '@/lib/dispatch/auto'
+import { refuseByHand } from '@/lib/dispatch/by-hand'
+import { scanParcel } from '@/lib/dispatch/scan'
+import { supabasePushStore } from '@/lib/dispatch/store'
+import { fulfilTyped, typedDeps } from '@/lib/dispatch/typed'
+import { ownerCancelNote } from '@/lib/flow/owner-cancel'
+import { holdList, holdTotals, underlying } from '@/lib/flow/hold-list'
+import { renderHoldList } from '@/lib/flow/hold-list-render'
+import { react } from '@/lib/flow/react'
+import { decideParcel } from '@/lib/slips/club'
+import { printedNumber } from '@/lib/slips/render'
+import { NOW, PICKED, setup } from './helpers/auto-world'
+import { as, onHold, print, rows, scan, X1 } from './helpers/club-world'
+import { printWorld, T0 } from './helpers/print-world'
+import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
+
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), read: vi.fn() }))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: vi.fn() }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test' } } }))
+vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: db.read }))
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => db }))
+
+const members = [7315, 7316, 7317], [a, b, c] = members, apart = 7318
+const secret = 'a'.repeat(64), note = 'Porter', day = '2026-12-07'
+const stop = { number: X1, note, at: T0.toISOString() }
+const post = (order: number) => POST(new Request('https://test.invalid/', { method: 'POST', headers: { authorization: 'Bearer ' + secret },
+  body: JSON.stringify({ order, number: X1, note }) }))
+const unit = members.map(n => ({ order_id: gid(n), order_number: n, carrying: n === a, settled: false }))
+const everyone = () => [slip(a, { number: X1 }, [[c, 'HOLD'], [apart, 'In progress']]), rider(b, a, X1), slip(c, null), slip(apart, { number: 'X999999' })]
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0)
+  vi.stubEnv('OWNER_CANCEL', 'on'); vi.stubEnv('AGENT_SECRET', secret); vi.stubEnv('AUTO_FULFIL', undefined)
+  db.read.mockImplementation(async (_, id) => shopOrder(Number(id.split('/').at(-1))))
+  db.from.mockImplementation(table => {
+    let n = 0
+    const q = { select: () => q, order: () => q, insert: async () => ({}),
+      eq: (key: string, value: number) => { if (key === 'order_number') n = value; return q },
+      maybeSingle: async () => ({ data: table === 'slip_prints' ? everyone().find(r => r.order_number === n) : null }) }
+    return q
+  })
+  db.rpc.mockImplementation(async fn => ({ data: fn === 'flow_owner_unit' ? unit : 'requested' }))
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+
+it.each(members)('accepts Qimati%i and checks every member before the single carrier request', async n => {
+  expect(await (await post(n)).json()).toEqual({ ok: true, order: a, number: X1, members, state: 'requested' })
+  expect(db.read.mock.calls.map(call => call[1])).toEqual(members.map(gid))
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+  expect(db.rpc).toHaveBeenLastCalledWith('flow_request_cancel', expect.objectContaining({ p_order_id: gid(a), p_order_number: a,
+    p_number: X1, p_members: Object.fromEntries(members.map(n => [gid(n), n])) }))
+})
+it('replays by a former rider after reversal without cancelling a new booking', async () => {
+  const saved = { order_id: gid(a), order_number: a, members, number: X1, note, state: 'done' }
+  db.from.mockImplementation(table => {
+    const q = { select: () => q, order: () => q, eq: () => q,
+      maybeSingle: async () => ({ data: table === 'slip_prints' ? slip(b, { number: 'X999999' }) : saved }) }
+    return q
+  })
+  expect(await (await post(b)).json()).toEqual({ ok: true, order: a, members, number: X1, state: 'done' })
+  expect(db.rpc).not.toHaveBeenCalled()
+  expect(db.read).not.toHaveBeenCalled()
+})
+it('rejects the listed separate X and names a fulfilled member before a write', async () => {
+  expect((await post(apart)).status).toBe(409)
+  db.read.mockImplementation(async (_, id) => id === gid(c) ? shopOrder(c, 'FULFILLED') : shopOrder(a))
+  expect((await (await post(b)).json()).error).toContain('Qimati7317 is already fulfilled')
+  expect(db.rpc.mock.calls.map(([fn]) => fn)).toEqual(['flow_owner_unit'])
+})
+it.each(['busy:7316', 'sent:7316', 'printing:7316', 'reference:7316:Qimati7316-2', 'changed:7316'])('identifies the member for %s', async refusal => {
+  db.rpc.mockResolvedValueOnce({ data: unit }).mockResolvedValueOnce({ data: refusal })
+  const answer = await post(a)
+  expect(answer.status).toBe(409)
+  expect((await answer.json()).error).toContain('Qimati7316')
+})
+it('names the second rider if another send needs verification after reconciliation', async () => {
+  db.rpc.mockResolvedValueOnce({ data: unit })
+    .mockResolvedValueOnce({ data: 'verify:' + JSON.stringify({ first: gid(b) }) })
+    .mockResolvedValueOnce({ data: 'verify:' + JSON.stringify({ second: gid(c) }) })
+  const response = await post(a)
+  expect(response.status).toBe(409)
+  expect((await response.json()).error).toContain('Qimati7317')
+  expect(db.rpc.mock.calls[2][1].p_checks).toEqual({ first: 'unfulfilled' })
+})
+it('re-reads every member for an aged attempt and refuses a rider fulfilled in the meantime', async () => {
+  db.rpc.mockResolvedValueOnce({ data: unit }).mockResolvedValueOnce({ data: 'verify:' + JSON.stringify({ attempt: gid(c) }) })
+  db.read.mockImplementation(async (_, id) => id === gid(b) && db.read.mock.calls.length > 3 ? shopOrder(b, 'FULFILLED') : shopOrder(a))
+  expect((await (await post(a)).json()).error).toContain('Qimati7316 is already fulfilled')
+  expect(db.rpc).toHaveBeenCalledTimes(2)
+})
+
+function stopped() {
+  const slips = everyone().slice(0, 3)
+  slips[0].strip.tracking = { number: '', addressKey: '', cancelled: [X1] }
+  for (const row of slips) {
+    row.strip.ownerMembers = members
+    row.strip.ownerCancel = row.order_number === a ? stop : { ...stop, parcel: a }
+  }
+  return slips
+}
+it('stops the X, every order barcode, typed and By hand sends, and suppresses every reprint label', async () => {
+  const slips = stopped(), w = world(members.map(n => shopOrder(n)), slips)
+  const words = 'Qimati7315 + 2 more: DTDC booking cancelled (Porter). '
+  for (const code of [X1, ...slips.map(s => s.order_name)]) {
+    expect(await scanParcel(code, 'desk', { ...w.deps, ownerCancelNote })).toMatchObject({ fulfilled: 0, bookingStopped: true, say: words + 'Do not give it to DTDC.' })
+  }
+  const push = vi.fn()
+  for (const row of slips) {
+    expect(printedNumber(row.strip)).toBeNull()
+    expect(refuseByHand(shopOrder(row.order_number), row)).toBe(words + 'Ask the owner.')
+    for (const number of [X1, 'D123456', 'X999999']) {
+      expect(await fulfilTyped({ orderId: row.order_id, number, travelsWith: [] }, 'desk', { ...typedDeps(push), slipsOf: async () => [row] }))
+        .toMatchObject({ ok: false, fulfilled: 0, say: words + 'Ask the owner.' })
+    }
+  }
+  expect(push).not.toHaveBeenCalled()
+  expect(w.fulfil).not.toHaveBeenCalled()
+})
+it('names the unit when a stop wins the lock after a live label read', async () => {
+  const w = world([shopOrder(a)], [slip(a, { number: X1 })])
+  w.deps.store.claimTracking = supabasePushStore().claimTracking
+  db.rpc.mockResolvedValueOnce({ data: 'label:7315:2:Porter' })
+  expect((await scanParcel(X1, 'desk', w.deps)).say).toBe('Qimati7315 + 2 more: DTDC booking cancelled (Porter). Do not give it to DTDC.')
+  expect(w.fulfil).not.toHaveBeenCalled()
+})
+it('stops the automatic job even if it selected the X before the stop', async () => {
+  const s = setup({ orders: members.map(n => shopOrder(n)), slips: stopped(), trails: { [X1]: PICKED } })
+  s.deps.scan.ownerCancelNote = ownerCancelNote
+  s.deps.slips = async () => everyone().slice(0, 3).map(r => ({ ...r, window_day: day, settled_at: null }))
+  expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+  expect(s.named('auto.skipped')[0].detail.say).toContain('Qimati7315 + 2 more')
+  expect(s.w.fulfil).not.toHaveBeenCalled()
+})
+it('prints one unit, retains underlying holds, and carries the stop until the last outside fulfilment', () => {
+  const slips = stopped().map(r => ({ orderId: r.order_id, orderNumber: r.order_number, mark: r.mark, strip: r.strip, heldAt: null }))
+  const orders = members.map(n => onHold(as(n)))
+  const list = holdList(day, orders, slips, [{ order_id: gid(a), order_number: a, members, ...stop }])
+  expect(list).toHaveLength(1)
+  expect(holdTotals(list)).toEqual({ held: 1 })
+  expect(underlying(list[0])).toHaveLength(3)
+  const html = renderHoldList({ id: 'list', day, rows: [{ ...list[0], section: 'keep', reason: 'Old check' }, ...list], printedAt: null, printedBy: null, autoPrintedAt: null, checkedAt: null, checkedBy: null })
+  expect(html).not.toContain('Old check')
+  expect(html).toContain('Qimati7315 with 7316, 7317')
+  expect(html).toContain(X1 + ' · Porter')
+  expect(holdList('2026-12-08', orders.slice(1), slips.slice(1), [])).toMatchObject([{ orderName: 'Qimati7315', members }])
+  expect(holdList('2026-12-08', [], [], [])).toEqual([])
+  const settled = new Date(T0.getTime() + 60_000)
+  for (const row of stopped()) {
+    if (row.order_number === c) row.mark = 'BASELINE'
+    const fresh = { ...as(row.order_number), closed: true, cancelledAt: null, fulfillmentStatus: 'FULFILLED',
+      fulfillments: [{ id: 'f', status: 'SUCCESS', createdAt: settled.toISOString(), tracking: [{ company: 'Other', number: 'OTHER' }] }] }
+    expect(react({ ...row, held_at: null, lines: null, address_key: null }, fresh, settled, { compareFrom: T0.toISOString(), officeClosed: false }))
+      .toEqual([{ do: 'drop', reason: 'fulfilled' }, { do: 'settle', at: settled.toISOString() }])
+  }
+})
+it('plans a later order outside the stop, then rebooks the carrier with its original riders', async () => {
+  const w = printWorld({ open: members.map(n => as(n)), decide: decideParcel, delhivery: {} })
+  await print(w)
+  expect(w.row(a).strip.tracking?.number).toBe(X1)
+  await w.store.requestCancel({ orderId: gid(a), orderNumber: a, number: X1, courier: 'DTDC', by: 'owner', reason: 'owner' })
+  for (const row of stopped()) Object.assign(w.row(row.order_number).strip, { ownerMembers: members, ownerCancel: row.strip.ownerCancel })
+  w.state.open.push(as(apart))
+  w.advance(60_000)
+  expect((await print(w)).rows).toMatchObject([{ order_number: apart, strip: { with: [], heldWith: [] } }])
+  expect(w.dtdc!.calls.book.at(-1)?.packed?.map(o => o.id)).toEqual([gid(apart)])
+  for (const n of members) {
+    const strip = w.row(n).strip
+    if (n !== a) expect(strip.ridesOn?.order).toBe(a)
+    delete strip.ownerCancel
+    delete strip.ownerMembers
+  }
+  await w.store.queuePage({ orderId: gid(a), orderNumber: a, by: 'owner', kind: 'courier', detail: { courier: 'Delhivery' } })
+  w.advance(60_000)
+  await print(w)
+  const next = w.row(a).strip.tracking!.number
+  expect(next).toBeTruthy()
+  for (const n of [b, c]) expect(w.row(n).strip.ridesOn).toMatchObject({ order: a, number: next })
+  expect((await scan(w, next, rows(w), true)).sent).toEqual(members)
+})

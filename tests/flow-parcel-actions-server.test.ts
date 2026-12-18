@@ -77,6 +77,20 @@ describe('owner only', () => {
 })
 
 describe('Change courier (R5.4)', () => {
+  it('directs a stopped rider or listed member to its carrier without checking pickup on the wrong slip', async () => {
+    vi.stubEnv('OWNER_CANCEL', 'guard')
+    m.env.ownerCancel = true
+    try {
+      for (const ridesOn of [undefined, { order: 9801, number: X1, courier: 'DTDC' as const }]) {
+        put(flow(inProgress(9802)), { ownerCancel: { number: X1, note: 'Porter', parcel: 9801 }, ridesOn })
+        const message = 'Change the courier on Qimati9801: it carries this order.'
+        expect((await lookUpParcelAction(9802)).view?.why.courier).toBe(message)
+        expect(await changeCourierAction(9802, 'DTDC')).toEqual({ ok: false, message })
+      }
+      expect(m.rpc).not.toHaveBeenCalled()
+      expect(m.queue).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
   it('only the admin choosing a courier can clear the matching owner instruction and queue its page together', async () => {
     m.env.ownerCancel = true
     put(flow(inProgress(9801)), { ownerCancel: { number: X1, note: 'Porter' }, tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
