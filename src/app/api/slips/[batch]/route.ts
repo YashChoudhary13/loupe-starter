@@ -8,7 +8,7 @@ import { refreshCancelled } from '@/lib/slips/owner-print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
 import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
 import { markRecovered, notReprinted, paperDate } from '@/lib/slips/print'
-import { ackBatch, closeUnprintable, loadBatch, record, recordLeftOut, rowsOf, setProgress, waitingOrders } from '@/lib/slips/store'
+import { ackBatch, closeUnprintable, loadBatch, record, loadRowsByNumbers, recordLeftOut, rowsOf, setProgress, waitingOrders } from '@/lib/slips/store'
 import { AT_PRINTER, type SlipDocumentRow } from '@/lib/slips/types'
 
 export const dynamic = 'force-dynamic'
@@ -58,7 +58,7 @@ export async function GET(request: Request, context: Context) {
     // D212: with the paper watch on they are marked once the printer confirms this paper, never here.
     const recovery = batch.acked_at === null && !paperWatchOn() ? await markRecovered(rows, orders, actorFor(operator), { reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined), setProgress }) : null
     await record(batchId, 'slips.reprinted', { pages: rows.length, left, ...(recovery ? { recovery: true, marked: recovery.marked, failed: recovery.failed.map(item => item.name) } : {}) }, actorFor(operator))
-    if (serverEnv.ownerCancel) await refreshCancelled(rows, rowsOf)
+    if (serverEnv.ownerCancel) await refreshCancelled(rows, rowsOf, loadRowsByNumbers)
     const html = renderSlipDocument({ rows, orders, title: `Qimati packing slips ${batch.printed_at.slice(0, 10)}`, printedBy: batch.printed_by, printedAt: batch.printed_at, backHref: '/dispatch/print', notes: left.length ? [`Not reprinted: ${left.join('; ')}.`] : [] })
     return new Response(html, { headers: { ...SLIP_DOCUMENT_HEADERS, 'X-Loupe-Batch': batch.id } })
   } catch (error) {

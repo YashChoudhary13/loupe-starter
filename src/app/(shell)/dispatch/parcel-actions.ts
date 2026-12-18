@@ -7,13 +7,15 @@ import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { liveNumbers } from '@/lib/flow/numbers'
 import { pickupWarning, COURIER_NAME, courierChoices, leftInParcel, parcelView, resendCourier, whyNot, type ParcelAction, type ParcelFacts, type ParcelView } from '@/lib/flow/parcel-actions'
-import { queuePage, recordPage } from '@/lib/flow/pages'
+import { queuePage } from '@/lib/flow/pages'
 import type { PageKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { personKey } from '@/lib/slips/club'
-import { num } from '@/lib/slips/plan'
+import { goesIn } from '@/lib/slips/paper'
+import { heldNow, num, paid } from '@/lib/slips/plan'
+import { openOrder } from '@/lib/flow/summary'
 import { loadRowByNumber, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
 import { SLIP_CARRIERS, type SlipCarrier } from '@/lib/slips/types'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -66,6 +68,32 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
   const person = same.flatMap(o => { const its = rows.find(r => r.order_id === o.id); return its ? [{ order: o, row: its }] : [] })
   const live = couriers(serverEnv)
   return { order, row, waiting, person, books: id => canBook(id, serverEnv) && !!live[id] }
+}
+// Read the saved roster, including orders that no longer share the carrier's address.
+// SQL checks the required placement pages again while it holds the whole box.
+async function replacementRiders(f: ParcelFacts) {
+  const members = f.row.strip.ownerMembers?.filter(n => n !== f.row.order_number) ?? []
+  if (!members.length) return []
+  const slips = await loadRowsByNumbers(members), ids = slips.map(s => s.order_id)
+  const [rows, orders] = await Promise.all([rowsOf(ids), readFlowOrders(new ShopifyClient(), ids)])
+  const all = [f.row, ...rows]
+  const ctx = { open: new Map(orders.map(o => [o.id, o])), rows: new Map(all.map(r => [r.order_id, r])), strips: new Map(all.map(r => [r.order_id, r.strip])), marks: new Map() }
+  const apart: number[] = []
+  for (const n of members) {
+    const row = rows.find(r => r.order_number === n), order = orders.find(o => o.id === row?.order_id)
+    const refuse = (why: string) => new Error(`Qimati${n} cannot follow this parcel: ${why}. Fix it first.`)
+    if (!order || !row) throw refuse('the order could not be read')
+    if (!openOrder(order)) continue
+    if (!order.shippingAddress?.address1) throw refuse('it has no address')
+    if (!paid(order)) throw refuse('it is not fully paid')
+    if (heldNow(order) && row.strip.takenOut) throw refuse('it is still on hold')
+    if (!goesIn(ctx, order, f.order)) throw refuse(heldNow(order) ? 'it is on hold' : 'its fulfilment cannot be checked')
+    if (personKey(order) !== personKey(f.order)) {
+      if (heldNow(order)) throw refuse('its address differs and it is on hold')
+      apart.push(n)
+    }
+  }
+  return apart
 }
 async function pickupOf(f: ParcelFacts) {
   const stop = serverEnv.ownerCancel && f.row.strip.ownerCancel
@@ -132,10 +160,11 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
       if (stop) {
         const warning = await pickupOf(f)
         if (warning && acknowledged !== warning.pickup) return { ok: false, message: warning.stranded }
-        const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_shop: shop(), p_order_id: f.order.id,
+        const apart = await replacementRiders(f)
+        const { data, error } = await supabaseServer().rpc('flow_owner_change', { p_apart: apart, p_shop: shop(), p_order_id: f.order.id,
           p_order_number: n, p_number: stop.number, p_courier: courier, p_by: by, p_acknowledged: acknowledged ?? null })
+        if (error?.code === 'P0001' && (/^Qimati\d+ cannot follow this parcel: /.test(error.message) || error.message === 'Print the waiting pages first')) throw new Error(error.message)
         if (error || !data) throw new Error('The courier could not be changed. Reload and try again.')
-        await recordPage(data, 'page.queued', { order: n, kind: 'courier', detail: { courier, ...(warning ? { acknowledged: warning.pickup } : {}) } }, by)
         revalidatePath('/dispatch/print')
       } else if (await page(f, 'courier', by, { courier }) === 'already') return { ok: true, message: `A new slip for Qimati${n} is already waiting to print.` }
     } catch (cause) {

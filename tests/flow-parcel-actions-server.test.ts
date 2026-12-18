@@ -103,7 +103,7 @@ describe('Change courier (R5.4)', () => {
     expect((await changeCourierAction(9801, 'DTDC')).ok).toBe(true)
     expect(m.rpc).toHaveBeenLastCalledWith('flow_owner_change', expect.objectContaining({ p_number: X1, p_order_number: 9801, p_courier: 'DTDC' }))
     expect(m.queue).not.toHaveBeenCalled()
-    expect(m.record).toHaveBeenCalledWith('page', 'page.queued', expect.any(Object), OWNER.email)
+    expect(m.record).not.toHaveBeenCalled() // The RPC records the actual replacement kind.
     m.rpc.mockResolvedValueOnce({ data: false }).mockResolvedValueOnce({ error: { code: '23505' } })
     expect((await changeCourierAction(9801, 'Delhivery')).ok).toBe(false)
   })
@@ -239,4 +239,27 @@ describe('the owner\'s card', () => {
     expect(html).toContain('Change a parcel'); expect(html).toContain('aria-label="Order number"'); expect(html).not.toContain('Change courier')
     expect(m.calls).toEqual([])
   })
+})
+
+it.each(['missing', 'unpaid', 'different', 'moved', 'same', 'gone'])('checks every stopped rider before reversal (%s)', async state => {
+  vi.stubEnv('OWNER_CANCEL', 'on')
+  m.env.ownerCancel = true
+  try {
+    const carrier = flow(inProgress(9801)), stop = { number: X1, note: 'Pickup' }
+    put(carrier, { ownerCancel: stop, ownerMembers: [9801, 9802], tracking: { number: '', cancelled: [X1], addressKey: 'k' } })
+    const other = state === 'different' || state === 'moved' ? inProgress(9802) : sameAs(9801, 9802)
+    if (state !== 'missing') put(flow(other, state === 'unpaid' ? { financialStatus: 'PARTIALLY_PAID' } : state === 'gone' ? { closed: true } : {}),
+      { ownerCancel: { ...stop, parcel: 9801 }, ridesOn: { order: 9801, number: X1, courier: 'DTDC' } })
+    m.rpc.mockImplementation(async fn => fn === 'flow_owner_pickup' ? { data: false } : state === 'different'
+      ? { error: { code: 'P0001', message: 'Qimati9802 cannot follow this parcel: it needs its own placement page. Fix it first.' } } : { data: 'page' })
+    const result = await changeCourierAction(9801, 'Delhivery')
+    if (['missing', 'unpaid', 'different'].includes(state)) {
+      expect(result.message).toMatch(/^Qimati9802 cannot follow this parcel: .+\. Fix it first\.$/)
+      expect(m.record).not.toHaveBeenCalled()
+      if (state !== 'different') expect(m.rpc).not.toHaveBeenCalledWith('flow_owner_change', expect.anything())
+    } else {
+      expect(result.ok).toBe(true)
+      expect(m.rpc).toHaveBeenCalledWith('flow_owner_change', expect.objectContaining({ p_apart: state === 'moved' ? [9802] : [] }))
+    }
+  } finally { vi.unstubAllEnvs() }
 })

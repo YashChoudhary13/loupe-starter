@@ -175,7 +175,7 @@ it('persists a failed window read through cron, view and automatic print, then f
     }
     if (table === 'number_cancels') {
       const query = { select: () => query, eq: () => query, order: () => query, gte: () => query,
-        lt: () => failing ? { error: {} } : { data: [{ order_id: 'one', order_number: 1, note: owner.reason, number }] } }
+        lt: () => failing ? { error: {} } : { count: 1, data: [{ order_id: 'one', order_number: 1, note: owner.reason, number }] } }
       return query
     }
     return from(table)
@@ -202,8 +202,8 @@ it('persists a failed window read through cron, view and automatic print, then f
   expect(deps.markAutoPrinted).toHaveBeenCalledOnce()
 })
 
-it('rejects a truncated window even when the request itself succeeded', async () => {
-  const q = { select: vi.fn(() => q), eq: () => q, order: () => q, gte: () => q, lt: () => ({ count: 2, data: [owner] }) }
+it.each([2, null, undefined])('rejects an incomplete window or missing count (%s)', async count => {
+  const q = { select: vi.fn(() => q), eq: () => q, order: () => q, gte: () => q, lt: () => ({ count, data: [owner] }) }
   db.from.mockReturnValue(q)
   await expect(ownerCancelsIn(day)).rejects.toThrow('could not be read')
   expect(q.select).toHaveBeenCalledWith(expect.any(String), { count: 'exact' })

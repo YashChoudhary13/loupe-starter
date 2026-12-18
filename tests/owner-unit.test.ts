@@ -180,3 +180,22 @@ it('plans a later order outside the stop, then rebooks the carrier with its orig
   for (const n of [b, c]) expect(w.row(n).strip.ridesOn).toMatchObject({ order: a, number: next })
   expect((await scan(w, next, rows(w), true)).sent).toEqual(members)
 })
+
+it.each(['elsewhere', 'here', 'staged'])('B3 checks actual claim members for a partner fulfilled %s', async state => {
+  const other = 'X9999999999', number = state === 'here' ? X1 : other
+  const done = shopOrder(b, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillments: [{ id: 'f', status: 'SUCCESS', tracking: [{ company: 'DTDC', number }] }] })
+  const w = world([shopOrder(a), done], [slip(a, { number: X1 }, [[b, 'In progress']]), state === 'here' ? rider(b, a, X1) : slip(b, { number: other })])
+  if (state === 'staged') w.stage(X1, [a, b])
+  w.deps.store.claimTracking = supabasePushStore().claimTracking
+  db.rpc.mockImplementation(async (_, args) => ({ data: args.p_members.includes(gid(b)) && number !== X1 ? 'blocked' : 'claimed' }))
+  const out = await scanParcel(X1, 'desk', w.deps)
+  if (state === 'staged') {
+    expect(out.say).toContain('Ungroup')
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(w.calls).toEqual([])
+  } else {
+    expect(out).toMatchObject({ tone: 'green', fulfilled: 1 })
+    expect(w.calls).toEqual([`fulfil fo${a}`])
+    expect(db.rpc).toHaveBeenCalledWith('flow_claim_tracking', expect.objectContaining({ p_members: (state === 'here' ? [a, b] : [a]).map(gid) }))
+  }
+})

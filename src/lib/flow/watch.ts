@@ -110,7 +110,8 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date):
     case 'drop': return (await deps.dropPages(row.order_id, action.reason, ACTOR)) > 0
     case 'queue': {
       const page = action.order ? { ...order, orderId: action.order.id, orderNumber: action.order.number } : order
-      return (await deps.queuePage({ ...page, kind: action.kind, ...(action.detail ? { detail: action.detail } : {}) })) === 'queued'
+      const stoppedNumber = serverEnv.ownerCancel && !action.order && action.kind !== 'added' && row.strip.ownerCancel?.number
+      return (await deps.queuePage({ ...page, ...(stoppedNumber ? { stoppedNumber } : {}), kind: action.kind, ...(action.detail ? { detail: action.detail } : {}) })) === 'queued'
     }
     case 'alert': {
       const answer = await deps.raiseAlert(action.alert)

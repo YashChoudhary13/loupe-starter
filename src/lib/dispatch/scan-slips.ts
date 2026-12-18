@@ -1,5 +1,5 @@
 import 'server-only'
-import { guardStops, stopWords } from '@/lib/flow/owner-stop'
+import { guardStops, RiderLimitError, stopWords } from '@/lib/flow/owner-stop'
 import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { FIRST_PAGES, WAITING_STATES } from '@/lib/flow/summary'
@@ -33,7 +33,7 @@ export async function scanRowsByNumbers(orderNumbers: readonly number[]): Promis
   if (ids.length) {
     const pages = await supabaseServer().from('slip_pages').select('order_id', { count: 'exact' })
       .eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids).in('kind', FIRST_PAGES).in('state', WAITING_STATES)
-    if (pages.error || (pages.count != null && pages.count !== pages.data?.length)) throw new Error(READ_FAILED)
+    if (pages.error || pages.count == null || pages.count !== pages.data?.length) throw new Error(READ_FAILED)
     const waiting = new Set(pages.data?.map(p => p.order_id))
     for (const row of rows) if (waiting.has(row.order_id)) row.waitingBooking = true
   }
@@ -63,6 +63,7 @@ export async function ridersOf(number: string, carryingOrderNumber: number): Pro
     db.from('slip_prints').select(ROW_FIELDS).eq('shop_domain', shop).eq('strip->ridesOn->>order', String(carryingOrderNumber)).limit(50),
   ])
   if (byNumber.error || byOrder.error) throw new Error(READ_FAILED)
+  if (guardStops() && [byNumber, byOrder].some(result => (result.data?.length ?? 0) >= 50)) throw new RiderLimitError('This parcel has too many orders to check safely. Nothing was sent. Ask the owner.')
   return [...(byNumber.data ?? []), ...(byOrder.data ?? [])] as unknown as LinedSlipRow[]
 }
 

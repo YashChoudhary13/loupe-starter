@@ -29,10 +29,17 @@ export async function recordPage(pageId: string | null, event: string, detail: R
   if (error) console.error('slip page event not written', event, error.message)
 }
 
-export interface QueuePageInput { orderId: string; orderNumber: number; kind: Exclude<PageKind, 'slip'>; detail?: PageDetail; by: string }
+export interface QueuePageInput { stoppedNumber?: string; orderId: string; orderNumber: number; kind: Exclude<PageKind, 'slip'>; detail?: PageDetail; by: string }
 /** Queues one page for an order that has a slip row. One waiting page per order and kind: a second request is 'already'
  * (the waiting page keeps its own detail). Throws when the order has no slip row (it never printed from Loupe). */
 export async function queuePage(input: QueuePageInput): Promise<'queued' | 'already'> {
+  // The watcher still sees the old address or hold. One instruction per kind and stop is enough.
+  if (input.stoppedNumber) {
+    const receipt = await db().from('slip_pages').select('id').eq('shop_domain', shop()).eq('order_id', input.orderId)
+      .eq('kind', input.kind).eq('state', 'printed').eq('detail->>frozen', input.stoppedNumber).limit(1)
+    if (receipt.error) throw new Error('The stopped pages could not be checked.')
+    if (receipt.data?.length) return 'already'
+  }
   const { data, error } = await db().from('slip_pages')
     .insert({ shop_domain: shop(), order_id: input.orderId, order_number: input.orderNumber, kind: input.kind, detail: input.detail ?? {}, created_by: input.by }).select('id').single()
   if (error?.code === '23505') return 'already'

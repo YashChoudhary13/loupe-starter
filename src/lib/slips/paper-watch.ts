@@ -277,7 +277,7 @@ export async function confirmPaper(batchId: string, by: string, event: string, d
   const byOrder = new Map<string, NonNullable<SlipBatchRow['pages']>[number]>()
   for (const page of pages) {
     const had = byOrder.get(page.order_id)
-    if (!out.has(page.order_id) && (!had || (!MARKING.includes(had.kind) && MARKING.includes(page.kind)))) byOrder.set(page.order_id, page)
+    if (!page.detail.frozen && !out.has(page.order_id) && (!had || (!MARKING.includes(had.kind) && MARKING.includes(page.kind)))) byOrder.set(page.order_id, page)
   }
   const stored = new Map((byOrder.size ? await deps.rows([...byOrder.keys()]) : []).map(row => [row.order_id, row]))
   // Held is judged by the mark the page printed with (a page that printed HOLD never marks, review 3 finding 5), and an order

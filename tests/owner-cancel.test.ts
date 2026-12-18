@@ -57,7 +57,7 @@ beforeEach(() => {
       gte: (key: string, value: string) => { data = data.filter(item => String(item[key]) >= value); return query },
       lt: (key: string, value: string) => { data = data.filter(item => String(item[key]) < value); return query },
       maybeSingle: async () => ({ data: data[0], error: null }),
-      then: (resolve: (value: unknown) => unknown) => resolve({ data, error: null }),
+      then: (resolve: (value: unknown) => unknown) => resolve({ data, count: data.length, error: null }),
     }
     return query
   })
@@ -85,7 +85,7 @@ describe('D222 agent cancellation', () => {
     for (const order of ['10377', 0, -1, 1.5, 2147483648]) expect((await post({ order, number, note: 'Porter' })).status).toBe(400)
     expect(db.from).not.toHaveBeenCalled()
   })
-  it('removes the number, records one event, and returns the real state on retry', async () => {
+  it('leaves the event to the cancel transaction and returns the real state on retry', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     expect(await (await post()).json()).toEqual(success)
     expect(await (await post()).json()).toEqual({ ...success, state: 'due' })
@@ -96,7 +96,7 @@ describe('D222 agent cancellation', () => {
     expect(db.rpc).toHaveBeenCalledExactlyOnceWith('flow_request_cancel', {
       p_shop: 'test', p_order_id: gid(n), p_order_number: n, p_members: { [gid(n)]: n }, p_number: number, p_courier: 'DTDC', p_note: 'own pickup', p_reason: 'owner', p_by: 'agent', p_resolved: false, p_read_at: now.toISOString(), p_checks: {},
     })
-    expect(db.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'cancel.requested', actor: 'agent', detail: { order: n, courier: 'DTDC', number, reason: 'owner' } }))
+    expect(db.insert).not.toHaveBeenCalled()
   })
   it('replays only the exact old request even when another courier has replaced the X', async () => {
     await post()
@@ -120,7 +120,7 @@ describe('D222 agent cancellation', () => {
     expect(await (await post()).json()).toMatchObject({ ...success, reconciled: true, message: expect.stringContaining('10 minutes') })
     expect(db.read.mock.calls.map(c => c[1])).toEqual([gid(n), gid(n), gid(n + 1)])
     expect(db.rpc.mock.calls[1][1].p_checks).toEqual({ a: 'unfulfilled', b: 'unfulfilled', c: 'unfulfilled' })
-    expect(db.insert).toHaveBeenCalledTimes(1)
+    expect(db.insert).not.toHaveBeenCalled()
   })
   it('never reconciles on a failed read or a newly fulfilled order', async () => {
     db.rpc.mockResolvedValue({ data: 'verify:' + JSON.stringify({ a: gid(n) }) })

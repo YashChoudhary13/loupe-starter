@@ -4,7 +4,7 @@ import { order, printWorld, seedRow, T0 } from './helpers/print-world'
 import type { SlipBatchRow } from '@/lib/slips/types'
 
 const m = vi.hoisted(() => ({
-  loadBatch: vi.fn(), rowsOf: vi.fn(), loadRowByNumber: vi.fn(), waitingOrders: vi.fn(), slipPaper: vi.fn(),
+  loadBatch: vi.fn(), loadRowsByNumbers: vi.fn(), rowsOf: vi.fn(), loadRowByNumber: vi.fn(), waitingOrders: vi.fn(), slipPaper: vi.fn(),
   readOrders: vi.fn(), reportProgress: vi.fn(), setProgress: vi.fn(), record: vi.fn(), recordLeftOut: vi.fn(),
   paperWatchOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
 }))
@@ -37,13 +37,13 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllEnvs())
 
-it.each([false, true])('recovers an instruction-only release and marks In progress at the right time (watch %s)', async watched => {
+it.each([false, true])('recovers an instruction without marking the release In progress (watch %s)', async watched => {
   m.paperWatchOn.mockReturnValue(watched)
   const w = printWorld({ open: [own] })
   seedRow(w, own, { carrier: 'DTDC', ownerCancel: { number, note: 'Porter' }, tracking: { number: '', addressKey: '', cancelled: [number] } })
   const row = w.row(1)
   const stored: SlipBatchRow = { id, printed_at: T0.toISOString(), printed_by: 'pc', acked_at: null, from_number: null, order_count: 1, rows: [],
-    pages: [{ id: 'p', order_id: own.id, order_number: 1, kind: 'released', detail: { bare: true }, booked_number: null, printed_at: T0.toISOString(), printed_mark: 'PACK' }] }
+    pages: [{ id: 'p', order_id: own.id, order_number: 1, kind: 'released', detail: { frozen: number }, booked_number: null, printed_at: T0.toISOString(), printed_mark: 'PACK' }] }
   m.loadBatch.mockResolvedValue(stored)
   m.rowsOf.mockResolvedValue([row])
   m.loadRowByNumber.mockResolvedValue(row)
@@ -59,8 +59,8 @@ it.each([false, true])('recovers an instruction-only release and marks In progre
     expect((await one()).status).toBe(409)
     await confirmPaper(id, 'pc', 'paper', {}, { ...m, load: m.loadBatch, rows: m.rowsOf, claim: async () => true, clearPending: vi.fn() })
   }
-  expect(m.reportProgress).toHaveBeenCalledTimes(1)
-  expect(m.setProgress).toHaveBeenCalledWith(own.id, 'marked', null)
+  expect(m.reportProgress).not.toHaveBeenCalled()
+  expect(m.setProgress).not.toHaveBeenCalled()
   const copy = await one()
   expect(copy.status).toBe(200)
   const html = await copy.text()
@@ -87,4 +87,23 @@ it.each(['single', 'batch', 'resend'])('checks the chosen label again immediatel
   expect(html).not.toContain(number)
   expect(html).not.toContain(next)
   expect(html).toContain('Do not send with this slip.')
+})
+
+it.each(['single', 'batch'])('checks the carrier before saying Travels with on a %s reprint', async kind => {
+  const w = printWorld({ open: [own] })
+  seedRow(w, own, { ridesOn: { order: 2, number, courier: 'DTDC' } })
+  const row = w.row(1)
+  m.loadRowByNumber.mockImplementation(async () => structuredClone(row))
+  m.rowsOf.mockResolvedValue([row])
+  m.loadBatch.mockImplementation(async () => ({ id, printed_at: T0.toISOString(), acked_at: T0.toISOString(), rows: [structuredClone(row)] }))
+  for (const live of ['', 'X1000000002', number]) {
+    m.loadRowsByNumbers.mockResolvedValue([{ order_number: 2, strip: { tracking: { number: live } } }])
+    const res = kind === 'single' ? await one() : await batch(request, { params: Promise.resolve({ batch: id }) })
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(m.loadRowsByNumbers).toHaveBeenCalledWith([2])
+    expect(html.includes('Travels with')).toBe(live === number)
+    expect(html.includes(number)).toBe(live === number)
+    expect(html.includes('Do not send with this slip.')).toBe(live !== number)
+  }
 })

@@ -1,4 +1,4 @@
-import { guardStops, stoppedOrder, stopWords } from '@/lib/flow/owner-stop'
+import { guardStops, RiderLimitError, stoppedOrder, stopWords } from '@/lib/flow/owner-stop'
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
@@ -80,7 +80,8 @@ interface Resolved { number: string; carrier: Carrier; anchorId: string | null; 
   /** A re-send (R5.6): the numbers the parcel left with before; each order's fulfilment that carries one takes `number`. */
   again?: readonly string[] }
 interface Early { outcome: ScanOutcome; code: string; parcelId?: string | null; detail?: Record<string, unknown> }
-const claimMember = (line: ScanLine) => line.carrying || SENDS.includes(line.kind) || line.kind === 'already'
+const claimMember = (p: Resolved, line: ScanLine) => line.carrying || SENDS.includes(line.kind) || (line.kind === 'already' &&
+  (!guardStops() || [p.number, ...p.boxes].some(n => sameNumber(p.orders.get(line.orderId)!, n))))
 const bookingStop = (say: string, number: string, order: string): ScanOutcome => ({ ...stop(say, number, order), bookingStopped: true })
 const card = (tone: ScanTone, title: string, say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []): ScanOutcome => ({ tone, title, say, number, order, lines, fulfilled: 0 })
 const stop = (say: string, number: string, order: string | null = null, lines: ScanOutcomeLine[] = []) => card('red', 'Stop', say, number, order, lines)
@@ -108,7 +109,10 @@ const SCAN_STEP: NextStep = { again: 'Scan again.', check: 'Check the order in S
  * first: nothing is written and nothing is answered before it, and a refusal wins over whatever the reads found. */
 export async function scanParcel(code: string, signedIn: string | Promise<string>, deps: ScanDeps, confirmed?: ScanExpectation): Promise<ScanOutcome> {
   const number = normalizeTracking(code)
-  const found = await resolve(number, deps).catch(async cause => { await signedIn; throw cause })
+  const found = await resolve(number, deps).catch(async (cause): Promise<Early> => {
+    if (cause instanceof RiderLimitError) return { code: 'rider_limit', outcome: stop(cause.message, number) }
+    await signedIn; throw cause
+  })
   const by = await signedIn
   const scanned = async (outcome: ScanOutcome, name: string, parcelId: string | null, detail: Record<string, unknown> = {}) => {
     await audit(deps, parcelId, 'dispatch.scanned', { origin: 'scan', tracking: number, outcome: name, ...detail, ...took(deps) }, by)
@@ -132,7 +136,7 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
     const notes = lines.some(line => line.kind !== 'already')
     return scanned(card(notes ? 'amber' : 'green', 'Already fulfilled', `Nothing left to fulfil for ${number}.`, number, order, shown(lines)), 'already', anchorId, { orders })
   }
-  const extra = guardStops() && [...found.rows.values()].find(row => row.status !== 'fulfilled' && !lines.some(line => line.orderId === row.order_id && claimMember(line)))
+  const extra = guardStops() && [...found.rows.values()].find(row => row.status !== 'fulfilled' && !lines.some(line => line.orderId === row.order_id && claimMember(found, line)))
   if (extra && extra.position === 0) return scanned(stop(`Ungroup ${order} on the Hand list and clear ${number} from ${extra.order_name}, then scan again.`, number, order), 'typed_elsewhere', anchorId)
   if (extra) return scanned(stop(`${extra.order_name} is still grouped with this parcel on the Hand list. Ungroup it, then scan again.`, number, order), 'typed_elsewhere', anchorId)
   if (step === 'confirm' && !confirmed) {
@@ -142,9 +146,6 @@ export async function scanParcel(code: string, signedIn: string | Promise<string
   }
   return found.again ? sendAgain(found, found.again, by, deps) : send(found, by, deps)
 }
-/** From the number to classified lines, or an answer that ends the scan before anything is written. The reads go out in
- * waves (what needs only the number, then what needs the slip, then the partners), each wave side by side; the checks
- * run in the same order as one by one, with the same answers. */
 async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early> {
   const cancelled = (row: SlipPrintRow, stop: { note: string; members?: number[] }): Early => ({
     code: 'cancelled_number', detail: { order: row.order_name },
@@ -207,7 +208,6 @@ async function resolve(number: string, deps: ScanDeps): Promise<Resolved | Early
   if (!carrier && slip.strip.edited === true) return { code: 'edited', detail: { order: name }, outcome: stop(editedSay(name), number, name) }
   if (!carrier) return { code: 'not_x', outcome: card('amber', 'Send as usual', 'Not fulfilled here. Send it as usual; its number goes in the hand list tomorrow.', number, name) }
   if (tracking.error) return { code: 'address_changed', detail: { error: tracking.error }, outcome: stop(`${name}'s address changed after the slip printed. Do not send this parcel; reprint the slip.`, number, name) }
-  // Wave 2: what needs the slip, the carrying order's own Shopify read among it.
   const listed = slip.strip.with ?? []
   const listingP = early(deps.slipsListing(slip.order_number))
   const listedP = early(listed.length ? deps.slipsByNumbers(listed.map(item => item.number)) : Promise.resolve([]))
@@ -494,6 +494,6 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))
-  const members = p.lines.filter(claimMember).map(l => l.orderId)
+  const members = p.lines.filter(line => claimMember(p, line)).map(l => l.orderId)
   return unsent(await pushRow(row, plan, p.carrier, p.number, deps, { members, boxes: p.boxes, source: p.lines[0].orderId }, SCAN_STEP, beside))
 }

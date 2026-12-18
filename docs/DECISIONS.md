@@ -5791,15 +5791,18 @@ the answer's `members`, then the other order numbers in ascending order. Include
 A separate booking or a ride elsewhere takes precedence over a stale list. `parcelOf` alone adds nobody.
 Read Shopify for each member. Lock all proposed slips in `order_id` order, check membership again and
 refuse the whole request if it changed, a slip is missing or any member fails a check. Record one cancel
-and the same roster on every slip. Each non-carrier's `ownerCancel.parcel` names the carrier. Leave
-`ridesOn` intact. Later orders plan without stopped members. QC reads stops afresh.
+and the same roster on every slip. Write `cancel.requested` with that roster, actor and cancel ID in
+the same transaction, including after a reconciliation. Each non-carrier's `ownerCancel.parcel` names
+the carrier. Leave `ridesOn` intact. Later orders plan without stopped members. QC reads stops afresh.
 
 Loupe never fulfils a stopped member. A listed order with its own live number, cancelled-number history
 or waiting first, release, address, club or courier page travels separately. Only an explicit ride can
 put a previously booked order back in a box. A scan checks the ride against both carrier and label
-and repeats the check under the claim lock. This also covers the gap after Change courier, before
-the replacement prints. With the switch unset the ordinary address-cancellation gap reproduced at
-5d375c4 remains (see `tests/owner-gap.test.ts`). Fixing it outside the guard is a separate decision.
+and repeats the check under the claim lock, even for an order with no booking history. A removed ride
+needs a current listing and no independent booking evidence. Refuse the scan when either rider query
+returns 50 rows. An order already fulfilled on this number or one of its boxes remains in the claim.
+An order fulfilled elsewhere does not. Neither rule permits a scan to discard a staged row.
+With the switch unset the ordinary address-cancellation gap reproduced at 5d375c4 remains (see `tests/owner-gap.test.ts`). Fixing it outside the guard is a separate decision.
 
 If the scan excludes a staged partner, ungroup the named row on the Hand list and scan again. This
 keeps the claim's full membership check. With the switch unset, confirming sends the carrier and leaves
@@ -5813,12 +5816,24 @@ each actual send target, checks the same requests under lock and reports reconci
 The same transaction records each reconciled request ID and outcome in `cancel.attempts_reconciled`.
 A failed read or ambiguous fulfilment leaves the attempt open. An extra box still prevents a stop.
 
-The stop and permanent cancelled-number history are saved together. Pages and reprints show the instruction
-without a label and follow the usual paper and In progress rules. Day, Hand list and the hold list show
-one stop per parcel, naming the original members even if some have since left. Only an admin using
-Change courier on the carrier clears every stop and queues one page. The same transaction records
-`cancel.reversed` with the actor, old X, members, courier, acknowledgement and page. Existing riders
-stay with the carrier for the replacement.
+The stop and permanent cancelled-number history are saved together. Day, Hand list and the hold list show
+one stop per parcel, naming the original members even if some have since left. A stopped placement page
+prints just the instruction. Its batch receipt keeps the kind, detail and stopped X in `detail.frozen`.
+It never counts as placement, changes the address hash, clears a hold or take-out, or marks In progress.
+The watcher recognises that receipt until reversal. Item edits retain their own workflow.
+
+Only an admin can reverse the stop using Change courier on the carrier. Read the original roster again.
+Name and refuse an open rider that cannot travel and has no valid placement due. Under lock, restore the
+riders' work, give listing-only members an explicit ride on the carrier and old X, clear the unit and queue
+one carrier replacement. The same transaction records `cancel.reversed` with the actor, old X, members,
+courier, acknowledgement and page. A carrier release can share the replacement page. A moved rider's
+address page places it independently. A returning rider's own release follows the replacement courier
+and clears its take-out only when placed. A follower reprint cannot do that. Check the carrier's live
+number before printing a rider's travel instruction, including while the replacement is waiting.
+
+Known limit. A historical ride linked only by X with a different carrier order pointer is stopped by
+number. Replacement follows the order pointer and cannot repair that inconsistency. Check it manually.
+
 The cancel row keeps pickup evidence for that exact order and X from the morning check and the worker's
 settlement. Change courier requires confirmation for that X if DTDC has or had the parcel or the cancel
 is still due, working or tracking. It also requires confirmation if retries run out or DTDC tracking
@@ -5847,11 +5862,12 @@ show the fresh list for another confirmation.
 From 16:31 IST or after the day’s snapshot, the team alert names the X and says whether its stop still
 applies. The route tries immediately. The three-minute number-cancels job recovers missing alerts across
 days, even for settled cancels. On reversal, send one correction per X if a printed list carried that stop
-or a late alert exists, even if delivery is pending. If recovery first sees the stop after reversal, use
+or a late alert exists, even if delivery is pending. Retire the old retry and queue its correction in one
+SQL statement. A send already in flight cannot be recalled. If recovery first sees the stop after reversal, use
 the same `owner_cancel_reversed` key immediately. A later stop or hold can still apply. The correction reads
 
 > Qimati&lt;n&gt;: old label &lt;number&gt; is cancelled; take it off. Follow the current slip and the hold list.
 
-Run [the rollback checks](D222-checks.sql) and verify races on a database copy before rollout. Use one setting across all workers.
+Run [the rollback and two-session checks](D222-checks.sql) on a database copy before rollout. Use one setting across all workers.
 `on` opens the route and enforces stops. `guard` returns 404 and keeps all protections, alerts and displays.
 Other settings use the original paths. **After the first real stop, never go below `guard`.**

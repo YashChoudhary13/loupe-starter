@@ -86,7 +86,7 @@ async function queue(input: CancelInput): Promise<CancelAnswer> {
     (typeof data === 'string' && /^((busy|sent|printing|changed):\d+$|reference:.+|verify:\{)/.test(data)))) return data as CancelAnswer
   const reconciled = input.reason === 'owner' && data === 'reconciled'
   if (error || (!reconciled && data !== 'requested' && data !== 'already' && data !== 'unknown')) throw new Error(`The cancel of ${input.number} could not be queued. Try again.`)
-  if (reconciled || data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
+  if (input.reason !== 'owner' && data === 'requested') await record(null, 'cancel.requested', { order: input.orderNumber, courier: input.courier, number: input.number, reason: input.reason }, input.by)
   return data
 }
 

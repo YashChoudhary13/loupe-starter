@@ -67,13 +67,14 @@ const kindOf = (page: SlipPage): Kind => (page.kind === 'box' ? 'box' : page.kin
 /** One page, from the fresh read: ready for paper, or null once settled red, as a question, or dropped. What it writes on
  * paper besides C's decision (a parcel numbered by hand, a courier change, what may no longer travel) is `afterPage`'s. */
 export async function work(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
-  const ready = await workPage(page, ctx), row = ready && ctx.rows.get(ready.order.id)
+  const booking = page.detail.replacement ? { ...page, kind: 'courier' as const } : page
+  const ready = await workPage(booking, ctx), row = ready && ctx.rows.get(ready.order.id)
   if (!ready) return forget(ctx, page) // B3: a page that does not print takes nothing out
   if (row) row.mark = ready.mark // review-c B1: the person's later pages in this request read the mark this one prints with
   if (ctx.separate?.has(ready.order.id)) return ready
   if (ready.quiet) forget(ctx, page) // B3: no paper, so it takes nothing out
-  for (const [o, fields] of afterPage(ctx, page.kind, FIRST.includes(page.kind), ready)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
-  return { ...ready, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
+  for (const [o, fields] of afterPage(ctx, booking.kind, FIRST.includes(booking.kind), ready)) { if ('takenOut' in fields) await taken(ctx, o, fields.takenOut); await patch(ctx, o, fields) }
+  return { ...ready, page, strip: ctx.strips.get(ready.order.id) ?? ready.strip }
 }
 async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   const separate = ctx.separate?.get(page.order_id)
@@ -175,9 +176,8 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
   // Point 29: the order being decided has no live number of its own; it is cancelled before its page is decided.
   if (replace) await cancelOwn(ctx, order, replace)
   if (page.kind === 'courier') {
-    // The owner's courier change books without the club rules; the same customer's riders follow the new number in the
-    // booking's own statement (point 6, review-b N7).
     const riders = ridersOn(ctx, order)
+    if (page.detail.replacement) await patch(ctx, order, { ...carrierPaper(ctx, order, riders) })
     return book(ctx, page, order, courier, 'parcel', units(order) + riders.reduce((sum, o) => sum + units(o), 0), riders, again, [order, ...riders])
   }
   const decided = await decide(ctx, page, order, courier.id)

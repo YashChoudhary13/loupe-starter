@@ -31,6 +31,13 @@ describe('queuePage and dropPages, what other packages call (D192)', () => {
     db.queue.push({ error: { code: '23503' } })
     await expect(queuePage({ orderId: 'gid://shopify/Order/8', orderNumber: 8, kind: 'address', by: 'watcher' })).rejects.toThrow('Qimati8 has no slip from Loupe')
   })
+  it('counts the instruction once for this stop while the watcher still sees the old address', async () => {
+    db.queue.push({ data: [{ id: 'instruction' }] })
+    expect(await queuePage({ orderId: 'gid://shopify/Order/9', orderNumber: 9, kind: 'address', by: 'watcher', stoppedNumber: 'X123456' })).toBe('already')
+    expect(did('slip_pages', 'eq')).toContainEqual(['detail->>frozen', 'X123456'])
+    expect(did('slip_pages', 'eq')).toContainEqual(['kind', 'address'])
+    expect(did('slip_pages', 'insert')).toEqual([])
+  })
   it('drops every page that has not printed, a page in a request too, with one event each', async () => {
     db.queue.push({ data: [{ id: 'p1', order_number: 9, kind: 'slip' }, { id: 'p2', order_number: 9, kind: 'added' }] })
     expect(await dropPages('gid://shopify/Order/9', 'the order was cancelled', 'watcher')).toBe(2)

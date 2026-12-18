@@ -40,7 +40,7 @@ export function orderBarcode(name: string): string {
  * ROLL STICKER, nothing for DTDC X or a slip without a courier; right Need Address. Every other flag stays off the strip
  * (owner, 2026-10-05 and 2026-10-07). Under them, across the strip, the club words written at print (`paper.ts`). */
 export function strip(mark: string, strip: SlipStrip, roll = false): string {
-  if (guardStops() && strip.ownerCancel) return `<div class=l><b>${mark.includes('HOLD') ? 'HOLD' : 'PACK'}</b></div><div class=say>DTDC booking cancelled (${esc(strip.ownerCancel.note)}). Do not book.</div>`
+  if (guardStops() && strip.ownerCancel) return `<div class=l><b>STOP</b></div><div class=say>DTDC booking cancelled (${esc(strip.ownerCancel.note)}). Do not book.</div>`
   const orders = strip.with.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
   const flag = strip.flags.includes(NEED_ADDRESS) ? `<em>${NEED_ADDRESS}</em>` : ''
   const courier = roll || strip.roll ? ROLL_STICKER : !strip.carrier ? '' : strip.carrier === 'DTDC' && strip.dTracking ? D_TRACKING : CARRIER_LABEL[strip.carrier]
@@ -121,6 +121,7 @@ function items(order: SlipOrder, page: DocumentPage | undefined): string {
  * `print.ts`) is the order and "Hold -> In progress" on top, the strip and the label (the old header for a courier without
  * one), no items: the desk takes the parcel from the hold section and labels it, and never packs it again. */
 export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string {
+  if (guardStops() && row.strip.ownerCancel && row.page?.kind !== 'added') return `<section class="slip PACK" data-order="${esc(row.order_name)}"><div class=topline>${esc(row.order_name)}</div><div class=mark>${strip(row.mark, row.strip)}</div></section>`
   const kind = row.page?.kind ?? 'slip', roll = !!row.page?.detail.roll, bare = kind === 'released' && !!row.page?.detail.bare
   // Design 2.4 point 11: an edit that only took pieces out says so on top.
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length

@@ -46,7 +46,7 @@ export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; f
  * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
  * items too (`detail.bare`), so "more lines on the slip printed ..." never names it; the club rules' date does not. */
 export function firstPrintedOf(row: Pick<SlipPrintRow, 'mark' | 'printed_at'>, pages: readonly { state: string; printed_at: string | null; printed_mark?: string | null; batch_id?: string | null; detail?: PageDetail | null }[], paper = false): string | null {
-  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !isHeld(page.printed_mark as Mark) && !(paper && (page.batch_id === null || page.detail?.bare))).map(page => page.printed_at!).sort()
+  const leaving = pages.filter(page => page.state === 'printed' && page.printed_at && !page.detail?.frozen && !isHeld(page.printed_mark as Mark) && !(paper && (page.batch_id === null || page.detail?.bare))).map(page => page.printed_at!).sort()
   return leaving[0] ?? (!pages.length && !isHeld(row.mark as Mark) ? row.printed_at : null)
 }
 export const paperDate = (row: Pick<StoredRow, 'firstPrinted' | 'firstPaper'> | undefined): string | null => (row?.firstPaper !== undefined ? row.firstPaper : row?.firstPrinted) ?? null
@@ -301,17 +301,16 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
       // Settled as printed with no batch (review): the club rules, the scan and the watcher's sweep read it as the order's page
       if (await store.settle(done.page, token, { state: 'printed', batchId: null, by, mark: done.mark, detail: { ...done.page.detail, quiet: true } })) { quiet.push(done); ctx.out.dropped.push({ name: done.order.name, reason }) }
     } else {
-      // D215 (R4.5 as the owner changed it on 16 Dec): with RELEASE_STRIP=on a released page prints only the order, the strip and
-      // the label, no items; the page says so when it settles, and its reprint and the paper date follow that. It also names the
-      // dead label on the parcel: the number of the order's last label on paper, when that number is cancelled now.
-      if (done.page.kind === 'released' && process.env.RELEASE_STRIP === 'on') {
+      // An instruction goes in the batch. Only its later placement can change the order.
+      if (guardStops() && done.strip.ownerCancel && DECIDES.has(done.page.kind)) done.page.detail = { ...done.page.detail, frozen: done.strip.ownerCancel.number }
+      else if (done.page.kind === 'released' && process.env.RELEASE_STRIP === 'on') {
         const dead = ctx.rows.get(done.order.id)?.paperNumber, cancelled = (ctx.strips.get(done.order.id) ?? done.strip).tracking?.cancelled ?? []
         done.page.detail = { ...done.page.detail, bare: true, ...(dead && cancelled.includes(dead) ? { dead } : {}) }
       }
-      if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' || done.page.detail.bare ? { detail: done.page.detail } : {}) })) printed.push(done)
+      if (await store.settle(done.page, token, { state: 'printed', batchId: batchId!, by, mark: done.mark, ...(done.page.kind === 'added' || done.page.detail.bare || done.page.detail.frozen ? { detail: done.page.detail } : {}) })) printed.push(done)
     }
   }
-  const written = ready.filter(done => printed.includes(done) || quiet.includes(done)) // in the order they were worked
+  const written = ready.filter(done => !done.page.detail.frozen && (printed.includes(done) || quiet.includes(done))) // in the order they were worked
   const printedAt = deps.now().toISOString(), note = `Packing slip printed from Loupe by ${by}`
   const progress = new Map<string, { progress: Progress; error: string | null }>(), marking = new Set<string>()
   for (let start = 0; start < written.length; start += MARK_AT_ONCE) {
@@ -365,7 +364,7 @@ export async function printSlips(by: string, fromNumber: number | null, deps: Pr
     failed: failed.map(item => item.name), marked: written.filter(done => progress.get(done.order.id)?.progress === 'marked').map(done => `${done.order.name} (${done.page.kind})`), left: unstarted.length, pages: ctx.out.pages, health: Object.fromEntries([...ctx.changed].map(id => [id, ctx.health.get(id)])), fromNumber, skippedAsTaken: wanted.length - inserted.size,
     ms: { read: read - started, book: booking - read, mark: Date.now() - booking },
   }, by)
-  if (guardStops()) await refreshCancelled(outcome.rows, store.rows, outcome.booked)
+  if (guardStops()) await refreshCancelled(outcome.rows, store.rows, store.rowsByNumbers, outcome.booked)
   return outcome
 }
 
@@ -395,7 +394,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // The lead, 8 Dec (twin item 7): a courier change prints every slip of its parcel again. Each order riding on the changed
     // one gets a page that follows it, worked last: its own courier page when the owner asked on it too (R5.4: the change is
     // the parcel's), else one made and claimed now. Not one whose own first page prints here: that page places it.
-    const leads = list.filter(page => page.kind === 'courier' && !page.detail.follows).map(page => page.order_number)
+    const leads = list.filter(page => (page.kind === 'courier' || page.detail.replacement) && !page.detail.follows && !ctx.separate?.has(page.order_id)).map(page => page.order_number)
     for (const id of same) {
       if (ctx.separate?.has(id)) continue
       const k = ctx.strips.get(id)?.ridesOn?.order, own = list.find(page => page.order_id === id && page.kind === 'courier')
@@ -405,8 +404,8 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       const follower = await store.followPage({ orderId: id, orderNumber: num(ctx.open.get(id)!.name), kind: 'courier', detail: { follows: k }, by: ctx.by }, ctx.token)
       if (follower) { list.push(follower); ctx.printing.add(id) }
     }
-    list.sort((a, b) => a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
-    const followers = list.filter(page => page.kind === 'courier' && page.detail.follows)
+    list.sort((a, b) => Number(!!b.detail.replacement) - Number(!!a.detail.replacement) || a.order_number - b.order_number || FIRST.indexOf(a.kind) - FIRST.indexOf(b.kind) || a.created_at.localeCompare(b.created_at))
+    const followers = list.filter(page => page.kind === 'courier' && page.detail.follows && !ctx.separate?.has(page.order_id))
     ctx.answers.set(key, Object.assign({}, ...list.map(page => page.detail.answers ?? {})))
     const kept = new Map<string, SlipPage>()
     for (const page of list) if (FIRST.includes(page.kind)) { const best = kept.get(page.order_id); if (!best || FIRST.indexOf(page.kind) < FIRST.indexOf(best.kind)) kept.set(page.order_id, page) }
@@ -424,7 +423,7 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
       }
       if (followers.includes(page)) continue
       try {
-        if (FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
+        if (!ctx.separate?.has(page.order_id) && FIRST.includes(page.kind) && kept.get(page.order_id) !== page) { await drop(ctx, page, `another first page of Qimati${page.order_number} prints`); continue }
         if (kept.get(page.order_id) === page) ctx.ahead.delete(page.order_id)
         const done = await work(page, ctx)
         if (done) { ready.push(done); booked ||= !!done.booked || page.kind === 'courier' } // R1.11: a courier page also settles what waited for it
@@ -435,9 +434,9 @@ async function person(ctx: Ctx, key: string, list: SlipPage[], ready: Ready[]): 
     // before and left it settled (riding on a live number or on none). Else it drops: the change's next try makes it again.
     for (const page of followers) {
       const o = ctx.open.get(page.order_id), row = ctx.rows.get(page.order_id), strip = ctx.strips.get(page.order_id), k = page.detail.follows!
-      const led = ready.some(d => d.page.kind === 'courier' && !d.page.detail.follows && d.page.order_number === k)
+      const led = ready.some(d => (d.page.kind === 'courier' || d.page.detail.replacement) && !d.page.detail.follows && d.page.order_number === k)
       // review-core: never on a cancelled number (a rider the new booking did not take, S7) nor beside its own first page; the mark read now
-      const on = strip?.ridesOn, live = !on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number), settled = !list.some(other => other.order_number === k && other !== page && other.kind === 'courier')
+      const on = strip?.ridesOn, live = !on || [...ctx.strips.values()].some(s => s.tracking?.number === on.number), settled = !list.some(other => other.order_number === k && other !== page && (other.kind === 'courier' || other.detail.replacement))
       if (o && row && strip && !heldNow(o) && paid(o) && live && !kept.has(o.id) && (led || settled)) ready.push({ page, order: o, mark: ctx.planned.get(o.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark), strip, booked: null })
       else await drop(ctx, page, o && heldNow(o) ? `held: ${holdReason(o)}` : o && kept.has(o.id) ? 'its own first page places it' : on && !live ? `it rides on ${on.number}, cancelled: its carrier's slip says where it goes` : `Qimati${k}'s courier change did not print`)
     }

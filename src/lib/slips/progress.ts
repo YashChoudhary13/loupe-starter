@@ -30,7 +30,7 @@ export async function markRecovered(rows: readonly Pick<SlipDocumentRow, 'order_
   const byId = new Map(orders.map(order => [order.id, order])), note = `Packing slip printed from Loupe by ${by}`
   const marked: string[] = [], failed: { name: string; error: string }[] = []
   const unmarked = (id: string) => !byId.get(id)?.fulfillmentOrders.some(fo => fo.status === 'IN_PROGRESS')
-  const todo = rows.filter(row => (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
+  const todo = rows.filter(row => !row.page?.detail.frozen && (MARKING.has(row.page?.kind ?? '') || (every && unmarked(row.order_id))) && row.mark !== 'BASELINE' && byId.has(row.order_id) && !heldNow(byId.get(row.order_id)!))
   for (let start = 0; start < todo.length; start += MARK_AT_ONCE) {
     await Promise.all(todo.slice(start, start + MARK_AT_ONCE).map(async row => {
       const result = await markInProgress(byId.get(row.order_id)!, row.mark, note, deps.reportProgress)

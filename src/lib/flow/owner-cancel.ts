@@ -19,7 +19,7 @@ export async function ownerCancelsIn(day: string): Promise<OwnerCancel[]> {
   const opens = windowOpens(day)
   const { data, error, count } = await cancels(true).eq('reason', 'owner').eq('courier', 'DTDC')
     .gte('created_at', new Date(opens).toISOString()).lt('created_at', new Date(opens + 86_400_000).toISOString())
-  if (error || (count != null && count !== data?.length)) throw new Error(failed)
+  if (error || count == null || count !== data?.length) throw new Error(failed)
   return data ?? []
 }
 

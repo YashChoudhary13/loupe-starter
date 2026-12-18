@@ -28,7 +28,11 @@ describe('D222 print queue', () => {
     const out = await printSlips('pc', null, { ...w.deps, autoBufferMin: 1 })
     expect(out.rows).toHaveLength(1)
     expect(slip(out.rows[0], own)).toContain(words)
-    expect(w.row(n).held_at).toBeNull()
+    expect(w.row(n).held_at).toBe(kind === 'released' ? T0.toISOString() : null)
+    expect(w.row(n).address_key).toBe('old')
+    expect(w.pagesOf(n).find(p => p.kind === kind)?.detail).toEqual({ frozen: stop.number })
+    expect((await w.store.rows([own.id]))[0].firstPrinted).toBe(kind === 'released' ? null : T0.toISOString())
+    expect(w.state.reported).toEqual([])
     expect(w.dtdc!.calls.book).toEqual([])
     expect(w.delhivery!.calls.book).toEqual([])
   })
@@ -237,4 +241,19 @@ it('looks for missing alerts on the original IST day independently of courier st
   expect(recover).toContain('h.printed_at <= c.reversed_at')
   expect(recover).toContain("late.key = 'owner_cancel_late:' || c.number")
   expect(recover).toContain("a.key = 'owner_cancel_reversed:' || c.number")
+})
+
+it('records the roster and retires the retry in the statements that own the transitions', () => {
+  expect(sql).toMatch(/'number_cancel', v_cancel, 'cancel.requested'[^;]*'members',v_members[^;]*p_by, v_at/)
+  expect(sql).toMatch(/with retired as \([^;]*next_try_at = null, resolved_at = clock_timestamp\(\)[^;]*insert into public.flow_alerts[^;]*'owner_cancel_reversed:'[\s\S]*?from retired[^;]*on conflict/)
+})
+it('restores placement under lock and gives a listing-only member a ride before clearing the unit', () => {
+  const change = sql.split('create function public.flow_owner_change')[1].split('$$;')[0]
+  expect(change).toMatch(/from public.slip_pages[^;]*for update;[\s\S]*p.detail - 'frozen'[^;]*p.detail->>'frozen' = p_number/)
+  expect(change).toContain("s.strip->>'takenOut' is not null")
+  expect(change).toMatch(/strip - 'ownerCancel' - 'ownerMembers'[^;]*strip->>'ridesOn' is null[^;]*'order',p_order_number,'number',p_number/)
+})
+it('checks a current ride before consulting history, then requires a listing if the ride disappeared', () => {
+  const claim = sql.split('create function public.flow_claim_tracking')[1].split('$$;')[0]
+  expect(claim).toMatch(/case when m.strip->>'ridesOn' is not null then[^;]*is distinct from v_source::text[^;]*is distinct from p_number\s+else public.flow_own_booking[^;]*c.strip->'with'/)
 })

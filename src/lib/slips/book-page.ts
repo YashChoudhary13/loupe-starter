@@ -2,6 +2,7 @@ import type { CourierId } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { liveNumbers } from '@/lib/flow/numbers'
 import type { RedKind, SlipPage } from '@/lib/flow/pages'
+import { numberCancelled } from '@/lib/flow/summary'
 import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
 import type { Ctx, Ready } from './book'
@@ -23,6 +24,12 @@ export const why = (cause: unknown): string => (cause instanceof Error ? cause.m
  * only while the number it rides on is still live here. */
 export async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
   const on = (ctx.strips.get(order.id) ?? ctx.rows.get(order.id)?.strip)?.ridesOn
+  if (on && page.detail.rejoin === on.order) {
+    const carrier = [...ctx.open.values()].find(o => num(o.name) === on.order && personKey(o) === personKey(order))
+    const strip = carrier && ctx.strips.get(carrier.id)
+    if (strip && numberCancelled(strip)) return red(ctx, page, 'wait', `Waiting for Qimati${on.order}'s replacement booking.`, `WAIT:${on.order}`)
+    if (strip?.tracking?.number === on.number) page.detail.courier = on.courier
+  }
   if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind) || Object.values(ctx.out.booked).includes(on.number)) return undefined // a parcel this request booked is not on paper yet
   // Round 5, item a: the whole parcel, from its carrier's row (read here when the rider is another person now, after an address
   // change): every live box, its booking times, its kept numbers.

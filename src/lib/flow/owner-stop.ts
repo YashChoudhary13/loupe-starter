@@ -3,6 +3,7 @@ import type { SlipStrip } from '@/lib/slips/types'
 /** Shared with the pure print and dispatch modules, which cannot import serverEnv. */
 export const guardStops = () => process.env.OWNER_CANCEL === 'on' || process.env.OWNER_CANCEL === 'guard'
 
+export class RiderLimitError extends Error {}
 export class StoppedOrderError extends Error {}
 export const unitName = (order: number, members?: number[]) => {
   const others = members?.filter(n => n !== order)

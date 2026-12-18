@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
+const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown; count?: number | null }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'dispatch-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: (table: string) => {
@@ -111,10 +111,32 @@ it('reads waiting first pages only under the guard and names a stopped rider’s
   vi.stubEnv('OWNER_CANCEL', 'guard')
   try {
     const partner = { order_id: 'b', order_number: 2, strip: {} }
-    db.queue.push({ data: [partner] }, { data: [{ order_id: 'b' }] })
+    db.queue.push({ data: [partner] }, { data: [{ order_id: 'b' }], count: 1 })
     expect(await scanRowsByNumbers([2])).toMatchObject([{ waitingBooking: true }])
     expect(db.calls).toContainEqual({ table: 'slip_pages', method: 'in', args: ['kind', ['slip', 'released', 'address', 'club', 'courier']] })
     db.queue.push({ data: [{ ...partner, stop: { note: 'Porter', parcel: 1 }, members: [1, 2, 3] }] })
     expect((await slipMarks(['b'])).get('b')?.stop).toBe('Qimati1 + 2 more: DTDC booking cancelled (Porter). Ask the owner.')
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([null, 2])('refuses a waiting-page read with a missing or mismatched count (%s)', async count => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    db.queue.push({ data: [{ order_id: 'b', order_number: 2, strip: {} }] }, { data: [{ order_id: 'b' }], count })
+    await expect(scanRowsByNumbers([2])).rejects.toThrow('Printed slips could not be read')
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([0, 1])('refuses a guarded scan when rider query %i fills the limit', async capped => {
+  vi.stubEnv('OWNER_CANCEL', 'guard')
+  try {
+    const { world, shopOrder, slip } = await import('./helpers/scan-world')
+    const { scanParcel } = await import('@/lib/dispatch/scan')
+    const w = world([shopOrder(1)], [slip(1, { number: input.number })])
+    db.queue.push(...[0, 1].map(i => ({ data: i === capped ? Array(50).fill({}) : [] })))
+    const out = await scanParcel(input.number, 'desk', { ...w.deps, ridersOf })
+    expect(out).toMatchObject({ tone: 'red', fulfilled: 0, say: expect.stringContaining('too many orders') })
+    expect(w.calls).toEqual([])
+    expect(w.rows).toEqual([])
   } finally { vi.unstubAllEnvs() }
 })

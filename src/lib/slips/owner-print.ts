@@ -2,7 +2,7 @@ import type { SlipPage } from '@/lib/flow/pages'
 import type { Ctx } from './book'
 import { plan } from './plan'
 import { printedNumber } from './render'
-import type { SlipDocumentRow, SlipOrder } from './types'
+import type { SlipDocumentRow, SlipOrder, SlipPrintRow } from './types'
 
 /** The person's claim has just read the slips. Keep stopped orders available for their own
  * paper, outside the open orders used by every club, rider, fallback and paper decision. */
@@ -21,18 +21,22 @@ export function separateCancelled(ctx: Ctx, same: string[], pages: SlipPage[]): 
 }
 
 // Check the number actually going to paper, after all batch and progress writes. Never substitute a later label.
-export async function refreshCancelled(rows: readonly SlipDocumentRow[], read: Ctx['deps']['store']['rows'], booked?: Record<string, string>) {
+export async function refreshCancelled(rows: readonly SlipDocumentRow[], read: Ctx['deps']['store']['rows'], byNumber: (numbers: number[]) => Promise<SlipPrintRow[]>, booked?: Record<string, string>) {
   const chosen = rows.flatMap(row => {
-    const number = printedNumber(row.strip, row.page)?.number
-    return number ? [{ row, number }] : []
+    const printed = printedNumber(row.strip, row.page)
+    return printed ? [{ row, ...printed }] : []
   })
   if (!chosen.length) return
   const fresh = new Map((await read(chosen.map(({ row }) => row.order_id))).map(row => [row.order_id, row.strip]))
-  for (const { row, number } of chosen) {
+  const riders = [...new Set(chosen.flatMap(item => item.rides ?? []))]
+  const carriers = new Map((riders.length ? await byNumber(riders) : []).map(row => [row.order_number, row.strip]))
+  for (const { row, number, rides } of chosen) {
     const strip = fresh.get(row.order_id)
     if (!strip) throw new Error('The booking could not be checked. Reprint the batch.')
     const live = row.page?.kind === 'resend' ? strip.tracking?.resent?.at(-1)?.number : printedNumber(strip, row.page)?.number
-    if (!strip.ownerCancel && live === number && !strip.tracking?.cancelled?.includes(number)) continue
+    const carrier = rides && carriers.get(rides)
+    const travels = !rides || (strip.ridesOn?.order === rides && carrier && !carrier.ownerCancel && carrier.tracking?.number === number && !carrier.tracking.cancelled?.includes(number))
+    if (travels && !strip.ownerCancel && live === number && !strip.tracking?.cancelled?.includes(number)) continue
     if (booked) delete booked[row.order_name]
     if (row.page) row.page.number = null
     row.strip = strip.ownerCancel ? strip : { ...strip, tracking: undefined, ridesOn: undefined, words: 'Booking changed. Do not send with this slip.' }
