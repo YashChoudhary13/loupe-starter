@@ -53,7 +53,9 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   const client = new ShopifyClient(), domain = client.config.storeDomain, morning = supabaseMorningDeps(client, {})
   const { apiKey } = serverEnv.dtdc, delhiveryKey = serverEnv.delhiveryApiKey
   return {
-    mode, slips: morning.slips, state: morning.state, save: morning.save, record: morning.record, alert: raiseAlert, scan: courierScanDeps(),
+    mode, slips: morning.slips, state: morning.state, save: morning.save, alert: raiseAlert, scan: courierScanDeps(),
+    // The audit entry can commit before auto:last, or survive a later unread snapshot.
+    record: (event, detail, by) => morning.record(event, serverEnv.ownerCancel && detail.proof ? { ...detail, shop_domain: domain } : detail, by),
     team: input => sendDoor('team', whatsappText({ headline: input.headline, lines: [...(input.lines ?? [])] }), `${input.kind}:${input.key}`, process.env, fetch),
     booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),
     pages: orderIds => printedPages(domain, 'order_id', orderIds),

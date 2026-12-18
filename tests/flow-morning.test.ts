@@ -257,7 +257,7 @@ it.each([false, true])('Day, delivery and retry use the stored former-rider dige
     expect(digest.lines?.[0]).toContain('Qimati2 + Qimati3 X1')
     const due = { ...digest, id: 'a', tries: 1, sent: {}, channels: ['owner'], resolved_at: null } as import('@/lib/flow/alerts').AlertRow
     // D222-checks.sql exercises both trigger paths. Here a stop can also land between insert/claim and delivery.
-    const lines = ['DTDC: Qimati2 X2', 'Qimati3: its parcel changed. Ask the owner.', 'DTDC: Qimati10 X10', 'Type each listed tracking number at the scan in Dispatch.']
+    const lines = ['Qimati2: its parcel changed. Ask the owner.', 'Qimati3: its parcel changed. Ask the owner.', 'DTDC: Qimati10 X10', 'Type each listed tracking number at the scan in Dispatch.']
     const trimmed = { ...due, orders: [2, 3, 10], headline: '3 orders left without the fulfilment scan.', lines }
     const { redRows } = await import('@/lib/flow/summary')
     expect(redRows({ alerts: [trimmed], pages: [], cancels: [], open: [], slips: [] })).toMatchObject([{ orderName: 'Qimati2, Qimati3, Qimati10', lines }])
@@ -270,9 +270,9 @@ it.each([false, true])('Day, delivery and retry use the stored former-rider dige
     expect(post).toHaveBeenCalledTimes(2)
     for (const call of post.mock.calls) {
       expect(JSON.stringify(call)).toContain('Qimati10 X10')
-      expect(JSON.stringify(call)).toContain('Qimati2 X2')
-      expect(JSON.stringify(call)).toContain('its parcel changed. Ask the owner.')
-      expect(JSON.stringify(call)).not.toMatch(/\bX1\b/)
+      expect(JSON.stringify(call)).toContain('Qimati2</b>: its parcel changed. Ask the owner.')
+      expect(JSON.stringify(call)).toContain('Qimati3</b>: its parcel changed. Ask the owner.')
+      expect(JSON.stringify(call)).not.toMatch(/\bX[12]\b/)
     }
   } finally { vi.unstubAllEnvs() }
 })

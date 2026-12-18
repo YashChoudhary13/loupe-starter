@@ -2,6 +2,7 @@ import 'server-only'
 import { serverEnv } from '@/lib/env'
 import { shopifyConfig } from '@/lib/shopify/config'
 import { supabaseServer } from '@/lib/supabase/server'
+import { pickupWords } from './owner-stop'
 import { sendTelegram, telegramHtml, type ChannelOutcome, type Post } from './telegram'
 import { ALERT_CHANNELS, type AlertChannel, type AlertInput, type AlertKind } from './types'
 
@@ -43,7 +44,7 @@ export interface AlertStore {
   insert(alert: NewAlert): Promise<AlertRow | null>
   /** Takes the next attempt: tries moves from `tries` to `tries + 1` only if nobody else moved it. */
   claim(id: string, tries: number, now: string, leaseUntil: string): Promise<boolean>
-  save(id: string, tries: number, settled: Settled): Promise<void>
+  save(id: string, tries: number, settled: Settled, ownerHeadline?: string): Promise<void>
   due(now: string, limit: number): Promise<AlertRow[]>
   open(kinds: readonly AlertKind[]): Promise<AlertRow[]>
   get(id: string): Promise<AlertRow | null>
@@ -140,7 +141,10 @@ async function attempt(row: AlertRow, deps: AlertDeps): Promise<ChannelStates> {
   const states = await Promise.all(row.channels.map(async (channel): Promise<[AlertChannel, ChannelState]> => {
     const before = row.sent[channel]
     if (before && before.state !== 'waiting') return [channel, before]
-    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), doorKey(row), deps.env, deps.post)
+    // A pickup correction needs a new door key. Share it with the live cancel job's team warning.
+    const key = row.kind === 'owner_cancel_late' && row.headline === pickupWords(row.orders[0])
+      ? doorKey({ kind: 'picked_up_while_cancelling', key: `picked_up_while_cancelling:DTDC:${row.key.split(':')[1]}` }) : doorKey(row)
+    const outcome = channel === 'owner' ? await sendTelegram(telegramHtml(row), deps.env, deps.post) : await sendDoor(channel, whatsappText(row), key, deps.env, deps.post)
     return [channel, { ...outcome, at }]
   }))
   return Object.fromEntries(states)
@@ -172,7 +176,7 @@ function warnUnsent(row: AlertRow, settled: Settled): void {
 async function deliver(row: AlertRow, tries: number, deps: AlertDeps): Promise<Settled> {
   const settled = settle(await attempt(row, deps), tries, deps.now())
   warnUnsent(row, settled)
-  await quietly(() => deps.store.save(row.id, tries, settled), `${row.key} could not be saved`)
+  await quietly(() => deps.store.save(row.id, tries, settled, row.kind === 'owner_cancel_late' ? row.headline : undefined), `${row.key} could not be saved`)
   await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries, channels: summary(settled.sent), next_try_at: settled.next_try_at }, ACTOR), `${row.key} attempt not recorded`)
   return settled
 }
@@ -216,7 +220,7 @@ export async function resendDue(deps: AlertDeps, limit = RESEND_LIMIT): Promise<
         const stopped: ChannelStates = Object.fromEntries(row.channels.map(channel => [channel, row.sent[channel] ?? { state: 'waiting', at: now.toISOString(), note: 'The sender stopped before it answered.' }]))
         settled = settle(stopped, row.tries, now)
         warnUnsent(row, settled)
-        await deps.store.save(row.id, row.tries, settled)
+        await deps.store.save(row.id, row.tries, settled, row.kind === 'owner_cancel_late' ? row.headline : undefined)
         await quietly(() => deps.store.record(row.id, 'flow.alert_attempt', { kind: row.kind, key: row.key, tries: row.tries, channels: summary(settled.sent), next_try_at: null }, ACTOR), `${row.key} not recorded`)
       } else {
         const at = deps.now() // each alert's lease starts at its own claim, not at the run's start
@@ -271,8 +275,10 @@ export function supabaseAlertStore(): AlertStore {
       fail('claim', error)
       return (data?.length ?? 0) === 1
     },
-    async save(id, tries, settled) {
+    async save(id, tries, settled, ownerHeadline) {
       const write = table().update(settled).eq('id', id).eq('shop_domain', shop()).eq('tries', tries)
+      // An in-flight generic send must not close the correction, even if its try count matches.
+      if (ownerHeadline) write.eq('headline', ownerHeadline)
       const { error } = await (serverEnv.ownerCancel ? write.is('resolved_at', null) : write)
       fail('save', error)
     },

@@ -2,6 +2,7 @@ import { delhiveryProof, dtdcProof, readStates, type Proof, type Trail, type Tra
 import type { CourierId } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { numbersOf, type MorningSlip } from '@/lib/flow/morning'
+import { guardStops } from '@/lib/flow/owner-stop'
 import type { AlertInput } from '@/lib/flow/types'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { istMinutes } from '@/lib/slips/auto'
@@ -198,7 +199,7 @@ export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled
  * that timed out goes to the back); `askedAt`: the last run its courier answered for it; `unread`: runs in a row it was sent
  * and not answered, `unreadBoxes` the same for each extra box; `boxes`: its numbers still without a scan beside a proven
  * one; `verdict` (shadow): send, or the job's verdict on a parcel someone else fulfilled. */
-export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; unreadBoxes?: Record<string, number>; boxes?: string[]; verdict?: 'send' | Reason }
+export interface AutoEntry { courier: CourierId; orders: number[]; booked: string; decision: Decision; reason?: Reason; proof?: { at: string; by: string; order?: number; booked?: string }; errors?: number; askedAt?: string; triedAt?: string; unread?: number; unreadBoxes?: Record<string, number>; boxes?: string[]; verdict?: 'send' | Reason }
 /** `auto:last`: what the last run decided for each number still looked at; the day report's waiting list. */
 /** `unreadTold`: the numbers already named in a "could not be read" alert that IST day (each at most once a day). */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry>; unreadTold?: { day: string; numbers: string[] } }
@@ -321,7 +322,9 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     }
     if (pre.kind === 'alert') { await skip(pre.reason, pre.say, pre.at !== undefined && pre.by ? { at: new Date(pre.at).toISOString(), by: pre.by } : undefined); continue }
     n.proven++
-    const proof = { at: new Date(pre.at).toISOString(), by: pre.by }
+    // Preserve the actual carrier and booking on the event as well as the rolling snapshot.
+    const proof = { at: new Date(pre.at).toISOString(), by: pre.by,
+      ...(guardStops() && p.read === 'DTDC' ? { order: p.order, booked: base.booked } : {}) }
     // Proven, but the run's time is used up: picked up, decided at the next run.
     if (clock() >= start + RUN_MS) { set('wait', { proof }); n.later++; continue }
     try {

@@ -133,11 +133,20 @@ it('names the unit when a stop wins the lock after a live label read', async () 
   expect((await scanParcel(X1, 'desk', w.deps)).say).toBe('Qimati7315 + 2 more: DTDC booking cancelled (Porter). Do not give it to DTDC.')
   expect(w.fulfil).not.toHaveBeenCalled()
 })
-it('stops the automatic job even if it selected the X before the stop', async () => {
-  const s = setup({ orders: members.map(n => shopOrder(n)), slips: stopped(), trails: { [X1]: PICKED } })
+it.each(['shadow', 'on'] as const)('records the exact booking before a later stop (%s)', async mode => {
+  const s = setup({ mode, orders: [shopOrder(a)], slips: [slip(a, { number: X1 })], trails: { [X1]: PICKED } })
+  await autoFulfil(NOW, s.deps)
+  const proof = { order: a, booked: '2026-12-07T05:00:00.000Z', by: 'pickup_completed', at: '2026-12-07T11:54:00.000Z' }
+  expect(s.last()[X1]).toMatchObject({ proof, decision: mode === 'shadow' ? 'would_fulfil' : 'fulfilled' })
+  expect(s.named(mode === 'shadow' ? 'auto.would_fulfil' : 'auto.fulfilled')[0].detail).toMatchObject({ number: X1, proof })
+})
+it.each(['shadow', 'on'] as const)('keeps the proof when a stop wins after the %s job selected X', async mode => {
+  const s = setup({ mode, orders: members.map(n => shopOrder(n)), slips: stopped(), trails: { [X1]: PICKED } })
   s.deps.scan.ownerCancelNote = ownerCancelNote
   s.deps.slips = async () => everyone().slice(0, 3).map(r => ({ ...r, window_day: day, settled_at: null }))
   expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1 })
+  expect(s.last()[X1]).toMatchObject({ decision: 'skipped', reason: 'stop', courier: 'DTDC', orders: expect.arrayContaining([a]),
+    proof: { by: 'pickup_completed', at: '2026-12-07T11:54:00.000Z' } })
   expect(s.named('auto.skipped')[0].detail.say).toContain('Qimati7315 + 2 more')
   expect(s.w.fulfil).not.toHaveBeenCalled()
 })
@@ -399,4 +408,60 @@ it.each(['fulfillmentOrders', 'fulfillments', 'incomplete'])('rejects a capped o
   db.read.mockImplementation(async (_, id) => id === gid(c) ? order : shopOrder(a))
   expect((await (await post(a)).json()).error).toContain('could not confirm Qimati7317')
   expect(db.rpc).toHaveBeenCalledTimes(1)
+})
+
+it.each(['before', 'during', 'after'])('shadow delivers pickup once when evidence lands %s the first team send', async when => {
+  const prior = when === 'before'
+  vi.stubEnv('AUTO_FULFIL', 'shadow')
+  const { raise, resendDue } = await vi.importActual<typeof import('@/lib/flow/alerts')>('@/lib/flow/alerts')
+  const headline = 'Stop active. Take it out of the packed stack.'
+  const pickup = `Qimati${a}: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.`
+  const input = { kind: 'owner_cancel_late' as const, key: 'owner_cancel_late:' + X1, orders: [a], headline }
+  const sent = new Map<string, string>()
+  let row: AlertRow
+  const deps: import('@/lib/flow/alerts').AlertDeps = {
+    now: () => T0, env: { BOT_ALERT_WEBHOOK_URL: 'https://test.invalid/', BOT_WEBHOOK_SECRET: 'test' },
+    post: async (_, init) => {
+      const { list, text, key } = JSON.parse(String(init.body))
+      expect(list).toBe('team')
+      if (when === 'during') row.headline = pickup
+      if (!sent.has(key)) sent.set(key, text) // the door deduplicates by key
+      return Response.json({ ok: true })
+    },
+    store: {
+      insert: async alert => {
+        row = { ...alert, id: 'late', sent: {}, created_at: T0.toISOString(), sent_at: null,
+          resolved_at: null, resolved_by: null, resolution: null, note: null }
+        const inserted = { ...row }
+        if (prior) row.headline = pickup
+        return inserted
+      },
+      get: async () => ({ ...row }),
+      due: async () => row.next_try_at ? [{ ...row }] : [], claim: async () => { row.tries++; return true },
+      save: async (_, tries, settled, words) => {
+        if (row.tries === tries && (!words || words === row.headline)) Object.assign(row, settled)
+      },
+      record: vi.fn(), open: vi.fn(), resolve: vi.fn(),
+    },
+  }
+  await raise(input, deps)
+  expect([...sent.values()]).toEqual([prior ? pickup : headline])
+  if (when === 'after') {
+    // D222-checks.sql verifies that only the first proof rearms the delivered row.
+    Object.assign(row!, { headline: pickup, tries: 0, sent: {}, next_try_at: T0.toISOString(), sent_at: null })
+  }
+  await resendDue(deps)
+  expect((await resendDue(deps)).due).toBe(0)
+  expect([...sent.values()]).toEqual(prior ? [pickup] : [headline, pickup])
+})
+
+it.each([undefined, 'guard', 'on'])('scopes courier scan proof events only while guarded (%s)', async setting => {
+  vi.stubEnv('OWNER_CANCEL', setting)
+  const { autoDeps } = await import('@/lib/dispatch/auto-store')
+  const insert = vi.fn(async () => ({ error: null }))
+  db.from.mockReturnValue({ insert })
+  const detail = { number: X1, courier: 'DTDC', orders: [a], proof: { at: NOW.toISOString(), by: 'pickup_completed' } }
+  await autoDeps('shadow').record('auto.skipped', detail, 'courier scan')
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ entity_type: 'order_flow',
+    detail: setting ? { ...detail, shop_domain: 'test' } : detail }))
 })

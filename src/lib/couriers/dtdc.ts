@@ -112,7 +112,7 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
         const why = failed[0]?.message || failed[0]?.reason
         const refused = failed.length === 1 && failed[0]?.reference_number === number && failed[0].success !== true
           && typeof why === 'string' && why.trim() && !sent.length
-          && ![failed[0].message, failed[0].reason].some(text => typeof text === 'string' && /rate[ _-]*limit|too[ _-]*many[ _-]*requests|\b429\b/i.test(text))
+          && ![failed[0].message, failed[0].reason].some(text => typeof text === 'string' && /rate[ _-]*limit|too[ _-]*many[ _-]*requests|(?:^|[^a-z0-9])429(?![a-z0-9])/i.test(text))
         const confirmed = !failed.length && answer?.success !== false && (sent.length === 1
           ? sent[0]?.reference_number === number && sent[0].success !== false : !sent.length && answer?.status === 'OK' && answer.success === true)
         if (!response.ok || answer?.error || !Array.isArray(failed) || !Array.isArray(sent) || !(refused || confirmed))

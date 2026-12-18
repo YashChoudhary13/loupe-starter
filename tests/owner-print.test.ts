@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DTDC_PROOF } from '@/lib/couriers/proof'
 import { addressKey } from '@/lib/slips/dtdc'
 import { holdList } from '@/lib/flow/hold-list'
 import { react } from '@/lib/flow/react'
@@ -243,7 +244,8 @@ it('looks for missing alerts on the original IST day independently of courier st
   expect(recover).toContain("h.day = (c.created_at at time zone 'Asia/Kolkata')::date")
   expect(recover).toContain("::time >= time '16:31'")
   expect(recover).toContain('or c.owner_pickup')
-  expect(sql).toContain("new.value->'parcels' ? (c.order_number::text || ':' || c.number)")
+  expect(sql).toContain("unnest(c.members)")
+  expect(sql).toContain("value->'parcels' ? (n::text || ':' || c.number)")
   expect(sql).toContain("new.event in ('cancel.kept','cancel.picked_up','cancel.left')")
   expect(recover).toContain('s.settled_at is null')
   expect(recover).toContain("a.key = 'owner_cancel_late:' || c.number")
@@ -267,4 +269,16 @@ it('serializes late alerts and settlement, checking all members after the same l
   }
   expect(sql).toContain('before insert on public.flow_alerts')
   expect(sql).toContain('after update of settled_at on public.slip_prints')
+})
+
+it('uses one booking check on both sides of the evidence lock, with the DTDC proof vocabulary', () => {
+  const evidence = sql.split('create function public.flow_recorded_pickup')[1].split('$$;')[0]
+  expect(evidence).toContain("value->'numbers'->c.number")
+  expect(evidence).toContain("booked_number = c.number")
+  expect(evidence).toContain("detail->>'number' = c.number")
+  expect(evidence).toContain("'early_proof'")
+  expect(evidence).toContain("::timestamptz >= booked")
+  expect(evidence.match(/proof,by\}' in \(([^)]+)\)/)?.[1].replaceAll("'", '').split(',').sort()).toEqual([...DTDC_PROOF].sort())
+  expect(sql.match(/public\.flow_recorded_pickup\(c\)/g)).toHaveLength(2)
+  expect(sql).toContain("new.key in ('tracked:picked','auto:last')")
 })

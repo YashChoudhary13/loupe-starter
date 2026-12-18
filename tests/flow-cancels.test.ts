@@ -304,6 +304,7 @@ it.each([
   [200, '{"failures":[{"reference_number":"X1","reason":"refused"}],"successConsignments":[{"reference_number":"X1"}]}', false],
   [200, '{"failures":[{"reference_number":"X1","message":"Rate limit exceeded"}]}', false],
   [200, '{"failures":[{"reference_number":"X1","message":"Failed","reason":"RATE_LIMITED"}]}', false],
+  [200, '{"failures":[{"reference_number":"X1","message":"Failed","reason":"HTTP_429"}]}', false],
   [200, '{"failures":[{"reference_number":"X1","message":"refused"}]}', true],
 ] as const)('DTDC cancel HTTP %i %s only counts an explicit refusal for this X', async (status, body, evidence) => {
   vi.stubEnv('OWNER_CANCEL', 'guard')

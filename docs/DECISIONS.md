@@ -5800,13 +5800,14 @@ writes the same stop and roster on all slips. Existing rides stay intact. The bl
 
 In that transaction retire open send, scan and handover instructions with the normal resolution
 and `flow.alert_resolved` event. Match both the members and the exact stopped X, even when
-a morning digest omits the carrier. For an existing or late digest, show a former rider’s own
-live number or “Qimati<n>: its parcel changed. Ask the owner.” Keep unrelated parcels intact.
-Only include a typing instruction if tracking numbers remain. Keep pickup warnings but replace
+a morning digest omits the carrier. In existing and late alerts, a former rider listed under the
+retired X always gets “Qimati<n>: its parcel changed. Ask the owner.” Never substitute another
+label. Pickup of X says nothing about its replacement. Keep unrelated parcels and their own
+typing instructions intact. Omit the typing instruction when no such labels remain. Keep pickup warnings but replace
 obsolete fulfilment directions with an owner check. After locking
 the slips, pages and send attempts, the stop takes the shop’s exclusive `dispatch-alerts` advisory
 lock before updating alert rows. Inserts of those instructions take the shared lock and read stops
-and current bookings without taking row locks. First delivery and retries reread the stored words.
+and retired labels without taking row locks. First delivery and retries reread the stored words.
 Day reads alerts after the slips. The next morning skips stopped members even if Shopify still shows them open.
 
 An unanswered booking request blocks the stop for 30 minutes. After that, check the reference with
@@ -5837,7 +5838,7 @@ placement or item change. A printed page, including a quiet release, keeps its c
 finalisation. A stop seeing that claim returns the printing refusal. Slip and progress writes
 check the stop under the slip row lock, and a refused slip write skips Shopify progress.
 Confirmation, recovery printing and Retry marking reread the slip before each Shopify In progress
-mutation. A stopped slip gets no mark or retry prompt. Reprints check every output row for a stop
+mutation. A visible stop suppresses the mark and retry prompt. Reprints check every output row for a stop
 immediately before rendering, including rows with no printable number.
 With automatic fulfilment live, Loupe rereads the member’s stop immediately before releasing
 its Shopify holds. A stopped or unreadable member gets no release.
@@ -5850,10 +5851,24 @@ precedence across the box, including queued alert retries. The instruction becom
 For an owner cancel, count an explicit DTDC refusal for that X or a matching tracking answer
 whose status or event is in `DTDC_PROOF`, including `booked_at_hub`. An accepted cancellation
 can still have pickup evidence. A missing or different tracking reference proves nothing.
-Rate limits, including HTTP 200 item errors, and ambiguous answers follow the fault retry path.
-With the guard active, new morning X observations use the same reference and pickup checks
-because a later stop inherits them. Ordinary cancels keep the original parser and tracking rules
-under every switch setting.
+Rate limits, including HTTP 200 item errors such as `HTTP_429`, and ambiguous answers follow
+the fault retry path. Ordinary cancels keep the original parser and tracking rules under every setting.
+
+The stop inherits `tracked:picked` for any roster member paired with the exact X. Guarded morning
+reads validate the DTDC reference and pickup status or event. The stop also checks `auto:last`
+and the courier scan job’s `auto.would_fulfil`, `auto.fulfilled`, `auto.after_staff` and `auto.skipped`
+events. A decision alone proves nothing. Require the X, carrier order, DTDC proof type and a scan
+at or after the latest booking page for X, falling back to the original slip print. Reject early proof
+and stale booking times. Guarded proof records identify the shop, carrier and booking. Older events
+lack a shop, so exclude ambiguous labels across shops.
+
+The stop takes the shop’s shared `tracked:picked` lock before locking slips. Morning and automatic
+proof writes take it exclusively before checking for stops, then update the cancellation, slips and
+team alert in that order. Whichever commits second sees the first. The first team delivery uses the
+stored pickup words if already known. Later proof changes the pending message or queues one
+correction for a delivered message, including in shadow. This reopens a resolved generic alert
+only while a member is still unsettled. The correction shares the live cancellation
+warning’s WhatsApp key. A late save of the generic message cannot close it.
 
 #### Sending by hand
 
@@ -5885,8 +5900,9 @@ member reads can recover individually. A stopped order with ten or more fulfilme
 hits the watcher’s read cap and never settles automatically. Reconcile it manually.
 
 Shopify can still release a hold if a stop commits between the last read and the release mutation.
-The final send claim blocks fulfilment. A stop cannot recall paper already rendering, an alert
-in flight or a Shopify progress request already sent. Printed claims expire after five minutes
+A stop that commits between the fresh progress read and Shopify’s In progress mutation can
+leave an In progress mark on the stopped order. The final send claim still blocks fulfilment.
+A stop cannot recall paper already rendering or an alert in flight. Printed claims expire after five minutes
 to allow recovery from a dead worker. The worker checks its time before each progress request.
 Own pickup and Porter fulfilments without a recognised
 courier name count under no courier on Day. Shopify reads and local locks are
