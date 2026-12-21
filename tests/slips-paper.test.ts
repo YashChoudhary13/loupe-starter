@@ -9,6 +9,7 @@ import { addressKey } from '@/lib/slips/dtdc'
 const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 const readers = vi.hoisted(() => [] as unknown[][])
 const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS') }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: string, args: unknown) => { db.calls.push({ table: 'rpc', method: fn, args: [args] }); return Promise.resolve(db.queue.shift() ?? { data: null, error: null }) }, from: (table: string) => {
@@ -169,10 +170,10 @@ describe('a print request\'s answer (points 36 and 37)', () => {
   })
 })
 
-describe('D215 review, defect 1c and d: the print queue gets the courier proof reader only with AUTO_FULFIL on', () => {
+describe('D215 review, defect 1c and d: the print queue gets the courier proof reader in every mode', () => {
   const post = () => printRoute(new Request('https://ship.qimati-eng.site/api/slips', { method: 'POST', headers: { origin: 'https://ship.qimati-eng.site', 'content-type': 'application/x-www-form-urlencoded' }, body: 'from=' }))
   const empty = { printed: 0, baseline: 0, marks: {}, booked: {}, red: [], questions: [], dropped: [], failed: [], left: 0, leftOut: [], printedAt: '2026-12-07T05:00:00Z', rows: [], orders: [], batchId: null }
-  it('on: given; off, shadow or unset: absent, so no courier is read', async () => {
+  it('on, off, shadow and unset all protect pickup', async () => {
     const { serverEnv } = await import('@/lib/env') as unknown as { serverEnv: Record<string, unknown> }
     const given: unknown[] = []
     for (const mode of ['on', 'shadow', 'off', undefined]) {
@@ -182,7 +183,7 @@ describe('D215 review, defect 1c and d: the print queue gets the courier proof r
       given.push((mocks.printSlips.mock.calls.at(-1)![2] as { pickedUp?: unknown }).pickedUp)
     }
     delete serverEnv.autoFulfil
-    expect(given).toEqual(['the courier proof reader', undefined, undefined, undefined])
+    expect(given).toEqual(Array(4).fill(expect.any(Function)))
     expect(readers.at(-1)![2]).toBeLessThanOrEqual(5_000) // re-check 3, fix 2: a short timeout on each courier call
   })
 })

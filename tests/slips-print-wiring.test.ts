@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
  * `printer`. The page is rendered on the server with its printer pretended; the forms it builds are kept so their submit can
  * be run, and its empty text fields start filled ("Qimati20"), since a server render takes no typing. */
 const seen = vi.hoisted(() => ({ forms: [] as Record<string, unknown>[], holdPrint: null as null | ((path: string, init: RequestInit) => Promise<unknown>), printFrom: vi.fn(async () => 0) }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/app/(shell)/dispatch/print/actions', () => ({ retryProgressAction: vi.fn(), retryPageAction: vi.fn(), printWithRollStickerAction: vi.fn(), answerStillHereAction: vi.fn() }))
 vi.mock('@/components/hold-list/useHoldListPrint', () => ({ useHoldListPrint: (_due: boolean, _read: string | undefined, _busy: boolean, print: (path: string, init: RequestInit) => Promise<unknown>) => { seen.holdPrint = print } }))

@@ -261,9 +261,9 @@ describe('D215 review, defect 1c: a release of a number the late-hold guard kept
     expect(outcome).toMatchObject({ printed: 1, booked: { Qimati1: 'X9000000001' } })
     expect(w.state.cancels).toEqual([expect.objectContaining({ number: 'X1000000001', reason: 'hold' })])
   })
-  it('only a number the guard kept: a hold seen before the pickup time, or the switch off (no reader), is never asked', async () => {
+  it('even an early release with pickup evidence cannot rebook', async () => {
     const early = await keptLive({ state: 'proven', at: 0, by: 'pickup_completed' }, '2026-12-07T08:30:00Z') // 14:00 IST: its cancel had not gone through
-    expect([early.asked, early.w.dtdc!.calls.book.length]).toEqual([[], 1])
+    expect([early.asked, early.w.dtdc!.calls.book.length, early.w.state.cancels]).toEqual([[['DTDC', 'X1000000001']], 0, []])
     const off = await keptLive(null)
     expect([off.w.state.cancels.map(c => c.number), off.w.dtdc!.calls.book.length]).toEqual([['X1000000001'], 1])
   })
@@ -360,7 +360,7 @@ describe('D215 re-check 3, fix 3: a number proven at release is kept, and no lat
     await w.store.queuePage({ orderId: gid(1), orderNumber: 1, kind: 'address', by: 'order-watch' })
     await print(w).catch(() => null)
     expect([w.state.cancels, w.dtdc!.calls.book, w.row(1).strip.tracking?.number]).toEqual([[], [], 'X1000000001'])
-    expect(w.pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_reason: expect.stringContaining('Qimati1\'s parcel is already with DTDC (X1000000001). Loupe changed nothing. Ask the owner.') })
+    expect(w.pagesOf(1).find(p => p.kind === 'address')).toMatchObject({ state: 'red', red_code: 'KEPT', red_reason: expect.stringContaining('Pickup recorded for X1000000001') })
   })
 })
 
@@ -393,6 +393,24 @@ describe('D215 re-check 3, item 5: a parcel the guard keeps counts as held for t
   // The same customer (R0): 7314's hold came at 16:45 and was lifted; its number X1000007314 is still kept and its release has not
   // settled (its row keeps held_at). Then its new order 7316 prints at 17:50 IST. `on`: the print route gives the proof reader.
   const TOTE = { title: 'Jaipur Bags 001 (Tote Bag)', variantTitle: null, sku: 'JBG1', quantity: 2, unfulfilledQuantity: 2, requiresShipping: true, imageUrl: null }
+  for (const mode of ['off', 'shadow', 'on']) it.each([true,false])(`10567 → 10635 (${mode}), bulky D = %s: separate slip, no new rider or courier change`, async bags => {
+    vi.stubEnv('AUTO_FULFIL',mode)
+    const number = 'X1011887500'
+    const w = printWorld({open:[as(10567), as(10635, bags ? {lines:[TOTE]} : {})], decide:decideParcel})
+    seedRow(w,as(10567),{carrier:'DTDC',tracking:{number,addressKey:'k',ref:'Qimati10567'}},'2026-12-19T10:38:00Z','PACK')
+    onPaper(w,10567,number)
+    w.state.now=new Date('2026-12-21T05:09:00Z')
+    w.deps.pickedUp=async (_courier, numbers) => new Map(numbers.map(n=>[n,{state:'proven',by:'pickup_completed',at:Date.parse('2026-12-19T12:09:00Z')} as Picked]))
+    const result=await print(w)
+    expect(result.marks.PACK).toBe(1)
+    expect(w.row(10567).strip.tracking?.number).toBe(number)
+    expect(w.pagesOf(10567).some(p=>p.kind==='courier')).toBe(false)
+    expect(w.state.cancels).toEqual([])
+    expect(w.row(10635).strip).toMatchObject({with:[],heldWith:[],apart:[10567]})
+    expect(w.row(10635).strip.ridesOn).toBeFalsy()
+    if (bags) expect(w.row(10635).strip.dTracking).toBe(true)
+    expect(w.state.alerts).toContainEqual(expect.objectContaining({orders:[10567,10635]}))
+  })
   const kept = async (on: boolean, options: { older?: boolean; bags?: boolean } = {}) => {
     const w = printWorld({ open: [...(options.older ? [as(7310)] : []), as(7314), as(7316, options.bags ? { lines: [TOTE] } : {})], decide: decideParcel })
     if (options.older) seedRow(w, as(7310), { carrier: 'DTDC', tracking: { number: 'X1000007310', addressKey: 'k', ref: 'Qimati7310' } }, T0.toISOString(), 'PACK')
@@ -576,8 +594,8 @@ describe('the owner (16 Dec): inside the window and before 4:30 pm, one courier 
   it('from 4:30 pm the window keeps it shut as built: no read, C books its own number', async () => {
     expect(await at('16:30', { state: 'unproven' })).toMatchObject({ mark: 'PACK', rides: null, number: 'X9000000001', words: LINE, asked: [] })
   })
-  it('before the window (14:30) nothing is read and C rides, as by day', async () => {
-    expect(await at('14:30', { state: 'proven', at: 0, by: 'pickup_completed' } as Picked)).toMatchObject({ mark: 'CLUB', rides: ride, asked: [] })
+  it('early pickup before the window also protects the parcel', async () => {
+    expect(await at('14:30', { state: 'proven', at: 0, by: 'pickup_completed' } as Picked)).toMatchObject({ mark: 'PACK', rides: null, asked: [['X1000007314']] })
   })
 })
 
@@ -662,9 +680,9 @@ describe('D215 re-check 5: a parcel exposed to last night\'s window stays frozen
       expect([w.row(7316).strip.ridesOn, w.row(7316).strip.tracking?.number]).toEqual([undefined, 'X9000000001'])
     }
   })
-  it('a parcel printed this morning, after 09:00, saw no window: no read, they ride; the switch not on: no read, main\'s rules', async () => {
+  it('even a booking this morning must be checked', async () => {
     const fresh = await morning(PROVEN, { printed: '2026-12-08T03:40:00Z' }) // 09:10 IST
-    expect([fresh.w.row(7316).strip.ridesOn, fresh.asked]).toEqual([{ ...ride }, []])
+    expect([fresh.w.row(7316).strip.ridesOn, fresh.asked]).toEqual([undefined, [{numbers: [ride.number], until:expect.any(Number)}]])
     const off = await morning(PROVEN, { on: false })
     expect([off.w.row(7316).strip.ridesOn, off.asked]).toEqual([ride, []])
   })
@@ -705,7 +723,7 @@ describe('D215, the lead\'s ruling after re-check 5: an order alone only because
   })
   it('not alone (a new order of the customer prints with it, R3.5): CLUB with its partner and the club\'s own words; the switch not on: main\'s ride', async () => {
     const together = await run([as(7314), as(7316), as(7318)])
-    expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order, together.w.row(7316).strip.apart]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316, undefined])
+    expect([together.w.row(7316).mark, together.w.row(7316).strip.words, together.w.row(7318).strip.ridesOn?.order, together.w.row(7316).strip.apart]).toEqual(['CLUB', 'Carries the number. Also in this parcel: 7318.', 7316, [7314]])
     const off = await run([as(7314), as(7316)], false)
     expect([off.w.row(7316).mark, off.w.row(7316).strip.ridesOn?.order, off.w.row(7316).strip.words]).toEqual(['CLUB', 7314, 'Goes in 7314\'s parcel, under 7314\'s number.'])
   })
@@ -811,4 +829,18 @@ describe('D215 partner round 5, item e: a rider\'s page that waits with the cour
     expect(w.state.alerts.filter(alert => alert.key === 'hold_after_cutoff:7315:2026-12-08:address')).toEqual([{ kind: 'hold_after_cutoff', key: 'hold_after_cutoff:7315:2026-12-08:address',
       headline: 'Qimati7315 changed after the pickup time: its address changed.', lines: ['It rides in Qimati7314\'s parcel (X1000007314); DTDC could not be read.', 'Its new page waits; Loupe asks again by itself.'], orders: [7315, 7314] }])
   })
+})
+
+it('does not print a replacement before the courier confirms cancellation', async () => {
+  const w = printWorld({open:[as(10567)],decide:decideParcel})
+  const number = 'X1011887500'
+  seedRow(w,as(10567),{carrier:'DTDC',tracking:{number:'',addressKey:'k',cancelled:[number]}},T0.toISOString(),'PACK')
+  w.state.now = new Date('2026-12-21T05:11:41Z')
+  await w.store.queuePage({orderId:gid(10567),orderNumber:10567,kind:'courier',detail:{courier:'Delhivery'},by:'staff'})
+  w.deps.store.cancellationPending = vi.fn(async () => true)
+  await print(w).catch(() => null)
+  expect(w.deps.store.cancellationPending).toHaveBeenCalledWith([number])
+  expect(w.pagesOf(10567).find(p=>p.kind==='courier')).toMatchObject({state:'red',red_code:'PROOF_UNREAD'})
+  expect(w.dtdc!.calls.book).toEqual([])
+  expect(w.row(10567).strip.tracking?.number).toBe('')
 })

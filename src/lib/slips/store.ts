@@ -202,9 +202,9 @@ export async function rowsOf(orderIds: readonly string[]): Promise<StoredRow[]> 
     ])
     if (rows.error || pages.error) throw new Error(READ_FAILED)
     const all = (pages.data ?? []) as { order_id: string; state: string; printed_at: string | null; printed_mark: string | null; batch_id: string | null; detail: PageDetail | null; kind: string; booked_number: string | null }[]
-    // D215 round 4 (AUTO_FULFIL on): which live numbers are kept as with the courier, so no new order ever joins them.
+    // In every mode: which live numbers are kept as with the courier, so no new order ever joins them.
     const live = ((rows.data ?? []) as unknown as StoredRow[]).flatMap(row => liveNumbers(row.strip).map(n => n.number)), kept = new Set<string>()
-    if (serverEnv.autoFulfil === 'on' && live.length) {
+    if (live.length) {
       const { data, error } = await db().from('number_cancels').select('number').eq('shop_domain', shop()).eq('state', 'picked_up').in('number', live)
       if (error) throw new Error(READ_FAILED)
       for (const row of (data ?? []) as { number: string }[]) kept.add(row.number)
@@ -243,6 +243,12 @@ const rpcStrip = async (fn: string, args: Record<string, unknown>): Promise<Slip
 /** The print queue in Supabase (D192): the SQL functions of 20261207110000_order_flow_queue.sql and plain single-row writes. */
 export function supabasePrintStore(): PrintStore {
   return {
+    async cancellationPending(numbers) {
+      if (!numbers.length) return false
+      const {data, error} = await db().from('number_cancels').select('state,owner_pickup').eq('shop_domain', shop()).in('number', [...numbers])
+      if (error || !data) throw new Error('Could not verify the previous labels.')
+      return data.some(row => row.state !== 'done' || row.owner_pickup)
+    },
     printedOrderIds, createBatch, closeBatch, setProgress, record, rows: rowsOf, rowsByNumbers: async numbers => rowsOf((await loadRowsByNumbers(numbers)).map(row => row.order_id)), requestCancel, keep: keepPicked, queuePage, followPage,
     claimNew: async (batchId, rows, by) => {
       if (!rows.length) return new Set()

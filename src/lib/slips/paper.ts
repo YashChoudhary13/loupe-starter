@@ -384,7 +384,7 @@ export function customerParcel(ctx: Pick<Ctx, 'open' | 'rows' | 'strips' | 'mark
   const goes = (o: SlipOrder) => { const k = [order, ...mine].find(c => num(c.name) === rides(o)); return heldNow(order) ? mayTravel(o) : !!k && goesIn(ctx, o, k) }
   return [order, ...mine.filter(o => !left(num(o.name)) && !left(rides(o)) && !frozen(ctx, o) && (!heldNow(o) || goes(o)))]
 }
-/** D215 (re-check 3, item 5): with AUTO_FULFIL on (the print route then gives the proof reader), an order whose row still has
+/** D215 (re-check 3, item 5): an order whose row still has
  * `held_at` and a live number is a parcel the late-hold guard keeps, its release not settled (only the guard leaves both): for
  * the club rules it counts as held, so nothing rides on its number, no club rule cancels it, and it weighs in no other parcel.
  * Never a number this request booked (re-check 6): a release that books keeps `held_at` until it prints. */
@@ -392,7 +392,7 @@ export const keptBack = (ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'out'>, o: 
   const number = (ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.number
   return !!ctx.deps.pickedUp && !!ctx.rows.get(o.id)?.held_at && !!number && !Object.values(ctx.out.booked).includes(number)
 }
-/** D215: a frozen parcel, with AUTO_FULFIL on: no new order joins it and no club rule moves or cancels anything in it, the orders
+/** D215: a frozen parcel in any mode: no new order joins it and no club rule moves or cancels anything in it, the orders
  * riding on its number included (`club` in book.ts, `customerParcel`). A kept-back order's at any hour (partner review 3, failure 2);
  * a kept number's, which the courier has, at any hour (round 4, 4d); and inside the departure window from 4:30 pm any parcel whose
  * number printed before now, or with no print time (round 4, 4a and 4b): it may be in the van. Inside the window before 4:30 pm
@@ -404,14 +404,13 @@ export function frozen(ctx: Pick<Ctx, 'deps' | 'rows' | 'strips' | 'open' | 'now
   if (!p || Object.values(ctx.out.booked).includes(p.number)) return false // a number this request booked is not on paper yet
   if ((p.carrier && keptBack(ctx, p.carrier)) || p.numbers.some(n => p.row?.kept?.includes(n))) return true
   const lates = p.numbers.map(n => lateCancel(p.courier, p.row?.booked?.[n], ctx.now))
-  if (lates.every(late => late === null)) return false
   if (lates.some(late => late instanceof Date && !readsAtPrint(late, ctx.now))) return true // the window from 4:30 pm: shut, as built
   // Read at print (re-check 5 for 'ask'): every box of it unproven opens it (round 5, item a: one box with the courier, or not read, keeps it shut).
   return p.numbers.some(n => ctx.proofs.get(n) !== 'unproven')
 }
 /** A late answer this request's own courier read settles for the club rules: a parcel exposed to last night's window ('ask'), or
  * inside the window before the 4:30 pm cutoff (the owner, 16 Dec). */
-export const readsAtPrint = (late: Date | 'ask' | null, now: Date): boolean => late === 'ask' || (late instanceof Date && istMinutes(now) < CUTOFF_IST)
+export const readsAtPrint = (late: Date | 'ask' | null, now: Date): boolean => !(late instanceof Date) || istMinutes(now) < CUTOFF_IST
 /** The parcel an order is in for the club rules: its own live number or the number it rides on, every live number of that parcel
  * (its boxes too, round 5, item a), their courier, its carrying order if open here, and the carrier's stored row (its booking times
  * and kept numbers). */

@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { proofReader } from '@/lib/couriers'
+import { custodyReader } from './custody'
 import type { Picked } from '@/lib/couriers/proof'
 import type { CourierId } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
@@ -98,13 +98,18 @@ async function apply(row: WatchRow, action: Action, deps: WatchDeps, now: Date):
   switch (action.do) {
     case 'cancel': {
       const answer = await deps.requestCancel({ ...order, courier: action.courier, number: action.number, reason: action.reason, ...(row.riders?.length ? { riders: row.riders.map(r => r.order_number) } : {}) })
-      return answer === 'kept' ? 'kept' : answer === 'morning' || answer === 'unread' ? 'waits' : answer === 'requested'
+      return answer === 'kept' ? 'kept' : answer !== 'requested' && answer !== 'already' ? 'waits' : answer === 'requested'
     }
     case 'ask': {
       const asked = deps.proof ? await ask(row, action, deps.proof, deps, now) : 'unproven'
       if (asked !== 'unproven') return asked
       let cancelled = false // every box unproven: every number goes, as R4.1
-      for (const number of action.numbers) cancelled = (await deps.requestCancel({ ...order, courier: action.courier, number, reason: 'hold' })) === 'requested' || cancelled
+      for (const number of action.numbers) {
+        const result = await deps.requestCancel({ ...order, courier: action.courier, number, reason: 'hold' })
+        if (result === 'kept') return 'kept'
+        if (result !== 'requested' && result !== 'already') return 'waits'
+        cancelled ||= result === 'requested'
+      }
       return cancelled
     }
     case 'drop': return (await deps.dropPages(row.order_id, action.reason, ACTOR)) > 0
@@ -159,7 +164,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
     // ED (lead): read once, so every pass of the tick knows which orders an `added` page still waits for; unread, no flag is
     // removed this tick (a flag kept too long is a stop the next tick lifts).
     const added = await deps.addedPages(cursor ?? at).catch(cause => { outcome.failed.push({ order: 'edited orders', error: cause instanceof Error ? cause.message : String(cause) }); return undefined })
-    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting), ...(serverEnv.autoFulfil === 'on' ? { autoFulfil: true } : {}) }
+    const ctx: WatchContext = { compareFrom: since ?? at, officeClosed: officeClosed(now, lastPrint), added: added && new Set(added.waiting), autoFulfil: true }
     const done = new Set<string>()
     const fail = (row: WatchRow, cause: unknown) => outcome.failed.push({ order: row.order_name, error: cause instanceof Error ? cause.message : String(cause) })
     /** Reads a batch fresh (rows and their riders) and hands each row with its order to `act`. */
@@ -196,7 +201,7 @@ export async function watch(now: Date, deps: WatchDeps, options: { token?: strin
         }
         for (const action of actions) {
           if (waits && action.do === 'settle') continue // D215 seam C: kept watched until its cancel goes
-          if (stays && action.do === 'queue' && action.kind === 'club' && action.order) continue // re-check 4: its riders stay on a number that did not go
+          if (stays && (action.do === 'queue' || action.do === 'cancel' || action.do === 'ask')) continue // re-check 4: its riders stay on a number that did not go
           const done = await apply(row, action, deps, now)
           if (done === 'waits' || done === 'kept') { waits ||= done === 'waits'; stays = true }
           else if (done) changed.push(action)
@@ -281,12 +286,12 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
         riders.set(Number(rider.on), [...(riders.get(Number(rider.on)) ?? []), { order_id: rider.order_id, order_number: rider.order_number, held_at: rider.held_at }])
     }
     // Ruling 5 (owner, 16 Dec): a rider's parcel, its carrier and every rider of it, so the watcher knows which order is the newest.
-    const on = serverEnv.autoFulfil === 'on' // the newest-order read below is the switch's alone: off or shadow, the watcher reads what main reads
+    // Club membership and booking dates protect parcels in every mode.
     const members = new Map<number, number[]>()
     for (const part of chunks(unique(rows.flatMap(row => (row.strip.ridesOn ? [row.strip.ridesOn.order] : []))))) {
       for (const carrying of await read<{ order_number: number; cancelled: string[] | null }>(prints('order_number,cancelled:strip->tracking->cancelled').in('order_number', part)))
         cancelled.set(carrying.order_number, carrying.cancelled ?? [])
-      if (on) for (const rider of await read<{ order_number: number; on: string }>(prints('order_number,on:strip->ridesOn->>order').in('strip->ridesOn->>order', part.map(String))))
+      for (const rider of await read<{ order_number: number; on: string }>(prints('order_number,on:strip->ridesOn->>order').in('strip->ridesOn->>order', part.map(String))))
         members.set(Number(rider.on), [...(members.get(Number(rider.on)) ?? []), rider.order_number])
     }
     // H4 (lead): a slip numbered by hand gets the rows its `with` names, and the rows theirs name (H4b: its own slip may be
@@ -299,13 +304,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
     // D215: with AUTO_FULFIL on, when the page that booked each live number printed (the earliest, if two did): `react` judges a
     // late hold by that number's own slip, never by the row's first print.
     const booked = new Map<string, string>()
-    if (on) for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
+    for (const part of chunks(unique(rows.flatMap(row => liveNumbers(row.strip).map(held => held.number)))))
       for (const page of await read<{ booked_number: string; printed_at: string }>(db().from('slip_pages').select('booked_number,printed_at').eq('shop_domain', shop).in('booked_number', part).not('printed_at', 'is', null)))
         if (!booked.has(page.booked_number) || Date.parse(page.printed_at) < Date.parse(booked.get(page.booked_number)!)) booked.set(page.booked_number, page.printed_at)
     const bookedOf = (row: WatchRow) => Object.fromEntries(liveNumbers(row.strip).flatMap(held => (booked.has(held.number) ? [[held.number, booked.get(held.number)!]] : [])))
     const parcelOf = (on: number, self: number) => unique([on, self, ...(members.get(on) ?? [])])
     return rows.map(row => ({ ...row, riders: serverEnv.ownerCancel && row.strip.ownerCancel ? [] : riders.get(row.order_number) ?? [], ...(row.strip.ridesOn ? { parcelCancelled: cancelled.get(row.strip.ridesOn.order) ?? [], parcelOrders: parcelOf(row.strip.ridesOn.order, row.order_number) } : {}),
-      ...(hand(row) ? { travellers: travellers(row) } : {}), ...(on ? { booked: bookedOf(row) } : {}) }))
+      ...(hand(row) ? { travellers: travellers(row) } : {}), booked: bookedOf(row) }))
   }
   const byIds = async (ids: readonly string[]) => (await Promise.all(chunks(ids).map(part => read<WatchRow>(unsettled().in('order_id', part))))).flat()
   return {
@@ -390,13 +395,13 @@ export function supabaseWatchDeps(client: ShopifyClient, raiseAlert: WatchDeps['
       if (error) throw new Error('The watcher state could not be saved.')
     },
     queuePage, dropPages, requestCancel, raiseAlert,
-    ...(serverEnv.autoFulfil === 'on' ? { proof: liveProof() } : {}),
+    proof: liveProof(),
   }
 }
 
 /** D215 (review, defect 1): P3's proof with the couriers' keys (`proofReader`), and the `picked_up` cancel that keeps a number live (`cancels.ts`). */
 function liveProof(): LateProof {
-  return { read: proofReader(serverEnv), kept: isKept, keep: keepPicked }
+  return { read: custodyReader(), kept: isKept, keep: keepPicked }
 }
 
 /** The cron route's tick. Alerts go through package H's `raiseAlert` (D198): stored first, then sent, awaited inside the tick. */

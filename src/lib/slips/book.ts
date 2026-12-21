@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import type { Picked } from '@/lib/couriers/proof'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
-import { ask, cancelOwn, drop, FIRST, gone, keptLive, morningReads, patch, red, rideWaits, toD, why } from './book-page'
+import { ask, checkPending, ownWaits, separateFrozen, cancelOwn, drop, FIRST, gone, keptLive, morningReads, patch, red, rideWaits, toD, why } from './book-page'
 export { drop, FIRST, patch, red, RED_RETRY_MS, stopped, Waits, why } from './book-page'
 import { boxReference, lineChanges, nextReference, resendReference, slipLines, type StoredLine } from '@/lib/flow/numbers'
 import type { SlipPage } from '@/lib/flow/pages'
@@ -90,15 +90,17 @@ async function workPage(page: SlipPage, ctx: Ctx): Promise<Ready | null> {
     return drop(ctx, page, `held: ${holdReason(order)}`)
   }
   if (page.kind === 'released' && !row.held_at) return drop(ctx, page, 'the release already printed') // point 28
+  await checkPending(ctx, order)
   const waits = await rideWaits(ctx, page, order); if (waits !== undefined) return waits // D215 round 4, 4(c)
   if (FIRST.includes(page.kind) || page.kind === 'courier') await morningReads(ctx, order) // D215 re-check 5, before any club rule
   if (page.kind === 'released' && ctx.deps.pickedUp) { const kept = await keptLive(ctx, page, order, row); if (kept !== undefined) return kept } // D215, defect 1c
+  const blocked = await ownWaits(ctx, page, order)
+  if (blocked !== undefined) return blocked
+  if (FIRST.includes(page.kind) && !row.strip.tracking?.number) await separateFrozen(ctx, order)
   if (page.kind === 'courier' && courierRefused(ctx, order)) return drop(ctx, page, courierRefused(ctx, order)!) // R5.4 (lead): the carrier's to change
   const planned = ctx.planned.get(order.id)
   const mark: Mark = planned?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
   let strip = ctx.strips.get(order.id) ?? row.strip
-  // The club lines are the parcel's (`paper.ts`): a first page carries plan()'s facts until C decides; a page that decides
-  // nothing keeps its row's lines, and so does a first slip a stopped request already booked (its decision wrote them).
   const facts = FIRST.includes(page.kind) && !(page.kind === 'slip' && strip.tracking?.number)
   if (planned) strip = await patch(ctx, order, { flags: planned.strip.flags, how: planned.strip.how, ...(facts ? { detail: planned.strip.detail, heldWith: planned.strip.heldWith, with: planned.strip.with, words: null } : {}) })
   const ready = (booked: string | null = null): Ready => ({ page, order, mark, strip: ctx.strips.get(order.id) ?? strip, booked })
@@ -202,7 +204,7 @@ async function club(ctx: Ctx, page: SlipPage, order: SlipOrder, courier: Courier
 }
 /** D215 (the lead's ruling after re-check 5): an order booked alone only because the customer's other parcel on its courier is
  * frozen is its own parcel: PACK, never a CLUB mark with no partner (the desk would look for a parcel to club it with); the line
- * under the mark (`words`) says why when it is free. With AUTO_FULFIL not on nothing is frozen, so nothing changes. */
+ * under the mark (`words`) says why when it is free. */
 async function alone(ctx: Ctx, order: SlipOrder, courier: CourierId, shut: readonly SlipOrder[]): Promise<void> {
   const strip = ctx.strips.get(order.id)
   if (strip?.with.length) return

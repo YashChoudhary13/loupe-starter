@@ -56,7 +56,7 @@ let store: ReturnType<typeof memoryStore>, clock: Date, answers: Record<string, 
 const post = vi.fn(async (url: string, init: RequestInit) => {
   posts.push({ url, init })
   const host = new URL(url).host
-  return (answers[host] ?? (() => new Response('{"ok":true}', { status: 200 })))()
+  return (answers[host] ?? (() => new Response('{"ok":true,"sent":2}', { status: 200 })))()
 })
 const deps = (env: Record<string, string | undefined> = ON): AlertDeps => ({ store, env, post, now: () => clock })
 const telegramPosts = () => posts.filter(p => p.url.startsWith('https://api.telegram.org/'))
@@ -244,17 +244,17 @@ describe('the bot door\'s answers', () => {
   const door = (status: number, answer: unknown) => { answers['bot.example.test'] = () => new Response(answer === undefined ? '' : JSON.stringify(answer), { status }) }
   const after = async () => { clock = later(1); await resendDue(deps()); clock = later(3); await resendDue(deps()) }
   it('200 sent: delivered, the count recorded, never resent', async () => {
-    door(200, { ok: true, sent: 2, held: false, failed: 1 })
+    door(200, { ok: true, sent: 2, held: false, failed: 0 })
     await raise(walletLow, deps()); await after()
     expect(doorPosts()).toHaveLength(1)
-    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'sent', note: 'Sent to 2 numbers; 1 did not take it.' } } })
+    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'sent', note: 'WhatsApp accepted both messages.' } } })
   })
-  it('200 held by the limit: delivered and shown apart from sent, never resent', async () => {
-    door(200, { ok: true, sent: 0, held: true })
+  it.each([{ok:true, sent:0, held:true}, {ok:true, sent:0}, {ok:true, sent:1}, {ok:true, sent:2, failed:1}, {}])('incomplete WhatsApp receipt %j stays pending', async answer => {
+    door(200, answer)
     await raise(walletLow, deps()); await after()
-    expect(doorPosts()).toHaveLength(1)
-    expect(store.rows[0]).toMatchObject({ next_try_at: null, sent_at: T0.toISOString(), sent: { wallet: { state: 'held', note: expect.stringMatching(/limit/) } } })
-    expect(store.events.find(e => e.event === 'flow.alert_attempt')?.detail.channels).toEqual({ owner: 'sent', wallet: 'held' })
+    expect(doorPosts()).toHaveLength(3)
+    expect(store.rows[0]).toMatchObject({ next_try_at: later(8).toISOString(), sent_at: null, sent: { wallet: { state: 'waiting' } } })
+    expect(store.events.find(e => e.event === 'flow.alert_attempt')?.detail.channels).toEqual({ owner: 'sent', wallet: 'waiting' })
   })
   it('400: refused for good with the door\'s error; 403: the secret, refused for good', async () => {
     door(400, { ok: false, error: 'text has a line break' })
@@ -274,10 +274,10 @@ describe('the bot door\'s answers', () => {
     delete answers['bot.example.test']
     clock = later(1); expect(await resendDue(deps())).toEqual({ due: 4, tried: 4, sent: 4, failed: 0 })
   })
-  it('a 200 that says ok: false is not resent', async () => {
+  it('a 200 that says ok: false needs another attempt', async () => {
     door(200, { ok: false, error: 'no list' })
     await raise(walletLow, deps()); await after()
-    expect(doorPosts()).toHaveLength(1); expect(store.rows[0].sent.wallet).toMatchObject({ state: 'failed', note: 'The WhatsApp bot refused it: no list.' })
+    expect(doorPosts()).toHaveLength(3); expect(store.rows[0].sent.wallet).toMatchObject({ state: 'waiting' })
   })
 })
 
@@ -389,12 +389,12 @@ describe('review round 1', () => {
     expect(text.length).toBeLessThanOrEqual(400)
     expect(text).toMatch(/^Qimati9801 left/); expect(text).toMatch(/…; Assigned: X1011849386; Fulfilled with: X1011849387$/)
   })
-  it('the door beyond its contract: 500 and 404 fail for good; 504, Cloudflare 52x, 408 and 429 are resent like a timeout', async () => {
+  it('the door beyond its contract: 500 and 404 retry; 504, Cloudflare 52x, 408 and 429 are resent like a timeout', async () => {
     for (const [key, status] of [['a', 500], ['b', 404], ['c', 504], ['d', 524], ['e', 408], ['f', 429]] as const) {
       answers['bot.example.test'] = () => new Response('', { status })
       await raise({ ...walletLow, key }, deps())
     }
-    expect(store.rows.map(row => row.sent.wallet?.state)).toEqual(['failed', 'failed', 'waiting', 'waiting', 'waiting', 'waiting'])
+    expect(store.rows.map(row => row.sent.wallet?.state)).toEqual(Array(6).fill('waiting'))
     expect(store.rows[0].sent.wallet?.note).toBe('The WhatsApp bot answered 500.')
   })
   it('a channel off or failed is said in the server log, by channel, never with the token', async () => {
@@ -437,7 +437,7 @@ describe('the key at the door, the waits and the lease (lead, 2026-12-07)', () =
     answers['bot.example.test'] = () => { // the real door's memory: a repeat of (list, key) is a duplicate, not sent
       const { list, key } = body(posts.at(-1)!) as { list: string; key: string }
       const duplicate = seen.has(`${list}|${key}`); seen.add(`${list}|${key}`)
-      return new Response(JSON.stringify({ ok: true, sent: duplicate ? 0 : 1, held: false, duplicate }), { status: 200 })
+      return new Response(JSON.stringify({ ok: true, sent: duplicate ? 0 : 2, held: false, duplicate }), { status: 200 })
     }
     const routes = ALERT_CHANNELS as Record<string, readonly string[]>
     const before = routes.cancel_failed
@@ -447,7 +447,7 @@ describe('the key at the door, the waits and the lease (lead, 2026-12-07)', () =
       await raise({ kind: 'cancel_failed', key: 'X1011849386', headline: 'DTDC refused the cancel of X1011849386' }, deps())
     } finally { routes.cancel_failed = before }
     expect(doorPosts().map(p => body(p).key)).toEqual(['mismatch:X1011849386', 'cancel_failed:X1011849386'])
-    expect(store.rows.map(row => row.sent.team?.note)).toEqual(['Sent to 1 number.', 'Sent to 1 number.'])
+    expect(store.rows.map(row => row.sent.team?.note)).toEqual(['WhatsApp accepted both messages.', 'WhatsApp accepted both messages.'])
   })
   it('waits 20 s for the door and 8 s for Telegram', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')
@@ -502,27 +502,27 @@ describe('review round 1 addendum', () => {
 
 describe('D215: the late-hold alert reaches the team with AUTO_FULFIL=on', () => {
   const lateHold = { kind: 'hold_after_cutoff' as const, key: 'hold_after_cutoff:9801:2026-12-08', headline: 'Qimati9801 was put on hold after 4:30 pm.', lines: ['If the parcel is still in the office, take it out.', 'Its DTDC number X1011849386 is cancelled tomorrow morning if the courier never scans it.'], orders: [9801] }
-  it('on: the owner on Telegram and the team list at the door; off: the owner only, as before', async () => {
+  it('on: the owner on Telegram and the team list at the door; off reaches the same pair', async () => {
     vi.stubEnv('AUTO_FULFIL', ' on ') // read as P3's serverEnv.autoFulfil reads it: trimmed
     try { await raise(lateHold, deps()) } finally { vi.unstubAllEnvs() }
     expect(store.rows[0]!.channels).toEqual(['owner', 'team'])
     expect([telegramPosts().length, doorPosts().map(body)]).toEqual([1, [{ list: 'team', text: `${lateHold.headline}; ${lateHold.lines.join('; ')}`, key: `hold_after_cutoff:${lateHold.key}` }]])
     await raise({ ...lateHold, key: 'hold_after_cutoff:9802:2026-12-08' }, deps())
-    expect(store.rows[1]!.channels).toEqual(['owner'])
-    expect(doorPosts()).toHaveLength(1)
+    expect(store.rows[1]!.channels).toEqual(['owner','team'])
+    expect(doorPosts()).toHaveLength(2)
   })
-  it('re-check 4, defect 3: a cancel the courier could not be read for is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
+  it('re-check 4, defect 3: a cancel the courier could not be read for is told to the team too with AUTO_FULFIL on; off reaches both too', async () => {
     const unread = { kind: 'cancel_failed' as const, key: 'cancel_failed:DTDC:X1011849386:unread:2026-12-08', headline: 'Qimati9801\'s DTDC number X1011849386 could not be read from DTDC; nothing was cancelled.', lines: ['It was to be cancelled: it was cancelled in Shopify.', 'Loupe asks again by itself.'], orders: [9801], team: true as const }
     vi.stubEnv('AUTO_FULFIL', 'on')
     try { await raise(unread, deps()); await raise({ ...unread, key: 'cancel_failed:DTDC:X1011849386', team: undefined }, deps()) } finally { vi.unstubAllEnvs() }
     await raise({ ...unread, key: 'cancel_failed:DTDC:X1011849387:unread:2026-12-08' }, deps())
-    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner'], ['owner']]) // R4.3's own give-up stays the owner's
+    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner','team'], ['owner','team']]) // R4.3's own give-up stays the owner's
   })
-  it('review, defect 1b: a late hold\'s parcel found with the courier is told to the team too with AUTO_FULFIL on; off, the owner only', async () => {
+  it('review, defect 1b: a late hold\'s parcel found with the courier is told to the team too with AUTO_FULFIL on; off reaches both too', async () => {
     const found = { kind: 'picked_up_while_cancelling' as const, key: 'picked_up_while_cancelling:DTDC:X1011849386', headline: 'Qimati9801 was put on hold after the pickup time, but DTDC has the parcel (pickup_completed, 5:10 pm on 7 Dec).', lines: ['Its number X1011849386 is not cancelled.', 'Ask the owner.'], orders: [9801] }
     vi.stubEnv('AUTO_FULFIL', 'on')
     try { await raise(found, deps()) } finally { vi.unstubAllEnvs() }
     await raise({ ...found, key: 'picked_up_while_cancelling:DTDC:X1011849387' }, deps())
-    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner']])
+    expect(store.rows.map(row => row.channels)).toEqual([['owner', 'team'], ['owner','team']])
   })
 })

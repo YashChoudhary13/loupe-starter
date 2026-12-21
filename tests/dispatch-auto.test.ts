@@ -32,13 +32,13 @@ describe('a plain parcel the courier proved picked up', () => {
     expect(s.w.fulfil.mock.calls[0][0]).toEqual({ fulfillmentOrderIds: ['fo1'], company: 'Delhivery', number: W })
     expect(s.deps.trails.Delhivery).toHaveBeenCalledWith([W]); expect(s.deps.trails.DTDC).not.toHaveBeenCalled()
   })
-  it('shadow: records auto.would_fulfil once, and sends, writes in Dispatch and alerts nothing', async () => {
+  it('shadow records and alerts once without Shopify writes', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ mode: 'shadow', wouldFulfil: 1, fulfilled: 0 })
-    expect([s.w.fulfil.mock.calls, s.w.parcels, s.w.rows, s.w.events, s.alertCalls]).toEqual([[], [], [], [], []])
+    expect([s.w.fulfil.mock.calls, s.w.parcels, s.w.rows, s.w.events]).toEqual([[], [], [], []]); expect(s.alertCalls).toMatchObject([{kind:'left_without_scan',key:`left_without_scan:auto:${X}:open`,orders:[1]}])
     expect(s.named('auto.would_fulfil')[0].detail).toMatchObject({ number: X, courier: 'DTDC', orders: ['Qimati1'], proof: { by: 'pickup_completed' } })
     await autoFulfil(NOW, s.deps)
-    expect(s.named('auto.would_fulfil')).toHaveLength(1)
+    expect(s.named('auto.would_fulfil')).toHaveLength(1); expect(s.raised.size).toBe(1)
   })
   it('shadow, the trial: a parcel staff fulfilled (its row settled today) is still read once; the job records what its own checks say', async () => {
     const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
@@ -77,7 +77,7 @@ describe('a plain parcel the courier proved picked up', () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(2), shopOrder(1, 'ON_HOLD')], slips: [slip(2, { number: X }, [[1, 'HOLD']]), slip(1, null)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ wouldFulfil: 1, fulfilled: 0, skipped: 0 })
     expect(s.named('auto.would_fulfil').map(e => e.detail)).toEqual([{ number: X, courier: 'DTDC', orders: ['Qimati2', 'Qimati1'], released: ['Qimati1'], verdict: 'send', proof: { at: '2026-12-07T11:54:00.000Z', by: 'pickup_completed' } }])
-    expect([s.w.calls, s.alertCalls]).toEqual([[], []])
+    expect(s.w.calls).toEqual([]); expect(s.alertCalls).toMatchObject([{kind:'left_without_scan',orders:[1,2]}])
   })
   it('shadow, the trial: a parcel staff sent with a page after the parcel could have left is judged "late_page"', async () => {
     const sent = shopOrder(1, 'CLOSED', { fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [{ id: 'fo1', status: 'CLOSED', canFulfil: false, remaining: 0, locationId: 'loc1', complete: true }], fulfillments: [{ id: 'f1', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }] })
@@ -177,10 +177,10 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     expect(s.named('auto.skipped')).toHaveLength(1)
     expect(s.named('auto.skipped')[0].detail).toMatchObject({ reason: 'held', number: X, proof: { by: 'pickup_completed' } })
   })
-  it('shadow: the same decision is recorded, and nobody is alerted', async () => {
+  it('shadow: the same decision is recorded, and the desk is alerted', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(1, 'ON_HOLD')], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     await autoFulfil(NOW, s.deps)
-    expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(s.alertCalls).toEqual([])
+    expect(s.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(s.alertCalls).toMatchObject([{kind:'left_without_scan'}])
   })
   it('the carrying order is not paid any more: the engine\'s stop, in its own words', async () => {
     const s = setup({ orders: [shopOrder(1, 'IN_PROGRESS', { financialStatus: 'PARTIALLY_PAID' })], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
@@ -214,9 +214,9 @@ describe('anything not plainly safe is an alert, never a fulfilment', () => {
     expect(s.named('auto.skipped')).toEqual([]); expect(s.w.fulfil).not.toHaveBeenCalled()
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ alerts: { raised: 0, already: 2 } })
   })
-  it('shadow: an event Loupe does not know alerts nobody either', async () => {
+  it('shadow: an unknown event alerts the desk', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: trail(...BOOKED, ['pickup_rescheduled', '2026-12-07T11:50:00Z']) } })
-    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 0 } }); expect(s.alertCalls).toEqual([])
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ waiting: 1, alerts: { raised: 1 } }); expect(s.alertCalls).toMatchObject([{key:'left_without_scan:auto:type:DTDC:pickup_rescheduled:2026-12-07'}])
   })
   it('the partner\'s round 5, reused number: one live slip, yesterday\'s booking and proof, today\'s booking of the same number: never sent on yesterday\'s proof', async () => {
     const today = { ...slip(2, { number: X }), printed_at: '2026-12-08T05:00:00Z' } // 10:30 IST on the 8th
@@ -350,7 +350,7 @@ describe('the run itself', () => {
     for (const n of ns) expect(tried.filter(run => run.includes(number(n))).length).toBeGreaterThanOrEqual(2) // every number tried in turn
     expect(s.last()[number(1)]).toMatchObject({ decision: 'unread' }); expect(s.last()[number(1)].askedAt).toBeUndefined() // never answered
   })
-  it('one box with the courier and the other not, 4 hours after the first box\'s scan: one alert to the owner and the team; a line at 21:05; never in shadow', async () => {
+  it('one box with the courier and the other not, 4 hours after the first box\'s scan: one alert to the owner and the team; a line at 21:05; also in shadow', async () => {
     const make = (first: Trail, mode: AutoMode = 'on') => {
       const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X, boxes: [{ number: X2 }] })], trails: { [X]: first, [X2]: WAITING } })
       s.deps.team = vi.fn(async () => undefined)
@@ -369,7 +369,7 @@ describe('the run itself', () => {
     expect(await autoFulfil(new Date('2026-12-07T14:30:00Z'), early.deps)).toMatchObject({ alerts: { raised: 1 } })
     const quiet = make(PICKED, 'shadow')
     await autoFulfil(new Date('2026-12-08T03:20:00Z'), quiet.deps)
-    expect([quiet.alertCalls, vi.mocked(quiet.deps.team!).mock.calls]).toEqual([[], []])
+    expect(quiet.alertCalls).toEqual(told); expect(quiet.deps.team).toHaveBeenCalledTimes(1)
   })
   it('a read that fails for one parcel decides nothing for it and never stops the others', async () => {
     const s = setup({ orders: [shopOrder(1), shopOrder(2)], slips: [slip(1, { number: X }), slip(2, { number: X2 })], trails: { [X]: PICKED, [X2]: PICKED } })
@@ -379,7 +379,7 @@ describe('the run itself', () => {
     expect(s.w.calls).toEqual(['fulfil fo2']); expect(s.alertCalls).toEqual([])
     expect(s.last()[X]).toMatchObject({ decision: 'error', errors: 1 })
   })
-  it('a parcel that errors on 3 runs in a row: one alert of its own that sends staff to the owner; shadow alerts nobody', async () => {
+  it('a parcel that errors on 3 runs in a row: one alert of its own that sends staff to the owner; also in shadow', async () => {
     // Review probe P3: Shopify no longer returns the order.
     const failing = (mode: AutoMode) => {
       const s = setup({ mode, orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
@@ -400,7 +400,7 @@ describe('the run itself', () => {
     expect(s.w.fulfil).not.toHaveBeenCalled()
     const quiet = failing('shadow')
     for (let run = 0; run < 4; run++) await autoFulfil(NOW, quiet.deps)
-    expect(quiet.alertCalls).toEqual([]); expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['errors'])
+    expect(quiet.raised.size).toBe(1); expect(quiet.w.fulfil).not.toHaveBeenCalled(); expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['errors'])
   })
   it('a courier that answers nothing: one alert a day, DTDC after 16:35 with 10 or more numbers, Delhivery after 12:00 with 3 or more', async () => {
     const dtdc = (count: number) => setup({ orders: Array.from({ length: count }, (_, i) => shopOrder(i + 1)), slips: Array.from({ length: count }, (_, i) => slip(i + 1, { number: `X${1_000_000_100 + i}` })), trails: {} })
@@ -417,9 +417,9 @@ describe('the run itself', () => {
     expect(await autoFulfil(new Date('2026-12-07T07:00:00Z'), three.deps)).toMatchObject({ alerts: { raised: 1 } }) // 12:30 IST
     expect([...three.raised.keys()]).toEqual(['left_without_scan:auto:unread:Delhivery:2026-12-07'])
     expect(await autoFulfil(new Date('2026-12-07T07:00:00Z'), waybills(2).deps)).toMatchObject({ alerts: { raised: 0 } })
-    // Shadow alerts nothing.
+    // A trial has the same outage warnings.
     const quiet = dtdc(10); quiet.deps.mode = 'shadow'
-    expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), quiet.deps)).toMatchObject({ alerts: { raised: 0 } }); expect(quiet.alertCalls).toEqual([])
+    expect(await autoFulfil(new Date('2026-12-07T11:30:00Z'), quiet.deps)).toMatchObject({ alerts: { raised: 1 } }); expect([...quiet.raised.keys()]).toEqual(['left_without_scan:auto:unread:DTDC:2026-12-07'])
   })
   it('the live engine handed to a fulfilment lifts only the holds the job checked (R7.8, the newest order free), and never changes a re-send', async () => {
     const w = world([shopOrder(1, 'ON_HOLD'), shopOrder(2, 'ON_HOLD')], [slip(1, { number: X })])

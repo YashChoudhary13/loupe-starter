@@ -7,14 +7,16 @@ import { gid, order } from './helpers/print-world'
  * PostgREST (a select returns only the columns it names, and embeds only what it names), so a read that forgets a column
  * fails here. The switch is on throughout; the relay, Shopify and the sign-in are pretended. */
 type Row = Record<string, unknown>
-const db = vi.hoisted(() => ({ tables: { slip_batches: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[], slip_prints: [] as Record<string, unknown>[], events: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, rpcs: [] as { fn: string; args: Record<string, unknown> }[] }))
+const db = vi.hoisted(() => ({ tables: { number_cancels: [], slip_batches: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[], slip_prints: [] as Record<string, unknown>[], events: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, rpcs: [] as { fn: string; args: Record<string, unknown> }[] }))
 const mocks = vi.hoisted(() => ({ relayPrinter: vi.fn(), readOrders: vi.fn(), reportProgress: vi.fn<(client: unknown, id: string, note: string) => Promise<string>>(async () => 'IN_PROGRESS') }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'shop' } } }))
 vi.mock('@/lib/env', () => ({ serverEnv: { paperWatch: true, printRelayUrl: 'https://print.example.test', printRelayToken: 'token', delhiveryPhones: '', delhiveryApiKey: '' } }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: async () => 'raised' }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({ email: 'op@example.test', role: 'operator' }), actorFor: (o: { email: string }) => o.email, NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: () => true }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC' }))
 vi.mock('@/lib/print-relay/client', async orig => ({ ...(await orig<typeof import('@/lib/print-relay/client')>()), relayPrinter: mocks.relayPrinter }))
 vi.mock('@/lib/shopify/slip-orders', async orig => ({ ...(await orig<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))

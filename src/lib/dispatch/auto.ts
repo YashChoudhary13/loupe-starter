@@ -29,7 +29,7 @@ export { newestOf, plainOf, type Carrying, type Plain } from './auto-plain'
  * of it had a page printed after the parcel's own and shortly before the proof (2 h before a pickup scan, 4 h before a later
  * first scan). One order that fails stops the whole parcel (owner, 16 Dec): one alert and an `auto.skipped` event, never a
  * fulfilment.
- * AUTO_FULFIL: off (nothing runs), shadow (decides and records, sends nothing, alerts nothing), on.
+ * AUTO_FULFIL: off (nothing runs), shadow (alerts the desk but makes no Shopify changes), on.
  */
 export const ACTOR = 'courier scan'
 /** P5's actor, for the day report's count of orders fulfilled from a partner's photo. */
@@ -288,7 +288,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     // Not asked this run (DTDC before 16:35, the run's time used up): it keeps what the last run said, and the next run
     // decides; never asked yet, it could not be read. A courier asked that did not answer: `unread` below.
     const keep = () => { entries[p.number] = was ? { ...was, ...base } : { ...base, decision: 'unread' } }
-    /** An alert to the owner, and with `team` to the team as well, once it is raised (never in shadow). */
+    /** An alert to the owner, and with `team` to the team as well, once it is raised. */
     const tell = async (input: AlertInput, team = false) => {
       const outcome = await deps.alert(input)
       alerts[outcome]++
@@ -296,13 +296,13 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     }
     const skip = async (reason: Reason, say: string, proof?: AutoEntry['proof'], { next, team, sent }: { next?: string[]; team?: boolean; sent?: string } = {}) => {
       set('skipped', { reason, ...(proof ? { proof } : {}) }); n.skipped++
-      if (deps.mode === 'on') await tell(alertOf(p, reason, say, next, sent), team)
+      await tell(alertOf(p, reason, say, next, sent), team)
       if (was?.decision !== 'skipped' || was.reason !== reason) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason, say, proof: proof ?? null }, ACTOR)
     }
     // One box with the courier and another not, 4 hours after the first box's scan: one alert, to the owner and the team
     // (partner round 4, failure 7; re-check 3, defect 2). The parcel keeps waiting; the 21:05 report lists it.
     const boxWarning = async (waiting: readonly string[], first: number) => {
-      if (now.getTime() - first >= BOX_WAIT_MS && deps.mode === 'on') await tell(boxesAlert(p, waiting, first), true)
+      if (now.getTime() - first >= BOX_WAIT_MS) await tell(boxesAlert(p, waiting, first), true)
     }
     const pre = beforeScan(p, trails, booked)
     if (!trails.has(p.number)) {
@@ -384,6 +384,10 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (deps.mode === 'shadow') {
         set('would_fulfil', { proof, verdict: 'send' }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, verdict: 'send', orders: plain.send.map(order => order.name), ...(plain.release.length ? { released: plain.release.map(order => order.name) } : {}), proof }, ACTOR)
+        const open = plain.send.map(order => order.name).join(', ')
+        await tell({ kind: 'left_without_scan', key: `left_without_scan:auto:${p.number}:open`, orders: p.orders,
+          headline: `${p.read} collected ${p.number}. Shopify still shows ${open} open.`,
+          lines: ['Verify the original label and contents in Dispatch. Do not cancel, combine or send another parcel.'] })
         continue
       }
       // The parcel as checked: the engine sends nothing if it finds other orders or kinds (`Changed`), or other boxes.
@@ -415,13 +419,13 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
         const say = `Loupe could not check it on ${errors} runs in a row: ${why}`
         if (errors === ERRORS_TOLD) await deps.record('auto.skipped', { mode: deps.mode, number: p.number, courier: p.read, orders: p.orders, reason: 'errors', say, proof }, ACTOR)
         // Its own key, apart from a failed send's; the scan would hit the same failing read, so the owner looks.
-        if (deps.mode === 'on') alerts[await deps.alert(alertOf(p, 'errors', say))]++
+        alerts[await deps.alert(alertOf(p, 'errors', say))]++
       }
     }
   }
   // A courier that answered nothing: once a day, so a silent evening is never mistaken for parcels still in the office.
   // Or numbers it was sent and did not answer on 3 runs in a row while it answered others (partner round 5): the same alert.
-  if (deps.mode === 'on') for (const id of ['DTDC', 'Delhivery'] as const) {
+  for (const id of ['DTDC', 'Delhivery'] as const) {
     const { asked: count, answered: got } = answered[id], silent = SILENT[id], key = `left_without_scan:auto:unread:${id}:${day}`
     // Each number on its own: a parcel's main and each of its boxes (partner round 6, item 8).
     const stuck = Object.entries(entries).filter(([, entry]) => entry.courier === id).flatMap(([number, entry]) => [...((entry.unread ?? 0) >= UNREAD_TOLD ? [[number, entry] as const] : []),
@@ -445,7 +449,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     }
   }
   // A courier event Loupe does not know, on a parcel with no proof yet: once a day per type, so a person classifies it.
-  if (deps.mode === 'on') for (const { courier, type, number, order } of unknownTypes.values()) {
+  for (const { courier, type, number, order } of unknownTypes.values()) {
     alerts[await deps.alert({ kind: 'left_without_scan', key: `left_without_scan:auto:type:${courier}:${type.replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 60)}:${day}`, orders: [order],
       headline: `${courier} sent an event Loupe does not know: ${type || 'no status'}.`, lines: [`First seen on ${number} (Qimati${order}).`, 'Parcels showing it are not fulfilled from the courier\'s scan until Loupe knows it.'] })]++
   }

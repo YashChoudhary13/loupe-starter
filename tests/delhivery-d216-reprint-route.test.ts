@@ -5,6 +5,8 @@ import type { SlipPrintRow } from '@/lib/slips/types'
 // courier are pretended; the reprint and the render are the real ones. Invented order only.
 const WAYBILL = '53190000000001'
 const m = vi.hoisted(() => ({ label: vi.fn(), adapter: true, row: null as unknown }))
+import { deskBlock } from '@/lib/flow/desk-check'
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/auth/authorize', () => ({ actorFor: (operator: { email: string }) => operator.email, NotAuthorisedError: class extends Error {}, requireOperatorForAction: async () => ({ email: 'desk@example.test' }) }))
 vi.mock('@/lib/couriers', () => ({ couriers: () => (m.adapter ? { Delhivery: { id: 'Delhivery', label: m.label } } : {}), canBook: () => true }))
@@ -32,6 +34,10 @@ beforeEach(() => {
 
 describe('review 8: Reprint one order reads a Delhivery label the slip printed without', () => {
   it('the route asks Delhivery for the label and the page carries it', async () => {
+    vi.mocked(deskBlock).mockResolvedValueOnce('Pickup recorded')
+    const blocked = await reprint()
+    expect(blocked.status).toBe(409)
+    expect(await blocked.text()).toBe('Pickup recorded')
     const answer = await reprint()
     expect(answer.status).toBe(200)
     expect(m.label).toHaveBeenCalledWith(WAYBILL)

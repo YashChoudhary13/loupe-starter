@@ -40,7 +40,7 @@ export interface NewPrintRow { orderId: string; orderName: string; orderNumber: 
 /** `paperNumber` (D215): the order's own number on its last label that reached paper (`paperNumberOf`). `booked` (D215): when the
  * page that booked each of its numbers printed (`bookedOf`). */
 export interface StoredRow extends SlipPrintRow { firstPrinted: string | null; firstPaper?: string | null; held_at: string | null; lines: StoredLine[] | null; paperNumber?: string | null; booked?: Record<string, string>
-  /** D215 round 4 (AUTO_FULFIL on): its live numbers kept as with the courier (a `picked_up` cancel row). */
+  /** D215 round 4: its live numbers kept as with the courier (a `picked_up` cancel row). */
   kept?: string[] }
 /** Point 2, one definition for the store and its fake: the earliest printed page that was not a HOLD slip; a row from
  * before D192 (no pages at all) its own printed_at, unless it printed HOLD. D215: `paper` skips a page that printed without
@@ -107,6 +107,7 @@ export interface PrintStore {
   setTracking(orderId: string, tracking: Record<string, unknown>, patch?: Record<string, unknown>): Promise<SlipStrip | null>
   book(input: BookInput): Promise<SlipStrip | null>
   patchStrip(orderId: string, patch: Record<string, unknown>): Promise<SlipStrip | null>
+  cancellationPending?(numbers: readonly string[]): Promise<boolean>
   requestCancel(input: CancelInput): Promise<CancelAnswer>
   /** D215 (re-check 3, fix 3): a number proven with the courier at release, kept as the watcher's `ask` keeps it (`keepPicked`). */
   keep(input: CancelInput): Promise<void>
@@ -156,7 +157,7 @@ export interface PrintDeps {
   /** D212: the paper watch is on: a page that goes on paper marks its order In progress once the printer confirms it
    * (`paper-watch.ts`), never in this request. */
   paperWatch?: boolean
-  /** D215 (review, defect 1c): P3's strict proof, given only with AUTO_FULFIL on: a release of a number the late-hold guard kept live
+  /** D215 (review, defect 1c): P3's strict proof, wired for every mode: a release of a number the late-hold guard kept live
    * asks the courier first (`book.ts`). */
   pickedUp?: ProofRead
 }

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ graphql: vi.fn(), view: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'probe.myshopify.com' }; graphql = mocks.graphql } }))
 vi.mock('@/lib/qc/server', () => ({ loadQcView: mocks.view, resolveQcCode: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({}) }))
+vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({from: () => ({select: () => ({eq: () => ({in: () => ({data: [], error: null})})})})}) }))
 vi.mock('next/link', () => ({ default: (props: { href: string; children: unknown }) => createElement('a', { href: props.href }, props.children as string) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { clearClubCache, loadClubView } from '@/lib/qc/club'

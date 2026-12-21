@@ -22,6 +22,7 @@ vi.mock('@/lib/slips/store', () => ({
   supabasePrintStore: () => w.store, loadRowByNumber: async () => null, printedOrderIds: (ids: string[]) => w.store.printedOrderIds(ids),
   listBatches: async () => [], unackedBatches: async () => [],
 }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('@/lib/couriers', () => ({ couriers: () => w.deps.couriers, canBook: () => true }))
 vi.mock('@/lib/slips/carrier', async original => ({ ...(await original<typeof import('@/lib/slips/carrier')>()), carrierLookup: () => w.deps.carrierFor }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: vi.fn() }))

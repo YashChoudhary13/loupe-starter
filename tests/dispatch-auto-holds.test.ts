@@ -112,7 +112,7 @@ describe('D217: an older order held after print', () => {
     s.w.shop.set(gid(2), shopOrder(2, 'ON_HOLD'))
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ skipped: 1, wouldFulfil: 0 })
     expect(s.last()[X]).toMatchObject({ reason: 'held' })
-    expect([s.w.calls, s.w.events, s.w.parcels, s.alertCalls]).toEqual([[], [], [], []])
+    expect([s.w.calls, s.w.events, s.w.parcels]).toEqual([[], [], []]); expect(s.alertCalls.map(a=>a.key)).toEqual([`left_without_scan:auto:${X}:open`, expect.stringMatching(/:held$/)])
   })
 })
 

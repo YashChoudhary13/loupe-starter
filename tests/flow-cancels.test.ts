@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const db = vi.hoisted(() => ({ rpc: [] as { fn: string; args: Record<string, unknown> }[], answer: { data: 'requested' as unknown, error: null as unknown }, inserts: [] as unknown[] }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'flow-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
   rpc: async (fn: string, args: Record<string, unknown>) => { db.rpc.push({ fn, args }); return db.answer },
-  from: () => ({ insert: async (row: unknown) => { db.inserts.push(row); return { error: null } } }),
+  from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ limit: () => ({data:[]}) }) }), limit: () => ({data:[]}) }), in: () => ({not:()=>({data:[]})}) }) }), insert: async (row: unknown) => { db.inserts.push(row); return { error: null } } }),
 }) }))
 import { dtdcCourier } from '@/lib/couriers/dtdc'
 import { fakeCourier } from '@/lib/couriers/fake'
@@ -13,10 +14,12 @@ import { DTDC_PROOF, type Picked } from '@/lib/couriers/proof'
 import { GIVE_UP_MS, RETRY_MS, requestCancel, runDueCancels, supabaseCancelDeps, type CancelDeps, type NumberCancel } from '@/lib/flow/cancels'
 
 const NOW = new Date('2026-12-07T09:00:00Z')
+const BEFORE_DELHIVERY = new Date('2026-12-07T05:00:00Z')
 const cancel = (number: string, changes: Partial<NumberCancel> = {}): NumberCancel => ({ id: `c-${number}`, order_id: 'gid://shopify/Order/1', order_number: 1, courier: 'DTDC', number, reason: 'hold', state: 'working', tries: 1, track_tries: 0, next_try_at: NOW.toISOString(), last_error: null, lease_token: 't1', created_at: new Date(NOW.getTime() - 10 * 60_000).toISOString(), done_at: null, ...changes })
 function deps(due: NumberCancel[], courier = fakeCourier('DTDC'), leaseLost = false) {
   const settled: { id: string; fields: Record<string, unknown> }[] = [], events: { id: string; event: string }[] = [], alerts: { kind: string; key: string }[] = []
   const d: CancelDeps = {
+    proof: async (_id, ns) => new Map(ns.map(n => [n, { state: 'unproven' }])),
     claim: async (_token, limit) => due.splice(0, limit), newToken: () => 't1', couriers: { [courier.id]: courier },
     settle: async (id, token, fields) => { if (leaseLost || token !== 't1') return false; settled.push({ id, fields }); return true },
     alert: async input => { alerts.push({ kind: input.kind, key: input.key }) }, record: async (id, event) => { events.push({ id, event }) },
@@ -25,8 +28,10 @@ function deps(due: NumberCancel[], courier = fakeCourier('DTDC'), leaseLost = fa
 }
 beforeEach(() => { db.rpc.length = 0; db.inserts.length = 0; db.answer = { data: 'requested', error: null } })
 
+afterEach(() => vi.useRealTimers())
 describe('requestCancel: the number leaves the slip in the same SQL call that queues its cancel (D192)', () => {
   it('calls flow_request_cancel with the order, courier, number and reason, and writes the event once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW)
     expect(await requestCancel({ orderId: 'gid://shopify/Order/9', orderNumber: 9, courier: 'DTDC', number: 'X1000000009', reason: 'hold', by: 'watcher' })).toBe('requested')
     expect(db.rpc).toEqual([{ fn: 'flow_request_cancel', args: { p_shop: 'flow-test.myshopify.com', p_order_id: 'gid://shopify/Order/9', p_order_number: 9, p_courier: 'DTDC', p_number: 'X1000000009', p_reason: 'hold', p_by: 'watcher' } }])
     expect(db.inserts).toEqual([expect.objectContaining({ entity_type: 'number_cancel', event: 'cancel.requested', actor: 'watcher' })])
@@ -48,18 +53,18 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
   it('point 23: a cancel the courier accepted for a parcel that has left (picked up or later) alerts the owner once', async () => {
     for (const state of ['picked_up', 'returned'] as const) {
       const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery', { track: { '53190000000001': state } }))
-      expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, pickedUp: 1 })
+      expect(await runDueCancels(BEFORE_DELHIVERY, w.d)).toMatchObject({ done: 1, pickedUp: 1 })
       expect(w.alerts).toEqual([{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:Delhivery:53190000000001' }])
     }
     const booked = deps([cancel('X1')]) // a cancel before pickup keeps reading booked
-    expect(await runDueCancels(NOW, booked.d)).toMatchObject({ done: 1, pickedUp: 0 }); expect(booked.alerts).toEqual([])
+    expect(await runDueCancels(NOW, booked.d)).toMatchObject({ retried: 1, pickedUp: 0 }); expect(booked.alerts).toEqual([])
   })
   it('point 23 (flow-j, 8 Dec): a read that says nothing (unknown: a refused call, a number the courier does not list) is not read: tried again, never "picked up"', async () => {
     const w = deps([cancel('X1')], fakeCourier('DTDC', { track: { X1: 'unknown' } }))
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 0, retried: 1, pickedUp: 0 })
     expect([w.settled[0]!.fields.state, w.alerts]).toEqual(['tracking', []])
     const last = deps([cancel('X1', { track_tries: 2, done_at: NOW.toISOString() })], fakeCourier('DTDC', { track: { X1: 'unknown' } }))
-    expect(await runDueCancels(NOW, last.d)).toMatchObject({ done: 1, pickedUp: 0 }); expect(last.alerts).toEqual([])
+    expect(await runDueCancels(NOW, last.d)).toMatchObject({ gaveUp: 1, pickedUp: 0 }); expect(last.alerts).toEqual([{kind:'cancel_failed',key:'unconfirmed:DTDC:X1'}])
   })
   it('point 23: a tracking read that fails is tried on the next runs, three reads in all, never cancelling twice', async () => {
     const courier = fakeCourier('DTDC')
@@ -72,12 +77,12 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(second.settled[0]!.fields).toMatchObject({ state: 'tracking', track_tries: 2 })
     const third = deps([cancel('X1', { track_tries: 2, done_at: NOW.toISOString() })], courier)
     await runDueCancels(NOW, third.d)
-    expect(third.settled[0]!.fields).toMatchObject({ state: 'done', track_tries: 3, last_error: 'tracking not read: track down' })
+    expect(third.settled[0]!.fields).toMatchObject({ state: 'gave_up', track_tries: 3, last_error: 'tracking not read: track down' })
     expect(courier.calls.cancel).toEqual(['X1'])
   })
   it('point 31: with Delhivery booking switched off, a queued cancel of a Delhivery number still runs', async () => {
-    const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery'))
-    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1 }); expect(w.courier.calls.cancel).toEqual(['53190000000001'])
+    const w = deps([cancel('53190000000001', { courier: 'Delhivery' })], fakeCourier('Delhivery', { track: {'53190000000001':'cancelled'} }))
+    expect(await runDueCancels(BEFORE_DELHIVERY, w.d)).toMatchObject({ done: 1 }); expect(w.courier.calls.cancel).toEqual(['53190000000001'])
   })
   it('a refusal while the courier does not have the parcel is tried again in 5 minutes', async () => {
     const w = deps([cancel('X1')], fakeCourier('DTDC', { cancel: [new CourierError('order', 'DTDC did not cancel X1: BOOKING_NOT_SYNCED', 'BOOKING_NOT_SYNCED')] }))
@@ -101,7 +106,7 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     const w = deps([cancel('X1')], courier)
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ retried: 1 })
     const none = deps([cancel('X2', { courier: 'Delhivery' })])
-    expect(await runDueCancels(NOW, none.d)).toMatchObject({ retried: 1 }); expect(none.settled[0]!.fields.last_error).toContain('Delhivery is not set up in Loupe')
+    expect(await runDueCancels(BEFORE_DELHIVERY, none.d)).toMatchObject({ retried: 1 }); expect(none.settled[0]!.fields.last_error).toContain('Delhivery is not set up in Loupe')
   })
   it.each(['hold', 'owner'] as const)('review-b N5: a refused %s cancel that tracks cancelled is done, never two hours of retries', async reason => {
     const w = deps([cancel('X1', { reason })], fakeCourier('DTDC', { cancel: [new CourierError('order', 'Consignment not found', 'REFUSED')], track: { X1: 'cancelled' } }))
@@ -122,7 +127,7 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
   })
   it('review-b N5: one row at a time, each leased as it is reached, and no new row once the run\'s time is up', async () => {
     const limits: number[] = [], rows = [cancel('X1'), cancel('X2'), cancel('X3')]
-    const w = deps([])
+    const w = deps([], fakeCourier('DTDC', { track: {X1:'cancelled',X2:'cancelled',X3:'cancelled'} }))
     w.d.claim = async (_token, limit) => { limits.push(limit); return rows.splice(0, limit) }
     expect(await runDueCancels(NOW, w.d)).toMatchObject({ due: 3, done: 3 }); expect(limits).toEqual([1, 1, 1, 1])
     const late = deps([cancel('X4')])
@@ -151,13 +156,13 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'picked_up', done_at: NOW.toISOString(), last_error: 'the courier has the parcel: not cancelled' } }])
     expect([w.events, w.alerts]).toEqual([[{ id: 'c-X1', event: 'cancel.kept' }], [{ kind: 'picked_up_while_cancelling', key: 'picked_up_while_cancelling:DTDC:9801:not_sent' }]])
     // Re-check 7, item 2: the request already took X1 off its slip, so Loupe's hand list refuses it: the owner is told what to do.
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Fulfil Qimati9801 in Shopify with X1.'] }])
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Verify the original label and contents against Shopify. Do not cancel or resend.'] }])
   })
   it('re-check 7, item 2: the slip now carries another live number (its replacement page booked it): the alert names it to cancel', async () => {
     const w = asked(PROVEN)
     w.d.liveOf = async () => ['X9']
     await runDueCancels(NOW, w.d)
-    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Fulfil Qimati9801 in Shopify with X1, and cancel the unused booking X9.'] }])
+    expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', 'Why it was to be cancelled: its courier changed.', 'Verify the original label and contents against Shopify. Keep X9 back for review. Do not cancel or resend.'] }])
   })
   it('final look: an order cancelled in Shopify, or put on hold, gets no fulfil instruction: the owner is asked', async () => {
     for (const [reason, why] of [['cancelled', 'it was cancelled in Shopify'], ['hold', 'it was put on hold']] as const) {
@@ -167,24 +172,25 @@ describe('D215 round 4, item 2: with AUTO_FULFIL on, the courier is asked once b
       expect(w.told).toEqual([{ headline: 'Qimati9801\'s parcel is already with DTDC on X1 (the label that left).', lines: ['Its cancel was not sent.', `Why it was to be cancelled: ${why}.`, 'Ask the owner.'] }])
     }
   })
-  it('unproven, not read, or the read failing: sent as today', async () => {
+  it('only an explicit pre-pickup trail permits cancellation, even before the pickup window', async () => {
     for (const answer of [{ state: 'unproven' }, { state: 'unknown', why: 'not read' }] as Picked[]) {
       const w = asked(answer)
       await runDueCancels(NOW, w.d)
-      expect(w.courier.calls.cancel).toEqual(['X1'])
+      expect(w.courier.calls.cancel).toEqual(answer.state === 'unproven' ? ['X1'] : [])
     }
     const broken = asked(PROVEN); broken.d.proof = async () => { throw new Error('DTDC did not answer.') }
     await runDueCancels(NOW, broken.d)
-    expect(broken.courier.calls.cancel).toEqual(['X1'])
+    expect(broken.courier.calls.cancel).toEqual([])
+    expect(broken.settled[0].fields.state).toBe('due')
   })
   it('a cancel already sent (its tracking read still owed) is not asked again', async () => {
     const w = asked(PROVEN, cancel('X1', { done_at: NOW.toISOString() }))
     await runDueCancels(NOW, w.d)
     expect(w.numbers).toEqual([])
   })
-  it('the cron\'s deps carry the courier read only when AUTO_FULFIL is exactly on', () => {
-    expect(supabaseCancelDeps({}, async () => undefined).proof).toBeUndefined()
-    vi.stubEnv('AUTO_FULFIL', 'shadow'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeUndefined()
+  it('the cron\'s deps always carry the courier read', () => {
+    expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
+    vi.stubEnv('AUTO_FULFIL', 'shadow'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
     vi.stubEnv('AUTO_FULFIL', 'on'); expect(supabaseCancelDeps({}, async () => undefined).proof).toBeTypeOf('function')
     expect(supabaseCancelDeps({}, async () => undefined).orderCancels).toBeTypeOf('function') // round 5, item b
     expect(supabaseCancelDeps({}, async () => undefined).booked).toBeTypeOf('function') // round 5, item c
@@ -267,11 +273,11 @@ describe('D215 re-check 7, item 1: a cancel the window held starts its 2 hours o
     const w = held()
     expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), w.d)).toMatchObject({ gaveUp: 0, retried: 1 })
   })
-  it('two hours after the 09:00 release it gives up as before; the switch not on: the 2 hours run from the request, as today', async () => {
+  it('two hours after the 09:00 release it gives up as before; all modes respect the window', async () => {
     const late = held()
     expect(await runDueCancels(new Date('2026-12-08T05:31:00Z'), late.d)).toMatchObject({ gaveUp: 1 }) // 11:01 IST
     const off = deps([cancel('X1', { created_at: '2026-12-07T09:29:00Z' })], fakeCourier('DTDC', { cancel: [new CourierError('account', 'DTDC answered 503 to the cancel.', 'HTTP_503')] }))
-    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), off.d)).toMatchObject({ gaveUp: 1 })
+    expect(await runDueCancels(new Date('2026-12-08T03:35:00Z'), off.d)).toMatchObject({ gaveUp: 0, retried: 1 })
   })
 })
 
@@ -323,14 +329,16 @@ const dtdc = (answer: unknown, tracking: unknown) => dtdcCourier(
   { apiKey: 'test', customerCode: 'test', serviceType: 'PRIORITY', senderPhone: '' },
   async url => Response.json(String(url).endsWith('/cancel') ? answer : tracking))
 
-it.each([...DTDC_PROOF])('an accepted owner cancel followed by %s on this X warns against handover', async status => {
+it.each([...DTDC_PROOF])('an owner request with %s on this X blocks cancellation and warns against handover', async status => {
   vi.stubEnv('OWNER_CANCEL', 'on')
   try {
     const w = deps([cancel('X1', { reason: 'owner' })])
     w.d.couriers = { DTDC: dtdc(accepted, { reference_number: 'X1', status }) }
     w.d.alert = vi.fn()
-    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 1, pickedUp: 1 })
-    expect(w.settled[0].fields).toMatchObject({ state: 'done', owner_pickup: true })
+    const send = vi.spyOn(w.d.couriers.DTDC!, 'cancel')
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ done: 0, pickedUp: 1 })
+    expect(send).not.toHaveBeenCalled()
+    expect(w.settled[0].fields).toMatchObject({ state: 'picked_up', owner_pickup: true })
     expect(w.d.alert).toHaveBeenCalledWith(expect.objectContaining({
       headline: 'Qimati1: DTDC shows this parcel picked up. It may already be with DTDC. Do not hand it over again: ask the owner.',
     }))
@@ -343,7 +351,7 @@ it.each([undefined, 'X2', 'X1'])('checks the tracking reference %s even when a h
     const w = deps([cancel('X1', { reason: 'owner' })])
     w.d.couriers = { DTDC: dtdc(accepted, { reference_number, status: 'cancelled', events: [{ type: 'booked_at_hub', event_time: +NOW }] }) }
     await runDueCancels(NOW, w.d)
-    expect(w.settled[0].fields.state).toBe(reference_number === 'X1' ? 'done' : 'tracking')
+    expect(w.settled[0].fields.state).toBe(reference_number === 'X1' ? 'picked_up' : 'tracking')
     expect(w.settled[0].fields.owner_pickup).toBe(reference_number === 'X1' ? true : undefined)
   } finally { vi.unstubAllEnvs() }
 })
@@ -353,12 +361,12 @@ it.each([undefined, 'guard', 'on'])('keeps ordinary DTDC hold answers and the tw
   try {
     const run = async (answer: unknown, age = RETRY_MS) => {
       const w = deps([cancel('X1', { created_at: new Date(+NOW - age).toISOString() })])
-      w.d.couriers = { DTDC: dtdc(answer, { status: 'booked_at_hub', reference_number: 'X1' }) }
+      w.d.couriers = { DTDC: dtdc(answer, { status: 'softdata_upload', reference_number: 'X1' }) }
       await runDueCancels(NOW, w.d)
       expect(w.settled[0].fields).not.toHaveProperty('owner_pickup')
       return w
     }
-    expect((await run({ status: 'OK' })).settled[0].fields).toMatchObject({ state: 'done', track_tries: 1, last_error: null })
+    expect((await run({ status: 'OK' })).settled[0].fields).toMatchObject({ state: 'tracking', track_tries: 1, last_error: 'tracking not read: still booked' })
     for (const message of ['BOOKING_NOT_SYNCED', 'Rate limit exceeded']) {
       const failure = { failures: [{ reference_number: 'X1', message }] }
       const retry = await run(failure, GIVE_UP_MS - 1)
@@ -381,5 +389,19 @@ it.each(['guard', 'on'])('ends a rate-limited owner cancel without inferring pic
     expect(w.settled[0].fields.state).toBe('gave_up')
     expect(w.settled[0].fields).not.toHaveProperty('owner_pickup')
     expect(w.alerts).toEqual([{ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X1' }])
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each(['off', 'shadow', 'on'])('10567 in %s: a queued retry stops when pickup occurs in the meantime', async mode => {
+  vi.stubEnv('AUTO_FULFIL', mode)
+  try {
+    const number = 'X1011887500'
+    const w = deps([cancel(number, { reason:'courier', order_number:10567, tries:2 })])
+    w.d.proof = async () => new Map([[number, {state:'proven', at:Date.parse('2026-12-19T12:09:11Z'), by:'pickup_completed'}]])
+    const result = await runDueCancels(new Date('2026-12-21T05:11:36Z'), w.d)
+    expect(result.pickedUp).toBe(1)
+    expect(w.courier.calls.cancel).toEqual([])
+    expect(w.settled[0].fields.state).toBe('picked_up')
+    expect(w.alerts).toMatchObject([{kind:'picked_up_while_cancelling'}])
   } finally { vi.unstubAllEnvs() }
 })

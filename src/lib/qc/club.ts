@@ -47,7 +47,7 @@ export function clearClubCache(): void { cache = null }
 export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<string, Club>> {
   if (!cache || now - cache.at >= maxAgeMs) {
     const open = await listClubOrders(new ShopifyClient()), clubs = clubsOf(open)
-    const apart = serverEnv.autoFulfil === 'on' ? await apartOf([...clubs.keys()]) : new Set<string>()
+    const apart = await apartOf([...clubs.keys()], open)
     cache = { open: serverEnv.ownerCancel ? open : [], apart, clubs: apart.size ? clubsOf(open, apart) : clubs, held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
   }
   const base = cache
@@ -58,17 +58,23 @@ export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<str
   if (error || (count != null && count !== data?.length)) throw new Error('QC could not check cancelled bookings. Reload and try again.')
   return data?.length ? clubsOf(base.open, new Set([...base.apart, ...data.map(row => row.order_id)])) : base.clubs
 }
-/** D215 (the lead's ruling after re-check 5), AUTO_FULFIL on: the clubbed orders printed PACK as their own parcel because their
- * customer's other parcel was frozen (`strip.apart`), unless an order of the club rides on them since. A failed read keeps the
- * customer's clubs as before: the pill is a convenience. */
-async function apartOf(ids: readonly string[]): Promise<Set<string>> {
+// Follow the printed parcel split in all modes. If the read fails, do not suggest a club.
+async function apartOf(ids: readonly string[], open: readonly SlipOrder[]): Promise<Set<string>> {
   const rows: { order_id: string; order_number: number; strip: SlipStrip | null }[] = []
   for (let at = 0; at < ids.length; at += 80) {
     const { data, error } = await supabaseServer().from('slip_prints').select('order_id,order_number,strip').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids.slice(at, at + 80))
-    if (error) { console.warn('QC clubs: printed slips not read:', error.message); return new Set() }
+    if (error) throw new Error('QC could not verify parcel membership. Reload and try again.')
     rows.push(...((data ?? []) as typeof rows))
   }
-  return new Set(rows.filter(row => row.strip?.apart?.length && !rows.some(other => other.strip?.ridesOn?.order === row.order_number)).map(row => row.order_id))
+  // When a new rider joins a separate parcel, QC must not pull the closed
+  // parcel back in merely because its Shopify order is still open.
+  const closed = new Set(rows.flatMap(row => row.strip?.apart ?? []))
+  const apart = new Set(open.filter(order => closed.has(num(order.name))).map(order => order.id))
+  for (const row of rows) {
+    if (row.strip?.ridesOn && closed.has(row.strip.ridesOn.order)) apart.add(row.order_id)
+    if (row.strip?.apart?.length && !row.strip.with?.length && !rows.some(other => other.strip?.ridesOn?.order === row.order_number)) apart.add(row.order_id)
+  }
+  return apart
 }
 
 /** `snapshot` is the order as the checklist started (rewritten only by a fresh checklist): a cancel there is final, a hold is not. */

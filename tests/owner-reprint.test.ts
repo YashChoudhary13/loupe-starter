@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   readOrders: vi.fn(), reportProgress: vi.fn(), setProgress: vi.fn(), record: vi.fn(), recordLeftOut: vi.fn(),
   paperWatchOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
 }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/auth/authorize', () => ({ actorFor: () => 'desk', requireOperatorForAction: async () => ({}), NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {} }))

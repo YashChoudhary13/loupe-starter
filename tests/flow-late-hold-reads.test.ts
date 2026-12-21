@@ -15,6 +15,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: async (f
   // flow_request_cancel takes the number off its slip in the same statement (tracking.number or a box -> tracking.cancelled)
   const row = db.tables.slip_prints!.find(r => r.order_id === args.p_order_id), t = (row?.strip as { tracking?: { number: string; boxes?: { number: string }[]; cancelled?: string[] } } | undefined)?.tracking
   if (t && (t.number === args.p_number || t.boxes?.some(box => box.number === args.p_number))) Object.assign(t, { number: t.number === args.p_number ? '' : t.number, boxes: t.boxes?.filter(box => box.number !== args.p_number), cancelled: [...(t.cancelled ?? []), args.p_number] })
+  db.tables.number_cancels.push({number: args.p_number, order_id: args.p_order_id, courier: args.p_courier, state: 'due'})
   return { data: 'requested', error: null }
 }, from: (table: string) => {
   const path = (row: Row, col: string): unknown => col.split(/->>?/).reduce<unknown>((value, key) => (value && typeof value === 'object' ? (value as Row)[key] : undefined), row)
@@ -42,6 +43,7 @@ const gid = (n: number) => `gid://shopify/Order/${n}`
 const client = { config: { storeDomain: 'shop' } } as unknown as ShopifyClient
 const deps = () => supabaseWatchDeps(client, async () => 'raised')
 beforeEach(() => {
+  db.tables.events = []; db.tables.order_flow_state = []
   db.reads.length = 0
   db.tables.number_cancels = []
   alerts.length = 0
@@ -64,16 +66,16 @@ describe('D215: the watcher reads when each live number\'s page printed', () => 
     const [row] = await deps().rowsOf([gid(9801)])
     expect(row!.booked).toEqual({ X200: '2026-12-07T11:30:00Z' })
   })
-  it('off: the rows are read as before, and slip_pages is not read', async () => {
+  it('off: booking times remain available', async () => {
     const [row] = await deps().rowsOf([gid(9801)])
-    expect(row!.booked).toBeUndefined()
-    expect(db.reads.some(read => read.startsWith('slip_pages:'))).toBe(false)
+    expect(row!.booked).toEqual({X200: '2026-12-07T11:30:00Z'})
+    expect(db.reads.some(read => read.startsWith('slip_pages:'))).toBe(true)
   })
 })
 
-describe('D215 review, defect 1b: the watcher\'s proof, given only with AUTO_FULFIL on', () => {
-  it('off or shadow: no proof at all, so no courier is ever read', () => {
-    for (const value of ['', 'off', 'shadow']) { vi.stubEnv('AUTO_FULFIL', value); expect(deps().proof).toBeUndefined() }
+describe('D215 review, defect 1b: the watcher\'s proof, in every mode', () => {
+  it('off or shadow: proof reader installed', () => {
+    for (const value of ['', 'off', 'shadow']) { vi.stubEnv('AUTO_FULFIL', value); expect(deps().proof?.read).toBeTypeOf('function') }
   })
   it('on: P3\'s strict proof read with the DTDC key (a pretend DTDC here), and the number kept as a picked_up cancel, once', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on'); vi.stubEnv('DTDC_API_KEY', 'test-key')
@@ -131,15 +133,15 @@ describe('D215 re-check 3, fix 3: requestCancel never cancels or moves a number 
     expect(await requestCancel({ ...cancel, riders: [9802, 9803] })).toBe('kept')
     expect(alerts).toEqual([expect.objectContaining({ lines: ['Loupe changed nothing.', 'Also in that parcel: Qimati9802, Qimati9803.', 'Ask the owner.'], orders: [9801, 9802, 9803] })])
   })
-  it('not kept, or the switch not on: the database moves and queues it as before', async () => {
+  it('unset switch and unknown custody do not authorize changes', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-07T06:30:00Z')) // 12:00 IST, before X200 printed (seam C)
-    expect(await requestCancel(cancel)).toBe('requested')
+    expect(await requestCancel(cancel)).toBe('unread')
     vi.stubEnv('AUTO_FULFIL', '')
     db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' })
     db.reads.length = 0
-    expect(await requestCancel(cancel)).toBe('requested')
-    expect(db.reads).toEqual(['rpc:flow_request_cancel']) // off: not even read
+    expect(await requestCancel(cancel)).toBe('kept')
+    expect(db.reads).not.toContain('rpc:flow_request_cancel')
   })
 })
 
@@ -150,6 +152,29 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
   const at = (iso: string) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(iso)) }
   const rpcs = () => db.reads.filter(read => read.startsWith('rpc:'))
   const dtdc = (answer: Record<string, unknown> | null) => { vi.stubEnv('DTDC_API_KEY', 'test-key'); vi.stubGlobal('fetch', async () => (answer ? new Response(JSON.stringify({ reference_number: 'X100', ...answer }), { status: 200 }) : new Response('down', { status: 500 }))) }
+  it.each(['off','shadow','on'])('10567 in %s: hub scan after pickup prevents a D switch, even with a deliberate request', async mode => {
+    vi.stubEnv('AUTO_FULFIL', mode)
+    at('2026-12-21T05:09:00Z')
+    const number = 'X1011887500', orderId = gid(10567), printed_at = '2026-12-19T10:38:00Z'
+    carries(number)
+    Object.assign(db.tables.slip_prints[0], {order_id:orderId,order_number:10567,printed_at})
+    db.tables.slip_pages = [{order_id:orderId,booked_number:number,printed_at}]
+    dtdc({reference_number:number,status:'booked_at_hub',events:[
+      {type:'booked_at_hub',event_time:Date.parse('2026-12-19T13:00:00Z')},
+      {type:'pickup_completed',event_time:Date.parse('2026-12-19T12:09:00Z')}]})
+    expect(await requestCancel({orderId,orderNumber:10567,number,courier:'DTDC',reason:'courier',by:'staff',deliberate:true})).toBe('kept')
+    expect(rpcs()).toEqual([])
+    expect(db.tables.slip_prints[0].strip).toMatchObject({tracking:{number}})
+    expect(alerts).toContainEqual(expect.objectContaining({kind:'picked_up_while_cancelling',orders:[10567]}))
+  })
+  it.each(['off','shadow','on'])('an earlier trial pickup beats a later pre-pickup response in %s', async mode => {
+    vi.stubEnv('AUTO_FULFIL',mode)
+    at('2026-12-08T04:00:00Z')
+    db.tables.events = [{entity_type:'order_flow',entity_id:null,event:'auto.would_fulfil',detail:{number:'X100',courier:'DTDC',proof:{by:'pickup_completed',at:'2026-12-07T11:40:00Z'}}}]
+    dtdc({status:'softdata_upload',events:[{type:'softdata_upload',event_time:Date.parse('2026-12-07T05:10:00Z')}]})
+    expect(await ask('X100')).toBe('unread')
+    expect(rpcs()).toEqual([])
+  })
   it('in the night after the pickup: not cancelled, nothing moved; the owner and the team are told once, with the reason', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     at('2026-12-07T12:00:00Z') // 17:30 IST
@@ -165,22 +190,22 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
       expect.objectContaining({ key: 'hold_after_cutoff:9801:2026-12-08:X100:cancelled', headline: 'Qimati9801 changed after the pickup time: it was cancelled in Shopify.' }),
     ])
   })
-  it('as before: the owner\'s own button, a cancel asked before the window, the switch not on (slip_pages not even read)', async () => {
+  it('manual requests and shadow mode cannot bypass custody', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     at('2026-12-07T12:00:00Z')
-    expect(await ask('X100', 'address', { deliberate: true })).toBe('requested')
+    expect(await ask('X100', 'address', { deliberate: true })).toBe('morning')
     at('2026-12-07T09:00:00Z') // 14:30 IST, before the 15:00 window (round 4)
-    expect(await ask('X100')).toBe('requested')
+    expect(await ask('X100')).toBe('unread')
     vi.stubEnv('AUTO_FULFIL', 'shadow'); db.reads.length = 0
-    expect(await ask('X100')).toBe('requested')
-    expect(db.reads).toEqual(['rpc:flow_request_cancel'])
+    expect(await ask('X100')).toBe('unread')
+    expect(db.reads).not.toContain('rpc:flow_request_cancel')
   })
   it('from 09:00 the courier is asked first: unproven goes on; proven is kept and told; not read waits', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')
     at('2026-12-08T03:35:00Z') // 09:05 IST
     dtdc({ status: 'softdata_upload', events: [{ type: 'softdata_upload', event_time: Date.parse('2026-12-07T05:10:00Z') }] })
     expect(await ask('X100')).toBe('requested')
-    db.reads.length = 0; carries('X100') // the cancel took it off its slip; the next answers are about it live again
+    db.reads.length = 0; db.tables.number_cancels = []; carries('X100') // the cancel took it off its slip; the next answers are about it live again
     dtdc(null)
     expect(await ask('X100')).toBe('unread')
     dtdc({ status: 'pickup_completed', events: [{ type: 'pickup_completed', event_time: Date.parse('2026-12-07T11:40:00Z') }] })
@@ -224,7 +249,7 @@ describe('D215 round 4, item 3: requestCancel decides on all of the order\'s liv
     const asked = courier({ X100: WAITING, X101: WAITING })
     expect(await ask('X100')).toBe('requested')
     expect([rpcs(), asked.sort()]).toEqual([['rpc:flow_request_cancel', 'rpc:flow_request_cancel'], ['X100', 'X101']])
-    expect(await ask('X101')).toBe('requested') // already off its slip: no second read
+    expect(await ask('X101')).toBe('already') // already off its slip: no second read
     expect(asked).toHaveLength(2)
   })
   it('one box not read: nothing cancelled, nothing kept, it waits', async () => {
@@ -232,10 +257,10 @@ describe('D215 round 4, item 3: requestCancel decides on all of the order\'s liv
     expect(await ask('X100')).toBe('unread')
     expect([rpcs(), db.tables.number_cancels]).toEqual([[], []])
   })
-  it('a number already off its slip is not judged by the parcel that replaced it: the database answers, as before', async () => {
+  it('a number already off its slip is not judged by the parcel that replaced it: a stale request cannot authorize replacement', async () => {
     courier({}); vi.setSystemTime(new Date('2026-12-07T12:00:00Z')) // 17:30 IST; the slip carries X200 now (printed 17:00)
     carries('X200')
-    expect([await ask('X100'), alerts]).toEqual(['requested', []])
+    expect([await ask('X100'), alerts]).toEqual(['unread', []])
   })
   it('in the night, either box: both wait, under one alert naming both', async () => {
     courier({}); vi.setSystemTime(new Date('2026-12-07T12:00:00Z')) // 17:30 IST
@@ -244,14 +269,14 @@ describe('D215 round 4, item 3: requestCancel decides on all of the order\'s liv
   })
 })
 
-describe('D215 round 4, item 4 (d): the print reads which live numbers are kept, only with AUTO_FULFIL on', () => {
-  it('on: each row with its kept live numbers; off or shadow: number_cancels is not read', async () => {
+describe('D215 round 4, item 4 (d): the print reads which live numbers are kept, in every mode', () => {
+  it('on: each row with its kept live numbers; off or shadow: kept numbers remain protected', async () => {
     const { rowsOf } = await import('@/lib/slips/store')
     db.tables.number_cancels.push({ shop_domain: 'shop', courier: 'DTDC', number: 'X200', state: 'picked_up' }, { shop_domain: 'shop', courier: 'DTDC', number: 'X201', state: 'done' })
     vi.stubEnv('AUTO_FULFIL', 'on')
     expect((await rowsOf([gid(9801)]))[0]!.kept).toEqual(['X200'])
     vi.stubEnv('AUTO_FULFIL', 'shadow'); db.reads.length = 0
-    expect((await rowsOf([gid(9801)]))[0]!.kept).toEqual([])
-    expect(db.reads.some(read => read.startsWith('number_cancels:'))).toBe(false)
+    expect((await rowsOf([gid(9801)]))[0]!.kept).toEqual(['X200'])
+    expect(db.reads.some(read => read.startsWith('number_cancels:'))).toBe(true)
   })
 })

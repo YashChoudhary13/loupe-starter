@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
   orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
 }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: m.operator, actorFor: (operator: { email: string }) => operator.email }))
 vi.mock('@/lib/couriers', () => ({ canBook: () => true, couriers: () => ({ DTDC: {}, Delhivery: {} }) }))
@@ -36,6 +37,7 @@ vi.mock('@/lib/supabase/server', () => ({
     },
   }),
 }))
+import { deskBlock } from '@/lib/flow/desk-check'
 import { addBoxAction, changeCourierAction, lookUpParcelAction, sendAgainAction } from '@/app/(shell)/dispatch/parcel-actions'
 
 const X1 = 'X1000000001', B2 = 'X1000000002', R1 = 'X1000000003'
@@ -103,7 +105,7 @@ describe('Change courier (R5.4)', () => {
   it('D215 re-check 3, fix 3: a number kept with the courier: nothing cancelled, nothing queued, the owner told why', async () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
     m.cancel.mockResolvedValueOnce('kept')
-    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: false, message: `Qimati9801's parcel is already with DTDC (${X1}). Loupe changed nothing. Ask the owner.` })
+    expect(await changeCourierAction(9801, 'Delhivery')).toEqual({ ok: false, message: `Qimati9801's parcel may already be with DTDC (${X1}). Loupe changed nothing. Ask the owner.` })
     expect(m.queue).not.toHaveBeenCalled()
   })
   it('a queue that fails after the cancel is never silent, and the second press queues it', async () => {
@@ -145,6 +147,12 @@ describe('Change courier (R5.4)', () => {
 })
 
 describe('Add box (R5.5)', () => {
+  it('blocks a known pickup before queuing an extra box', async () => {
+    put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
+    vi.mocked(deskBlock).mockResolvedValueOnce('Pickup recorded')
+    expect(await addBoxAction(9801)).toEqual({ok:false, message:'Pickup recorded'})
+    expect(m.queue).not.toHaveBeenCalled()
+  })
   it('queues a box page for a parcel with a live number in the office; again is "already waiting"', async () => {
     put(flow(inProgress(9801)), { tracking: { number: X1, addressKey: 'k' } })
     expect(await addBoxAction(9801)).toEqual({ ok: true, message: "Qimati9801's second box is booked and printed with the next print." })

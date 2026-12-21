@@ -33,6 +33,7 @@ export async function reprintOne(orderNumber: number, by: string, deps: ReprintD
     if (moved) for (const { courier, number } of liveNumbers(stored.strip)) { // its further boxes too (R5.5)
       const answer = await deps.requestCancel({ orderId: order.id, orderNumber, courier, number, reason: 'address', by })
       if (answer === 'kept') throw new NewPageQueued(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner.`) // D215
+      if (answer !== 'requested' && answer !== 'already' && answer !== 'morning' && answer !== 'unread') throw new NewPageQueued('Check the label before making a replacement. Nothing was printed.')
       if (answer === 'morning' || answer === 'unread') throw new NewPageQueued(`${order.name}: ${WAITS[answer]}`) // D215 seam C: no page, nothing cancelled
     }
     const queued = await deps.queuePage({ orderId: order.id, orderNumber, kind: 'address', by })

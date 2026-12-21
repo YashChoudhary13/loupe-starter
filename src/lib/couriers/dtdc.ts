@@ -66,6 +66,7 @@ export function sendFailure(cause: unknown): CourierError {
 export function trackedState(raw: string): Tracked['state'] {
   const word = raw.toLowerCase()
   if (!word) return 'unknown'
+  if (DTDC_PROOF.has(word) && word !== 'delivered' || word === 'outfordelivery') return 'picked_up'
   if (/rto|return/.test(word)) return 'returned' // rto_delivered is back at the shop, not delivered
   if (/deliver/.test(word) && !/undeliver|out_for|out for/.test(word)) return 'delivered'
   if (/cancel/.test(word)) return 'cancelled'
@@ -139,7 +140,11 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
           out.set(number, { state, raw, at: null })
           continue
         }
-        out.set(number, { state: response.ok ? trackedState(raw) : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof time === 'number' && Number.isFinite(time) ? new Date(time).toISOString() : null })
+        const valid = response.ok && !answer?.error && (answer?.reference_number === undefined || answer.reference_number === number)
+        const picked = Array.isArray(answer?.events) && answer.events.some(event => DTDC_PROOF.has(event?.type ?? ''))
+        const current = trackedState(raw)
+        const state = picked && current !== 'delivered' && current !== 'returned' ? 'picked_up' : current
+        out.set(number, { state: valid ? state : 'unknown', raw: raw || `HTTP ${response.status}`, at: typeof time === 'number' && Number.isFinite(time) ? new Date(time).toISOString() : null })
       }
       return out
     },

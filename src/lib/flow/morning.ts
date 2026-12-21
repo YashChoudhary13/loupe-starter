@@ -167,11 +167,11 @@ export function digests(kind: DigestKind, day: string, parcels: readonly Parcel[
     return { kind, key: `${kind}:morning:${day}:${orders[0]}`, orders, ...(kind === 'left_without_scan' ? {
       headline: `${who} left without the fulfilment scan.`,
       lines: [...by.flatMap(group => chunks(group.parcels, 6).map(part => `${group.courier}: ${part.map(parcel => `${parcel.orders.map(order => `Qimati${order}`).join(' + ')} ${parcel.number}`).join(', ')}`)),
-        `The courier shows ${one ? 'it' : 'them'} picked up, but ${one ? 'it is' : 'they are'} not fulfilled. Type ${one ? 'the' : 'each'} number at the scan in Dispatch.`],
+        'Check the original label and contents against Shopify. Do not cancel, combine or resend.'],
     } : {
-      headline: `${who} ${one ? 'is' : 'are'} fulfilled but still here.`,
-      lines: [...by.map(group => `${group.courier}: ${plural(group.parcels.length, 'parcel')} not picked up`),
-        `Look for ${one ? 'it' : 'them'} in the office and hand ${one ? 'it' : 'them'} over today. If ${one ? 'it is' : 'they are'} gone, the courier is late with its scan.`],
+      headline: `${who} ${one ? 'is' : 'are'} fulfilled without confirmed pickup.`,
+      lines: [...by.map(group => `${group.courier}: ${plural(group.parcels.length, 'parcel')} without confirmed pickup`),
+        'Check the parcel and the courier receipt first. Do not resend on a missing scan.'],
     }) }
   })
 }
@@ -181,9 +181,9 @@ export const toldOrders = (alerts: readonly { kind: AlertKind; key: string; orde
   new Set(alerts.filter(alert => alert.kind === kind).flatMap(alert => (alert.key.startsWith(`${kind}:morning:`) || alert.key.startsWith(`${kind}:auto:`) ? alert.orders : [Number(alert.key.slice(kind.length + 1))])))
 /** R6.6: once per order. The line says the print day, so the age can be read from it on any later day. */
 export const stillAlert = (item: StillHere): AlertInput => ({
-  kind: 'still_in_office', key: `still_in_office:${item.order}`, headline: `Qimati${item.order} is booked and still in the office.`, orders: [item.order],
+  kind: 'still_in_office', key: `still_in_office:${item.order}`, headline: `Qimati${item.order} is booked without confirmed pickup.`, orders: [item.order],
   lines: [`Number: ${item.courier} ${item.number}`, `Slip printed: ${new Date(item.since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}, ${item.days} days ago`,
-    'It is not on hold. Send it, hold it or cancel it, then mark this in Dispatch.'],
+    'Check the office and the courier receipt. Confirm the parcel location before any action.'],
 })
 
 // --- 09:00: the morning check -----------------------------------------------------------------------------------------

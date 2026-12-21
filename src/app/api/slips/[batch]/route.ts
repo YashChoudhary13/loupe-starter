@@ -1,5 +1,6 @@
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
 import { canBook, couriers } from '@/lib/couriers'
+import { deskBlock } from '@/lib/flow/desk-check'
 import { serverEnv } from '@/lib/env'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
@@ -51,6 +52,8 @@ export async function GET(request: Request, context: Context) {
       else await ackBatch(batch.id, actorFor(operator))
       return refused(`Nothing reprinted: ${left.join('; ')}.`)
     }
+    const block = await deskBlock(rows, 'reprint')
+    if (block) return refused(block)
     // D212: a confirmation never marks an order a document of this batch left out (finding 4).
     if (watched && !batch.acked_at && leftIds.length) await recordLeftOut(batch.id, leftIds)
     const client = new ShopifyClient(), orders = await readOrders(client, [...new Set(rows.map(row => row.order_id))])

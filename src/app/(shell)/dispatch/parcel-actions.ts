@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
 import { canBook, couriers } from '@/lib/couriers'
+import { deskBlock } from '@/lib/flow/desk-check'
 import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { liveNumbers } from '@/lib/flow/numbers'
@@ -108,7 +109,8 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
     const cancelled: string[] = []
     try {
       for (const live of liveNumbers(f.row.strip)) {
-        if (await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by, deliberate: true }) === 'kept') return { ok: false, message: `Qimati${n}'s parcel is already with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
+        const result = await requestCancel({ orderId: f.order.id, orderNumber: n, courier: live.courier, number: live.number, reason: 'courier', by, deliberate: true })
+        if (result !== 'requested' && result !== 'already') return { ok: false, message: `Qimati${n}'s parcel may already be with ${live.courier} (${live.number}). Loupe changed nothing. Ask the owner.` } // D215
         cancelled.push(live.number)
       }
       const queued = await page(f, 'courier', by, { courier })
@@ -127,6 +129,8 @@ export async function addBoxAction(orderNumber: number): Promise<Answer> {
     const by = await owner(), n = orderNumberOf(orderNumber), f = await factsOf(n)
     const no = refused('box', f)
     if (no) return no
+    const block = await deskBlock([f.row], 'box')
+    if (block) return {ok:false, message:block}
     const queued = await page(f, 'box', by)
     return { ok: true, message: queued === 'already' ? `A second box for Qimati${n} is already waiting to print.` : `Qimati${n}'s second box is booked and printed with the next print.` }
   } catch (cause) { return fail(cause) }
@@ -146,7 +150,8 @@ export async function sendAgainAction(orderNumber: number, alsoGoes: readonly st
     if ([...card.alsoGoes].sort().join() !== [...alsoGoes].sort().join()) return { ok: false, message: `The parcel changed since you looked: it carried ${card.alsoGoes.join(', ') || `only Qimati${n}`}. Look it up again.` }
     if (card.unused) {
       const courier = f.row.strip.tracking?.resent?.find(sent => sent.number === card.unused)?.courier ?? resendCourier(f.row.strip)
-      await requestCancel({ orderId: f.order.id, orderNumber: n, courier, number: card.unused, reason: 'rebook', by, deliberate: true })
+      const result = await requestCancel({ orderId: f.order.id, orderNumber: n, courier, number: card.unused, reason: 'rebook', by, deliberate: true })
+      if (result !== 'requested' && result !== 'already') return { ok: false, message: 'The earlier shipment is not clear. Do not resend. Check with the courier.' }
     }
     try {
       const queued = await page(f, 'resend', by)

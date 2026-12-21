@@ -20,6 +20,7 @@ import { printWorld, T0 } from './helpers/print-world'
 import { gid, rider, shopOrder, slip, world } from './helpers/scan-world'
 
 const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), read: vi.fn(), graphql: vi.fn() }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: vi.fn() }))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { graphql = db.graphql; config = { storeDomain: 'test' } } }))
@@ -40,7 +41,7 @@ beforeEach(() => {
   db.read.mockImplementation(async (_, id) => shopOrder(Number(id.split('/').at(-1))))
   db.from.mockImplementation(table => {
     let n = 0
-    const q = { select: () => q, order: () => q, insert: async () => ({}),
+    const q = { limit: () => ({ data: [] }), in: () => q, not: () => ({data:[]}), select: () => q, order: () => q, insert: async () => ({}),
       eq: (key: string, value: number) => { if (key === 'order_number') n = value; return q },
       maybeSingle: async () => ({ data: table === 'slip_prints' ? everyone().find(r => r.order_number === n) : null }) }
     return q
@@ -393,7 +394,7 @@ it('rechecks pickup wording after claiming a queued late alert', async () => {
   const sent: string[] = []
   const result = await resendDue({
     now: () => T0, env: { BOT_ALERT_WEBHOOK_URL: 'https://test.invalid/', BOT_WEBHOOK_SECRET: 'test' },
-    post: async (_, init) => { sent.push(JSON.parse(String(init.body)).text); return Response.json({ ok: true }) },
+    post: async (_, init) => { sent.push(JSON.parse(String(init.body)).text); return Response.json({ ok: true, sent: 2 }) },
     store: { due: async () => [due], claim: async () => true, get: async () => ({ ...due, tries: 2, headline }),
       save: vi.fn(), record: vi.fn(), insert: vi.fn(), open: vi.fn(), resolve: vi.fn() },
   })
@@ -426,7 +427,7 @@ it.each(['before', 'during', 'after'])('shadow delivers pickup once when evidenc
       expect(list).toBe('team')
       if (when === 'during') row.headline = pickup
       if (!sent.has(key)) sent.set(key, text) // the door deduplicates by key
-      return Response.json({ ok: true })
+      return Response.json({ ok: true, sent: 2 })
     },
     store: {
       insert: async alert => {
@@ -455,7 +456,7 @@ it.each(['before', 'during', 'after'])('shadow delivers pickup once when evidenc
   expect([...sent.values()]).toEqual(prior ? [pickup] : [headline, pickup])
 })
 
-it.each([undefined, 'guard', 'on'])('scopes courier scan proof events only while guarded (%s)', async setting => {
+it.each([undefined, 'guard', 'on'])('scopes all courier scan proof events (%s)', async setting => {
   vi.stubEnv('OWNER_CANCEL', setting)
   const { autoDeps } = await import('@/lib/dispatch/auto-store')
   const insert = vi.fn(async () => ({ error: null }))
@@ -463,5 +464,5 @@ it.each([undefined, 'guard', 'on'])('scopes courier scan proof events only while
   const detail = { number: X1, courier: 'DTDC', orders: [a], proof: { at: NOW.toISOString(), by: 'pickup_completed' } }
   await autoDeps('shadow').record('auto.skipped', detail, 'courier scan')
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ entity_type: 'order_flow',
-    detail: setting ? { ...detail, shop_domain: 'test' } : detail }))
+    detail: { ...detail, shop_domain: 'test' } }))
 })

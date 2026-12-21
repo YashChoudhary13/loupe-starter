@@ -40,8 +40,8 @@ export interface WatchRow {
 }
 /** `compareFrom`: the watcher's first tick (older fulfilments are not compared). `officeClosed`: the office PC has not
  * printed by itself since the last 4:30 pm (R4.8's window, `officeClosed()`). `added`: the orders with an `added` page
- * still to print, read once a tick (ED); unread, no edited flag is cleared. `autoFulfil` (D215): `serverEnv.autoFulfil` is
- * `on`, read by the watcher; only then does the late-hold guard act. */
+ * still to print, read once a tick (ED); unread, no edited flag is cleared. The watcher now enables the late-hold guard
+ * in every mode. This context never authorizes Shopify writes. */
 export interface WatchContext { compareFrom: string; officeClosed: boolean; added?: ReadonlySet<string>; autoFulfil?: boolean }
 export type Action =
   | { do: 'cancel'; courier: CourierId; number: string; reason: CancelReason }

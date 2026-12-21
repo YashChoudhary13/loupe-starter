@@ -55,8 +55,7 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   return {
     mode, slips: morning.slips, state: morning.state, save: morning.save, alert: raiseAlert, scan: courierScanDeps(),
     // The audit entry can commit before auto:last, or survive a later unread snapshot.
-    record: (event, detail, by) => morning.record(event, serverEnv.ownerCancel && detail.proof ? { ...detail, shop_domain: domain } : detail, by),
-    team: input => sendDoor('team', whatsappText({ headline: input.headline, lines: [...(input.lines ?? [])] }), `${input.kind}:${input.key}`, process.env, fetch),
+    record: (event, detail, by) => morning.record(event, detail.proof ? { ...detail, shop_domain: domain } : detail, by),
     booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
     // Shopify's hold notices recorded since then (a few a day): one read a run, and one before each send.
@@ -91,10 +90,10 @@ export async function recordHoldNotice(notice: HoldNotice): Promise<void> {
   if (error) throw new Error('The hold notice could not be recorded.')
 }
 /** A hold delivery Loupe could not read (partner round 6, item 5): kept as unreadable (ids and key names only) in every mode,
- * and told to the owner once a day only with AUTO_FULFIL on (re-check 7). Throws when it could not be kept, so the route
+ * and reported to the desk during the trial and live monitoring. Throws when it could not be kept, so the route
  * answers 500 and Shopify delivers it again. */
 export async function recordUnreadableHoldNotice(notice: UnreadableNotice): Promise<void> {
   const { error } = await supabaseServer().from('events').insert({ entity_type: HOLD_ENTITY, entity_id: null, event: HOLD_UNREADABLE_EVENT, actor: 'shopify', detail: { ...notice } })
   if (error) throw new Error('The unreadable hold notice could not be recorded.')
-  if (serverEnv.autoFulfil === 'on') await raiseAlert(unreadableAlert(istDay(new Date(notice.at))))
+  if (serverEnv.autoFulfil !== 'off') await raiseAlert(unreadableAlert(istDay(new Date(notice.at))))
 }

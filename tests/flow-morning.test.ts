@@ -120,7 +120,7 @@ describe('morningCheck (D200)', () => {
           : { status: 'pickup_completed', reference_number: 'X3' }))
       const w = world(courier, [slip(1, 'X1'), slip(2, 'X2')], [order(1), order(2)])
       await morningCheck(MORNING, w.deps)
-      expect(w.state.get('tracked:picked')).toEqual({ parcels: [setting ? '1:X1' : '2:X2'] })
+      expect(w.state.get('tracked:picked')).toEqual({ parcels: ['1:X1'] })
     } finally { vi.unstubAllEnvs() }
   })
   it('D222 closes every stopped office alert, including an open unfulfilled member', async () => {
@@ -230,7 +230,7 @@ it('retires an existing office instruction on stop, leaves Day clear, and ignore
     const row = slip(1, 'X1', TWO_DAYS), w = world(fakeCourier('DTDC', { track: { X1: 'booked' } }), [row], [order(1)])
     await morningCheck(MORNING, w.deps)
     const original = w.alerts.get('still_in_office:1')!
-    expect(original.lines?.join(' ')).toContain('Send it')
+    expect(original.lines?.join(' ')).toContain('Confirm the parcel location')
     const due = { ...original, id: '1', tries: 1, sent: {}, orders: [1], channels: ['owner'], resolved_at: null } as import('@/lib/flow/alerts').AlertRow
     const current = structuredClone(due), post = vi.fn(), record = vi.fn()
     const deps = { now: () => MORNING, post, env: { ALERT_TELEGRAM_BOT_TOKEN: '123:test', ALERT_TELEGRAM_CHAT_ID: '1' },

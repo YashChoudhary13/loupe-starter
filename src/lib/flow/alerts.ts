@@ -78,10 +78,9 @@ export const whatsappText = (alert: Pick<AlertRow, 'headline' | 'lines'>): strin
  * list with the same key are two messages. At most 200 characters, the door's limit. */
 const doorKey = (alert: Pick<AlertRow, 'kind' | 'key'>): string => `${alert.kind}:${alert.key}`
 
-/** D215: with AUTO_FULFIL on, a late hold's parcel may still be in the office and only the team can take it out: these kinds go
- * to the team as well as to their own channels. */
-const WITH_TEAM: ReadonlySet<AlertKind> = new Set<AlertKind>(['hold_after_cutoff', 'picked_up_while_cancelling'])
-const channelsOf = (kind: AlertKind, team?: true): AlertChannel[] => [...new Set([...ALERT_CHANNELS[kind], ...((WITH_TEAM.has(kind) || team) && serverEnv.autoFulfil === 'on' ? ['team' as const] : [])])]
+// The two dispatch recipients are configured independently of the staff command list.
+// The wallet list reaches the same pair, so send only once.
+const channelsOf = (kind: AlertKind): AlertChannel[] => [...new Set([...ALERT_CHANNELS[kind], kind === 'wallet_low' ? 'wallet' as const : 'team' as const])]
 
 function newAlert(input: AlertInput, now: Date): NewAlert | null {
   if (!Object.hasOwn(ALERT_CHANNELS, input.kind)) return null
@@ -91,7 +90,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
   // The door gets kind:key, so one too long is refused, never cut; a headline must say something visible.
   if (!key || doorKey({ kind: input.kind, key }).length > 200 || !/[\p{L}\p{N}]/u.test(headline)) return null
   return {
-    kind: input.kind, key, headline, channels: channelsOf(input.kind, input.team === true || undefined), tries: 1,
+    kind: input.kind, key, headline, channels: channelsOf(input.kind), tries: 1,
     lines: (Array.isArray(input.lines) ? input.lines : []).slice(0, 20).map(line => clean(String(line), 300)).filter(Boolean),
     orders: [...new Set((Array.isArray(input.orders) ? input.orders : []).filter(order => Number.isSafeInteger(order) && order > 0 && order < 2 ** 31))].slice(0, 50),
     // The first attempt's lease, and its resend time if it does not go.
@@ -101,15 +100,7 @@ function newAlert(input: AlertInput, now: Date): NewAlert | null {
 
 // --- sending ---------------------------------------------------------------------------------------------------------
 
-/**
- * The bot's loupe-alert door: BOT_ALERT_WEBHOOK_URL, or the missing-pieces door's address with `loupe-missing` →
- * `loupe-alert`. The body is `{ list, text, key }`, key = kind:key; the door remembers (list, key) after a send. Its answers: 200 sent
- * (n numbers, maybe `failed: k`), 200 held by its one-a-minute limit and 200 `duplicate: true` (it had sent this key
- * already: an earlier try went but its answer was lost) are all delivered and never resent (a resend would reach
- * someone twice); 400 (with its error) and 403 (the secret) are refused for good; 502, 503, no answer and a timeout are resent on the bounded schedule. Beyond the contract: a gateway answer
- * (504, Cloudflare's 52x, and 408 or 429 before the door) means the door did not run or did not answer, so it is resent; a 500 means the
- * door ran and broke, perhaps after sending, and a 404 that the door is not there: both fail for good and are shown.
- */
+// The bot remembers acceptance per recipient. Retry an incomplete pair with the same key.
 interface DoorAnswer { ok?: unknown; sent?: unknown; held?: unknown; duplicate?: unknown; failed?: unknown; error?: unknown }
 export async function sendDoor(list: 'team' | 'wallet', text: string, key: string, env: AlertDeps['env'], post: Post): Promise<ChannelOutcome> {
   const beside = env.BOT_MISSING_WEBHOOK_URL?.trim() ?? '', secret = env.BOT_WEBHOOK_SECRET?.trim()
@@ -121,14 +112,13 @@ export async function sendDoor(list: 'team' | 'wallet', text: string, key: strin
     const answer = await response.json().catch(() => null) as DoorAnswer | null
     const error = typeof answer?.error === 'string' && answer.error.trim() ? `: ${clean(answer.error, 120)}` : ''
     if (response.ok) {
-      if (answer?.ok === false) return { state: 'failed', note: `The WhatsApp bot refused it${error}.` }
-      if (answer?.held === true) return { state: 'held', note: 'Held by the bot\'s limit of one message a minute; its next message names it.' }
-      if (answer?.duplicate === true) return { state: 'sent', note: 'Duplicate: the bot had sent this key already, so it did not send it again.' }
-      const failed = typeof answer?.failed === 'number' && answer.failed > 0 ? `; ${answer.failed} did not take it` : ''
-      return typeof answer?.sent === 'number' ? { state: 'sent', note: `Sent to ${answer.sent} number${answer.sent === 1 ? '' : 's'}${failed}.` } : { state: 'sent' }
+      if (answer?.ok === true && !answer.held && !answer.failed) {
+        if (answer.duplicate === true) return { state: 'sent', note: 'Duplicate: the bot had sent this key already, so it did not send it again.' }
+        if (answer.sent === 2) return { state: 'sent', note: 'WhatsApp accepted both messages.' }
+      }
+      return { state: 'waiting', note: 'WhatsApp has not confirmed both recipients.' }
     }
-    // 408 and 429 (the Cloudflare tunnel's) mean the request never reached the door: resent like a gateway answer.
-    return { state: response.status === 408 || response.status === 429 || response.status >= 502 ? 'waiting' : 'failed',
+    return { state: [400, 401, 403].includes(response.status) ? 'failed' : 'waiting',
       note: response.status === 403 ? 'The WhatsApp bot refused Loupe\'s secret (403).' : `The WhatsApp bot answered ${response.status}${error}.` }
   } catch {
     return { state: 'waiting', note: 'The WhatsApp bot did not answer.' }
@@ -158,7 +148,8 @@ export function settle(sent: ChannelStates, tries: number, now: Date): Settled {
   }
   const final: ChannelStates = Object.fromEntries(Object.entries(sent).map(([channel, state]) => [channel, state.state === 'waiting' ? { ...state, state: 'failed' } : state]))
   const all = Object.values(final)
-  const delivered = all.some(state => state.state === 'sent' || state.state === 'held') && all.every(state => state.state !== 'failed')
+  const delivered = all.some(state => state.state === 'sent') &&
+    Object.entries(final).every(([channel, state]) => state.state === 'sent' || (channel === 'owner' && state.state === 'off'))
   return { sent: final, next_try_at: null, sent_at: delivered ? now.toISOString() : null }
 }
 

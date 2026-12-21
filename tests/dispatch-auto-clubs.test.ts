@@ -167,7 +167,7 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     const quiet = job(pw, { [number]: PICKED }, 'shadow')
     quiet.deps.team = vi.fn(async () => 'sent')
     await autoFulfil(NOW, quiet.deps)
-    expect(quiet.named('auto.skipped').map(e => [e.detail.reason, e.detail.say])).toEqual([['held', lines[0].slice(5)]]); expect([quiet.alertCalls, vi.mocked(quiet.deps.team).mock.calls, quiet.w.calls]).toEqual([[], [], []])
+    expect(quiet.named('auto.skipped').map(e => [e.detail.reason, e.detail.say])).toEqual([['held', lines[0].slice(5)]]); expect(quiet.alertCalls).toMatchObject([{kind:'left_without_scan'}]); expect(quiet.deps.team).toHaveBeenCalledTimes(1); expect(quiet.w.calls).toEqual([])
   })
   it('Shopify refuses the release: the newest order went, the older one did not, and one alert says so', async () => {
     const pw = printWorld({ open: [onHold(as(7401)), as(7402)], decide: decideParcel })
@@ -265,10 +265,10 @@ describe('clubs (owner, 16 Dec): every order of the parcel passes every check, o
     expect(s.w.fulfil.mock.calls.map(([input]) => input)).toEqual([{ fulfillmentOrderIds: ['fo1'], company: 'DTDC', number: X, numbers: [X, X2] }])
     expect(s.deps.guard).toHaveBeenCalledWith({ courier: 'DTDC', numbers: [X, X2], orderIds: [gid(1)] })
   })
-  it('shadow: a clean club is recorded as would-fulfil with both orders; nothing is sent, nobody alerted', async () => {
+  it('shadow: a clean club is recorded as would-fulfil with both orders; the desk is alerted without a Shopify write', async () => {
     const s = setup({ mode: 'shadow', orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
     expect(await autoFulfil(NOW, s.deps)).toMatchObject({ wouldFulfil: 1, fulfilled: 0 })
-    expect(s.named('auto.would_fulfil')[0].detail).toMatchObject({ orders: ['Qimati2', 'Qimati1'] }); expect([s.w.fulfil.mock.calls, s.alertCalls]).toEqual([[], []])
+    expect(s.named('auto.would_fulfil')[0].detail).toMatchObject({ orders: ['Qimati2', 'Qimati1'] }); expect(s.w.fulfil.mock.calls).toEqual([]); expect(s.alertCalls).toMatchObject([{kind:'left_without_scan',orders:[1,2]}])
   })
   it('CLUBS_BY_JOB off: a club or a parcel of boxes is a person\'s, at the Type box; on, the job decides it', () => {
     expect([outOfScope({ boxes: [], orders: [1] }, false, false), outOfScope({ boxes: [], orders: [1, 2] }, false, false), outOfScope({ boxes: [], orders: [1] }, true, false), outOfScope({ boxes: [X2], orders: [1, 2] }, true, false)]).toEqual([null, 'club', 'club', 'boxes'])
@@ -430,14 +430,14 @@ describe('the late-hold guard\'s marks (D215), on any order or number of the par
       expect(s.deps.guard).toHaveBeenCalledWith({ courier: 'DTDC', numbers: [X], orderIds: [gid(1)] }); expect(s.w.fulfil).not.toHaveBeenCalled()
     }
   })
-  it('a kept number stops a club too; shadow records, alerts nobody; a guard read that fails decides nothing', async () => {
+  it('a kept number stops a club too; shadow records and alerts; a guard read that fails decides nothing', async () => {
     const club = setup({ orders: [shopOrder(2), shopOrder(1)], slips: [slip(2, { number: X }, [[1, 'In progress']]), rider(1, 2, X)], trails: { [X]: PICKED } })
     club.deps.guard = async () => ({ held: [], kept: [X] })
     expect(await autoFulfil(NOW, club.deps)).toMatchObject({ skipped: 1, fulfilled: 0 }); expect(club.last()[X]).toMatchObject({ reason: 'kept' })
     const quiet = setup({ mode: 'shadow', orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     quiet.deps.guard = async () => ({ held: [gid(1)], kept: [] })
     await autoFulfil(NOW, quiet.deps)
-    expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(quiet.alertCalls).toEqual([])
+    expect(quiet.named('auto.skipped').map(e => e.detail.reason)).toEqual(['held']); expect(quiet.alertCalls).toMatchObject([{kind:'left_without_scan'}])
     const failing = setup({ orders: [shopOrder(1)], slips: [slip(1, { number: X })], trails: { [X]: PICKED } })
     failing.deps.guard = async () => { throw new Error('The courier scan job could not read its rows.') }
     expect(await autoFulfil(NOW, failing.deps)).toMatchObject({ errors: 1, fulfilled: 0 }); expect(failing.last()[X]).toMatchObject({ decision: 'error' })

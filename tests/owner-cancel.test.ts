@@ -6,6 +6,7 @@ import { order } from './helpers/print-world'
 
 const db = vi.hoisted(() => ({ alert: vi.fn(), rpc: vi.fn(), insert: vi.fn(), from: vi.fn(), read: vi.fn() }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: db.alert }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {
   config = { storeDomain: 'test' }
@@ -53,7 +54,7 @@ beforeEach(() => {
     let data: Record<string, unknown>[] = table === 'slip_prints' ? [{ ...row, shop_domain: 'test', window_day: day }]
       : table === 'hold_lists' ? stored ? [{ day, shop_domain: 'test', rows: stored }] : [] : cancels
     const query = {
-      select: () => query, order: () => query, limit: () => query, insert: db.insert,
+      select: () => query, not: () => query, order: () => query, limit: () => query, insert: db.insert,
       eq: (key: string, value: unknown) => { data = data.filter(item => item[key] === value); return query },
       neq: (key: string, value: unknown) => { data = data.filter(item => item[key] !== value); return query },
       in: (key: string, values: unknown[]) => { data = data.filter(item => values.includes(item[key])); return query },
@@ -326,7 +327,10 @@ describe('D222 after the number leaves the row', () => {
     const input = { orderId: gid(n), orderNumber: n, courier: 'DTDC', number, by: 'desk' } as const
     expect(await requestCancel({ ...input, reason: 'owner', deliberate: true, note: owner.note })).toBe('unknown')
     expect(db.rpc).not.toHaveBeenCalled()
-    await requestCancel({ ...input, reason: 'hold' })
+    expect(await requestCancel({ ...input, reason: 'hold' })).toBe('already')
+    expect(db.rpc).not.toHaveBeenCalled()
+    row = slip(n,{number}); cancels = []
+    expect(await requestCancel({ ...input, reason: 'hold' })).toBe('requested')
     expect(db.rpc.mock.calls[0][1]).not.toHaveProperty('p_note')
   })
 })

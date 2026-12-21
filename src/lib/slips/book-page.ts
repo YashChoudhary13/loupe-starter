@@ -6,8 +6,8 @@ import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
 import type { Ctx, Ready } from './book'
 import { personKey } from './club'
-import { clubMember, customerParcel, parcelOf, passClub, readsAtPrint } from './paper'
-import { num } from './plan'
+import { clubMember, customerParcel, frozen, parcelOf, passClub, readsAtPrint } from './paper'
+import { heldNow, num } from './plan'
 import type { PageOutcome, StoredRow } from './print'
 import type { SlipOrder, SlipStrip } from './types'
 
@@ -16,18 +16,19 @@ export const RED_RETRY_MS = 5 * 60_000 // R2.3: red pages are tried again by the
 export const FIRST: readonly PageKind[] = ['slip', 'released', 'address', 'club']
 export const why = (cause: unknown): string => (cause instanceof Error ? cause.message : 'No answer.').slice(0, 300)
 
-/** D215 round 4, 4(c): a rider's own page (address, release, club) takes it out of the parcel it rides in. With AUTO_FULFIL on it
+/** D215 round 4, 4(c): a rider's own page (address, release, club) takes it out of the parcel it rides in. In every mode it
  * waits as a change of that parcel's number would (`lateCancel`): in the departure window PROOF_MORNING (a release keeps its hold
  * mark meanwhile, so P3 leaves the parcel to a person); by day after one, the courier first: proven, the page stops for a person;
  * not read, it waits; unproven, as before. A dead number holds nothing; a club page, which follows a cancel that went, waits
  * only while the number it rides on is still live here. */
 export async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
   const on = (ctx.strips.get(order.id) ?? ctx.rows.get(order.id)?.strip)?.ridesOn
-  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club'].includes(page.kind) || Object.values(ctx.out.booked).includes(on.number)) return undefined // a parcel this request booked is not on paper yet
+  if (!on || !ctx.deps.pickedUp || !['address', 'released', 'club', 'box', 'added'].includes(page.kind) || Object.values(ctx.out.booked).includes(on.number)) return undefined // a parcel this request booked is not on paper yet
   // Round 5, item a: the whole parcel, from its carrier's row (read here when the rider is another person now, after an address
   // change): every live box, its booking times, its kept numbers.
   const row = [...ctx.rows.values()].find(r => r.order_number === on.order) ?? (await ctx.deps.store.rowsByNumbers([on.order]))[0]
   const strip = row ? ctx.strips.get(row.order_id) ?? row.strip : undefined, live = strip ? liveNumbers(strip).map(n => n.number) : []
+  if (!live.includes(on.number) && await ctx.deps.store.cancellationPending?.([on.number])) throw new Waits('unread')
   if (page.kind === 'club' ? !live.includes(on.number) : strip?.tracking?.cancelled?.includes(on.number)) return undefined
   const numbers = live.includes(on.number) ? live : [on.number], parcel = numbers.join(', '), what = page.kind === 'address' ? 'its address changed' : page.kind === 'released' ? 'its hold was lifted' : 'its parcel changed'
   const keptWords = `Qimati${on.order}'s parcel is already with ${on.courier} (${parcel}), with ${order.name}'s pieces in it. Loupe changed nothing. Ask the owner.`
@@ -44,7 +45,6 @@ export async function rideWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Pro
       .catch(cause => console.error('rider wait alert not raised', order.name, why(cause)))
     return red(ctx, page, 'check', WAITS.morning, 'PROOF_MORNING')
   }
-  if (!late) return undefined
   const due = numbers.filter(n => !ctx.proofs.has(n))
   if (due.length) {
     const answers = await ctx.deps.pickedUp(on.courier, due, new Map(due.flatMap(n => (row?.booked?.[n] ? [[n, Date.parse(row.booked[n]!)] as [string, number]] : []))), ctx.deadline)
@@ -76,6 +76,57 @@ export async function morningReads(ctx: Ctx, order: SlipOrder): Promise<void> {
     for (const n of numbers) ctx.proofs.set(n, answers.get(n)?.state ?? 'unknown')
   }
 }
+
+/** A replacement cannot race the cancel worker. A rider cannot join a parcel
+ * after its label moved off the slip while a cancellation is still pending. */
+export async function checkPending(ctx: Ctx, order: SlipOrder): Promise<void> {
+  if (!ctx.deps.store.cancellationPending) return
+  const ids = [...ctx.open.values()].filter(o => o.id === order.id || personKey(o) === personKey(order))
+  const old = ids.flatMap(o => (ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip)?.tracking?.cancelled ?? [])
+  if (old.length && await ctx.deps.store.cancellationPending(old)) throw new Waits('unread')
+}
+
+/** Check a change before writing even a carrier flag or a new page.
+ * A box or an items-only edit would otherwise never pass through cancellation. */
+export async function ownWaits(ctx: Ctx, page: SlipPage, order: SlipOrder): Promise<null | undefined> {
+  const p = parcelOf(ctx, order)
+  if (!ctx.deps.pickedUp || !p || p.of !== num(order.name) || page.kind === 'resend' || Object.values(ctx.out.booked).includes(p.number)) return
+  const booked = new Map(p.numbers.flatMap(n => p.row?.booked?.[n] ? [[n, Date.parse(p.row.booked[n]!)] as [string, number]] : []))
+  const proof = await ctx.deps.pickedUp(p.courier, p.numbers, booked, ctx.deadline)
+  const picked = p.numbers.some(n => p.row?.kept?.includes(n) || proof.get(n)?.state === 'proven')
+  const late = p.numbers.some(n => lateCancel(p.courier, p.row?.booked?.[n], ctx.now) instanceof Date)
+  if (!picked && !late && p.numbers.every(n => proof.get(n)?.state === 'unproven')) return
+  const reason = picked ? 'Pickup recorded' : 'Pickup cannot be ruled out'
+  await ctx.deps.alert({ kind: picked ? 'picked_up_while_cancelling' : 'cancel_failed', key: `edit:${page.kind}:${p.number}:${istDay(ctx.now)}`,
+    headline: `${order.name} (${p.number}): ${reason}. Loupe stopped the ${page.kind} page.`, orders: [p.of],
+    lines: ['Check the original parcel with the courier. Do not cancel or resend.'] })
+  return red(ctx, page, 'check', `${reason} for ${p.number}. Check the original parcel before changing it.`, picked ? 'KEPT' : 'PROOF_UNREAD', !picked)
+}
+
+/** Manual labels bypass the booking decision. Remove closed partners from
+ * the plan itself, so afterPage cannot put them back on the printed slip. */
+export async function separateFrozen(ctx: Ctx, order: SlipOrder): Promise<void> {
+  const plan = ctx.planned.get(order.id)
+  if (!plan || !ctx.deps.pickedUp) return
+  const others = [...ctx.open.values()].filter(o => o.id !== order.id && personKey(o) === personKey(order) && frozen(ctx, o))
+  if (!others.length) return
+  const closed = new Set(others.map(o => num(o.name)))
+  const partners = plan.strip.with.filter(o => !closed.has(o.number))
+  const heldWith = plan.strip.heldWith.filter(n => !closed.has(n))
+  const apart = [...new Set(others.map(o => parcelOf(ctx, o)!.of))].sort((a,b) => a-b)
+  const alone = !partners.length && !heldWith.length && !heldNow(order)
+  ctx.planned.set(order.id, { ...plan, mark: alone ? 'PACK' : plan.mark, strip: { ...plan.strip, with: partners, heldWith } })
+  await patch(ctx, order, { apart })
+  for (const ofOrder of apart) {
+    const p = parcelOf(ctx, others.find(o => parcelOf(ctx, o)?.of === ofOrder)!)!
+    const picked = p.numbers.some(n => ctx.proofs.get(n) === 'proven')
+    if (!picked && !p.numbers.some(n => ctx.proofs.get(n) === 'unknown')) continue
+    await ctx.deps.alert({ kind: picked ? 'left_without_scan' : 'cancel_failed', key: `separate:${p.number}:${num(order.name)}`,
+      headline: `Keep ${order.name} separate from Qimati${ofOrder}. ${p.courier} ${p.number} ${picked ? 'has a pickup scan' : 'could not be verified'}.`,
+      lines: ['Verify the original parcel and Shopify tracking. Do not cancel, combine or resend.'], orders: [ofOrder, num(order.name)] })
+  }
+}
+
 /** D215 (review, defect 1c): a release whose number the late-hold guard kept live (`lateHold` on its booking and the hold) may find
  * the parcel with the courier, so the courier is asked before the release cancels and books again. Proven, at any time: no cancel,
  * no booking, no page: it settles as a quiet release, so the order goes In progress on that number and P3's job fulfils it (every
@@ -124,14 +175,15 @@ export async function ask(ctx: Ctx, page: SlipPage, older: number, answers: Read
 export async function cancelOwn(ctx: Ctx, order: SlipOrder, reason: CancelReason): Promise<void> {
   const strip = ctx.strips.get(order.id)
   for (const { courier, number } of strip ? liveNumbers(strip) : []) { // its further boxes too (R5.5)
-    // Re-check 4 (AUTO_FULFIL on): the rows riding on it, another person's after an address change, so read, not from ctx.
+    // Re-check 4: the rows riding on it, another person's after an address change, so read, not from ctx.
     const riding = ctx.deps.pickedUp ? (await ctx.deps.store.ridersOf(number, num(order.name))).filter(r => r.strip.ridesOn?.number === number).sort((a, b) => a.order_number - b.order_number) : []
     const answer = await ctx.deps.store.requestCancel({ orderId: order.id, orderNumber: num(order.name), courier, number, reason, by: ctx.by, until: ctx.deadline, ...(riding.length ? { riders: riding.map(r => r.order_number) } : {}) })
     if (answer === 'kept') throw new Error(`${order.name}'s parcel is already with ${courier} (${number}). Loupe changed nothing. Ask the owner`) // D215, re-check 3: never a second number
-    if (answer === 'morning' || answer === 'unread') throw new Waits(answer) // seam C: nor in the night after the pickup
+    if (answer !== 'requested' && answer !== 'already') throw new Waits(answer === 'morning' ? 'morning' : 'unread') // seam C: nor in the night after the pickup
+    if (await ctx.deps.store.cancellationPending?.([number])) throw new Waits('unread')
     // The watcher held the riders' page back while this cancel waited; the address page that cancels now hands them on (a held
     // rider's page passes on at print, point 18).
-    if (reason === 'address' && riding[0] && answer !== 'unknown') await ctx.deps.store.queuePage({ orderId: riding[0].order_id, orderNumber: riding[0].order_number, kind: 'club', by: ctx.by })
+    if (reason === 'address' && riding[0]) await ctx.deps.store.queuePage({ orderId: riding[0].order_id, orderNumber: riding[0].order_number, kind: 'club', by: ctx.by })
     const was = ctx.strips.get(order.id)!, t = was.tracking!
     ctx.strips.set(order.id, { ...was, tracking: { ...t, number: t.number === number ? '' : t.number, ...(t.boxes ? { boxes: t.boxes.filter(box => box.number !== number) } : {}), cancelled: [...new Set([...(t.cancelled ?? []), number])] } })
     ctx.out.pages.push({ order: order.name, cancelled: number, courier, reason })

@@ -1,5 +1,6 @@
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
 import { canBook, couriers } from '@/lib/couriers'
+import { deskBlock } from '@/lib/flow/desk-check'
 import { serverEnv } from '@/lib/env'
 import { requestCancel } from '@/lib/flow/cancels'
 import { queuePage } from '@/lib/flow/pages'
@@ -35,6 +36,8 @@ export async function GET(_request: Request, context: Context) {
     const paper = paperWatchOn() ? await slipPaper(row.order_id) : 'on'
     if (paper === 'not yet') return text(`${row.order_name} is not reprinted: its slip is not confirmed on paper yet. Under Not on paper, press "Paper came out" once you hold it, or Print now to print its batch again.`, 409)
     if (paper === 'closed') return text(`${row.order_name} is not reprinted: its slip's batch was closed with no paper, so its newer slip prints instead. Print it from Not printed yet or Waiting.`, 409)
+    const block = await deskBlock([row], 'reprint')
+    if (block) return text(block, 409)
     await record(row.batch_id, 'slips.reprinted_one', { order: row.order_name, courier: row.strip.carrier ?? null, number: row.strip.tracking?.number || null }, by)
     if (serverEnv.ownerCancel) await refreshCancelled([row], rowsOf, loadRowsByNumbers)
     const html = renderSlipDocument({ rows: [row], orders: [order], title: `Qimati packing slip ${row.order_name}`, printedBy: by, printedAt: row.printed_at, backHref: '/dispatch/print' })

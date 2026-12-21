@@ -427,9 +427,9 @@ describe('D215: the late-hold guard in the loop', () => {
     expect(w.slips.get(gid(9801))!.held_at).toBe(t(195).toISOString())
     expect(w.cancels).toEqual([{ number: 'X9801', reason: 'hold' }])
   })
-  it('off: the same hold cancels at once, as today', async () => {
+  it('off: the same hold waits for the morning', async () => {
     const { w, seen } = await run('')
-    expect(seen).toEqual([{ number: 'X9801', reason: 'hold' }])
+    expect(seen).toEqual([])
     expect(w.cancels).toHaveLength(1)
   })
   it('review, defect 2, round 4: held again after a release printed at 17:00 with a new number: that number waits too, told under its own key', async () => {
@@ -485,10 +485,10 @@ describe('D215 review, defect 1b: when a late hold\'s wait ends, the courier is 
     const w = await late({ state: 'unproven' })
     expect([w.cancels, w.proof.asked, [...w.proof.kept]]).toEqual([[{ number: 'X9801', reason: 'hold' }], ['X9801'], []])
   })
-  it('switch not on: the courier is never asked; the hold cancels at once, as before', async () => {
+  it('all modes check the courier and preserve the pickup', async () => {
     for (const value of ['', 'off', 'shadow']) {
       const w = await late({ state: 'proven', at: 0, by: 'pickup_completed' }, value)
-      expect([w.cancels, w.proof.asked]).toEqual([[{ number: 'X9801', reason: 'hold' }], []])
+      expect([w.cancels, w.proof.asked]).toEqual([[], ['X9801']])
     }
   })
 })
@@ -521,8 +521,8 @@ describe('D215 re-check 4, defect 1: a carrier whose cancel did not go keeps its
     w.late.delete('X9801'); await watch(t(40), w.deps)
     expect([[...w.pages], w.cancels]).toEqual([['9802:club'], [{ number: 'X9801', reason: 'cancelled' }]])
   })
-  it('its address changed at night: its own page is queued (it waits at print), its rider\'s is not', async () => {
-    expect([...(await parcel('morning', move)).pages]).toEqual(['9801:address'])
+  it('its address changed at night: neither page can be queued before clearance', async () => {
+    expect([...(await parcel('morning', move)).pages]).toEqual([])
   })
   it('kept (the courier has it): no rider page, then or later; the watcher names the rider for the kept-number alert', async () => {
     const w = await parcel('kept', cancel)

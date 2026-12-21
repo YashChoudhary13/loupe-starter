@@ -11,6 +11,7 @@ import { gid, held, order, printWorld } from './helpers/print-world'
 const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown; count?: number }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 const env = vi.hoisted(() => ({ delhiveryPhones: '', delhiveryApiKey: '', paperWatch: false, printRelayUrl: '', printRelayToken: '' }))
 const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS'), raiseAlert: vi.fn(async () => 'raised'), relayPrinter: vi.fn() }))
+vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: string, args: unknown) => { db.calls.push({ table: 'rpc', method: fn, args: [args] }); return Promise.resolve(db.queue.shift() ?? { data: null, error: null }) }, from: (table: string) => {
@@ -24,6 +25,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: str
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({ email: 'op@example.test', role: 'operator' }), actorFor: (operator: { email: string }) => operator.email, NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: env }))
+vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC' }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: mocks.raiseAlert }))
 vi.mock('@/lib/print-relay/client', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/print-relay/client')>()), relayPrinter: mocks.relayPrinter }))

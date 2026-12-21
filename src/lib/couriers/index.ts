@@ -20,7 +20,7 @@ export function couriers(env: CourierEnv, send: typeof fetch = fetch): Couriers 
  * a parcel it says no to prints naming the courier with no number, as before D194. */
 export const canBook = (courier: CourierId, env: { delhiveryBooking: boolean }): boolean => courier === 'DTDC' || env.delhiveryBooking
 /** D215 (review, defect 1): P3's strict proof (`pickedUp`) of these numbers, read with the couriers' keys; a courier without its
- * key is never read and answers unknown. Given to the order watcher and the print queue only with AUTO_FULFIL on. `until`: no
+ * key is never read and answers unknown. Used by the watcher and print queue in every mode. `until`: no
  * call starts after it; `timeoutMs`: each call gives up after it (re-check 3: the print request's own limits). Unread = unknown. */
 export type ProofRead = (courier: CourierId, numbers: readonly string[], booked: ReadonlyMap<string, number>, until?: number) => Promise<Map<string, Picked>>
 export function proofReader(env: { dtdc: { apiKey: string }; delhiveryApiKey: string }, send: typeof fetch = fetch, timeoutMs?: number): ProofRead {
