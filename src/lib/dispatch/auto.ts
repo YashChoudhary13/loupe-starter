@@ -29,12 +29,12 @@ export { newestOf, plainOf, type Carrying, type Plain } from './auto-plain'
  * of it had a page printed after the parcel's own and shortly before the proof (2 h before a pickup scan, 4 h before a later
  * first scan). One order that fails stops the whole parcel (owner, 16 Dec): one alert and an `auto.skipped` event, never a
  * fulfilment.
- * AUTO_FULFIL: off (nothing runs), shadow (alerts the desk but makes no Shopify changes), on.
+ * AUTO_FULFIL: off (nothing runs), shadow (desk alerts), pilot (one day of single DTDC X pickups), on.
  */
 export const ACTOR = 'courier scan'
 /** P5's actor, for the day report's count of orders fulfilled from a partner's photo. */
 export const PHOTO_ACTOR = 'partner photo'
-export type AutoMode = 'off' | 'shadow' | 'on'
+export type AutoMode = 'off' | 'shadow' | 'pilot' | 'on'
 export const STATE_KEY = 'auto:last'
 /** One run reads and decides 20 parcels at a time (DTDC two calls at a time, Delhivery one call), the longest unread first, and
  * starts nothing after RUN_MS; the cron allows 295 s and the next run is 10 minutes later, so two runs never meet. What is
@@ -193,6 +193,28 @@ export const courierScan = (live: ScanDeps, release: readonly string[] = []): Sc
   },
   updateTracking: async () => { throw new Error('Loupe never changes a re-send from the courier\'s scan.') } })
 
+const pilotOrder = (order: DispatchOrderDetail) => order.fulfillmentStatus === 'IN_PROGRESS'
+  && order.financialStatus === 'PAID' && !order.fulfillments.length && order.fulfillmentOrders.length === 1
+  && order.fulfillmentOrders[0].status === 'IN_PROGRESS' && !order.fulfillmentOrders[0].holds?.length
+
+// Re-check eligibility on the engine's live read. A successful post-send re-read must reach confirmsPush.
+function pilotScan(scan: ScanDeps, expected: DispatchOrderDetail, number: string): ScanDeps {
+  const refuse = () => { throw new ParcelChanged('The pilot requires one unchanged DTDC X order.') }
+  return { ...scan, releaseOlder: false, releaseHolds: refuse, updateTracking: refuse,
+    readOrder: async id => {
+      if (id !== expected.id) refuse()
+      const fresh = await scan.readOrder(id)
+      if (!sameNumber(fresh, number) && !pilotOrder(fresh)) refuse()
+      return fresh
+    },
+    fulfil: async input => {
+      if (input.company !== 'DTDC' || input.number !== number || input.numbers?.length || input.fulfillmentOrderIds.length !== 1
+        || input.fulfillmentOrderIds[0] !== expected.fulfillmentOrders[0].id) refuse()
+      return scan.fulfil(input)
+    },
+  }
+}
+
 /** `unread`: the courier did not answer for it; `error`: its checks failed (`errors`, runs in a row); never "waiting". */
 export type Decision = 'wait' | 'unread' | 'error' | 'would_fulfil' | 'fulfilled' | 'skipped' | 'done'
 /** `triedAt`: the last run its courier was sent it, answered or not, for the order of the reads (partner round 5: a number
@@ -204,6 +226,8 @@ export interface AutoEntry { courier: CourierId; orders: number[]; booked: strin
 /** `unreadTold`: the numbers already named in a "could not be read" alert that IST day (each at most once a day). */
 export interface AutoState { at: string; mode: AutoMode; numbers: Record<string, AutoEntry>; unreadTold?: { day: string; numbers: string[] } }
 export interface AutoDeps {
+  /** Only the dated DTDC X pilot can use this. Missing or inconclusive evidence leaves the order for the desk. */
+  pilotReady?(orderId: string, number: string, pickup: number): Promise<boolean>
   mode: AutoMode
   /** Slip rows with a number, unsettled or settled since `since` (the morning check's read). */
   slips(since: string): Promise<MorningSlip[]>
@@ -246,8 +270,12 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
   const unreadTold = new Set(lastTold?.day === day ? lastTold.numbers : [])
   // Shadow is the trial beside the staff's scan (lead, 16 Dec): a parcel staff fulfilled today is still read, once, so its
   // courier's proof and the job's own checks can be set against what staff did (the 21:05 trial lines, scripts/auto-trial.ts).
-  const trial = deps.mode === 'shadow', found = parcelsOf(rows, trial ? new Date(`${day}T00:00:00+05:30`).toISOString() : undefined)
-  const judged = found.filter(p => trial && before[p.number]?.decision === 'done' && before[p.number].verdict)
+  const trial = deps.mode !== 'on', found = parcelsOf(rows, trial ? new Date(`${day}T00:00:00+05:30`).toISOString() : undefined)
+  const judged = found.filter(p => {
+    const last = before[p.number]
+    if (deps.mode === 'pilot' && last?.decision === 'fulfilled' && p.orders.length === 1 && last.orders?.length === 1 && last.orders[0] === p.order) return true
+    return trial && last?.decision === 'done' && last.verdict
+  })
   const booked = new Map([...await deps.booked(found.flatMap(p => [p.number, ...p.boxes]))].map(([number, time]) => [number, Date.parse(time)]))
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
   // The longest unread first, and among numbers never asked the oldest booking first, so no parcel is starved when one run
@@ -381,7 +409,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
         await (others.length ? skip('held', keepBack(top.name, carrying, p.number, others), proof, { next: [KEEP_BACK], team: true }) : skip('held', noticedSay(top.name, lately.at), proof, { next: holdNext(top.name) }))
         continue
       }
-      if (deps.mode === 'shadow') {
+      // The dated pilot never takes a club, a partial order, a different courier, a second box or an old pickup.
+      // All other eligible orders still get the trial alert. Only a positive check can authorise a Shopify write.
+      const order = dry.orders?.get(p.orderId)
+      const pilotSend = deps.mode === 'pilot' && p.read === 'DTDC' && /^X[0-9]{10}$/.test(p.number)
+        && p.orders.length === 1 && !p.boxes.length && members.length === 1 && members[0] === p.orderId
+        && plain.confirm.lines.length === 1 && plain.confirm.lines[0].kind === 'fulfil' && !plain.release.length
+        && pre.by === 'pickup_completed' && pre.at <= now.getTime() && istDay(new Date(pre.at)) === day
+        && pages.length === 1 && pages[0].state === 'printed' && pages[0].booked_number === p.number && !!pages[0].batch_id
+        && order && pilotOrder(order) && await deps.pilotReady?.(p.orderId, p.number, pre.at)
+      if (deps.mode !== 'on' && !pilotSend) {
         set('would_fulfil', { proof, verdict: 'send' }); n.wouldFulfil++
         if (was?.decision !== 'would_fulfil') await deps.record('auto.would_fulfil', { number: p.number, courier: p.read, verdict: 'send', orders: plain.send.map(order => order.name), ...(plain.release.length ? { released: plain.release.map(order => order.name) } : {}), proof }, ACTOR)
         const open = plain.send.map(order => order.name).join(', ')
@@ -394,7 +431,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       const already = plain.confirm.lines.filter(line => line.kind === 'already' && line.orderId !== p.orderId).map(line => line.orderId)
       // The holds the engine may release at this send: those of the older orders, as the job read them.
       const freed = plain.release.flatMap(order => (dry.orders?.get(order.id)?.fulfillmentOrders ?? []).filter(fo => fo.status === 'ON_HOLD').map(fo => fo.id))
-      const live = await scanParcel(p.number, ACTOR, heldTo(courierScan(deps.scan, freed), p.number, p.boxes, already), plain.confirm)
+      const sending = pilotSend ? pilotScan(deps.scan, order, p.number) : courierScan(deps.scan, freed)
+      const live = await scanParcel(p.number, ACTOR, heldTo(sending, p.number, p.boxes, already), plain.confirm)
       if (live.bookingStopped) { await skip('stop', live.say, proof); continue }
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
       if (live.fulfilled > 0) {

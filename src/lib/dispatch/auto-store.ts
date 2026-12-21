@@ -54,6 +54,21 @@ export function autoDeps(mode: AutoMode): AutoDeps {
   const { apiKey } = serverEnv.dtdc, delhiveryKey = serverEnv.delhiveryApiKey
   return {
     mode, slips: morning.slips, state: morning.state, save: morning.save, alert: raiseAlert, scan: courierScanDeps(),
+    pilotReady: async (orderId, number, pickup) => {
+      if (serverEnv.autoFulfil !== 'pilot') return false
+      const db = supabaseServer()
+      const [qc, shortages, cancels, attempted, slips] = await Promise.all([
+        read<{ status: string; completed_at: string | null }>(db.from('qc_sessions').select('status,completed_at').eq('shop_domain', domain).eq('order_id', orderId)),
+        read(db.from('qc_shortages').select('id').eq('shop_domain', domain).eq('order_id', orderId).is('resolved_at', null).limit(1)),
+        read(db.from('number_cancels').select('id').eq('shop_domain', domain).eq('number', number).limit(1)),
+        read(db.from('dispatch_parcel_orders').select('id').eq('shop_domain', domain).eq('order_id', orderId).limit(1)),
+        read<{ order_id: string; printed_at: string }>(db.from('slip_prints').select('order_id,printed_at').eq('shop_domain', domain)
+          .eq('strip->tracking->>number', number).eq('mark', 'PACK').eq('progress', 'marked').is('settled_at', null)),
+      ])
+      return qc.length === 1 && qc[0].status === 'passed' && !!qc[0].completed_at && Date.parse(qc[0].completed_at) <= pickup
+        && !shortages.length && !cancels.length && !attempted.length && slips.length === 1 && slips[0].order_id === orderId
+        && Date.parse(slips[0].printed_at) <= Date.parse(qc[0].completed_at)
+    },
     // The audit entry can commit before auto:last, or survive a later unread snapshot.
     record: (event, detail, by) => morning.record(event, detail.proof ? { ...detail, shop_domain: domain } : detail, by),
     booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),

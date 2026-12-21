@@ -1,5 +1,6 @@
 import { guardStops } from '@/lib/flow/owner-stop'
 import { createHash } from 'node:crypto'
+import { preference } from './preference'
 import type { Picked } from '@/lib/couriers/proof'
 import { CourierError, type Courier, type CourierId, type CourierLabel, type ParcelSpec } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
@@ -285,13 +286,23 @@ async function choose(order: SlipOrder, flags: readonly string[], forced: SlipCa
   if (forced) return { carrier: forced, dTracking: forced === 'DTDC' && dParcel(order, parcel) }
   if (indiaPostTag(order)) return { carrier: 'Speed Post', dTracking: false }
   if (international(order)) return { carrier: 'International', dTracking: false }
-  if (onDelhiveryList(order, ctx.deps.delhiveryPhones)) return { carrier: 'Delhivery', dTracking: false }
-  if (gujarat(order)) return { carrier: 'Tirupati', dTracking: false }
+  const requested = preference(parcel)
+  if (requested === 'conflict') return { carrier: null, reason: 'Check the Shopify customer tags. Keep one valid Courier tag for the whole parcel.' }
+  if (requested === 'Speed Post' || requested === 'Tirupati') return { carrier: requested, dTracking: false }
+  if (!requested && onDelhiveryList(order, ctx.deps.delhiveryPhones)) return { carrier: 'Delhivery', dTracking: false }
+  if (!requested && gujarat(order)) return { carrier: 'Tirupati', dTracking: false }
   const pin = pinOf(order)
   if (!pin) return { carrier: null, reason: 'The address has no six-digit pincode. Correct it in Shopify; Loupe tries again in 5 minutes.' }
+  if (requested === 'Delhivery') {
+    const serves = await ctx.deps.delhiveryServes?.(pin).catch(() => null)
+    return serves ? { carrier: 'Delhivery', dTracking: false } : { carrier: null, reason: serves === false
+      ? 'The customer requested Delhivery. It does not serve this pin. Agree another courier before printing.'
+      : 'The customer requested Delhivery. Coverage is unknown. Loupe checks again in 5 minutes.' }
+  }
   if (!ctx.pins.has(pin)) ctx.pins.set(pin, ctx.deps.carrierFor(pin))
   const check = await ctx.pins.get(pin)!
   if (!check.carrier) return { carrier: null, reason: `No courier answered for pincode ${pin} (DTDC: ${check.dtdc}; Delhivery: ${check.delhivery}). Loupe tries again in 5 minutes.` }
+  if (requested === 'DTDC' && check.carrier !== requested) return { carrier: null, reason: 'The customer requested DTDC. It does not serve this pin. Agree another courier before printing.' }
   return { carrier: check.carrier, dTracking: check.carrier === 'DTDC' && dParcel(order, parcel) }
 }
 
@@ -326,6 +337,9 @@ async function book(ctx: Ctx, page: SlipPage, order: SlipOrder, first: Courier, 
     finally { (probing as ((up: boolean) => void) | null)?.(!(ctx.health.get(id)?.down ?? false)) }
     again = false
     if (outcome !== 'next') return outcome
+    if (!page.detail.courier && preference(packed) === id) {
+      return red(ctx, page, 'check', `The customer requested ${id}, which refused this parcel. Confirm another courier before retrying.`, 'PREFERRED_REFUSED', false)
+    }
     const next = await nextCourier(ctx, order, id)
     if (next === null) return red(ctx, page, 'check', `${id} refused this parcel, and Delhivery could not be asked whether it serves this pincode; Loupe tries again in 5 minutes.`, 'NO_COURIER')
     await patch(ctx, order, { carrier: next, dTracking: null })

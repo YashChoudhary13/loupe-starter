@@ -134,7 +134,20 @@ describe('the day report (D217)', () => {
 })
 
 describe('AUTO_FULFIL (D217)', () => {
-  it('is on or shadow only for exactly those words; anything else, or unset, is off', async () => {
+  it('limits the X pilot to one specified IST day and then resumes shadow', async () => {
+    const { serverEnv } = await vi.importActual<typeof import('@/lib/env')>('@/lib/env')
+    vi.useFakeTimers()
+    try {
+      vi.stubEnv('AUTO_FULFIL', 'dtdc-x:2026-12-07')
+      vi.setSystemTime(new Date('2026-12-06T18:29:59Z'))
+      expect(serverEnv.autoFulfil).toBe('shadow')
+      vi.setSystemTime(new Date('2026-12-06T18:30:00Z'))
+      expect(serverEnv.autoFulfil).toBe('pilot')
+      vi.setSystemTime(new Date('2026-12-07T18:30:00Z'))
+      expect(serverEnv.autoFulfil).toBe('shadow')
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs() }
+  })
+  it('leaves unknown words and unset values off', async () => {
     const { serverEnv } = await vi.importActual<typeof import('@/lib/env')>('@/lib/env')
     const before = process.env.AUTO_FULFIL
     try {

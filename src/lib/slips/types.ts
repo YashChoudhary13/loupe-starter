@@ -15,7 +15,7 @@ export interface SlipOrder {
   /** D192: read so a page whose order left the open list can say why it dropped; absent on older fixtures. */
   cancelledAt?: string | null
   financialStatus: string; fulfillmentStatus: string; total: number
-  customer: { id: string | null; displayName: string | null; email: string | null; phone: string | null } | null
+  customer: { id: string | null; tags?: readonly string[]; displayName: string | null; email: string | null; phone: string | null } | null
   shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
   fulfillmentOrders: SlipFulfillmentOrder[]; lines: SlipLine[]
   /** S7: false when Shopify has more fulfilment orders than the read takes (10), so a hold may be unseen; absent on fixtures. */

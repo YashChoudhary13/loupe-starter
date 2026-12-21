@@ -14,6 +14,7 @@ import type { PageKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { choiceLabel, courierTags, DOMESTIC, preference, type CustomerChoice, type Domestic } from '@/lib/slips/preference'
 import { personKey } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { loadRowByNumber, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
@@ -27,7 +28,7 @@ import { supabaseServer } from '@/lib/supabase/server'
  * numbers first (`requestCancel`, a `cancel.requested` event each), as the watcher does; a second Send again cancels the
  * re-send's number not used yet.
  */
-export type ParcelCard = ParcelView & { alsoGoes: string[] }
+export type ParcelCard = ParcelView & { alsoGoes: string[]; customerChoice?: CustomerChoice }
 type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: cause instanceof StoppedOrderError ? cause.message : slipShopifyError(cause) })
@@ -72,7 +73,8 @@ async function factsOf(orderNumber: number): Promise<ParcelFacts> {
   return { order, row, waiting, person, books: id => canBook(id, serverEnv) && !!live[id] }
 }
 async function cardOf(f: ParcelFacts): Promise<ParcelCard> {
-  const view = parcelView(f)
+  const id = f.order.customer?.id
+  const view = { ...parcelView(f), ...(id ? { customerChoice: { id, courier: preference([f.order]) } } : {}) }
   if (view.why.resend) return { ...view, alsoGoes: [] }
   const others = await partnerNumbers(num(f.order.name), (f.row.strip.with ?? []).map(item => item.number))
   const rows = others.length ? await loadRowsByNumbers(others) : []
@@ -93,6 +95,41 @@ export async function lookUpParcelAction(orderNumber: number): Promise<Answer> {
     await owner()
     const view = await cardOf(await factsOf(orderNumberOf(orderNumber)))
     return { ok: true, message: '', view }
+  } catch (cause) { return fail(cause) }
+}
+
+// Save only a Shopify customer tag. Existing labels, fulfilments and unrelated tags stay intact.
+export async function saveCourierChoiceAction(orderNumber: number, previous: CustomerChoice, next: Domestic | null): Promise<Answer> {
+  try {
+    await owner()
+    if (next !== null && !DOMESTIC.includes(next)) throw new Error('Pick a courier.')
+    const n = orderNumberOf(orderNumber)
+    const row = await loadRowByNumber(n)
+    if (!row) throw new Error('Look up the order again.')
+    const client = new ShopifyClient({ retryDelaysMs: [0] })
+    const [order] = await readFlowOrders(client, [row.order_id])
+    const id = order?.customer?.id
+    if (!id || order.id !== row.order_id || order.name !== `Qimati${n}` || id !== previous?.id || previous.courier === 'conflict' || preference([order]) !== previous.courier)
+      throw new Error('This customer or courier changed. Look up the order again.')
+    if (next === previous.courier) return { ok: true, message: 'Already saved.' }
+    const old = courierTags(order.customer?.tags)
+    // Add first so a failed removal leaves a visible conflict instead of routing by default.
+    const change = async (op: 'tagsAdd' | 'tagsRemove', tags: string[]) => {
+      type Result = { node: { id: string; tags: string[] } | null; userErrors: unknown[] }
+      const data = await client.graphql<Record<typeof op, Result>>(`mutation CustomerCourier($id: ID!, $tags: [String!]!) {
+        ${op}(id: $id, tags: $tags) { node { id ... on Customer { tags } } userErrors { field message } }
+      }`, { id, tags })
+      const result = data[op]
+      if (!result?.node || result.node.id !== id || result.userErrors.length) throw new Error('Check the courier tags on the Shopify customer profile.')
+      return courierTags(result.node.tags)
+    }
+    let saved = next ? await change('tagsAdd', [`Courier:${choiceLabel(next)}`]) : []
+    if (next && !saved.some(tag => tag.toLowerCase() === `courier:${choiceLabel(next)}`.toLowerCase()))
+      throw new Error('The courier was not confirmed. Check the customer profile in Shopify.')
+    if (old.length) saved = await change('tagsRemove', old)
+    if (preference([{ ...order, customer: { ...order.customer!, tags: saved } }]) !== next)
+      throw new Error('Check the courier tags on the Shopify customer profile.')
+    return { ok: true, message: next ? `Saved ${choiceLabel(next)} for future orders. Existing labels stay the same.` : 'Future orders will use the usual routing rules.' }
   } catch (cause) { return fail(cause) }
 }
 

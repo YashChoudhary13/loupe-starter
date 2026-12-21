@@ -6,7 +6,7 @@ import { order, sameAs } from './helpers/print-world'
 
 /** The owner's parcel actions as server actions (D199): owner only, fresh reads, cancel then queue. Invented orders only. */
 const m = vi.hoisted(() => ({
-  operator: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
+  operator: vi.fn(), graphql: vi.fn(), cancel: vi.fn(), queue: vi.fn(), calls: [] as string[],
   orders: new Map<string, unknown>(), rows: new Map<number, unknown>(), open: [] as unknown[], pages: [] as { kind: string }[], riders: [] as { order_number: number }[],
 }))
 vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
@@ -16,7 +16,7 @@ vi.mock('@/lib/couriers', () => ({ canBook: () => true, couriers: () => ({ DTDC:
 vi.mock('@/lib/env', () => ({ serverEnv: {} }))
 vi.mock('@/lib/flow/cancels', () => ({ requestCancel: m.cancel }))
 vi.mock('@/lib/flow/pages', () => ({ queuePage: m.queue }))
-vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'test.myshopify.com' } } }))
+vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { graphql = m.graphql; config = { storeDomain: 'test.myshopify.com' } } }))
 vi.mock('@/lib/shopify/flow-orders', () => ({ readFlowOrders: async (_: unknown, ids: string[]) => ids.map(id => m.orders.get(id)).filter(Boolean) }))
 vi.mock('@/lib/shopify/slip-orders', () => ({ listOpenOrders: async () => ({ orders: m.open, truncated: false }), slipShopifyError: (e: unknown) => (e instanceof Error ? e.message : 'Shopify did not answer.') }))
 vi.mock('@/lib/slips/store', () => {
@@ -38,7 +38,7 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 import { deskBlock } from '@/lib/flow/desk-check'
-import { addBoxAction, changeCourierAction, lookUpParcelAction, sendAgainAction } from '@/app/(shell)/dispatch/parcel-actions'
+import { addBoxAction, changeCourierAction, lookUpParcelAction, sendAgainAction, saveCourierChoiceAction } from '@/app/(shell)/dispatch/parcel-actions'
 
 const X1 = 'X1000000001', B2 = 'X1000000002', R1 = 'X1000000003'
 const OWNER = { id: 'u1', email: 'owner@example.test', name: 'Owner', role: 'admin' }
@@ -56,6 +56,40 @@ beforeEach(() => {
   m.operator.mockResolvedValue(OWNER)
   m.cancel.mockImplementation(async (input: { number: string }) => { m.calls.push(`cancel ${input.number}`); return 'requested' })
   m.queue.mockImplementation(async (input: { kind: string }) => { m.calls.push(`queue ${input.kind}`); return 'queued' })
+})
+
+describe('the courier for the next order', () => {
+  it('changes only courier tags on the reviewed Shopify profile, even for an order already sent', async () => {
+    const id = 'gid://shopify/Customer/81'
+    const o = left(9801, [X1])
+    o.customer = { id, phone: null, email: null, displayName: null, tags: ['wholesale', 'Courier:DTDC'] }
+    put(o, { tracking: { number: X1, addressKey: 'k' } })
+    m.graphql.mockImplementation(async (query: string, vars: { id: string; tags: string[] }) => {
+      const op = query.includes('tagsAdd(') ? 'tagsAdd' : 'tagsRemove'
+      const before = o.customer!.tags ?? []
+      o.customer!.tags = op === 'tagsAdd' ? [...before, ...vars.tags] : before.filter(t => !vars.tags.includes(t))
+      return { [op]: { node: { id, tags: o.customer!.tags }, userErrors: [] } }
+    })
+    const card = (await lookUpParcelAction(9801)).view
+    expect(card?.customerChoice).toEqual({ id, courier: 'DTDC' })
+    const choice = { id, courier: 'DTDC' as const }
+    expect((await saveCourierChoiceAction(9801, choice, 'Delhivery')).ok).toBe(true)
+    expect(o.customer.tags).toEqual(['wholesale', 'Courier:Delhivery'])
+    expect((await saveCourierChoiceAction(9801, choice, 'Tirupati')).ok).toBe(false)
+    expect((await saveCourierChoiceAction(9801, { id, courier: 'Delhivery' }, null)).ok).toBe(true)
+    expect(o.customer.tags).toEqual(['wholesale'])
+    expect(m.calls).toEqual([])
+    expect(m.graphql.mock.calls.every(([, vars]) => vars.id === id)).toBe(true)
+  })
+  it('rejects non-owners, stale customer IDs and unsupported couriers without Shopify writes', async () => {
+    const choice = { id: 'gid://shopify/Customer/1', courier: null }
+    put(flow(inProgress(9801), { customer: { id: choice.id, phone: null, email: null, displayName: null } }), {})
+    expect((await saveCourierChoiceAction(9801, { ...choice, id: 'gid://shopify/Customer/2' }, 'DTDC')).ok).toBe(false)
+    expect((await saveCourierChoiceAction(9801, choice, 'other' as never)).ok).toBe(false)
+    m.operator.mockResolvedValue({ ...OWNER, role: 'operator' })
+    expect((await saveCourierChoiceAction(9801, choice, 'DTDC')).ok).toBe(false)
+    expect(m.graphql).not.toHaveBeenCalled()
+  })
 })
 
 describe('owner only', () => {

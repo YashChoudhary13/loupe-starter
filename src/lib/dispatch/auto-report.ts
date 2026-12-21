@@ -5,7 +5,7 @@ import { SENDS, type ScanKind } from './scan-plan'
 
 /**
  * The owner's evening note on the courier-scan job (D217): moved out of auto.ts, which decides the fulfilments. 21:05 IST,
- * and 21:20 for a channel that did not take it; only in shadow or on.
+ * and 21:20 for a channel that did not take it; unless fulfilment checks are off.
  */
 const DAY_MS = 86_400_000
 
@@ -13,7 +13,7 @@ const DAY_MS = 86_400_000
  * (`auto.would_fulfil`, `auto.skipped`, `auto.after_staff`). */
 export interface DayEvent { event: string; actor: string | null; detail: Record<string, unknown> }
 export const DAY_EVENTS: readonly string[] = ['dispatch.pushed', 'dispatch.failed', 'dispatch.by_hand', 'auto.would_fulfil', 'auto.skipped', 'auto.after_staff']
-export interface ReportFacts { day: string; mode: 'shadow' | 'on'; now: Date; events: readonly DayEvent[]; state: Partial<AutoState> | null; held: number | null; alerts: readonly { headline: string; orders: number[] }[] }
+export interface ReportFacts { day: string; mode: Exclude<AutoMode, 'off'>; now: Date; events: readonly DayEvent[]; state: Partial<AutoState> | null; held: number | null; alerts: readonly { headline: string; orders: number[] }[] }
 type Source = 'courier' | 'photo' | 'hand' | 'would'
 const CARRIERS: readonly [string, string][] = [['DTDC', 'DTDC'], ['Delhivery', 'Delhivery'], ['Tirupati Courier', 'Tirupati'], ['India Post', 'India Post'], ['By hand', 'By hand']]
 const WORDS: Record<Source, string> = { courier: 'by the courier\'s scan', photo: 'by photo', hand: 'by hand or scan', would: 'the courier\'s scan would have sent' }
@@ -121,6 +121,7 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
   if (f.mode === 'shadow') lines.push(...trialLines(trialOf(f.events, f.state)))
   if (!lines.length) lines.push('Nothing was fulfilled today and nothing waits.')
   const date = new Date(`${f.day}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  if (f.mode === 'pilot') return { headline: `DTDC X pilot · ${date} · ${total('courier')} orders fulfilled automatically.`, lines }
   return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
 }
 
@@ -140,8 +141,8 @@ export interface ReportDeps {
   record(event: string, detail: Record<string, unknown>, by: string): Promise<void>
 }
 /** A channel that took the report, or never will (not set up, refused for good); `waiting` goes again at the next run. */
-const CHANNELS: Readonly<Record<'shadow' | 'on', readonly ReportChannel[]>> = { shadow: ['owner', 'team'], on: ['owner', 'team'] }
-/** 21:05 IST, and 21:20 for a channel that did not take it; only in shadow or on. `auto:report:<day>` keeps each channel's
+const CHANNELS: Readonly<Record<Exclude<AutoMode, 'off'>, readonly ReportChannel[]>> = { shadow: ['owner', 'team'], pilot: ['owner', 'team'], on: ['owner', 'team'] }
+/** 21:05 IST, and 21:20 for a channel that did not take it; unless fulfilment checks are off. `auto:report:<day>` keeps each channel's
  * outcome, written after the send (review 7). */
 export async function sendDayReport(now: Date, deps: ReportDeps): Promise<Record<string, unknown>> {
   const day = istDay(now)

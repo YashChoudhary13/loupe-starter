@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useTransition } from 'react'
-import { addBoxAction, changeCourierAction, lookUpParcelAction, sendAgainAction, type ParcelCard } from '@/app/(shell)/dispatch/parcel-actions'
+import { addBoxAction, changeCourierAction, lookUpParcelAction, saveCourierChoiceAction, sendAgainAction, type ParcelCard } from '@/app/(shell)/dispatch/parcel-actions'
 import type { ParcelAction } from '@/lib/flow/parcel-actions'
+import { choiceLabel, DOMESTIC, type Domestic } from '@/lib/slips/preference'
 import type { SlipCarrier } from '@/lib/slips/types'
 
 /** The owner's parcel actions (D199, R5.4 to R5.6): one order looked up, then Change courier, Add box or Send again, each
@@ -16,13 +17,24 @@ export function ParcelActions() {
   const [message, setMessage] = useState('')
   const [asking, setAsking] = useState<ParcelAction | null>(null)
   const [courier, setCourier] = useState<SlipCarrier | ''>('')
+  const [future, setFuture] = useState<Domestic | ''>('')
   const [busy, start] = useTransition()
   const number = view ? Number(view.order.replace(/\D/g, '')) : 0
 
   const refresh = async (n: number, said = '') => {
     const answer = await lookUpParcelAction(n)
+    const choice = answer.view?.customerChoice?.courier
+    setFuture(choice && choice !== 'conflict' ? choice : '')
     setView(answer.view ?? null); setAsking(null); setCourier('')
     setMessage([said, answer.ok ? '' : answer.message].filter(Boolean).join(' '))
+  }
+  const saveChoice = () => {
+    const before = view?.customerChoice
+    if (!before) return
+    start(async () => {
+      const answer = await saveCourierChoiceAction(number, before, future || null)
+      await refresh(number, answer.message)
+    })
   }
   const act = (action: ParcelAction) => start(async () => {
     const answer = action === 'courier' ? (courier ? await changeCourierAction(number, courier) : { ok: false, message: 'Pick a courier.' })
@@ -45,7 +57,21 @@ export function ParcelActions() {
     </form>
     {message && <p role="status" className="mt-3 text-[13px]">{message}</p>}
     {view && <div className="mt-3 rounded-panel border border-chip bg-white p-3 text-[13px]">
-      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `left the office ${view.left}` : 'in the office'}</p>
+      <p><span className="font-medium">{view.order}</span> · {view.courier} · {view.numbers.join(', ') || 'no number'} · {view.left ? `fulfilled ${view.left}` : 'unfulfilled'}</p>
+      {view.customerChoice && <div className="mt-3 border-y border-chip py-3">
+        <p className="font-medium">Future orders for this customer</p>
+        {view.customerChoice.courier === 'conflict' ? <p role="alert">Check the Courier tags in Shopify. Keep one valid courier for this customer.</p> : <>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select aria-label="Courier for future orders" className="rounded-pill border border-chip bg-white px-3 py-2" value={future} disabled={busy}
+              onChange={event => setFuture(event.target.value as Domestic | '')}>
+              <option value="">Use usual routing</option>
+              {DOMESTIC.map(value => <option key={value} value={value}>{choiceLabel(value)}</option>)}
+            </select>
+            <button type="button" className={`${pill} bg-ink text-white`} disabled={busy || (future || null) === view.customerChoice.courier} onClick={saveChoice}>Save preference</button>
+          </div>
+          <p className="mt-1 text-ink-soft">Saved on the Shopify customer profile. Existing labels stay the same.</p>
+        </>}
+      </div>}
       {view.stranded && <p role="alert" className="mt-2 text-amber">{view.stranded}</p>}
       <ul className="mt-3 grid gap-2">{(['courier', 'box', 'resend'] as const).map(action => <li key={action} className="flex flex-wrap items-center gap-2">
         <button type="button" className={`${pill} ${asking === action ? 'bg-ink text-white' : 'bg-chip text-ink'}`} disabled={busy || !!view.why[action]} onClick={() => setAsking(asking === action ? null : action)}>{NAME[action]}</button>

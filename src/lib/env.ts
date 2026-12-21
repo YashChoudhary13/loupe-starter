@@ -1,4 +1,5 @@
 import 'server-only'
+import { istDay } from './flow/day'
 import { guardStops } from './flow/owner-stop'
 
 import { validatedSessionSecret } from '@/lib/auth/session'
@@ -76,9 +77,10 @@ export const serverEnv = {
     return process.env.OWNER_CANCEL === 'on'
   },
   /** D217: fulfilment from the courier's scan. `on` fulfils plain parcels the courier proved picked up; `shadow` decides and
-   * records what it would do, sends and alerts nothing; anything else is `off`: the job and the day report do nothing. */
-  get autoFulfil(): 'off' | 'shadow' | 'on' {
+   * alerts the team. A dated X pilot expires to shadow at IST midnight. */
+  get autoFulfil(): 'off' | 'shadow' | 'pilot' | 'on' {
     const value = (process.env.AUTO_FULFIL ?? '').trim()
+    if (/^dtdc-x:\d{4}-\d{2}-\d{2}$/.test(value)) return value === 'dtdc-x:' + istDay() ? 'pilot' : 'shadow'
     return value === 'on' || value === 'shadow' ? value : 'off'
   },
 
