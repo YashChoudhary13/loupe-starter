@@ -1,5 +1,6 @@
 import { retryableMark } from '@/lib/slips/progress'
 import { currentOperator, requireOperatorWith } from '@/lib/auth/authorize'
+import { canChangeParcel } from '@/lib/auth/parcel-access'
 import { holdListDueToday } from '@/lib/flow/hold-list-store'
 import { courierCheckDueNow } from '@/lib/flow/last-check-store'
 import { pickupToday } from '@/lib/flow/morning-store'
@@ -40,7 +41,8 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
     const after = <T,>(read: () => Promise<T>) => (reconciled ? reconciled.then(read) : read())
     return Promise.allSettled([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), after(() => listBatches(12)), openPages(), duePageCount(), after(() => unackedBatches())])
   }, auto ? '/dispatch/print?auto' : undefined) // the office PC signs in each morning and must land back here
-  const admin = (await currentOperator())?.role === 'admin'
+  const operator = await currentOperator()
+  const admin = operator?.role === 'admin'
   // The office PC's page prints the day's hold list by itself after 4:30 pm (D197, R4.6): the server says when its copy is due.
   const holdDue = auto ? await holdListDueToday() : false
   // D215, AUTO_FULFIL on: a courier's last check before its pickup, printed by the same page when it has a line.
@@ -74,7 +76,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   } else problems.push('The batches not yet on paper could not be read.')
   const numbers = picked.status === 'fulfilled' ? firstSlips(picked.value.rows, minutes, now).waiting : []
   const screen = <PrintScreen rows={rows} leftOut={leftOut} unprinted={unprinted} truncated={truncated} oldest={oldest} batches={batches} error={problems.join(' ') || undefined} auto={auto} waiting={waiting} due={due} needAddress={needAddress} pairs={pairs} admin={admin} unacked={unacked} unackedMore={unackedMore} holdDue={holdDue} checkDue={checkDue} {...(numbers.length ? { buffer: { minutes, numbers } } : {})} />
-  // D199: the owner's parcel actions, owner only, never on the office PC's auto page; pinned under the screen, which scrolls itself.
+  // D199: pin the parcel panel below the scrolling list, never on the office PC's auto page.
   const mark = pickup && <PickupMark today={pickup} markedAt={pickup.mark ? istClock(new Date(pickup.mark.at)) : null} /> // D200
-  return admin && !auto ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>
+  return !auto && canChangeParcel(operator) ? <div className="flex h-full flex-col">{mark}<div className="min-h-0 flex-1">{screen}</div><div className="max-h-[45%] shrink-0 overflow-auto border-t border-chip px-3 pb-4 md:px-8"><ParcelActions /></div></div> : <>{mark}{screen}</>
 }

@@ -70,6 +70,10 @@ export const serverEnv = {
   get paperWatch(): boolean {
     return process.env.PAPER_WATCH === 'on'
   },
+  /** Additional active app_users account for the Change a parcel panel only. */
+  get parcelOperatorId(): string | null {
+    return process.env.PARCEL_OPERATOR_ID?.trim() || null
+  },
   get ownerCancel(): boolean {
     return guardStops()
   },

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
+import { canChangeParcel } from '@/lib/auth/parcel-access'
 import { canBook, couriers } from '@/lib/couriers'
 import { deskBlock } from '@/lib/flow/desk-check'
 import { serverEnv } from '@/lib/env'
@@ -22,8 +23,8 @@ import { SLIP_CARRIERS, type SlipCarrier } from '@/lib/slips/types'
 import { supabaseServer } from '@/lib/supabase/server'
 
 /**
- * The owner's parcel actions (D199): Change courier (R5.4), Add box (R5.5), Send again (R5.6). Owner only. Each asks the
- * pure checks again from fresh reads, then queues one page (`queuePage`, its `page.queued` event carrying the owner); the
+ * Parcel actions (D199): Change courier (R5.4), Add box (R5.5), Send again (R5.6). Each asks the
+ * pure checks again from fresh reads, then queues one page (`queuePage`, its `page.queued` event carrying the actor); the
  * page books and prints on Print slips as every page does (design 2.1 rule 1). Change courier cancels the parcel's live
  * numbers first (`requestCancel`, a `cancel.requested` event each), as the watcher does; a second Send again cancels the
  * re-send's number not used yet.
@@ -33,9 +34,9 @@ type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: cause instanceof StoppedOrderError ? cause.message : slipShopifyError(cause) })
 
-async function owner(): Promise<string> {
+async function parcelActor(): Promise<string> {
   const operator = await requireOperatorForAction()
-  if (operator.role !== 'admin') throw new Error('Only the owner can change a parcel.')
+  if (!canChangeParcel(operator)) throw new Error('This account cannot change parcels.')
   return actorFor(operator)
 }
 function orderNumberOf(input: unknown): number {
@@ -89,10 +90,10 @@ async function page(f: ParcelFacts, kind: 'courier' | 'box' | 'resend', by: stri
 }
 const listed = (numbers: readonly string[]) => `${numbers.join(' and ')} ${numbers.length > 1 ? 'are' : 'is'} cancelled`
 
-/** What the owner's card shows of one order. */
+/** What the parcel card shows for one order. */
 export async function lookUpParcelAction(orderNumber: number): Promise<Answer> {
   try {
-    await owner()
+    await parcelActor()
     const view = await cardOf(await factsOf(orderNumberOf(orderNumber)))
     return { ok: true, message: '', view }
   } catch (cause) { return fail(cause) }
@@ -101,7 +102,7 @@ export async function lookUpParcelAction(orderNumber: number): Promise<Answer> {
 // Save only a Shopify customer tag. Existing labels, fulfilments and unrelated tags stay intact.
 export async function saveCourierChoiceAction(orderNumber: number, previous: CustomerChoice, next: Domestic | null): Promise<Answer> {
   try {
-    await owner()
+    await parcelActor()
     if (next !== null && !DOMESTIC.includes(next)) throw new Error('Pick a courier.')
     const n = orderNumberOf(orderNumber)
     const row = await loadRowByNumber(n)
@@ -137,7 +138,7 @@ export async function saveCourierChoiceAction(orderNumber: number, previous: Cus
  * next print. A queue that fails after the cancel says so, and a second press queues it (no live number is left to cancel). */
 export async function changeCourierAction(orderNumber: number, courier: SlipCarrier): Promise<Answer> {
   try {
-    const by = await owner(), n = orderNumberOf(orderNumber)
+    const by = await parcelActor(), n = orderNumberOf(orderNumber)
     if (!SLIP_CARRIERS.includes(courier)) throw new Error('Pick a courier.')
     const f = await factsOf(n)
     const no = refused('courier', f, courier)
@@ -163,7 +164,7 @@ export async function changeCourierAction(orderNumber: number, courier: SlipCarr
 /** R5.5: a second box is booked and printed with the next print; the scan of either number fulfils the order with both. */
 export async function addBoxAction(orderNumber: number): Promise<Answer> {
   try {
-    const by = await owner(), n = orderNumberOf(orderNumber), f = await factsOf(n)
+    const by = await parcelActor(), n = orderNumberOf(orderNumber), f = await factsOf(n)
     const no = refused('box', f)
     if (no) return no
     const block = await deskBlock([f.row], 'box')
@@ -178,7 +179,7 @@ export async function addBoxAction(orderNumber: number): Promise<Answer> {
  * scanned is cancelled first. The scan of the new number puts it on each order's fulfilment. */
 export async function sendAgainAction(orderNumber: number, alsoGoes: readonly string[]): Promise<Answer> {
   try {
-    const by = await owner(), n = orderNumberOf(orderNumber)
+    const by = await parcelActor(), n = orderNumberOf(orderNumber)
     if (!Array.isArray(alsoGoes) || alsoGoes.length > 50 || alsoGoes.some(name => typeof name !== 'string')) throw new Error('Look the order up again.')
     const f = await factsOf(n)
     const no = refused('resend', f)

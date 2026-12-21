@@ -14,9 +14,13 @@ Set `AUTO_FULFIL=dtdc-x:YYYY-MM-DD` for one India calendar day. Before and after
 
 The job runs every ten minutes in the collection window. Eligible X bookings need a matching DTDC pickup_completed event that day, one paid order in progress, a single original printed PACK slip, one box, one fulfilment order, completed QC before pickup, no unresolved shortage and no previous dispatch attempt. The usual address, edit, hold, booking and duplicate checks still apply. A staff fulfilment already recorded in Shopify is left alone. Check `auto.run` for mode and totals, `auto.fulfilled` for the courier proof, and Shopify for the actual tracking. Keep using QC. Retain collection photos for a separate comparison after handover.
 
-## Customer courier choices
+## Change a parcel
 
-From Print slips, use **Change a parcel**, look up an order and select **Future orders for this customer**. Save a choice or return to usual routing. Only owners can edit it here. It belongs to the Shopify customer account. The supported customer tags are `Courier:Delhivery`, `Courier:DTDC`, `Courier:Tirupati` and `Courier:India Post`. Use one tag. A profile change leaves existing labels untouched. A guest order without a linked customer has no profile to remember.
+Admins and the designated dispatch operator can use **Change a parcel** at the bottom of [Print slips](/dispatch/print). The automatic printing page omits the panel. Look up a slip to change the courier, save a customer preference, add a box or resend a returned parcel. The usual pickup and order checks apply.
+
+Set the server variable `PARCEL_OPERATOR_ID` to one active operator's `app_users.id`. Clear it and restart Loupe to return to admin-only access. The page and all five actions check the signed-in account. Deactivating the account blocks access. Other admin actions, including printing with a roll sticker, retain their existing restrictions.
+
+Choose **Future orders for this customer** to save a courier or return to usual routing. The preference belongs to the Shopify customer account. The supported customer tags are `Courier:Delhivery`, `Courier:DTDC`, `Courier:Tirupati` and `Courier:India Post`. Use one tag. A profile change leaves existing labels untouched. A guest order without a linked customer has no profile to remember.
 
 A direct courier change for one parcel, an explicit India Post order tag and the international rule keep their existing priority. For domestic bookings the customer choice comes before regional defaults. Check waiting pages if coverage fails, a courier refuses a parcel or customer tags conflict. Do not hand over a parcel with two labels.
 

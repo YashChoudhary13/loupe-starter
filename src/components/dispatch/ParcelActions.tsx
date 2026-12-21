@@ -6,7 +6,7 @@ import type { ParcelAction } from '@/lib/flow/parcel-actions'
 import { choiceLabel, DOMESTIC, type Domestic } from '@/lib/slips/preference'
 import type { SlipCarrier } from '@/lib/slips/types'
 
-/** The owner's parcel actions (D199, R5.4 to R5.6): one order looked up, then Change courier, Add box or Send again, each
+/** Parcel actions (D199, R5.4 to R5.6): one order looked up, then Change courier, Add box or Send again, each
  * behind a confirm. The page books and prints with the next print; this card only queues it. */
 const pill = 'rounded-pill px-4 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40'
 const NAME: Record<ParcelAction, string> = { courier: 'Change courier', box: 'Add box', resend: 'Send again' }
@@ -50,7 +50,7 @@ export function ParcelActions() {
 
   return <section aria-labelledby="parcel-title" className="mt-4 rounded-card bg-surface p-4 md:p-6">
     <h2 id="parcel-title" className="text-[15px] font-medium">Change a parcel</h2>
-    <p className="mt-1 text-[13px] text-ink-soft">Owner only. Change the courier, add a second box, or send a parcel that came back. The new slip prints with the next print.</p>
+    <p className="mt-1 text-[13px] text-ink-soft">Look up an order to change its courier, add a box, resend a returned parcel or save the customer’s preferred courier.</p>
     <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); const n = Number(typed.replace(/\D/g, '')); if (n) start(() => refresh(n)) }}>
       <input inputMode="numeric" value={typed} onChange={event => setTyped(event.target.value)} aria-label="Order number" placeholder="Order number" className="w-36 rounded-pill bg-chip px-3 py-2 text-[13px] text-ink focus:outline-2 focus:outline-ink" />
       <button type="submit" className={`${pill} bg-ink text-white`} disabled={busy || !typed.trim()}>{busy && !view ? 'Looking…' : 'Look up'}</button>

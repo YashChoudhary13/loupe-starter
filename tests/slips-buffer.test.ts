@@ -6,10 +6,11 @@ import PrintSlipsPage from '@/app/(shell)/dispatch/print/page'
 
 // Real page, POST, club decisions and queue, with the print world's offline store, couriers and Shopify.
 let w: ReturnType<typeof printWorld>
+const desk = { id: 'u2', role: 'operator', email: 'dispatch@example.test' }
 vi.mock('server-only', () => ({}))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/lib/auth/authorize', () => ({
-  actorFor: () => 'desk', requireOperatorForAction: async () => ({}), currentOperator: async () => ({}),
+  actorFor: () => 'desk', requireOperatorForAction: async () => desk, currentOperator: async () => desk,
   requireOperatorWith: async (read: () => Promise<unknown>) => read(), NotAuthorisedError: class extends Error {},
 }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: () => true }))
@@ -30,7 +31,7 @@ vi.mock('@/lib/flow/pages', () => ({ openPages: async () => [], duePageCount: as
 vi.mock('@/lib/flow/hold-list-store', () => ({ holdListDueToday: async () => false }))
 vi.mock('@/lib/flow/morning-store', () => ({ pickupToday: async () => null }))
 vi.mock('@/app/(shell)/dispatch/print/actions', () => ({}))
-vi.mock('@/components/dispatch/ParcelActions', () => ({ ParcelActions: () => null }))
+vi.mock('@/app/(shell)/dispatch/parcel-actions', () => ({}))
 
 const age = (minutes: number) => ({ createdAt: new Date(T0.getTime() - minutes * 60_000).toISOString() })
 const pair = () => printWorld({ open: [order(1, age(10)), order(2, age(9))] })
@@ -45,6 +46,17 @@ beforeEach(() => {
   w = pair()
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+
+it('shows Change a parcel to the designated operator on manual Print slips only', async () => {
+  vi.stubEnv('PARCEL_OPERATOR_ID', desk.id)
+  expect(await screen(false)).toContain('Change a parcel')
+  expect(await screen(false)).not.toContain('Owner only')
+  expect(await screen(true)).not.toContain('Change a parcel')
+  vi.stubEnv('PARCEL_OPERATOR_ID', 'another-account')
+  expect(await screen(false)).not.toContain('Change a parcel')
+  vi.stubEnv('PARCEL_OPERATOR_ID', '')
+  expect(await screen(false)).not.toContain('Change a parcel')
+})
 
 describe('the first-slip buffer (D219)', () => {
   it('off gives the same document as a click, including the newest order', async () => {
