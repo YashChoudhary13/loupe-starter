@@ -166,26 +166,26 @@ describe('H4 (lead): a parcel numbered by hand is carried by an order that may t
     const mk = person(couriers[0]), w = printWorld({ open: [mk(7401), onHold(mk(7402)), mk(7403)], decide: decideParcel })
     await print(w) // 7401 carries 7403, 7402 held out of it
     w.state.open.push(mk(7404)); w.advance(60_000); await print(w)
-    expect(words(w, 7404)).toBe('Carries the parcel. Stays out until staff lift its hold: 7402.') // 7401's slip never named it: its own box
+    expect(words(w, 7404)).toBe('Carries the parcel. Stays out until staff lift its hold: 7402. Same customer as 7401 and 7403. If those parcels are still here, send all in one parcel.') // 7401's slip never named it: its own box
     swap(w, 7402, lifted); Object.assign(w.row(7402), { held_at: w.row(7402).held_at ?? w.state.now.toISOString() })
     await w.store.queuePage({ orderId: gid(7402), orderNumber: 7402, kind: 'released', by: 'order-watch' })
     w.advance(60_000); await print(w)
     swap(w, 7401, onHold); expect(await tick(w, 7401)).toEqual(['club 7402', 'held'])
     w.advance(60_000); await print(w)
-    expect([words(w, 7402), words(w, 7404), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403. Stays out until staff lift its hold: 7401 (take it out of this parcel).',
-      'Carries the parcel. Stays out until staff lift its hold: 7402.', [['Qimati7402', ['Qimati7403'], ['Qimati7401']], ['Qimati7404', [], []]]])
+    expect([words(w, 7402), words(w, 7404), hand(w)]).toEqual(['Carries the parcel. Also in this parcel: 7403. Stays out until staff lift its hold: 7401 (take it out of this parcel). Same customer as 7404. If that parcel is still here, send both in one parcel.',
+      'Carries the parcel. Stays out until staff lift its hold: 7402. Same customer as 7401 and 7403. If those parcels are still here, send all in one parcel.', [['Qimati7402', ['Qimati7403'], ['Qimati7401']], ['Qimati7404', [], []]]])
   })
   it('boxes never merge: a released carrier\'s page does not pull in boxes printed apart (review-c\'s seed 263)', async () => {
     const mk = person(couriers[0]), w = printWorld({ open: [mk(7401), mk(7402)], decide: decideParcel })
     await print(w) // box A: 7401 carries 7402
     w.state.open.push(mk(7403)); w.advance(60_000); await print(w) // 7403 alone: its own box
     w.state.open.push(mk(7404)); swap(w, 7401, onHold); swap(w, 7402, onHold); w.advance(60_000); await print(w)
-    expect(words(w, 7404)).toBe('Carries the parcel. Stay out until staff lift their holds: 7401, 7402.') // its own box
+    expect(words(w, 7404)).toBe('Carries the parcel. Stay out until staff lift their holds: 7401, 7402. Same customer as 7403. If that parcel is still here, send both in one parcel.') // its own box
     const before = [words(w, 7403), words(w, 7404)]
     w.state.open.push(onHold(mk(7405))); swap(w, 7401, lifted); Object.assign(w.row(7401), { held_at: w.row(7401).held_at ?? w.state.now.toISOString() })
     await w.store.queuePage({ orderId: gid(7401), orderNumber: 7401, kind: 'released', by: 'order-watch' })
     w.advance(60_000); await print(w)
-    expect([words(w, 7401), words(w, 7405), [words(w, 7403), words(w, 7404)], hand(w)]).toEqual(['Carries the parcel. Stay out until staff lift their holds: 7402 (take it out of this parcel), 7405.',
+    expect([words(w, 7401), words(w, 7405), [words(w, 7403), words(w, 7404)], hand(w)]).toEqual(['Carries the parcel. Stay out until staff lift their holds: 7402 (take it out of this parcel), 7405. Same customer as 7403 and 7404. If those parcels are still here, send all in one parcel.',
       'On hold in Shopify. Stays out of 7401\'s parcel until staff lift its hold.', before, [['Qimati7401', [], ['Qimati7402', 'Qimati7405']], ['Qimati7403', [], []], ['Qimati7404', [], []]]]) // 7405, named held on 7401's slip, under its held
   })
   it('the watcher reads holds when it picks the order for the page: a held slip that recorded the carrier as held takes nothing (review-c\'s seed 635)', () => {

@@ -132,15 +132,15 @@ describe('a booked parcel\'s paper is written from C\'s decision, and A\'s scan 
     }
   })
 
-  it('7. section 3: a Tirupati club is never decided or booked; F\'s rule finds no parcel together, so no words', async () => {
+  it('7. section 3: a Tirupati club is never decided or booked; F\'s rule finds no parcel together; the slip names the other order (D228)', async () => {
     const gj = { city: 'Ahmedabad', provinceCode: 'GJ', zip: '380001' }, first = order(7316, {}, gj)
     const w = printWorld({ open: [first], decide: decideParcel })
     await print(w)
     w.state.open.push({ ...order(7320), phone: first.phone, shippingAddress: first.shippingAddress })
     await print(w)
-    // HM (lead): its header lists only its own parcel: it goes alone, so its mark prints with no order after it
+    // HM (lead): `with` lists only its own parcel: it goes alone; the header names the other order from `others` (D228)
     expect(w.row(7320)).toMatchObject({ mark: 'CLUB', strip: { carrier: 'Tirupati', with: [], parcelOf: 7320, detail: 'same customer: 7316 (in progress)' } })
-    expect([w.dtdc!.calls.book, w.row(7320).strip.ridesOn, words(w, 7320)]).toEqual([[], undefined, undefined])
+    expect([w.dtdc!.calls.book, w.row(7320).strip.ridesOn, words(w, 7320)]).toEqual([[], undefined, 'Same customer as 7316. If that parcel is still here, send both in one parcel.'])
   })
 
   it('8. R3.8, R4.1, R7.2, R3.4, R7.8: the carrier held after print; the new order books, the held carrier and its rider travel', async () => {

@@ -39,14 +39,17 @@ export function orderBarcode(name: string): string {
 /** Strip on the slip, three cells: left PACK, HOLD, CLUB or CLUB + HOLD (CLUB kinds add → and the orders to club with,
  * status under each); middle the courier (D162): DELHIVERY, INDIA POST, TIRUPATI, INTERNATIONAL, D tracking - DTDC,
  * ROLL STICKER, nothing for DTDC X or a slip without a courier; right Need Address. Every other flag stays off the strip
- * (owner, 2026-10-05 and 2026-10-07). Under them, across the strip, the club words written at print (`paper.ts`). */
+ * (owner, 2026-10-05 and 2026-10-07). CLUB never prints without an order number beside it (D228, owner, 2026-12-22): a slip that
+ * names nobody prints PACK or HOLD, and its words say who stays out. Under them, across the strip, the club words written at print (`paper.ts`). */
 export function strip(mark: string, strip: SlipStrip, roll = false, orderNumber?: number): string {
   if (guardStops() && strip.ownerCancel?.pickedUp) return `<div class=l><b>STOP</b></div><div class=say>${pickupWords(strip.ownerCancel.parcel ?? orderNumber ?? strip.ownerMembers![0])}</div>`
   if (guardStops() && strip.ownerCancel) return `<div class=l><b>STOP</b></div><div class=say>DTDC booking cancelled (${esc(strip.ownerCancel.note)}). Do not book.</div>`
-  const orders = strip.with.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
+  const named = strip.with.length ? strip.with : strip.others ?? []
+  const word = named.length ? mark : mark === 'CLUB' ? 'PACK' : mark === 'CLUB + HOLD' ? 'HOLD' : mark
+  const orders = named.map(other => `<div class=w><b>${other.number}</b><small>${esc(other.status)}</small></div>`).join('')
   const flag = strip.flags.includes(NEED_ADDRESS) ? `<em>${NEED_ADDRESS}</em>` : ''
   const courier = roll || strip.roll ? ROLL_STICKER : !strip.carrier ? '' : strip.carrier === 'DTDC' && strip.dTracking ? D_TRACKING : CARRIER_LABEL[strip.carrier]
-  return `<div class=l><b>${esc(mark)}</b>${orders ? `<i>→</i>${orders}` : ''}</div><div class=c>${esc(courier)}</div><div class=r>${flag}</div>${strip.words ? `<div class=say>${esc(strip.words)}</div>` : ''}`
+  return `<div class=l><b>${esc(word)}</b>${orders ? `<i>→</i>${orders}` : ''}</div><div class=c>${esc(courier)}</div><div class=r>${flag}</div>${strip.words ? `<div class=say>${esc(strip.words)}</div>` : ''}`
 }
 function address(a: SlipAddress | null, phone = true): string {
   const place = [a?.zip, a?.city, a?.provinceCode].filter(Boolean).join(' ')

@@ -39,6 +39,8 @@ export interface QcSession {
   generation: number
   version: number
   checked_at: string
+  /** When the checklist was first opened. Every read since 15 Sep 2026 carries it; the tests' invented ones may not. */
+  created_at?: string
   completed_at: string | null
   completed_by: string | null
 }
@@ -109,6 +111,10 @@ export interface ClubView {
   /** Set by the screen, never by the server: orders shown earlier that the club read no longer holds (cancelled, refunded,
    * left unpaid, or no longer the same customer). Each is read alone and kept on screen, out of this parcel (D201). */
   left?: string[]
+  /** D228: the held orders that leave in this parcel (their slips say so), and the orders checked before this check began whose
+   * box must be brought: the packer scans the barcode on its slip. Order ids. */
+  goes?: string[]
+  bring?: string[]
 }
 
 /** A passed checklist, read from the append-only audit; survives later fulfillment or order edits. */

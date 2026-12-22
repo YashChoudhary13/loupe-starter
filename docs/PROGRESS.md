@@ -27,6 +27,31 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-22 — D228: held boxes are brought before a club passes, and CLUB prints with its orders (branch `claude/courier-customers`, not deployed)
+
+**Goal this session:** find why Qimati10182 was fulfilled while its box was still on the hold shelf, and why CLUB slips print without order
+numbers; fix both.
+
+**Built:**
+- `lib/qc/club-bring.ts` (new), `qc/club.ts`, `api/qc/club/[orderId]`, `ClubQcScreen`, `QcScreen` `HoldPanel` → which held orders go in the
+  parcel, which boxes must be brought, and the slip scan that says a box is here (`qc.box_brought`).
+- `slips/paper.ts` `beside`, `slips/render.ts` `strip`, `SlipStrip.others` → the order numbers beside CLUB, and PACK or HOLD when there are none.
+
+**Verified:**
+- Cause, live records: 10182's pieces last scanned 14 Dec 15:26, the club passed 21 Dec 13:31, the scan fulfilled it 21 Dec 15:29.
+- New tests failed first, then passed: `qc-club-bring` (14), `slips-club-named` (8). Seven older tests carry the new sentence; none of them
+  changed who travels with whom. Whole suite on top of main 22405b0: 3276 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as before; tsc, eslint and the production build clean.
+- The 10182 case in the local twin (invented orders): the red box named the held order; with every piece scanned Confirm stayed locked; the
+  slip's order number opened it, also after a reload; then green, "Pack them in one parcel."
+
+**Not finished / known broken:**
+- Not deployed. No migration, no new setting. After the deploy the office PC's Print slips page is reloaded once.
+- The hand-over scan does not ask whether the box was brought: an order checked with "Open alone" can still pass without its club.
+
+**Surprises:** the twin's Order QC could not open since QC asks for `requiresShipping`; added to its pretend Shopify.
+
+**Next session should start with:** the first club with a held order after the deploy.
+
 ## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (branch `claude/courier-customers`, not deployed)
 
 **Goal this session:** find why Qimati10715 printed without a label and stop it, add the owner's rule for Mizoram, Assam and Nagaland,

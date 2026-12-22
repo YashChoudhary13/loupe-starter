@@ -459,7 +459,8 @@ search project's: refresh it with `node scripts/design-tags-sync.mjs <search>/co
 
 **Club QC (D168):** the same customer's open paid orders (the Print slips rules, `clubsOf` in `src/lib/qc/club.ts`) open on
 one Order QC screen with one scan field; each order keeps its own checklist, a scan counts in the oldest unfinished order
-that needs the piece, an order already passed shows ticked. When a checklist passes with missing pieces Loupe posts the
+that needs the piece, an order already passed shows ticked. A held order whose slip rides in the parcel is packed with it, and an order
+checked earlier must be brought: its slip's order barcode is scanned before the club passes (D228). When a checklist passes with missing pieces Loupe posts the
 order number and pieces to `BOT_MISSING_WEBHOOK_URL` (bearer `BOT_WEBHOOK_SECRET`); the bot offers staff Create / Cancel.
 
 ## UI

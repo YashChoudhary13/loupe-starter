@@ -5966,3 +5966,25 @@ number, order number, name or email, and saves, changes or removes the courier. 
 (`saveCourierTag`) serves this screen and Change a parcel; it touches the courier tag only and writes a `courier.customer_saved` event
 (customer id, tags, who). The profile is read again before each write; a courier changed meanwhile writes nothing. Two courier tags on one profile
 can be settled here. Shopify's search shows a new tag after some seconds, so the screen keeps what it saved itself.
+
+### D228 — A club's boxes are brought before it passes, and CLUB prints with its orders (2026-12-22)
+
+**Cause** (Qimati10182, fulfilled on 21 Dec inside 10601's parcel while its box stood on the hold shelf). The slip said "10182 (bring it from
+hold)". The packing screen, since D201, said "On hold. Do not pack." and "Keep Qimati10182 out of it" for every held order, and passed the
+club on 10182's scans of 14 Dec. The hand-over scan then lifted the hold and fulfilled it (R7.8). From 9 to 22 Dec 13 held orders were
+fulfilled this way, 11 of them last scanned on an earlier day than their parcel's check.
+
+**The packing screen follows the slip (`src/lib/qc/club-bring.ts`).**
+
+- A held order goes in the parcel when its slip rides on the carrier's live number and the newest order of that parcel is not on hold (the
+  owner's ruling of 16 Dec, as `last-check.ts` reads it). Its panel says "It goes in this parcel." Any other held order reads as before.
+- An order checked before this check began (before the club's newest checklist was opened, or on an earlier day than the club's last piece
+  scan) must be brought: a red box names it with its pieces, and neither Confirm nor green comes until the order barcode on its slip is
+  scanned there. The scan is an `events` row, `qc.box_brought`, on the checklist; no migration. This covers orders not on hold too.
+- "Open alone" still checks one order by itself, without its club.
+
+**CLUB never prints without an order number beside it (owner).** 11 slips of 9 to 22 Dec did: the customer's other order had printed first,
+as its own parcel, by a courier Loupe does not book, or was on hold. `strip.others` names them on the paper: on a HOLD slip every open order of
+the customer; on a slip by hand those packed earlier under the same courier, with "If that parcel is still here, send both in one
+parcel." A slip that names nobody prints PACK or HOLD. `with` and `parcelOf` keep their meaning: nothing travels, books or is fulfilled by
+`others`.

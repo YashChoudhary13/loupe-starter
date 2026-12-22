@@ -48,15 +48,16 @@ export function HoldPill({ state }: { state: ReturnType<typeof holdState> }) {
   return <span className={`rounded-pill px-2.5 py-1 text-[15px] font-semibold ${HOLD_LOOK[state]}`}>{state === 'held' ? 'Hold' : 'Cancelled'}</span>
 }
 /** Said before any piece is scanned (R4.2, R5.2): a held order does not go to the packing station; a cancelled one is not sent. */
-export function HoldPanel({ hold, readFailed, order, note }: { hold: QcHold | undefined; readFailed: boolean; order?: string; note?: string }) {
+/** `goes`: a held order that leaves in its club's parcel (D228): the panel says so, as its slip does. */
+export function HoldPanel({ hold, readFailed, order, note, goes }: { hold: QcHold | undefined; readFailed: boolean; order?: string; note?: string; goes?: boolean }) {
   const state = holdState(hold, readFailed)
   if (!state) return null
   const why = state === 'held' ? hold!.why.join(', ') : hold?.why.includes('refunded') ? 'refunded' : ''
   return <div role="alert" className={`mt-2 rounded-card p-4 ${HOLD_LOOK[state]}`} data-qc-hold={state}>
     <p className="text-[15px] font-semibold uppercase tracking-wide">{HOLD_WORD[state]}{order && ` · ${order}`}</p>
-    <p className="mt-1 text-[26px] font-semibold leading-tight">{state === 'held' ? 'On hold. Do not pack.' : state === 'cancelled' ? 'Cancelled, do not send.' : 'Could not check the hold state.'}</p>
-    {why && <p className="mt-1 text-[16px]">Why: {why}.</p>}
-    <p className="mt-2 text-[16px] leading-snug">{state === 'held' ? 'Check its pieces, then put them in the HOLD box.' : state === 'cancelled' ? 'Nothing to check. Keep its pieces out of every parcel.' : 'Do not pack it yet. Press Refresh; it shows clear only after Shopify answers.'}</p>
+    <p className="mt-1 text-[26px] font-semibold leading-tight">{state === 'held' && goes ? 'It goes in this parcel.' : state === 'held' ? 'On hold. Do not pack.' : state === 'cancelled' ? 'Cancelled, do not send.' : 'Could not check the hold state.'}</p>
+    {why && <p className="mt-1 text-[16px]">{goes ? 'Held' : 'Why'}: {why}.</p>}
+    <p className="mt-2 text-[16px] leading-snug">{state === 'held' && goes ? 'Pack its pieces with the others. Its hold lifts when the parcel is scanned out.' : state === 'held' ? 'Check its pieces, then put them in the HOLD box.' : state === 'cancelled' ? 'Nothing to check. Keep its pieces out of every parcel.' : 'Do not pack it yet. Press Refresh; it shows clear only after Shopify answers.'}</p>
     {note && <p className="mt-2 text-[16px] font-semibold leading-snug">{note}</p>}
   </div>
 }

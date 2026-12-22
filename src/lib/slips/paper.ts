@@ -192,11 +192,22 @@ export function unbookedPaper(ctx: Read, order: SlipOrder, mark: Mark, strip: Sl
   const claims = k === self ? members.flatMap(s => { const o = ctx.open.get(s.order_id) ?? ctx.gone?.get(s.order_id); return o && s !== self && (ctx.strips.get(o.id)?.parcelOf ?? undefined) !== k.order_number ? [o] : [] }) : []
   return { ...parcelPaper('hand', self.order_number, k.order_number, parcel, staysOf(ctx, order, 'hand')), of: k.order_number, claims }
 }
+/** D228 (owner, 22 Dec 2026: CLUB printed with no order number). A page by hand whose parcel holds nobody else still belongs to a
+ * customer with other open orders: a HOLD slip lists them all; a slip that carries lists those packed earlier under the same
+ * courier (same name, address and phone, `personKey`), and its words say what to do with them. Loupe books nothing here and
+ * cannot tell whether the older parcel has left, so the sentence holds in both cases. */
+function beside(ctx: Read, order: SlipOrder, paper: Pick<Paper, 'words' | 'said' | 'of'>): Pick<SlipStrip, 'others'> & { words: string | null } {
+  const strip = ctx.strips.get(order.id), held = heldNow(order), courier = strip ? family(handCourier(strip)) : null
+  const hand = (o: SlipOrder) => { const its = ctx.strips.get(o.id) ?? ctx.rows.get(o.id)?.strip; return !!its && !heldNow(o) && !takenOut(ctx, o) && !!courier && family(handCourier(its)) === courier }
+  const list = !held && paper.of !== num(order.name) ? [] : others(ctx, order).filter(o => (held || hand(o)) && !paper.said?.some(item => item.number === num(o.name))).map(o => member(o, 'hand')).sort(byNumber).map(({ number, status }) => ({ number, status }))
+  const many = list.length > 1, say = held || !list.length ? '' : `Same customer as ${and(list.map(item => item.number))}. If ${many ? 'those parcels are' : 'that parcel is'} still here, send ${many ? 'all' : 'both'} in one parcel.`
+  return { others: list.length ? list : null, words: [paper.words, say].filter(Boolean).join(' ') || null }
+}
 /** HM (lead): the page's words, the list of what it says is in its parcel and the parcel it states, in one patch; the orders
  * it states the parcel of follow. */
 function stated(ctx: Read, order: SlipOrder, paper: Pick<Paper, 'words' | 'said' | 'of' | 'claims'>): Patch[] {
   const carrier = paper.of != null ? [...ctx.open.values()].find(o => num(o.name) === paper.of) : undefined
-  return [[order, { words: paper.words, ...(paper.said ? { with: paper.said, heldWith: paper.said.filter(item => item.status === 'HOLD').map(item => item.number) } : {}), ...(paper.of !== undefined ? { parcelOf: paper.of } : {}) }],
+  return [[order, { ...beside(ctx, order, paper), ...(paper.said ? { with: paper.said, heldWith: paper.said.filter(item => item.status === 'HOLD').map(item => item.number) } : {}), ...(paper.of !== undefined ? { parcelOf: paper.of } : {}) }],
     // a held one gets no page and no restate: its stored words follow its statement (the HOLD slip's wording)
     ...(paper.claims ?? []).map((o): Patch => [o, { parcelOf: paper.of, ...(heldNow(o) && paper.of != null && !ctx.gone?.has(o.id) ? { words: parcelPaper('hand', num(o.name), paper.of, [], [], { reason: holdReason(o) || `not fully paid (${pay(o)})`, why: why(o) === 'unpaid' ? 'unpaid' : 'held' }).words,
       with: [{ number: paper.of, status: carrier ? status(carrier) : 'In progress' }], heldWith: [] } : {}) }])]

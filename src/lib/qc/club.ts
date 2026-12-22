@@ -5,11 +5,12 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listClubOrders } from '@/lib/shopify/club-orders'
 import { customers, holdReason, name as customerName, num, paid } from '@/lib/slips/plan'
-import type { SlipOrder, SlipStrip } from '@/lib/slips/types'
+import type { SlipOrder } from '@/lib/slips/types'
+import { goesAlong, toBring, type ParcelSlip } from './club-bring'
 import { loadQcView, resolveQcCode } from './server'
 import { droppedRepeatVariant } from './summary'
 import { orderGid } from './validation'
-import type { ClubView, QcCommand, QcHold, QcLine } from './types'
+import type { ClubView, QcCommand, QcHold, QcLine, QcView } from './types'
 
 /**
  * Club QC (D168). A club is the same customer's open paid orders, by the packing-list rules Print slips uses
@@ -40,15 +41,15 @@ const OPEN_REUSE_MS = 30_000
 // `held`: the open orders held now by the one hold rule (D201), from the same read. The screen's 30-second refresh re-reads
 // it (OPEN_REUSE_MS) and a scan never uses one older than SCAN_REUSE_MS, so a hold or cancel placed while scanning reaches
 // the routing within about a minute even when no refresh lands.
-let cache: { open: SlipOrder[]; apart: Set<string>; clubs: Map<string, Club>; held: Set<string>; at: number } | null = null
+let cache: { open: SlipOrder[]; apart: Set<string>; clubs: Map<string, Club>; held: Set<string>; goes: Set<string>; at: number } | null = null
 export function clearClubCache(): void { cache = null }
 
 /** Every club among the open orders. The list reads fresh (`maxAgeMs` 0); the other callers reuse a read no older than `maxAgeMs`, which saves one Shopify request of about a second. */
 export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<string, Club>> {
   if (!cache || now - cache.at >= maxAgeMs) {
     const open = await listClubOrders(new ShopifyClient()), clubs = clubsOf(open)
-    const apart = await apartOf([...clubs.keys()], open)
-    cache = { open: serverEnv.ownerCancel ? open : [], apart, clubs: apart.size ? clubsOf(open, apart) : clubs, held: new Set(open.filter(o => holdReason(o)).map(o => o.id)), at: now }
+    const slips = await slipsOf([...clubs.keys()]), apart = apartOf(slips, open), held = new Set(open.filter(o => holdReason(o)).map(o => o.id))
+    cache = { open: serverEnv.ownerCancel ? open : [], apart, clubs: apart.size ? clubsOf(open, apart) : clubs, held, goes: goesAlong(slips, held), at: now }
   }
   const base = cache
   if (!serverEnv.ownerCancel || !base.clubs.size) return base.clubs
@@ -59,13 +60,16 @@ export async function loadClubs(maxAgeMs = 0, now = Date.now()): Promise<Map<str
   return data?.length ? clubsOf(base.open, new Set([...base.apart, ...data.map(row => row.order_id)])) : base.clubs
 }
 // Follow the printed parcel split in all modes. If the read fails, do not suggest a club.
-async function apartOf(ids: readonly string[], open: readonly SlipOrder[]): Promise<Set<string>> {
-  const rows: { order_id: string; order_number: number; strip: SlipStrip | null }[] = []
+async function slipsOf(ids: readonly string[]): Promise<ParcelSlip[]> {
+  const rows: ParcelSlip[] = []
   for (let at = 0; at < ids.length; at += 80) {
     const { data, error } = await supabaseServer().from('slip_prints').select('order_id,order_number,strip').eq('shop_domain', new ShopifyClient().config.storeDomain).in('order_id', ids.slice(at, at + 80))
     if (error) throw new Error('QC could not verify parcel membership. Reload and try again.')
-    rows.push(...((data ?? []) as typeof rows))
+    rows.push(...((data ?? []) as ParcelSlip[]))
   }
+  return rows
+}
+function apartOf(rows: readonly ParcelSlip[], open: readonly SlipOrder[]): Set<string> {
   // When a new rider joins a separate parcel, QC must not pull the closed
   // parcel back in merely because its Shopify order is still open.
   const closed = new Set(rows.flatMap(row => row.strip?.apart ?? []))
@@ -103,7 +107,27 @@ export async function loadClubView(orderId: string, operator: { readonly id: str
   const club = (await loadClubs(OPEN_REUSE_MS)).get(orderGid(orderId))
   if (!club) return null
   const members = await Promise.all(club.ids.map(id => loadQcView(id, operator)))
-  return { anchorId: orderGid(orderId), customer: club.customer, members, operatorId: operator.id }
+  const goes = club.ids.filter(id => cache?.goes.has(id))
+  return { anchorId: orderGid(orderId), customer: club.customer, members, operatorId: operator.id, goes, bring: await missing(members, new Set(goes)) }
+}
+
+const BOX = { entity_type: 'qc_session', event: 'qc.box_brought' } as const
+/** The boxes still to bring (D228), less those whose slip was scanned here since this check began. */
+async function missing(members: readonly QcView[], goes: ReadonlySet<string>): Promise<string[]> {
+  const asked = toBring(members, goes, new Map())
+  if (!asked.length) return asked
+  const { data, error } = await supabaseServer().from('events').select('entity_id,created_at').eq('entity_type', BOX.entity_type).eq('event', BOX.event)
+    .in('entity_id', members.filter(view => asked.includes(view.order.id)).map(view => view.session.id)).order('created_at', { ascending: true })
+  if (error) throw new Error('QC could not check which boxes were brought. Refresh and try again.')
+  return toBring(members, goes, new Map((data as { entity_id: string; created_at: string }[]).map(row => [row.entity_id, row.created_at])))
+}
+/** The barcode on a member's slip was scanned on the club screen: its box is at the table (D228). */
+export async function clubBrought(orderId: string, memberId: string, operator: { readonly id: string }, actor: string): Promise<void> {
+  const club = (await loadClubs(SCAN_REUSE_MS)).get(orderGid(orderId))
+  if (!club?.ids.includes(memberId)) throw new Error('This order is no longer in this club. Go back to the order list and open it again.')
+  const { order, session } = await loadQcView(memberId, operator)
+  const { error } = await supabaseServer().from('events').insert({ ...BOX, entity_id: session.id, actor, detail: { order: order.name, club: club.numbers } })
+  if (error) throw new Error('QC could not save this scan. Scan the slip again.')
 }
 
 /** One scan into the club: the server picks the order, so two members carrying the same variant fill oldest first. */

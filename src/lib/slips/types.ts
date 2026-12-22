@@ -77,6 +77,9 @@ export interface SlipStrip {
   /** D215 (the lead's rulings after re-check 5): printed PACK as its own parcel because its customer's parcel of these carrying
    * orders was frozen (`alone`); QC's club pill follows it (`clubsOf`). Removed by a later page that clubs it. */
   apart?: number[] | null
+  /** D228: the same customer's orders the slip names beside CLUB when its parcel holds nobody else (`with` empty): the reader of
+   * the paper looks for them. For the printed strip only: nothing travels, books or is fulfilled by it. */
+  others?: { number: number; status: string }[] | null
 }
 export interface SlipRow { order: SlipOrder; mark: Mark; strip: SlipStrip }
 export type Progress = 'marked' | 'already' | 'failed' | 'not_needed'

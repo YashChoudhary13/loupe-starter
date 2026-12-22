@@ -16,7 +16,7 @@ describe('the mark strip (packing_list.py mark(), plus the courier cell in the m
     expect(strip('PACK', { ...empty, flags: [NEED_ADDRESS] })).toBe(`<div class=l><b>PACK</b></div><div class=c></div><div class=r><em>${NEED_ADDRESS}</em></div>`)
     expect(strip('CLUB', { ...empty, heldWith: [85], with: [{ number: 85, status: 'HOLD' }] })).toBe('<div class=l><b>CLUB</b><i>→</i><div class=w><b>85</b><small>HOLD</small></div></div><div class=c></div><div class=r></div>')
     expect(strip('PACK', empty)).toBe('<div class=l><b>PACK</b></div><div class=c></div><div class=r></div>')
-    expect(strip('CLUB + HOLD', { ...empty, flags: ['addresses differ, check before clubbing'] })).toBe('<div class=l><b>CLUB + HOLD</b></div><div class=c></div><div class=r></div>')
+    expect(strip('CLUB + HOLD', { ...empty, flags: ['addresses differ, check before clubbing'] })).toBe('<div class=l><b>HOLD</b></div><div class=c></div><div class=r></div>')
   })
   it('names every parcel that is not DTDC X in the middle, and never says CHECK COURIER (R1.7, R1.8, R1.9, R2.4)', () => {
     expect(strip('PACK', { ...empty, carrier: 'DTDC' })).toContain('<div class=c></div>')

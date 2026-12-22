@@ -40,16 +40,19 @@ const hold = async (w: World, n: number) => { swap(w, n, onHold); await tick(w, 
 const release = async (w: World, n: number) => { swap(w, n, lifted); await tick(w, n) }
 const later = async (w: World) => { w.advance(60_000); return print(w) }
 
+/** D228: a box of its own also names the customer's other open boxes of its courier; the records above it stay apart. */
+const beside = (ns: string) => `Same customer as ${ns}. If ${/and/.test(ns) ? 'those parcels are' : 'that parcel is'} still here, send ${/and/.test(ns) ? 'all' : 'both'} in one parcel.`
+
 describe('HM (lead): an heir takes the old carrier\'s parcel only (review-c\'s probe HM, fuzz seed 549)', () => {
   it('7402 released into 7405\'s parcel while 7407 prints as a box of its own; 7405 held: 7402 carries 7405\'s parcel, 7407 is untouched, two rows', async () => {
     const mk = who(7400), w = printWorld({ open: [onHold(mk(7401)), onHold(mk(7402)), mk(7405), mk(7406)], decide: decideParcel })
     await print(w) // 7405 carries 7406; 7401 and 7402 held
     await release(w, 7402); w.state.open.push(mk(7407)); await later(w)
     expect([words(w, 7402), words(w, 7407), w.row(7402).strip.with.map(i => i.number)]).toEqual(['Goes in 7405\'s parcel. Also in it: 7406. Stays out until staff lift its hold: 7401.',
-      'Carries the parcel. Stays out until staff lift its hold: 7401.', [7401, 7405, 7406]]) // 7402 stores its parcel: no 7407
+      `Carries the parcel. Stays out until staff lift its hold: 7401. ${beside('7402, 7405 and 7406')}`, [7401, 7405, 7406]]) // 7402 stores its parcel: no 7407
     const box = words(w, 7407)
     await hold(w, 7405); await later(w)
-    expect([words(w, 7402), words(w, 7407), listed(w)]).toEqual(['Carries the parcel. Also in this parcel: 7406. Stay out until staff lift their holds: 7401, 7405 (take it out of this parcel).', box,
+    expect([words(w, 7402), words(w, 7407), listed(w)]).toEqual([`Carries the parcel. Also in this parcel: 7406. Stay out until staff lift their holds: 7401, 7405 (take it out of this parcel). ${beside('7407')}`, box,
       [['Qimati7402', ['Qimati7406'], ['Qimati7401', 'Qimati7405']], ['Qimati7407', [], []]]])
   })
 })
@@ -62,7 +65,7 @@ describe('HM (lead): a carrier\'s page restates only its own box: a stated, not 
     const statement = (ns: number[]) => ns.map(n => { const s = w.row(n).strip; return [n, s.parcelOf, s.with.map(i => i.number), s.words] })
     const others = statement([7402, 7405, 7406, 7408])
     await hold(w, 7407); await release(w, 7407); await later(w) // 7407's released page, as carrier of its own box
-    expect([words(w, 7407), w.row(7407).strip.parcelOf, statement([7402, 7405, 7406, 7408])]).toEqual(['Carries the parcel. Stays out until staff lift its hold: 7401.', 7407, others])
+    expect([words(w, 7407), w.row(7407).strip.parcelOf, statement([7402, 7405, 7406, 7408])]).toEqual([`Carries the parcel. Stays out until staff lift its hold: 7401. ${beside('7402, 7405, 7406 and 7408')}`, 7407, others])
     const mine = statement([7407, 7408])
     await hold(w, 7405); await later(w) // the heir 7402's page takes over 7405's box, and only it
     expect([statement([7407, 7408]), listed(w)]).toEqual([mine, [['Qimati7402', ['Qimati7406'], ['Qimati7401', 'Qimati7405']], ['Qimati7407', [], []], ['Qimati7408', [], []]]])
@@ -101,7 +104,7 @@ describe('HM (lead): a held order is the held member of one parcel only, the one
     w.state.open.push(mk(7402)); await later(w) // K: its page names T as its held member, and T's record follows
     w.state.open.push(mk(7404)); await later(w) // N: a box of its own; T stays in its words only
     expect([7402, 7404].map(n => [n, w.row(n).strip.with.map(i => i.number), w.row(n).strip.heldWith])).toEqual([[7402, [7401], [7401]], [7404, [], []]])
-    expect([w.row(7401).strip.parcelOf, words(w, 7401), words(w, 7404)]).toEqual([7402, 'On hold in Shopify. Stays out of 7402\'s parcel until staff lift its hold.', 'Carries the parcel. Stays out until staff lift its hold: 7401.'])
+    expect([w.row(7401).strip.parcelOf, words(w, 7401), words(w, 7404)]).toEqual([7402, 'On hold in Shopify. Stays out of 7402\'s parcel until staff lift its hold.', `Carries the parcel. Stays out until staff lift its hold: 7401. ${beside('7402')}`])
     await release(w, 7401); await later(w)
     expect(words(w, 7401)).toBe('Goes in 7402\'s parcel.')
   })
@@ -122,12 +125,12 @@ describe('HM (lead): the departed carrier (review-c\'s DC probes)', () => {
     const w = await setup(), n = words(w, 7404)
     await hold(w, 7401); leave(w, [7402, 7403])
     await release(w, 7401); await later(w)
-    expect([words(w, 7401) ?? null, w.row(7401).strip.parcelOf, words(w, 7404), listed(w)]).toEqual([null, 7401, n, [['Qimati7401', [], []], ['Qimati7404', [], []]]])
+    expect([words(w, 7401) ?? null, w.row(7401).strip.parcelOf, words(w, 7404), listed(w)]).toEqual([beside('7404'), 7401, n, [['Qimati7401', [], []], ['Qimati7404', [], []]]])
   })
   it('DC-c: K fulfilled alone; T held and released later goes alone, and O\'s stored words no longer send it to K\'s parcel', async () => {
     const w = await setup()
     leave(w, [7402]); await hold(w, 7401); await release(w, 7401); await later(w)
-    expect([words(w, 7401) ?? null, words(w, 7403) ?? null, listed(w)]).toEqual([null, null, [['Qimati7401', [], []], ['Qimati7403', [], []], ['Qimati7404', [], []]]])
+    expect([words(w, 7401) ?? null, words(w, 7403) ?? null, listed(w)]).toEqual([beside('7403 and 7404'), beside('7401 and 7404'), [['Qimati7401', [], []], ['Qimati7403', [], []], ['Qimati7404', [], []]]])
   })
   it('DC-b: K fulfilled alone outside Loupe: T and O stay rows of their own; no row holds N', async () => {
     const w = await setup()
