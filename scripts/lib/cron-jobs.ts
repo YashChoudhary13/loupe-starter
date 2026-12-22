@@ -144,6 +144,20 @@ export const JOBS: readonly CronJob[] = [
     path: '/api/cron/day-report',
     timeoutMilliseconds: 60_000,
   },
+  {
+    // D215: 10:30 Asia/Kolkata, Delhivery's last check before its pickup, on paper (AUTO_FULFIL not `on`: nothing).
+    name: 'loupe-last-check-delhivery',
+    schedule: '0 5 * * *',
+    path: '/api/cron/last-check',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D215: 15:15 Asia/Kolkata, DTDC's last check before its pickup, on paper (AUTO_FULFIL not `on`: nothing).
+    name: 'loupe-last-check-dtdc',
+    schedule: '45 9 * * *',
+    path: '/api/cron/last-check',
+    timeoutMilliseconds: 295_000,
+  },
 ]
 
 /** The crontab block for server 3 (user ubuntu): one line per job, each calling scripts/cron-call.sh on this server's
