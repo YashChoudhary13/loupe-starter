@@ -2,13 +2,12 @@ import { guardStops, RiderLimitError, stoppedOrder, stopWords } from '@/lib/flow
 import { orderScan } from '@/lib/qc/order-scan'
 import type { SlipPrintRow } from '@/lib/slips/types'
 import { addressKey } from '@/lib/slips/dtdc'
-import { num, PAID } from '@/lib/slips/plan'
-import { slipLines } from '@/lib/flow/react'
+import { num } from '@/lib/slips/plan'
 import { againLine, bookedNumbers, leftWith } from '@/lib/flow/parcel-actions'
 import { family, handCourier } from '@/lib/flow/summary'
 import { normalizeTracking, trackingProblem } from './carrier'
 import { audit, guard, pushRow, type NextStep, type PushDeps, type PushResult } from './push'
-import { canStillLeave, carryingLine, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, separateBooking, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
+import { canStillLeave, carryingLine, changedSince, editedNow, editedSay, editedStop, expectationOf, heldFor, LIFTED, nextStep, packedStatuses, partnerLine, ridesOnOf, sameExpectation, sameNumber, scanCarrier, separateBooking, SENDS, sendPlan, unreleasable, type LinedSlipRow, type ScanExpectation, type ScanKind, type ScanLine } from './scan-plan'
 import type { ScanTiming } from './scan-timing'
 import { OrderUnavailableError, type Carrier, type DispatchOrderDetail, type ParcelOrderRow } from './types'
 
@@ -468,6 +467,9 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
       const blocked = stoppedOrder(fresh)
       if (blocked) return { ...result('failed', blocked), blocked: true }
     }
+    const now = deps.releaseOlder ? await deps.readOrder(line.orderId).catch(() => null) : order
+    const changed = now ? changedSince(order, now) : `Shopify could not be read, so the hold of ${name} was not released.`
+    if (changed) return failRow(changed)
     let refusal = ''
     try { await deps.releaseHolds(onHold.map(item => ({ fulfillmentOrderId: item.id, holdIds: (item.holds ?? []).filter(hold => hold.reason === 'OTHER').map(hold => hold.id) }))) } catch (cause) { refusal = why(cause) }
     try { order = await deps.readOrder(line.orderId) }
@@ -487,10 +489,8 @@ async function sendLine(line: ScanLine, row: ParcelOrderRow, statuses: readonly 
   const unsent = (outcome: PushResult): PushResult => (releasedNow && !outcome.blocked && (outcome.status === 'failed' || (deps.releaseOlder && outcome.status === 'busy'))
     ? { ...outcome, status: 'failed', message: `${name}'s hold was released, but it was not fulfilled: ${outcome.message.replace(SCAN_STEP.check, '').replace(SCAN_STEP.again, '').trim()} Scan this parcel again to finish it.` } : outcome)
   if (releasedNow && deps.releaseOlder) {
-    const before = p.orders.get(line.orderId)!
-    if (!PAID.has(order.financialStatus)) return unsent(await failRow(`${name} is no longer fully paid.`))
-    if (addressKey(order) !== addressKey(before)) return unsent(await failRow(`${name}'s address changed.`))
-    if (before.linesComplete && before.lines && editedNow(false, slipLines({ lines: before.lines }), order)) return unsent(await failRow(editedSay(name)))
+    const changed = changedSince(p.orders.get(line.orderId)!, order)
+    if (changed) return unsent(await failRow(changed))
   }
   const plan = sendPlan(order, p.carrier, p.number, statuses ?? packedStatuses(order))
   if (plan.kind === 'refuse') return unsent(await failRow(plan.reason))

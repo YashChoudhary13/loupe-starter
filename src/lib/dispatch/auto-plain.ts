@@ -1,5 +1,5 @@
 import type { CourierId } from '@/lib/couriers/types'
-import { holdReason, num } from '@/lib/slips/plan'
+import { holdReason, num, PAID } from '@/lib/slips/plan'
 import type { DryAnswer, Marks, Reason } from './auto'
 import { holdNext, KEEP_BACK, keepBack, noticedSay, oddSay } from './auto-words'
 import { sameNumber, SENDS, type ScanExpectation, type ScanKind } from './scan-plan'
@@ -63,7 +63,11 @@ export function plainOf({ outcome, wrote, orders, members }: DryAnswer, carrying
   }
   const sentHere = (id: string) => { const now = orders?.get(id); return !!now && !!sameNumber(now, carrying.number) }
   const odd = (line: Line): Fail => ({ rank: 2, reason: 'partner', say: oddSay(line.name, line.say) })
-  const fail = first([top, kept, ...lines.map((line): Fail | null => (line.kind === 'already' ? (line.orderId === carrying.id || sentHere(line.orderId) ? null : odd(line))
+  // The newest order decides, also after it went: refunded since, the orders still to send wait for a person (22 Dec).
+  const newestNow = orders?.get(newest.orderId)
+  const refunded: Fail | null = newestNow && sentHere(newest.orderId) && !PAID.has(newestNow.financialStatus) && lines.some(line => SENDS.includes(line.kind))
+    ? { rank: 2, reason: 'partner', say: `${newest.name} is ${newestNow.financialStatus.replace(/_/g, ' ').toLowerCase()} in Shopify, though it was fulfilled with this number.` } : null
+  const fail = first([top, kept, refunded, ...lines.map((line): Fail | null => (line.kind === 'already' ? (line.orderId === carrying.id || sentHere(line.orderId) ? null : odd(line))
     : SENDS.includes(line.kind) ? null : odd(line)))])
   if (fail) return fail
   const pick = (kinds: readonly ScanKind[]) => lines.filter(line => kinds.includes(line.kind)).map(line => ({ id: line.orderId, name: line.name }))
