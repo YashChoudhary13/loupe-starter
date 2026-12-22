@@ -27,7 +27,34 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
-## 2026-12-22 — D228: held boxes are brought before a club passes, and CLUB prints with its orders (branch `claude/courier-customers`, not deployed)
+## 2026-12-22 — D229: a parcel's photograph has the final say (branch `claude/photo-final`, not deployed)
+
+**Goal this session:** the owner's rule: a photographed parcel has been taken, so its orders are fulfilled without waiting for the courier's scan.
+
+**Built:**
+- `dispatch/auto-before.ts` (moved out of `auto.ts`), `auto-pages.ts`, `auto-store.ts` `photos` → the 10-minute job takes a photograph on the booked
+  number as proof that the parcel left, and fulfils it as "partner photo".
+- `find/photos.ts` `complete` → one readable barcode names the parcel where Loupe's booking, or Claude's confirmed reading, gives the other;
+  the report says "Taken, Loupe fulfils them at its next run", and shows a number only Claude read.
+- `find/server.ts` `fileByNumber` → a photograph Claude could not read is filed in Find under the order its number names.
+- `auto-report.ts` → the evening note's headline counts the orders from the photographs too.
+
+**Verified:**
+- New tests failed first (14 of 19), then passed: `dispatch-auto-photo` (11), `find-photos-final` (8), one more in `find-window-photos`.
+- The 301 real photographs of 18 to 22 Dec replayed through the rule, sending nothing: 242 parcels taken, none on a number that is not its
+  booking; the 22 Dec window gives all five open X parcels and 10714; 10691's number is shown for a person.
+- The new events query answered on the live database (read only).
+- Whole suite on top of main 77ed326: 3296 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as before; tsc, eslint and the production build clean.
+
+**Not finished / known broken:**
+- Not deployed. No migration, no new setting.
+- A photograph after 21:00 is fulfilled at 08:50. A D or Tirupati number that only Claude could read is still typed by a person.
+
+**Surprises:** two orders of 21 Dec (10616, 10681) left in two boxes with a D number each; Shopify has one number for each. The rule leaves such a parcel to a person.
+
+**Next session should start with:** the first tracking window after the deploy: its "Taken" line, then the job's run after it.
+
+## 2026-12-22 — D228: held boxes are brought before a club passes, and CLUB prints with its orders (live since 22 Dec 17:18 IST, 77ed326)
 
 **Goal this session:** find why Qimati10182 was fulfilled while its box was still on the hold shelf, and why CLUB slips print without order
 numbers; fix both.
@@ -45,14 +72,14 @@ numbers; fix both.
   slip's order number opened it, also after a reload; then green, "Pack them in one parcel."
 
 **Not finished / known broken:**
-- Not deployed. No migration, no new setting. After the deploy the office PC's Print slips page is reloaded once.
+- No migration, no new setting.
 - The hand-over scan does not ask whether the box was brought: an order checked with "Open alone" can still pass without its club.
 
 **Surprises:** the twin's Order QC could not open since QC asks for `requiresShipping`; added to its pretend Shopify.
 
 **Next session should start with:** the first club with a held order after the deploy.
 
-## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (branch `claude/courier-customers`, not deployed)
+## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (live since 22 Dec 17:18 IST)
 
 **Goal this session:** find why Qimati10715 printed without a label and stop it, add the owner's rule for Mizoram, Assam and Nagaland,
 and give the customer courier exceptions a screen.

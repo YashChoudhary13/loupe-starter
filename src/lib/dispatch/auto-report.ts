@@ -122,7 +122,7 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
   if (!lines.length) lines.push('Nothing was fulfilled today and nothing waits.')
   const date = new Date(`${f.day}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
   if (f.mode === 'pilot') return { headline: `DTDC X pilot · ${date} · ${total('courier')} orders fulfilled automatically.`, lines }
-  return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
+  return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan${total('photo') ? ` and ${total('photo')} from the parcel photos` : ''}.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
 }
 
 export type ReportChannel = 'owner' | 'team'

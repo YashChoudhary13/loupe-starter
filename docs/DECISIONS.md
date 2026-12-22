@@ -5988,3 +5988,25 @@ as its own parcel, by a courier Loupe does not book, or was on hold. `strip.othe
 the customer; on a slip by hand those packed earlier under the same courier, with "If that parcel is still here, send both in one
 parcel." A slip that names nobody prints PACK or HOLD. `with` and `parcelOf` keep their meaning: nothing travels, books or is fulfilled by
 `others`.
+
+### D229 — A parcel's photograph has the final say: it has been taken (2026-12-22)
+
+**The owner, 22 Dec:** "Can we keep images as final say, since if there's a image then that parcel has been taken definitely". That evening six
+photographed DTDC orders were still open: DTDC had scanned none of them, and D217 fulfils a booked number only on the courier's scan.
+
+**A photograph proves a parcel left, as a pickup scan does.** The photo step already records an X or Delhivery parcel whose photograph shows
+its booked number (`parcel.photo`, outcome `booked`). The courier-scan job (every 10 minutes, 11:30 to 21:00 and 08:50 IST) now takes that as
+proof (`auto-before.ts`), before the courier is read and before 16:35 too, and fulfils it as "partner photo". No migration, no new setting:
+`PHOTO_FULFIL=on` and `AUTO_FULFIL=on` are both needed, and only a photograph judged with `PHOTO_FULFIL=on` counts.
+
+**Every other check of the job stays:** the newest order on hold or with a hold mark stops the parcel, a club goes whole, every box needs its own
+photograph or scan, a page printed after the photograph is a person's, a number the courier shows cancelled or returned is a person's, and a
+photograph older than the number's last booking page proves nothing.
+
+**One readable barcode is enough where the other is certain** (`complete` in `find/photos.ts`; amends D218's "nothing a model read is ever
+fulfilled from"). An X or Delhivery barcode names the one slip that carries it. A D or Tirupati barcode goes to the order Claude read, when
+Shopify's PIN code confirmed it and that slip is by that courier. A D or Tirupati number that only Claude read stays a person's, with the number in the line: no booking
+says it is right, and a number a customer was told never changes. Evidence, 301 photographs of 18 to 22 Dec: Claude's reading equalled the
+barcode on all 102 stickers and all 47 orders that had both; replayed through the new rule, 242 parcels came out taken, each on its own booking.
+
+**If a photographed parcel stays behind:** the 09:00 check still tells the owner of every fulfilled number its courier has not picked up.

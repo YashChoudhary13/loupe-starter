@@ -172,7 +172,7 @@ describe('the end of the window (finishWindow)', () => {
     { id: 'aaaaaaaa-0000-4000-8000-000000000001', status: 'matched', order_numbers: [10306, 10307], problem: null },
     { id: 'aaaaaaaa-0000-4000-8000-000000000002', status: 'review', order_numbers: [], problem: 'Claude could not read this photo.' },
   ]
-  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] }, toCheck: [] }
+  const result: PhotoResult = { photos: 2, filed: 1, fulfilled: 2, would: [], taken: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 1, problems: [['Claude could not read this photo.', 1]] }, toCheck: [], toFile: [] }
   const saved = () => db.writes.filter(write => write.table === 'parcel_windows' && write.op === 'update').map(write => write.value as { report: string; report_sent: boolean }).at(-1)
   it('on: decides the photographs from the barcodes recorded as they arrived, and saves the new report', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
@@ -189,6 +189,18 @@ describe('the end of the window (finishWindow)', () => {
     expect(report).toContain('✅ Fulfilled from the photos: 2 orders')
     expect(saved()).toMatchObject({ report, report_sent: false })
     expect(sent).toBe(false) // no bot address in this test
+  })
+  it('on: hands on the number Claude read, and files a photo its booked number names under that order and the orders of its slip (D229)', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    db.rows = [{ ...rows[1], sticker: 'X1011864850' }]
+    db.events = [{ entity_id: rows[1].id, detail: { codes: ['X1011864850'] } }]
+    mocks.slips.mockResolvedValue([{ ...clubSlip, strip: { ...clubSlip.strip, dTracking: undefined, tracking: { number: 'X1011864850', addressKey: 'k' } } }])
+    mocks.judge.mockResolvedValue({ ...result, toFile: [[rows[1].id, 10306]] })
+    await finishWindow(KEY.window)
+    expect(mocks.judge.mock.calls[0][0]).toEqual([expect.objectContaining({ id: rows[1].id, sticker: 'X1011864850' })])
+    const filed = updated().at(-1)!
+    expect(filed.value).toMatchObject({ status: 'matched', order_numbers: [10306, 10307, 10301], problem: null, confirmed_by: 'partner photo' })
+    expect(filed.ops.filter(op => op.op === 'eq').map(op => op.args)).toEqual([['id', rows[1].id], ['status', 'review']]) // never one a person dismissed or filed
   })
   it('on: waits for the photographs still being decoded before it decides anything', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
@@ -343,7 +355,7 @@ describe('no wait without a limit (review 2 item 6)', () => {
     vi.stubEnv('PHOTO_FULFIL', 'on')
     Object.assign(WINDOW_WAITS, { queueMs: 50, readMs: 60_000 })
     mocks.stall.count = 1
-    mocks.judge.mockResolvedValue({ photos: 1, filed: 0, fulfilled: 0, would: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 0, problems: [] }, toCheck: [] })
+    mocks.judge.mockResolvedValue({ photos: 1, filed: 0, fulfilled: 0, would: [], taken: [], waiting: [], already: 0, readerOff: false, notFulfilled: [], noTracking: [], cancelled: [], unknown: [], twice: [], person: [], check: { photos: 0, problems: [] }, toCheck: [], toFile: [] })
     await storeWindowPhoto(KEY, { filename: 'wa-30.jpg', by: 'WhatsApp', mimeType: 'image/jpeg', bytes: await photo(['Qimati10306', 'D1029635237']) })
     const id = inserted('parcel_photos')[0].id as string
     db.rows = [{ id, status: 'review', order_numbers: [], problem: WAITING_FOR_CLAUDE }]

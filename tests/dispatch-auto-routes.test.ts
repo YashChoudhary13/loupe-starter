@@ -36,7 +36,7 @@ const state = { at: NOW.toISOString(), mode: 'on', numbers: {
 describe('the day report (D217)', () => {
   it('by courier: how each order left, what still waits for its courier\'s scan, held, and the open alerts of the day', () => {
     expect(dayReport({ day: '2026-12-07', mode: 'on', now: NOW, events, state, held: 6, alerts: [{ headline: 'a', orders: [10321] }, { headline: 'b', orders: [10330, 10321] }] })).toEqual({
-      headline: 'Day report 7 Dec: 3 orders fulfilled from the courier\'s scan.',
+      headline: 'Day report 7 Dec: 3 orders fulfilled from the courier\'s scan and 1 from the parcel photos.',
       lines: [
         'DTDC: 2 by the courier\'s scan, 1 by photo, 1 by hand or scan.',
         'Delhivery: 1 by the courier\'s scan.',

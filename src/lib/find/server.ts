@@ -446,9 +446,9 @@ export async function finishWindow(windowId: string, note: string | null = null)
   await Promise.race([decodedSoFar(), after(WINDOW_WAITS.queueMs)])
   const { error: unreadError } = await db.from('parcel_photos').update({ problem: UNREAD }).eq('window_id', windowId).eq('status', 'review').eq('problem', WAITING_FOR_CLAUDE)
   if (unreadError) throw new ConsoleError('The unread photos could not be marked.', unreadError.message, true)
-  const { data: rows, error: rowsError } = await db.from('parcel_photos').select('id, status, order_numbers, problem').eq('window_id', windowId).in('status', ['review', 'matched'])
+  const { data: rows, error: rowsError } = await db.from('parcel_photos').select('id, status, order_numbers, problem, sticker').eq('window_id', windowId).in('status', ['review', 'matched'])
   if (rowsError) throw new ConsoleError('The window photos could not be listed.', rowsError.message, true)
-  const photos: (WindowPhoto & { id: string })[] = (rows ?? []).map(row => ({ id: row.id as string, status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null }))
+  const photos: (WindowPhoto & { id: string; sticker: string | null })[] = (rows ?? []).map(row => ({ id: row.id as string, status: row.status as ParcelStatus, orders: row.order_numbers as number[], problem: row.problem as string | null, sticker: row.sticker as string | null }))
   const mode = photoMode(), parcelsUrl = `${serverEnv.authBaseUrl}/find/parcels`
   let parts: string[] | null = null
   // D218: shadow or on, the photographs are decided and the report is the new one, sent as up to five messages; the photo
@@ -457,6 +457,7 @@ export async function finishWindow(windowId: string, note: string | null = null)
   if (mode !== 'off') {
     try {
       const result = await judgePhotos(await shotsOf(photos), mode, photoDeps(), parcelsUrl, started)
+      await fileByNumber(result.toFile)
       await backToCheck(result.toCheck)
       parts = photoReport(result, mode, parcelsUrl, note)
     } catch (cause) {
@@ -493,6 +494,17 @@ export async function finishWindow(windowId: string, note: string | null = null)
   return { report, sent }
 }
 
+/** D229: a photograph Claude could not read, whose booked number names its parcel, is filed under that order. Never throws. */
+async function fileByNumber(toFile: readonly (readonly [string, number])[]): Promise<void> {
+  for (const [id, order] of toFile) {
+    const { data, error } = await supabaseServer().from('parcel_photos')
+      .update({ status: 'matched', order_numbers: [order, ...await stripOrders(order)], problem: null, confirmed_by: PHOTO_ACTOR, confirmed_at: new Date().toISOString() })
+      .eq('id', id).eq('status', 'review').select(COLUMNS).maybeSingle<ParcelDb>()
+    if (error) console.error('find: a photo was not filed by its number:', error.message)
+    else if (data) await record('parcel.confirmed', data, PHOTO_ACTOR).catch(cause => console.error('find: a filed photo was not recorded:', cause instanceof Error ? cause.message : String(cause)))
+  }
+}
+
 /** D218: each photograph a line for a person is about goes back to Find's "To check" with that line (a person files it
  * there); a `parcel.to_check` event says why. Never throws: the report still goes. */
 async function backToCheck(toCheck: readonly (readonly [string, string])[]): Promise<void> {
@@ -508,7 +520,7 @@ async function backToCheck(toCheck: readonly (readonly [string, string])[]): Pro
 }
 
 /** The window's photographs with the barcodes decoded when each arrived (`parcel.decoded`); none recorded is null. */
-async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[]; problem: string | null }[]): Promise<Shot[]> {
+async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orders: readonly number[]; problem: string | null; sticker: string | null }[]): Promise<Shot[]> {
   const codes = new Map<string, Codes>(), failed = new Set<string>()
   for (let at = 0; at < photos.length; at += 100) {
     const { data, error } = await supabaseServer().from('events').select('entity_id, detail').eq('entity_type', 'parcel_photo').eq('event', 'parcel.decoded').in('entity_id', photos.slice(at, at + 100).map(photo => photo.id))
@@ -519,7 +531,7 @@ async function shotsOf(photos: readonly { id: string; status: ParcelStatus; orde
       if (typeof detail?.failed === 'string') failed.add(event.entity_id as string)
     }
   }
-  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null, problem: photo.problem,
+  return photos.map(photo => ({ id: photo.id, status: photo.status, orders: photo.orders, codes: codes.get(photo.id) ?? null, problem: photo.problem, sticker: photo.sticker,
     ...(!codes.has(photo.id) && (failed.has(photo.id) || decodingNow.has(photo.id)) ? { unread: true } : {}) }))
 }
 

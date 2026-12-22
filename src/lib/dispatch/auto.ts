@@ -1,4 +1,4 @@
-import { delhiveryProof, dtdcProof, readStates, type Proof, type Trail, type TrailRead } from '@/lib/couriers/proof'
+import { readStates, type Trail, type TrailRead } from '@/lib/couriers/proof'
 import type { CourierId } from '@/lib/couriers/types'
 import { istDay } from '@/lib/flow/day'
 import { numbersOf, type MorningSlip } from '@/lib/flow/morning'
@@ -12,10 +12,12 @@ import { guard } from './push'
 import { scanParcel, type ScanDeps, type ScanOutcome } from './scan'
 import { sameNumber, scanCarrier } from './scan-plan'
 import type { DispatchOrderDetail } from './types'
-import { latePage, type PageFact } from './auto-pages'
+import { beforeScan } from './auto-before'
+import { latePage, PHOTO, type PageFact } from './auto-pages'
 import { newestOf, plainOf } from './auto-plain'
 import { alertOf, boxesAlert, holdNext, KEEP_BACK, keepBack, nextOf, noticedSay } from './auto-words'
 import { idTail } from './hold-notice'
+export { beforeScan, type Before } from './auto-before'
 export { bookedTimes, LATE_HUB_MS, LATE_PICKUP_MS, latePage, LEAVES_FROM, leftFrom, type PageFact } from './auto-pages'
 export { newestOf, plainOf, type Carrying, type Plain } from './auto-plain'
 
@@ -29,10 +31,12 @@ export { newestOf, plainOf, type Carrying, type Plain } from './auto-plain'
  * of it had a page printed after the parcel's own and shortly before the proof (2 h before a pickup scan, 4 h before a later
  * first scan). One order that fails stops the whole parcel (owner, 16 Dec): one alert and an `auto.skipped` event, never a
  * fulfilment.
+ * D229 (the owner, 22 Dec): a parcel's photograph from a TRACKING window proves it left as a pickup scan does; every other check
+ * here is the same.
  * AUTO_FULFIL: off (nothing runs), shadow (desk alerts), pilot (one day of single DTDC X pickups), on.
  */
 export const ACTOR = 'courier scan'
-/** P5's actor, for the day report's count of orders fulfilled from a partner's photo. */
+/** P5's actor, and this job's for a parcel its photograph proves (D229): the day report counts them as by photo. */
 export const PHOTO_ACTOR = 'partner photo'
 export type AutoMode = 'off' | 'shadow' | 'pilot' | 'on'
 export const STATE_KEY = 'auto:last'
@@ -73,7 +77,6 @@ export interface AutoParcel { number: string; courier: CourierId; read: CourierI
  * would send is not the one the job checked. `box_waits`: a box still without a scan 4 hours after another's. `club`, `boxes`:
  * CLUBS_BY_JOB off. */
 export type Reason = 'cancelled' | 'returned' | 'early_proof' | 'courier_mismatch' | 'club' | 'boxes' | 'held' | 'kept' | 'stop' | 'partner' | 'late_page' | 'resent' | 'failed' | 'errors' | 'changed' | 'box_waits'
-const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const shape = (number: string): CourierId | null => (/^X[0-9A-Z]+$/.test(number) ? 'DTDC' : DELHIVERY_WAYBILL.test(number) ? 'Delhivery' : null)
 
 /** The parcels to look at: every live number of a carrying slip that an unsettled row still waits on (its own, its boxes,
@@ -98,36 +101,6 @@ export function parcelsOf(rows: readonly MorningSlip[], settledSince?: string): 
       outside: held.filter(number => number > row.order_number && !riders.includes(number)) })
   }
   return [...out.values()]
-}
-
-/** `boxes`: some boxes are proven and these are not yet (the parcel waits for them); `first`: the first box's scan then. */
-export type Before = { kind: 'scan'; at: number; by: string } | { kind: 'wait'; unknown?: string[]; boxes?: string[]; first?: number } | { kind: 'alert'; reason: Reason; say: string; at?: number; by?: string }
-/** The courier's side, pure: every number of the parcel (its boxes too) read and proven, or why not. `booked`: when each
- * number's booking page printed (epoch ms); the slip row's print stands in for a number booked before the print queue. */
-export function beforeScan(p: AutoParcel, trails: ReadonlyMap<string, Trail>, booked: ReadonlyMap<string, number>): Before {
-  const prove = p.read === 'DTDC' ? dtdcProof : delhiveryProof
-  const found: { number: string; proof: Proof }[] = [], unread: string[] = []
-  for (const number of [p.number, ...p.boxes]) {
-    const trail = trails.get(number)
-    if (trail) found.push({ number, proof: prove(trail, booked.get(number) ?? Date.parse(p.printed)) })
-    else unread.push(number) // not read this run
-  }
-  const alert = (reason: Reason, say: string, proof?: { at?: number; by?: string }): Before => ({ kind: 'alert', reason, say, ...(proof?.at !== undefined && proof.by ? { at: proof.at, by: proof.by } : {}) })
-  for (const { number, proof } of found) {
-    if (proof.proven || proof.why === 'waiting') continue
-    if (proof.why === 'blocked') return /^(cancelled|CN)/.test(proof.by) ? alert('cancelled', `${p.read} shows ${number} as cancelled, but its slip still carries it.`) : alert('returned', `${p.read} shows a return on ${number} (${proof.by}).`)
-    if (proof.why === 'early') return alert('early_proof', `${p.read}'s pickup scan of ${number} (${at(proof.at)}) is older than Loupe's booking of it.`, proof)
-  }
-  // An event Loupe does not know, beside a proof or not: the parcel waits, and one alert a day per type tells it (review 4).
-  const unknown = found.flatMap(({ proof }) => (!proof.proven && proof.why === 'unknown' ? proof.unknown : []))
-  const proven = found.flatMap(({ proof }) => (proof.proven ? [proof] : [])).sort((a, b) => a.at - b.at)
-  const wait: Before = { kind: 'wait', ...(unknown.length ? { unknown } : {}) }
-  if (!proven.length) return wait
-  const first = proven[0]
-  // Every box proven, or it waits: a box unproven, or never read at all (partner round 5), beside a proven one.
-  if (proven.length < found.length || unread.length) return { ...wait, boxes: [...found.filter(({ proof }) => !proof.proven).map(({ number }) => number), ...unread], first: first.at }
-  if (p.mismatch) return alert('courier_mismatch', `Its slip records ${p.courier}, but ${p.number} is a ${p.read} number.`, first)
-  return { kind: 'scan', at: first.at, by: first.by }
 }
 
 /** The engine's answer on reads only, the first write it tried (`send`: it would fulfil the carrying order at once), every
@@ -233,6 +206,8 @@ export interface AutoDeps {
   slips(since: string): Promise<MorningSlip[]>
   /** The earliest print of the page that booked each of these numbers. */
   booked(numbers: readonly string[]): Promise<Map<string, string>>
+  /** When a parcel photograph last showed each of these numbers on its own parcel (D229). Absent: none. */
+  photos?(numbers: readonly string[]): Promise<ReadonlyMap<string, string>>
   /** The printed pages of these orders. */
   pages(orderIds: readonly string[]): Promise<PageFact[]>
   trails: Partial<Record<CourierId, TrailRead>>
@@ -276,13 +251,16 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     if (deps.mode === 'pilot' && last?.decision === 'fulfilled' && p.orders.length === 1 && last.orders?.length === 1 && last.orders[0] === p.order) return true
     return trial && last?.decision === 'done' && last.verdict
   })
-  const booked = new Map([...await deps.booked(found.flatMap(p => [p.number, ...p.boxes]))].map(([number, time]) => [number, Date.parse(time)]))
+  const all = found.flatMap(p => [p.number, ...p.boxes]), times = (of: ReadonlyMap<string, string>) => new Map([...of].map(([number, time]) => [number, Date.parse(time)]))
+  const booked = times(await deps.booked(all))
+  // Not read: the parcels wait for their courier's scan, as before D229.
+  const photos = times(await deps.photos?.(all).catch(cause => { console.error('auto-fulfil: the parcel photos were not read:', cause instanceof Error ? cause.message : String(cause)); return new Map<string, string>() }) ?? new Map())
   const bookedAt = (p: AutoParcel) => booked.get(p.number) ?? Date.parse(p.printed)
   // The longest unread first, and among numbers never asked the oldest booking first, so no parcel is starved when one run
   // cannot read them all (partner round 3, "shared key").
   // Partner round 5: ordered by the last attempt, answered or not, so a number that timed out waits behind the rest.
   const triedAt = (p: AutoParcel) => Date.parse(before[p.number]?.triedAt ?? before[p.number]?.askedAt ?? '') || 0
-  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since) && !judged.includes(p)).sort((a, b) => triedAt(a) - triedAt(b) || bookedAt(a) - bookedAt(b))
+  const parcels = found.filter(p => bookedAt(p) >= Date.parse(since) && !judged.includes(p)).sort((a, b) => Number(photos.has(b.number)) - Number(photos.has(a.number)) || triedAt(a) - triedAt(b) || bookedAt(a) - bookedAt(b))
   const minutes = istMinutes(now), dtdcOpen = minutes >= DTDC_FROM || minutes < MORNING_UNTIL
   /** The trails of a few parcels at a time, so the first proven parcels go while the rest are still to read. */
   const asked = new Set<string>(), answered: Record<CourierId, { asked: number; answered: number }> = { DTDC: { asked: 0, answered: 0 }, Delhivery: { asked: 0, answered: 0 } }
@@ -332,8 +310,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
     const boxWarning = async (waiting: readonly string[], first: number) => {
       if (now.getTime() - first >= BOX_WAIT_MS) await tell(boxesAlert(p, waiting, first), true)
     }
-    const pre = beforeScan(p, trails, booked)
-    if (!trails.has(p.number)) {
+    const pre = beforeScan(p, trails, booked, photos)
+    if (!trails.has(p.number) && pre.kind !== 'scan') {
       // Not read this run; a box of it proven beside it still warns (partner round 6, item 8: the main unread, a box proven).
       const waiting = pre.kind === 'wait' && pre.boxes && pre.first !== undefined ? pre : null
       if (asked.has(p.number)) set('unread', waiting ? { boxes: waiting.boxes } : {}); else keep()
@@ -341,7 +319,7 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       if (waiting) await boxWarning(waiting.boxes!, waiting.first!)
       continue
     }
-    n.read++
+    n[trails.has(p.number) ? 'read' : 'unread']++
     if (pre.kind === 'wait') {
       set('wait', pre.boxes ? { boxes: pre.boxes } : {}); n.waiting++
       if (pre.boxes && pre.first !== undefined) await boxWarning(pre.boxes, pre.first)
@@ -432,7 +410,8 @@ export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome
       // The holds the engine may release at this send: those of the older orders, as the job read them.
       const freed = plain.release.flatMap(order => (dry.orders?.get(order.id)?.fulfillmentOrders ?? []).filter(fo => fo.status === 'ON_HOLD').map(fo => fo.id))
       const sending = pilotSend ? pilotScan(deps.scan, order, p.number) : courierScan(deps.scan, freed)
-      const live = await scanParcel(p.number, ACTOR, heldTo(sending, p.number, p.boxes, already), plain.confirm)
+      const by = pre.by === PHOTO ? PHOTO_ACTOR : ACTOR
+      const live = await scanParcel(p.number, by, heldTo(sending, p.number, p.boxes, already), plain.confirm)
       if (live.bookingStopped) { await skip('stop', live.say, proof); continue }
       if (live.title === 'Changed') { await skip('changed', 'Its orders changed between Loupe\'s check and the send; nothing was sent.', proof); continue }
       if (live.fulfilled > 0) {

@@ -3,7 +3,7 @@ import { fulfilTyped, type TypedDeps } from '@/lib/dispatch/typed'
 import { assignedNumber, liveNumbers } from '@/lib/flow/numbers'
 import { handCourier, numberCancelled, type HandRow } from '@/lib/flow/summary'
 import type { SlipPrintRow, SlipStrip } from '@/lib/slips/types'
-import { pairOf, type Codes, type Pair } from './decode'
+import { codesOf, pairOf, type Codes, type Pair, type StickerKind } from './decode'
 import type { OrderLive, ParcelStatus } from './query'
 
 /**
@@ -11,8 +11,12 @@ import type { OrderLive, ParcelStatus } from './query'
  * and exactly one sticker barcode (an exact pair, `pairOf`) of a D or Tirupati parcel is the number typed on the hand
  * list for that row: it goes through the hand list's own engine (`fulfilTyped`, actor "partner photo"), which checks the
  * orders again on fresh reads and refuses what it must. An X or Delhivery sticker equal to the booked number is
- * confirmed and nothing is sent (the courier's scan fulfils it). Everything else is a line of the one report, for a
- * person, saying what to do. Nothing a model read is ever fulfilled from.
+ * confirmed and nothing is sent from here. Everything else is a line of the one report, for a person, saying what to do.
+ * D229 (the owner, 22 Dec: "keep images as final say, since if there's a image then that parcel has been taken
+ * definitely"): a confirmed X or Delhivery parcel is taken, and the courier-scan job fulfils it at its next run with its own
+ * checks, without waiting for the scan (`auto-before.ts`). A photograph on which one of the two barcodes did not read is
+ * completed (`complete`) from Loupe's booking, or from the order Claude read and Shopify's PIN code confirmed. A D or
+ * Tirupati number only Claude read is still a person's: no booking says it is right.
  * `PHOTO_FULFIL`: off (today's report), shadow (decides and reports, sends nothing), on.
  */
 export type PhotoMode = 'off' | 'shadow' | 'on'
@@ -27,7 +31,11 @@ export const BUDGET_MS = 60_000
  * decoded). */
 export interface Shot { id: string; status: ParcelStatus; orders: readonly number[]; codes: Codes | null; problem: string | null
   /** The barcode reader did not read it in time (or could not): nothing is fulfilled from it, and it is named. */
-  unread?: boolean }
+  unread?: boolean
+  /** The courier number as Claude read it. */
+  sticker?: string | null
+  /** The one barcode that was read, where `complete` added the other. */
+  read?: 'number' | 'order' | 'none' }
 export interface PairFacts {
   slip: SlipPrintRow | null
   /** Shopify now; null when it did not answer (the engine reads again before it sends). */
@@ -42,16 +50,18 @@ export interface PairFacts {
 /** `held`: orders the parcel names that are on hold now; they stay behind, as on the hand list. `waiting`: its orders not
  * In progress yet, not held; they get the same number later, on their own rows. */
 export type Plan = { act: 'fulfil'; orderId: string; travelsWith: string[]; held: string[]; waiting: string[] } | { act: 'booked' } | { act: 'already' } | { act: 'person'; say: string }
-/** `waiting`: X and Delhivery orders on their booked number, not fulfilled yet (the courier's scan fulfils them: normal, not
- * an alarm). `notFulfilled`, `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks,
+/** `taken`: X and Delhivery parcels photographed on their booked number, not fulfilled yet: the job's next run fulfils them
+ * (D229). `waiting`: ones whose photograph does not show the number: the courier's scan fulfils them. `notFulfilled`, `noTracking`, `cancelled`, `unknown`, `twice` and `check` are today's report's own checks,
  * kept. `readerOff`: no photograph of the window was decoded, so nothing was fulfilled from them. */
 export interface PhotoResult {
-  photos: number; filed: number; fulfilled: number; would: string[]; waiting: number[]; already: number; readerOff: boolean
+  photos: number; filed: number; fulfilled: number; would: string[]; taken: number[]; waiting: number[]; already: number; readerOff: boolean
   notFulfilled: number[]; noTracking: number[]; cancelled: number[]; unknown: number[]; twice: number[]; person: string[]
   check: { photos: number; problems: [string, number][] }
   /** Photo id and its line: every photograph a line for a person is about, unless it was a fulfilled pair. It goes back to
    * Find's "To check" with that line, so nothing a person must do lives only in the WhatsApp report. */
   toCheck: [string, string][]
+  /** Photo id and its order: a photograph Claude could not read, whose booked number names its parcel. Filed in Find under it. */
+  toFile: [string, number][]
 }
 
 const name = (n: number) => `Qimati${n}`
@@ -63,7 +73,7 @@ const NO_USE: PairFacts['use'] = { orders: [], slips: [], cancelled: [] }
  * Every photograph of the window that shows an order of the parcel, or its number, must show exactly that parcel: its
  * orders only, and that one number. Null when they all do, else the line for a person. A photograph without an order
  * barcode counts when it shows the number, or when Claude filed it under an order of the parcel (another box of it, or a
- * traveller that left on its own sticker): Claude's reading may stop a fulfilment, never make one.
+ * traveller that left on its own sticker) and `complete` could not make it whole: that stops a fulfilment.
  */
 export function stray(n: string, number: string, box: readonly string[], shots: readonly Shot[], how: { allowed?: ReadonlySet<string>; strict?: boolean } = {}): string | null {
   // `allowed`: the numbers this parcel may show (an X parcel's boxes and re-sends too). Not `strict` (an X or Delhivery
@@ -143,6 +153,42 @@ export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan
   return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith], held: [...f.row.held], waiting: [...f.row.waiting] }
 }
 
+const HAND: Partial<Record<StickerKind, string>> = { D: 'D tracking', Tirupati: 'Tirupati' }
+/** The newest slip of each order. */
+const newestSlips = (slips: readonly SlipPrintRow[]) => new Map([...slips].sort((a, b) => a.printed_at.localeCompare(b.printed_at)).map(slip => [slip.order_number, slip]))
+
+/**
+ * D229: a photograph on which only one of the two barcodes read (or neither), completed where the other is certain; the rest
+ * are left as they are. On the 51 of 18 to 22 Dec with only an X barcode, 50 were the booking of one order and the last a
+ * misread that no order carries; Claude's readings agreed with the barcodes on all 102 stickers and 47 orders.
+ * - An X or Delhivery number Loupe booked: for the order on the photograph (its barcode, or Claude's confirmed reading), or,
+ *   when Claude read no order at all, for the one slip that carries it. A number only Claude read counts too when it is the
+ *   very number booked for that order.
+ * - A D or Tirupati barcode: for the order Claude read and the PIN code confirmed, when that is its slip's courier.
+ */
+async function complete(shots: readonly Shot[], deps: PhotoDeps): Promise<{ shots: Shot[]; toFile: [string, number][] }> {
+  const orderOn = (shot: Shot) => shot.codes?.orders[0] ?? (shot.status === 'matched' ? shot.orders[0] : undefined)
+  const short = shots.filter(({ codes, unread }) => codes && !unread && codes.orders.length < 2 && codes.stickers.length < 2 && !pairOf(codes))
+  if (!short.length) return { shots: [...shots], toFile: [] }
+  const slipOf = newestSlips(await deps.slips([...new Set(short.flatMap(shot => orderOn(shot) ?? []))])), known = new Map<string, Shot>(), toFile: [string, number][] = []
+  await Promise.all(short.map(async shot => {
+    const { orders, stickers } = shot.codes!, sticker = stickers[0] ?? codesOf([shot.sticker ?? '']).stickers[0], named = orderOn(shot), slip = named === undefined ? undefined : slipOf.get(named)
+    if (!sticker) return
+    let order: number | undefined
+    if (sticker.kind === 'X' || sticker.kind === 'Delhivery') {
+      if (slip && bookedOn(slip.strip).has(sticker.number)) order = named
+      else if (stickers.length && !orders.length && !shot.orders.length) {
+        const booked = await deps.typed.liveSlips(sticker.number).catch(() => [])
+        if (booked.length === 1) order = booked[0].order_number
+      }
+    } else if (stickers.length && slip && HAND[sticker.kind] && handCourier(slip.strip) === HAND[sticker.kind]) order = named
+    if (order === undefined) return
+    if (shot.status !== 'matched' && !orders.length) toFile.push([shot.id, order])
+    known.set(shot.id, { ...shot, status: 'matched', orders: shot.orders.length ? shot.orders : [order], codes: { orders: [order], stickers: [sticker] }, read: stickers.length ? 'number' : orders.length ? 'order' : 'none' })
+  }))
+  return { shots: shots.map(shot => known.get(shot.id) ?? shot), toFile }
+}
+
 export interface PhotoDeps {
   /** The hand list's engine and its reads (`typedDeps`), the same the Fulfil button uses. */
   typed: TypedDeps
@@ -151,30 +197,32 @@ export interface PhotoDeps {
   /** Null when Shopify did not answer. */
   live(number: number): Promise<OrderLive | null>
   record(photoIds: readonly string[], detail: Record<string, unknown>): Promise<void>
-  /** `AUTO_FULFIL` is exactly `on` (D217): the courier's scan fulfils an X or Delhivery parcel, so one not fulfilled yet is
-   * waiting for it. Otherwise the desk's scan should have fulfilled it before it left: today's "Not fulfilled in Shopify". */
+  /** `AUTO_FULFIL` is exactly `on` (D217): the job fulfils an X or Delhivery parcel, so one not fulfilled yet is taken (D229) or
+   * waiting for its scan. Otherwise the desk's scan should have fulfilled it before it left: today's "Not fulfilled in Shopify". */
   courierScan: boolean
   now(): number
 }
 
 /** The window's photographs, decided. `on` fulfils through `fulfilTyped`; `shadow` sends nothing and lists what it would.
  * `started`: when `finishWindow` began, for the time budget. */
-export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string, started = deps.now()): Promise<PhotoResult> {
+export async function judgePhotos(given: readonly Shot[], mode: 'shadow' | 'on', deps: PhotoDeps, parcelsUrl: string, started = deps.now()): Promise<PhotoResult> {
+  const { shots, toFile } = await complete(given, deps)
   const single = shots.filter(shot => shot.codes?.orders.length === 1), numbers = [...new Set(single.map(shot => shot.codes!.orders[0]))]
   // Orders Claude filed a photograph under that has no order barcode read: checked as today's report checked them.
   const claude = [...new Set(shots.filter(shot => !shot.codes?.orders.length && shot.status === 'matched').flatMap(shot => shot.orders))]
-  const slipOf = new Map<number, SlipPrintRow>()
-  for (const slip of [...await deps.slips([...new Set([...numbers, ...claude])])].sort((a, b) => a.printed_at.localeCompare(b.printed_at))) slipOf.set(slip.order_number, slip)
+  const slipOf = newestSlips(await deps.slips([...new Set([...numbers, ...claude])]))
   // Shopify for every order a photograph shows or was filed under (today's report asked the same), five at a time.
   const matched = shots.filter(shot => shot.status === 'matched')
   const asked = [...new Set([...numbers, ...matched.flatMap(shot => shot.orders)])]
   const liveOf = new Map<number, OrderLive | null>()
   for (let at = 0; at < asked.length; at += 5) await Promise.all(asked.slice(at, at + 5).map(async n => liveOf.set(n, await deps.live(n).catch(() => null))))
   // One decision per parcel: the same order and sticker on two photographs is one parcel.
-  const pairs = new Map<string, { pair: Pair; ids: string[] }>()
+  const pairs = new Map<string, { pair: Pair; ids: string[]; read?: Shot['read'] }>()
   for (const shot of single) {
     const pair = pairOf(shot.codes!)
-    if (pair) pairs.set(`${pair.order}|${pair.number}`, { pair, ids: [...(pairs.get(`${pair.order}|${pair.number}`)?.ids ?? []), shot.id] })
+    if (!pair) continue
+    const one = pairs.get(`${pair.order}|${pair.number}`)
+    pairs.set(`${pair.order}|${pair.number}`, { pair, ids: [...(one?.ids ?? []), shot.id], read: one && !one.read ? undefined : shot.read })
   }
   const hand = (pair: Pair) => pair.kind === 'D' || pair.kind === 'Tirupati'
   const typeable = (pair: Pair) => { const slip = slipOf.get(pair.order); return !!slip && !!handCourier(slip.strip) }
@@ -183,23 +231,24 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   const rowOf = (n: string) => rows?.find(row => row.orderName === n) ?? null
   const inRowOf = (n: string) => rows?.find(row => [...row.travelsWith, ...row.waiting, ...row.held, ...row.cancelled].includes(n)) ?? null
 
-  const person = new Set<string>(), waiting = new Set<number>(), already = new Set<number>(), would: string[] = []
+  const person = new Set<string>(), taken = new Set<number>(), waiting = new Set<number>(), already = new Set<number>(), would: string[] = []
   const notFulfilled = new Set<number>(), silent = new Set<number>(), toCheck = new Map<string, string>()
   const back = (ids: readonly string[], line: string) => { for (const id of ids) if (!toCheck.has(id)) toCheck.set(id, line) }
-  /** An X or Delhivery parcel on its booked number that Shopify shows unfulfilled (or did not answer for). */
-  const onItsNumber = (order: number) => (deps.courierScan ? waiting : liveOf.get(order) ? notFulfilled : silent).add(order)
+  /** An X or Delhivery parcel on its booked number that Shopify shows unfulfilled (or did not answer for). `shown`: its
+   * photograph shows the number, and that is recorded for the job. */
+  const onItsNumber = (order: number, shown = false) => (deps.courierScan ? (shown ? taken : waiting) : liveOf.get(order) ? notFulfilled : silent).add(order)
   // A cancelled order is named in today's "Cancelled order, but packed" list, never also as a line.
   const say = (order: number, line: string) => { if (!liveOf.get(order)?.cancelled) person.add(line) }
   const done = new Map<string, string>() // order name -> the number this run fulfilled it with (or would have)
   let fulfilled = 0
   // An audit row that fails to write must never turn a known outcome into an error.
   const note = (ids: readonly string[], detail: Record<string, unknown>) => deps.record(ids, { mode, ...detail }).catch(cause => console.error('find: a photo decision was not recorded:', cause instanceof Error ? cause.message : cause))
-  const decide = async ({ pair, ids }: { pair: Pair; ids: string[] }) => {
-    const n = name(pair.order), number = pair.number
+  const decide = async ({ pair, ids, read }: { pair: Pair; ids: string[]; read?: Shot['read'] }) => {
+    const n = name(pair.order), number = pair.number, what = { order: pair.order, kind: pair.kind, number, ...(read ? { read } : {}) }
     let plan: Plan
     try {
       // It travelled in a parcel this run already fulfilled (its photograph was checked with that parcel's).
-      if (done.get(n) === number) { await note(ids, { order: pair.order, kind: pair.kind, number, outcome: 'carried' }); return }
+      if (done.get(n) === number) { await note(ids, { ...what, outcome: 'carried' }); return }
       if (hand(pair) && !rows) plan = { act: 'person', say: `Loupe could not read the hand list, so ${n} was not fulfilled. Type ${number} for it on the hand list.` }
       else {
         const use = hand(pair) ? await numberUse(deps.typed, number) : NO_USE
@@ -217,7 +266,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         stays(plan)
         would.push(`${[n, ...plan.travelsWith].join(' + ')} ${number}`)
         for (const other of [n, ...plan.travelsWith]) done.set(other, number)
-        await note(ids, { order: pair.order, kind: pair.kind, number, outcome: 'would_fulfil', travelsWith: plan.travelsWith })
+        await note(ids, { ...what, outcome: 'would_fulfil', travelsWith: plan.travelsWith })
         return
       }
       if (plan.act === 'fulfil') {
@@ -229,16 +278,16 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
         const left = outcome.lines.filter(line => !line.sent).map(line => line.say)
         const refused = `${n}, ${number}: ${outcome.fulfilled ? `${outcome.say} ${left.join(' ')}` : outcome.say}`
         if (!outcome.ok) { say(pair.order, refused); back(ids, refused) }
-        await note(ids, { order: pair.order, kind: pair.kind, number, outcome: outcome.ok ? 'fulfilled' : 'refused', fulfilled: outcome.fulfilled, say: outcome.say })
+        await note(ids, { ...what, outcome: outcome.ok ? 'fulfilled' : 'refused', fulfilled: outcome.fulfilled, say: outcome.say })
         return
       }
     } catch (cause) {
       plan = { act: 'person', say: `Loupe could not check ${n} (${cause instanceof Error ? cause.message : 'no answer'}), so nothing was sent. Type ${number} for it on the hand list.` }
     }
-    if (plan.act === 'booked') onItsNumber(pair.order) // Shopify had no fulfilment with it when asked (or did not answer)
+    if (plan.act === 'booked') onItsNumber(pair.order, true) // Shopify had no fulfilment with it when asked (or did not answer)
     if (plan.act === 'already') already.add(pair.order)
     if (plan.act === 'person') { say(pair.order, plan.say); back(ids, plan.say) }
-    await note(ids, { order: pair.order, kind: pair.kind, number, outcome: plan.act, ...(plan.act === 'person' ? { say: plan.say } : {}) })
+    await note(ids, { ...what, outcome: plan.act, ...(plan.act === 'person' ? { say: plan.say } : {}) })
   }
   // Rows first, two at a time (each order is in one row only, and a number seen in two rows stops both); then the rest,
   // which may be an order a row's parcel just took.
@@ -269,7 +318,7 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
     if (decided.has(order) || done.has(n) || live?.cancelled) continue
     if (live?.shippedAt) already.add(order)
     else if (slip && scannable(slip.strip)) onItsNumber(order)
-    else line(`${n}: no courier barcode was read from its photo. Read the number on it in Find, then type it on the hand list.`)
+    else line(`${n}: no courier barcode was read from its photo. ${shot.sticker ? `Claude reads ${shot.sticker}. Check it` : 'Read the number on it'} in Find, then type it on the hand list.`)
   }
   if (unread.length) {
     person.add(`${count(unread.length, 'photo')} not read by the barcode reader in time: nothing was fulfilled from ${unread.length === 1 ? 'it. It is' : 'them. They are'} in To check.`)
@@ -295,13 +344,13 @@ export async function judgePhotos(shots: readonly Shot[], mode: 'shadow' | 'on',
   for (const [id, line] of guessed) back([id], line)
   for (const shot of shots) for (const order of ordersOf(shot)) if (notFulfilled.has(order)) back([shot.id], `${name(order)} is not fulfilled in Shopify. ${slipOf.get(order) && scannable(slipOf.get(order)!.strip) ? 'Fulfil it with its booked number on Dispatch.' : 'Read its number on the photo, then type it on the hand list.'}`)
   return {
-    photos: shots.length, filed: matched.length, fulfilled, would, waiting: [...waiting].sort((a, b) => a - b), already: already.size,
+    photos: shots.length, filed: matched.length, fulfilled, would, taken: [...taken].sort((a, b) => a - b), waiting: [...waiting].sort((a, b) => a - b), already: already.size,
     readerOff: shots.length > 0 && shots.every(shot => !shot.codes && !shot.unread), notFulfilled: [...notFulfilled].sort((a, b) => a - b),
     noTracking: sorted(order => own(order) && !!liveOf.get(order)?.shippedAt && !liveOf.get(order)?.tracking.length),
     cancelled: sorted(order => !!liveOf.get(order)?.cancelled),
-    unknown: sorted(order => silent.has(order) || (own(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found))),
+    unknown: sorted(order => silent.has(order) || (own(order) && !taken.has(order) && !waiting.has(order) && (!liveOf.get(order) || !liveOf.get(order)?.found))),
     twice: sorted(order => matched.filter(shot => shot.orders[0] === order).length > 1),
-    person: [...person], check: { photos: shots.filter(shot => shot.status === 'review').length, problems: [...problems] }, toCheck: [...toCheck],
+    person: [...person], check: { photos: shots.filter(shot => shot.status === 'review').length, problems: [...problems] }, toCheck: [...toCheck], toFile,
   }
 }
 
@@ -346,6 +395,7 @@ export function photoReport(result: PhotoResult, mode: 'shadow' | 'on', parcelsU
   // What shadow cannot know: the engine's own checks on fresh reads (hold, payment, edits, the same customer's parcels).
   if (mode === 'shadow' && result.would.length) counts.push('Not checked in a trial: Loupe checks each order again on Shopify only when it sends, so a few of these may still be refused.')
   const flag = (into: string[], title: string, orders: readonly number[]) => { if (orders.length) into.push(`${title} (${orders.length}): ${names(orders)}`) }
+  flag(counts, '🚚 Taken, Loupe fulfils them at its next run', result.taken)
   flag(counts, "⏳ Waiting for the courier's scan", result.waiting)
   flag(counts, '⚠️ *Not fulfilled in Shopify*', result.notFulfilled)
   if (result.already) counts.push(`✔️ Already fulfilled: ${count(result.already, 'order')}`)

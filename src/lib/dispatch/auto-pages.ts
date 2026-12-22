@@ -14,6 +14,8 @@ const at = (ms: number) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asi
  * to pickup scan took up to 1.5 h and more for 21 parcels; a hub inscan as the first proof came up to 3.44 h after it). */
 export const LATE_PICKUP_MS = 2 * 3_600_000
 export const LATE_HUB_MS = 4 * 3_600_000
+/** The proof of a parcel's own photograph (D229), taken as it is handed over: read as a pickup scan is. */
+export const PHOTO = 'photo'
 /** When a parcel can first leave the office, IST minutes: DTDC's van from 15:00, Delhivery's from 10:45, P1's departure window
  * (flow/react.ts, D215), one value for the late-hold guard and this job (lead, 16 Dec, partner round 4). */
 export const LEAVES_FROM: Readonly<Record<CourierId, number>> = { DTDC: DTDC_WINDOW_FROM, Delhivery: DELHIVERY_WINDOW_FROM }
@@ -46,8 +48,8 @@ export function latePage(pages: readonly PageFact[], number: string, orders: rea
   const time = (page: PageFact) => Date.parse(page.printed_at ?? ''), paper = pages.filter(page => page.printed_at && page.batch_id !== null)
   const booking = paper.filter(page => page.booked_number === number).sort((a, b) => time(b) - time(a))[0] // the latest booking (partner round 5)
   const bookedAt = booking ? time(booking) : -Infinity, start = booked ?? (booking ? bookedAt : undefined)
-  const pickup = PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS, from = start === undefined ? Infinity : leftFrom(courier, start)
-  const scan = `${courier}'s ${pickup ? 'pickup scan' : 'first scan'} at ${at(proof.at)}`
+  const photo = proof.by === PHOTO, pickup = photo || PICKUP_SCANS.has(proof.by), window = pickup ? LATE_PICKUP_MS : LATE_HUB_MS, from = start === undefined ? Infinity : leftFrom(courier, start)
+  const scan = `${photo ? "the parcel's photo" : `${courier}'s ${pickup ? 'pickup scan' : 'first scan'}`} at ${at(proof.at)}`
   // Every late order is named (partner round 6, item 4: naming only the first let the second leave unchecked).
   const late = orders.flatMap((order): { name: string; say: string }[] => {
     const mine = pages.filter(page => page.order_id === order.id)
