@@ -48,8 +48,9 @@ export const DELHIVERY_PROOF: ReadonlySet<string> = new Set([
   'UD:DLYLH-136', 'UD:DLYLH-152', 'UD:DLYDC-101', 'UD:S-MAR', 'UD:S-TAT2', 'DL:EOD-38',
 ])
 /** Not proof: every "Manifested" scan is booking-side: `X-UCI` "Manifest uploaded", `FMPUR-101` "Pickup scheduled",
- * `FMEOD-152` "Shipment not ready for pickup", and `DTUP-203` "Package details changed by shipper" (live watch, 16 Dec). */
-export const DELHIVERY_NOT_PROOF: ReadonlySet<string> = new Set(['UD:X-UCI', 'UD:FMPUR-101', 'UD:FMEOD-152', 'UD:DTUP-203'])
+ * `FMEOD-152` "Shipment not ready for pickup", `DTUP-203` "Package details changed by shipper" (live watch, 16 Dec), and
+ * `DTUP-219` "Pincode updated by Addfix" (Qimati10699, 22 Dec, 8 seconds after its booking). */
+export const DELHIVERY_NOT_PROOF: ReadonlySet<string> = new Set(['UD:X-UCI', 'UD:FMPUR-101', 'UD:FMEOD-152', 'UD:DTUP-203', 'UD:DTUP-219'])
 /** The couriers' own pickup scans. A first proof that is any other event (DTDC's hub inscan for 13 of 349 parcels) came
  * 1.75 to 3.44 h after the parcel left the office. */
 export const PICKUP_SCANS: ReadonlySet<string> = new Set(['pickup_completed', 'UD:X-PPOM'])

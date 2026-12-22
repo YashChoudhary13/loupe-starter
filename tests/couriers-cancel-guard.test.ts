@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { couriers } from '@/lib/couriers'
+import { delhiveryProof, delhiveryTrails } from '@/lib/couriers/proof'
 
 // Owner, 22 Dec 2026: a number already in transit is never cancelled (Qimati10567 on DTDC, Qimati9171 on Delhivery). The guard
 // sits in the courier's own cancel, so no caller can skip it. Invented numbers.
@@ -34,5 +35,10 @@ describe('a cancel reaches the courier only on a clear pre-pickup trail', () => 
     ['Delhivery', 'in transit (9171)', dlv('UD', 'In Transit', 'UD:X-UCI', 'UD:X-PPOM', 'UD:X-PIOM'), false],
     ['Delhivery', 'not read', null, false],
     ['Delhivery', 'only booked', dlv('UD', 'Manifested', 'UD:X-UCI'), true],
+    ['Delhivery', 'only booked, its pincode corrected by Delhivery (10699)', dlv('UD', 'Manifested', 'UD:X-UCI', 'UD:DTUP-219', 'UD:FMEOD-152'), true],
+    ['Delhivery', 'collected after that correction', dlv('UD', 'In Transit', 'UD:X-UCI', 'UD:DTUP-219', 'UD:X-PPOM'), false],
   ] as const)('%s, %s: %#', async (courier, _what, trail, goes) => { expect(await sends(courier, trail)).toBe(goes) })
+})
+it('10699: a pincode corrected at booking does not stop the order going out on its pickup scan', () => {
+  expect(delhiveryProof(delhiveryTrails(dlv('UD', 'In Transit', 'UD:X-UCI', 'UD:DTUP-219', 'UD:X-PPOM')).get(W)!, 0)).toMatchObject({ proven: true, by: 'UD:X-PPOM' })
 })
