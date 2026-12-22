@@ -12,7 +12,7 @@ const ADDRESS = 'name phone address1 address2 city provinceCode zip country coun
 /** One order as the slips read it; the watcher (E, D192) reads the same fragment with its own fields added, then `toOrder`.
  * `customer { … }` needs read_customers, which the owner added to the Loupe app on 2026-10-10 (D146). */
 export const ORDER = `id name createdAt cancelledAt note tags email phone displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount } }
-  customer { id tags displayName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
+  customer { id tags displayName packingNote: metafield(namespace: "loupe", key: "packing_note") { value } defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
   shippingAddress { ${ADDRESS} } billingAddress { ${ADDRESS} }
   fulfillmentOrders(first: 10) { pageInfo { hasNextPage } nodes { id status fulfillmentHolds { reason reasonNotes } } }
   lineItems(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${LINE} } }`
@@ -24,7 +24,7 @@ type RawAddress = Omit<SlipAddress, 'countryCode'> & { countryCodeV2?: string | 
 export interface RawOrder {
   id: string; name: string; createdAt: string; cancelledAt: string | null; note: string | null; tags: string[]; email: string | null; phone: string | null
   displayFinancialStatus: string; displayFulfillmentStatus: string; currentTotalPriceSet: { shopMoney: { amount: string } }
-  customer: { id: string; tags?: string[]; displayName: string | null; defaultEmailAddress: { emailAddress: string | null } | null; defaultPhoneNumber: { phoneNumber: string | null } | null } | null
+  customer: { id: string; tags?: string[]; displayName: string | null; packingNote?: { value: string } | null; defaultEmailAddress: { emailAddress: string | null } | null; defaultPhoneNumber: { phoneNumber: string | null } | null } | null
   shippingAddress: RawAddress | null; billingAddress: RawAddress | null
   fulfillmentOrders: { pageInfo?: { hasNextPage: boolean }; nodes: { id: string; status: string; fulfillmentHolds: { reason: string; reasonNotes: string | null }[] | null }[] }
   lineItems: RawLines
@@ -43,6 +43,7 @@ export function toOrder(raw: RawOrder, lines: RawLine[] = raw.lineItems.nodes): 
     id: raw.id, name: raw.name, createdAt: raw.createdAt, cancelledAt: raw.cancelledAt ?? null, note: raw.note, tags: raw.tags ?? [], email: raw.email, phone: raw.phone,
     financialStatus: raw.displayFinancialStatus, fulfillmentStatus: raw.displayFulfillmentStatus, total: Number(raw.currentTotalPriceSet?.shopMoney?.amount ?? 0),
     customer: raw.customer ? { id: raw.customer.id, ...(raw.customer.tags?.length ? { tags: courierTags(raw.customer.tags) } : {}), displayName: raw.customer.displayName, email: raw.customer.defaultEmailAddress?.emailAddress ?? null, phone: raw.customer.defaultPhoneNumber?.phoneNumber ?? null } : null,
+    ...(raw.customer?.packingNote?.value.trim() ? { customerNote: raw.customer.packingNote.value.trim() } : {}),
     shippingAddress: address(raw.shippingAddress), billingAddress: address(raw.billingAddress),
     fulfillmentOrders: raw.fulfillmentOrders.nodes.map(fulfillmentOrder), fulfillmentOrdersComplete: !raw.fulfillmentOrders.pageInfo?.hasNextPage, lines: lines.map(line),
   }

@@ -8,13 +8,12 @@ import { personKey } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { cancelledSlips, liveSlips, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
 import type { SlipPrintRow } from '@/lib/slips/types'
-import { supabaseServer } from '@/lib/supabase/server'
 import { normalizeTracking, parseCarrier } from './carrier'
 import { HAND_RULES, wrongNumber } from './hand-number'
 import { extraSlips } from './scan-slips'
 import type { PushExpectation, PushResult } from './push'
 import type { ScanParcelRow } from './scan'
-import { discardParcel, groupOrder, parcelRowsOf, stageTracking, supabasePushStore } from './store'
+import { discardParcel, groupOrder, ordersWith, parcelRowsOf, stageTracking, supabasePushStore } from './store'
 import type { ParcelRow } from './types'
 
 /**
@@ -141,16 +140,6 @@ async function takeBack(orderId: string, number: string, by: string, deps: Typed
 
 // --- Supabase -------------------------------------------------------------------------------------------------------
 
-async function ordersWith(number: string): Promise<{ order_id: string; order_name: string }[]> {
-  const db = supabaseServer(), shop = new ShopifyClient().config.storeDomain, failed = 'Dispatch could not be read. Reload and try again.'
-  const parcels = await db.from('dispatch_parcels').select('id').eq('shop_domain', shop).eq('tracking_number', number).limit(50)
-  if (parcels.error) throw new Error(failed)
-  const ids = (parcels.data ?? []).map(row => row.id as string)
-  if (!ids.length) return []
-  const rows = await db.from('dispatch_parcel_orders').select('order_id,order_name').in('parcel_id', ids)
-  if (rows.error) throw new Error(failed)
-  return (rows.data ?? []) as { order_id: string; order_name: string }[]
-}
 /** `push` is `pushParcel` with its Shopify wiring, from the action. */
 export const typedDeps = (push: TypedDeps['push']): TypedDeps => ({
   // A further box's number and a re-send's are numbers Loupe booked too (D199): never typed for another parcel.

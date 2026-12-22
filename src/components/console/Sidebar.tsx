@@ -38,7 +38,7 @@ const ITEMS: readonly { key: SectionKey; href: SectionHref; label: string; icon:
   { key: 'qc', href: '/qc', label: 'Order QC', icon: <ListIcon /> },
   { key: 'dispatch', href: '/dispatch', label: 'Dispatch', icon: <ListIcon /> },
   { key: 'print', href: '/dispatch/print', label: 'Print slips', icon: <ListIcon /> },
-  { key: 'customers', href: '/dispatch/customers', label: 'Customer couriers', icon: <ListIcon /> },
+  { key: 'customers', href: '/dispatch/customers', label: 'Special customers', icon: <ListIcon /> },
 ]
 
 export function Sidebar({

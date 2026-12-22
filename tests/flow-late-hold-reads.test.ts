@@ -8,6 +8,12 @@ type Row = Record<string, unknown>
 const db = vi.hoisted(() => ({ tables: { slip_prints: [] as Record<string, unknown>[], slip_pages: [] as Record<string, unknown>[], number_cancels: [] as Record<string, unknown>[] } as Record<string, Record<string, unknown>[]>, reads: [] as string[] }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'shop' } } }))
+/** What Shopify shows on the order: its live fulfilments, or an error. */
+const shopify = vi.hoisted(() => ({ on: '', sent: [] as string[], status: 'SUCCESS', down: false }))
+vi.mock('@/lib/shopify/dispatch-orders', () => ({ readDispatchOrder: async (_: unknown, id: string) => {
+  if (shopify.down) throw new Error('Shopify timed out.')
+  return { id, name: 'Qimati9801', fulfillments: (id === shopify.on ? shopify.sent : []).map(number => ({ id: 'f1', status: shopify.status, tracking: [{ company: 'DTDC', number }] })) }
+} }))
 const alerts = vi.hoisted(() => [] as { kind: string; key: string; headline: string; lines?: readonly string[] }[])
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: async (input: { kind: string; key: string; headline: string }) => { alerts.push(input); return 'raised' } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: async (fn: string, args: Record<string, unknown> = {}) => {
@@ -43,6 +49,8 @@ const gid = (n: number) => `gid://shopify/Order/${n}`
 const client = { config: { storeDomain: 'shop' } } as unknown as ShopifyClient
 const deps = () => supabaseWatchDeps(client, async () => 'raised')
 beforeEach(() => {
+  Object.assign(shopify, { on: gid(9801), sent: [], status: 'SUCCESS', down: false })
+  db.tables.dispatch_parcels = []; db.tables.dispatch_parcel_orders = []
   db.tables.events = []; db.tables.order_flow_state = []
   db.reads.length = 0
   db.tables.number_cancels = []
@@ -199,6 +207,25 @@ describe('D215 seam C: every automatic cancel passes requestCancel, which holds 
     vi.stubEnv('AUTO_FULFIL', 'shadow'); db.reads.length = 0
     expect(await ask('X100')).toBe('unread')
     expect(db.reads).not.toContain('rpc:flow_request_cancel')
+  })
+  it('sent in Shopify but not yet scanned by the courier is not cancelled, and nor is anything while Shopify is down; a fulfilment a person cancelled no longer counts (Qimati10583)', async () => {
+    vi.stubEnv('AUTO_FULFIL', 'on')
+    at('2026-12-08T03:35:00Z') // 09:05 IST
+    dtdc({ status: 'softdata_upload', events: [{ type: 'softdata_upload', event_time: Date.parse('2026-12-07T05:10:00Z') }] })
+    shopify.sent = ['X100']
+    for (const reason of ['address', 'cancelled'] as const) expect(await ask('X100', reason)).toBe('unread')
+    expect(alerts[0]).toMatchObject({ key: 'cancel_failed:DTDC:X100:sent', headline: 'Qimati9801 was already sent with DTDC X100; nothing was cancelled.' })
+    shopify.down = true
+    expect(await ask('X100')).toBe('unread')
+    expect(alerts.at(-1)).toMatchObject({ headline: 'Shopify could not be read for Qimati9801; nothing was cancelled.' })
+    expect(rpcs()).toEqual([]); expect(db.tables.slip_prints[0].strip).toMatchObject({ tracking: { number: 'X100' } })
+    // A club: the number went out on another order, not on the one that changed.
+    Object.assign(shopify, { down: false, on: gid(9700) })
+    db.tables.dispatch_parcels = [{ id: 'p1', shop_domain: 'shop', tracking_number: 'X100' }]
+    db.tables.dispatch_parcel_orders = [{ parcel_id: 'p1', order_id: gid(9700), order_name: 'Qimati9700' }]
+    expect(await ask('X100')).toBe('unread'); expect(rpcs()).toEqual([])
+    shopify.status = 'CANCELLED'
+    expect(await ask('X100')).toBe('requested')
   })
   it('from 09:00 the courier is asked first: unproven goes on; proven is kept and told; not read waits', async () => {
     vi.stubEnv('AUTO_FULFIL', 'on')

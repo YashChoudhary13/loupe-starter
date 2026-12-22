@@ -122,7 +122,7 @@ export function dayReport(f: ReportFacts): { headline: string; lines: string[] }
   if (!lines.length) lines.push('Nothing was fulfilled today and nothing waits.')
   const date = new Date(`${f.day}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
   if (f.mode === 'pilot') return { headline: `DTDC X pilot · ${date} · ${total('courier')} orders fulfilled automatically.`, lines }
-  return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
+  return { headline: f.mode === 'on' ? `Day report ${date}: ${total('courier')} orders fulfilled from the courier's scan${total('photo') ? ` and ${total('photo')} from the parcel photos` : ''}.` : `Day report ${date} (trial): the courier's scan would have fulfilled ${total('would')} orders.`, lines }
 }
 
 export type ReportChannel = 'owner' | 'team'
@@ -142,6 +142,8 @@ export interface ReportDeps {
 }
 /** A channel that took the report, or never will (not set up, refused for good); `waiting` goes again at the next run. */
 const CHANNELS: Readonly<Record<Exclude<AutoMode, 'off'>, readonly ReportChannel[]>> = { shadow: ['owner', 'team'], pilot: ['owner', 'team'], on: ['owner', 'team'] }
+/** D230: the job fulfils until 23:50 now, so each report counts from the last one (21:05 the evening before), and none is left out. */
+const AFTER_REPORT_MS = (24 * 60 - (21 * 60 + 5)) * 60_000
 /** 21:05 IST, and 21:20 for a channel that did not take it; unless fulfilment checks are off. `auto:report:<day>` keeps each channel's
  * outcome, written after the send (review 7). */
 export async function sendDayReport(now: Date, deps: ReportDeps): Promise<Record<string, unknown>> {
@@ -151,7 +153,7 @@ export async function sendDayReport(now: Date, deps: ReportDeps): Promise<Record
   const due = CHANNELS[deps.mode].filter(channel => before[channel] !== 'sent' && !(channel === 'owner' && before.owner === 'off'))
   if (!due.length) return { mode: deps.mode, day, sent: 'already' }
   const since = new Date(`${day}T00:00:00+05:30`).toISOString()
-  const [events, state, held, alerts] = await Promise.all([deps.events(since), deps.state(STATE_KEY), deps.held(day), deps.alerts(since)])
+  const [events, state, held, alerts] = await Promise.all([deps.events(new Date(Date.parse(since) - AFTER_REPORT_MS).toISOString()), deps.state(STATE_KEY), deps.held(day), deps.alerts(since)])
   const report = dayReport({ day, mode: deps.mode, now, events, state: state as Partial<AutoState> | null, held, alerts })
   const channels = { ...before, ...await deps.send(report, `day_report:${day}`, due) }
   await deps.save(key, { at: now.toISOString(), channels })

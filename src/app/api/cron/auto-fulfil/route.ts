@@ -4,7 +4,7 @@ import { createCronPostHandler } from '@/lib/cron/handler'
 export const runtime = 'nodejs'
 export const maxDuration = 300
 
-/** D217: every 10 minutes 11:30 to 21:00 IST and at 09:10. Fulfils, through the scan engine, the parcels Loupe booked that
+/** D217: every 10 minutes 09:30 to 23:50 IST (D230) and at 08:50. Fulfils, through the scan engine, the parcels Loupe booked that
  * their courier proved picked up; anything not plain is an alert. AUTO_FULFIL off: nothing is read. A doubled call is
  * safe (one fulfilment per order per number, keyed alerts). */
 const handlePost = createCronPostHandler({

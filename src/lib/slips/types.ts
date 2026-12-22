@@ -16,6 +16,8 @@ export interface SlipOrder {
   cancelledAt?: string | null
   financialStatus: string; fulfillmentStatus: string; total: number
   customer: { id: string | null; tags?: readonly string[]; displayName: string | null; email: string | null; phone: string | null } | null
+  /** D230: the note saved for this customer on Special customers; printed on every slip of theirs. */
+  customerNote?: string
   shippingAddress: SlipAddress | null; billingAddress: SlipAddress | null
   fulfillmentOrders: SlipFulfillmentOrder[]; lines: SlipLine[]
   /** S7: false when Shopify has more fulfilment orders than the read takes (10), so a hold may be unseen; absent on fixtures. */

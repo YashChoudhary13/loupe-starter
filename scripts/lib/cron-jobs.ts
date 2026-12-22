@@ -108,17 +108,18 @@ export const JOBS: readonly CronJob[] = [
     timeoutMilliseconds: 60_000,
   },
   {
-    // D217: fulfilment from the courier's scan, every 10 minutes 11:30 to 20:20 Asia/Kolkata (AUTO_FULFIL off: nothing).
-    // A run stops starting parcels after 270 s, so two runs never meet.
+    // D217: fulfilment from the courier's scan, every 10 minutes (AUTO_FULFIL off: nothing). A run stops starting parcels after
+    // 270 s, so two runs never meet. D230: 09:30 to 23:20 Asia/Kolkata, not 11:30 to 20:20: parcel photographs fulfil too, and
+    // they come at any hour, so none waits for the next morning.
     name: 'loupe-auto-fulfil',
-    schedule: '*/10 6-14 * * *',
+    schedule: '*/10 4-17 * * *',
     path: '/api/cron/auto-fulfil',
     timeoutMilliseconds: 295_000,
   },
   {
-    // D217: the same, 20:30 to 21:00 Asia/Kolkata (cron cannot end the line above at half past).
+    // The same, 23:30 to 23:50 Asia/Kolkata: the last run before the midnight report.
     name: 'loupe-auto-fulfil-evening',
-    schedule: '0-30/10 15 * * *',
+    schedule: '0-20/10 18 * * *',
     path: '/api/cron/auto-fulfil',
     timeoutMilliseconds: 295_000,
   },
@@ -143,6 +144,27 @@ export const JOBS: readonly CronJob[] = [
     schedule: '50 15 * * *',
     path: '/api/cron/day-report',
     timeoutMilliseconds: 60_000,
+  },
+  {
+    // D230: 23:55 Asia/Kolkata, the parcels not picked up today, to the team and the owner (AUTO_FULFIL not `on`: nothing).
+    name: 'loupe-night-check',
+    schedule: '25 18 * * *',
+    path: '/api/cron/night-check',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D215: 10:30 Asia/Kolkata, Delhivery's last check before its pickup, on paper (AUTO_FULFIL not `on`: nothing).
+    name: 'loupe-last-check-delhivery',
+    schedule: '0 5 * * *',
+    path: '/api/cron/last-check',
+    timeoutMilliseconds: 295_000,
+  },
+  {
+    // D215: 15:15 Asia/Kolkata, DTDC's last check before its pickup, on paper (AUTO_FULFIL not `on`: nothing).
+    name: 'loupe-last-check-dtdc',
+    schedule: '45 9 * * *',
+    path: '/api/cron/last-check',
+    timeoutMilliseconds: 295_000,
   },
 ]
 

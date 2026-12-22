@@ -27,7 +27,66 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
-## 2026-12-22 — D228: held boxes are brought before a club passes, and CLUB prints with its orders (branch `claude/courier-customers`, not deployed)
+## 2026-12-22 — D230: photographs name their own parcel, a midnight report, special customers (on main 2026-12-23, owner: "Put it live")
+
+**Goal this session:** the owner's points after the first automatic day: no page of 90 photos, fulfil as the photos arrive, a midnight report of what was not
+picked up, and customers' special cases saved. The branch also carries `claude/full-live` and D229.
+
+**Built:**
+- `find/decode.ts` → eight more passes (sharpened, turned) for a photograph without an exact pair.
+- `find/address.ts`, `address-store.ts` → the order from the name, phone number and PIN code; used by both readers (`server.ts` `judge`).
+- `find/reader.ts`, `deploy/agent-runner/parcel-runner.py` → where the order number is on a labelled slip; name and phone read; `claude.log` keeps no readings.
+- `find/server.ts` `claimWindow` → a window waits for its own barcodes; `listParcels` → the last two days, the rest behind a link.
+- `find/settle.ts`, `flow/night.ts`, `flow/night-store.ts`, `api/cron/night-check` → the nightly filing and the midnight report.
+- `scripts/lib/cron-jobs.ts` → the job from 09:30 to 23:50 IST, the report at 23:55. `auto-report.ts` → counts from the last report.
+- `shopify/courier-customers.ts`, `dispatch/customers`, `CustomerCouriers.tsx`, `slip-orders.ts`, `slips/render.ts` → Special customers and the packing note.
+
+**Verified:**
+- The 23 real photographs of 21 and 22 Dec left "To check": the new passes read 11 more barcodes; Claude's readings with the new prompt, matched by address alone on
+  the live orders, gave the right order for 23 of 23 (one whose number was misread, 10634 for 10624, and 10691 and 10608, whose number was not read).
+- The midnight check on live data, every write blocked: 106 parcels, one told, 10615 ("Packed but still in the office"), 76 s. The nightly filing: 86 of the 91
+  waiting photographs would be filed, 5 stay.
+- Shopify took the order query with the note, 50 orders a page.
+- Whole suite: only the 23 files and the webhook HMAC pair that failed before; tsc, eslint and the production build clean.
+
+**Not finished / known broken:**
+- Way back: `scripts/rollback.sh 77ed326` on server 3, then `git revert -m 1` of the merge; the older release has no night-check route, so run its `cron-install.sh` too.
+- After the release: `scripts/cron-install.sh` on server 3 (the new hours and the report do not run without it) and the new `parcel-runner.py` on the
+  Canada server (without it no name or phone number is read, and the address is not compared).
+- The report is a line of at most 400 characters a message (the WhatsApp template); a long list goes as several.
+
+**Surprises:** 10691's slip printed before a courier was chosen, so its record names none; the first version of the match refused its Tirupati sticker.
+
+**Next session should start with:** the first midnight report after the release, and the first tracking window's "To check".
+
+## 2026-12-22 — D229: a parcel's photograph has the final say (branch `claude/photo-final`, not deployed)
+
+**Goal this session:** the owner's rule: a photographed parcel has been taken, so its orders are fulfilled without waiting for the courier's scan.
+
+**Built:**
+- `dispatch/auto-before.ts` (moved out of `auto.ts`), `auto-pages.ts`, `auto-store.ts` `photos` → the 10-minute job takes a photograph on the booked
+  number as proof that the parcel left, and fulfils it as "partner photo".
+- `find/photos.ts` `complete` → one readable barcode names the parcel where Loupe's booking, or Claude's confirmed reading, gives the other;
+  the report says "Taken, Loupe fulfils them at its next run", and shows a number only Claude read.
+- `find/server.ts` `fileByNumber` → a photograph Claude could not read is filed in Find under the order its number names.
+- `auto-report.ts` → the evening note's headline counts the orders from the photographs too.
+
+**Verified:**
+- New tests failed first (14 of 19), then passed: `dispatch-auto-photo` (11), `find-photos-final` (8), one more in `find-window-photos`.
+- The 301 real photographs of 18 to 22 Dec replayed through the rule, sending nothing: 242 parcels taken, none on a number that is not its
+  booking; the 22 Dec window gives all five open X parcels and 10714; 10691's number is shown for a person.
+- The new events query answered on the live database (read only).
+- Whole suite on top of main 77ed326: 3296 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as before; tsc, eslint and the production build clean.
+
+**Not finished / known broken:**
+- Not deployed. No migration, no new setting.
+- A photograph after 21:00 is fulfilled at 08:50. A D or Tirupati number that only Claude could read is still typed by a person.
+
+**Surprises:** two orders of 21 Dec (10616, 10681) left in two boxes with a D number each; Shopify has one number for each. The rule leaves such a parcel to a person.
+
+**Next session should start with:** the first tracking window after the deploy: its "Taken" line, then the job's run after it.
+
+## 2026-12-22 — D228: held boxes are brought before a club passes, and CLUB prints with its orders (live since 22 Dec 17:18 IST, 77ed326)
 
 **Goal this session:** find why Qimati10182 was fulfilled while its box was still on the hold shelf, and why CLUB slips print without order
 numbers; fix both.
@@ -45,14 +104,14 @@ numbers; fix both.
   slip's order number opened it, also after a reload; then green, "Pack them in one parcel."
 
 **Not finished / known broken:**
-- Not deployed. No migration, no new setting. After the deploy the office PC's Print slips page is reloaded once.
+- No migration, no new setting.
 - The hand-over scan does not ask whether the box was brought: an order checked with "Open alone" can still pass without its club.
 
 **Surprises:** the twin's Order QC could not open since QC asks for `requiresShipping`; added to its pretend Shopify.
 
 **Next session should start with:** the first club with a held order after the deploy.
 
-## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (branch `claude/courier-customers`, not deployed)
+## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (live since 22 Dec 17:18 IST)
 
 **Goal this session:** find why Qimati10715 printed without a label and stop it, add the owner's rule for Mizoram, Assam and Nagaland,
 and give the customer courier exceptions a screen.

@@ -6,7 +6,7 @@ import { order } from './helpers/print-world'
 
 const db = vi.hoisted(() => ({ alert: vi.fn(), rpc: vi.fn(), insert: vi.fn(), from: vi.fn(), read: vi.fn() }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: db.alert }))
-vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
+vi.mock('@/lib/flow/custody', () => ({ sentInShopify: async () => false, custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class {
   config = { storeDomain: 'test' }

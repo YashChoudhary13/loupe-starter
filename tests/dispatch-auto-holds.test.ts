@@ -75,6 +75,33 @@ describe('D217: an older order held after print', () => {
     expect(s.w.calls).toEqual(why === 'failed' ? ['release fo1', 'fulfil fo1'] : ['release fo1'])
     expect(s.alertCalls[0].lines?.[0]).toContain("Qimati1's hold was released, but it was not fulfilled")
   })
+  it.each(['refunded', 'cancelled', 'address'])('an older held order %s just before its release: its hold is never lifted and one alert names it', async why => {
+    const s = club(), order = s.w.shop.get(gid(1))!, fulfil = s.w.deps.fulfil
+    // The newest order goes first; Shopify changes the older one before its hold is touched.
+    s.w.deps.fulfil = async input => {
+      const sent = await fulfil(input)
+      if (why === 'refunded') order.financialStatus = 'REFUNDED'
+      if (why === 'cancelled') order.cancelledAt = NOW.toISOString()
+      if (why === 'address') order.shippingAddress = { ...order.shippingAddress!, zip: '313001' }
+      return sent
+    }
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 1, skipped: 1, alerts: { raised: 1 } })
+    expect(s.w.calls).toEqual(['fulfil fo2'])
+    expect(s.alertCalls[0].lines?.[0]).toContain('Qimati1')
+  })
+  it('the newest order was fulfilled with this number and then refunded: the older ones wait for a person, no hold is lifted', async () => {
+    const s = club(), sent = { fulfillments: [{ id: 'f2', status: 'SUCCESS', tracking: [{ company: 'DTDC', number: X }] }], fulfillmentStatus: 'FULFILLED' }
+    s.w.shop.set(gid(2), shopOrder(2, 'CLOSED', { ...sent, financialStatus: 'REFUNDED' }))
+    expect(await autoFulfil(NOW, s.deps)).toMatchObject({ fulfilled: 0, skipped: 1, alerts: { raised: 1 } })
+    expect(s.w.calls).toEqual([])
+    expect(s.alertCalls[0].lines?.[0]).toContain('Qimati2 is refunded')
+    // Still paid: the older one goes. Nothing left to send: no alert about the refund.
+    const paid = club(); paid.w.shop.set(gid(2), shopOrder(2, 'CLOSED', sent))
+    expect(await autoFulfil(NOW, paid.deps)).toMatchObject({ fulfilled: 1, skipped: 0 })
+    const all = club(); all.w.shop.set(gid(2), shopOrder(2, 'CLOSED', { ...sent, financialStatus: 'REFUNDED' })); all.w.shop.set(gid(1), shopOrder(1, 'CLOSED', { ...sent, fulfillments: [{ ...sent.fulfillments[0], id: 'f1' }] }))
+    expect(await autoFulfil(NOW, all.deps)).toMatchObject({ fulfilled: 0, skipped: 0, done: 1 })
+    expect(all.alertCalls).toEqual([])
+  })
   it.each([1, 2])('an unpaid older order, even on hold, stops the parcel for payment (carrier %i)', async carrying => {
     for (const status of ['ON_HOLD', 'IN_PROGRESS']) {
       const s = club(carrying)

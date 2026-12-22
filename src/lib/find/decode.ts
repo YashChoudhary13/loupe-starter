@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import sharp from 'sharp'
+import sharp, { type Sharp } from 'sharp'
 
 /**
  * D218 (P5): every barcode in a parcel photograph, and what each one is. The delivery partner photographs each parcel:
@@ -44,6 +44,13 @@ export const pairOf = (codes: Codes): Pair | null => (codes.orders.length === 1 
 // --- the decoder ------------------------------------------------------------------------------------------------------
 
 const PASSES = [0, 90, 180, 270].flatMap(turn => [1, 2].flatMap(scale => [false, true].map(contrast => ({ turn, scale, contrast }))))
+/** D230: tried in turn, only on a photograph whose first passes gave no exact pair, until they do. On the 23 photographs of 21
+ * and 22 Dec 2026 left "To check" they read 11 more barcodes, all right: faint print under shiny tape needs sharpening, and a
+ * sticker put on at a slant (Qimati10691's) a turn of a few degrees, which the decoder's own rotation does not try. */
+const HARD: readonly { turn: number; scale: number; sharp?: true }[] = [
+  { turn: 0, scale: 1, sharp: true }, { turn: 0, scale: 1.5, sharp: true }, { turn: 6, scale: 1.5, sharp: true }, { turn: -6, scale: 1.5, sharp: true },
+  { turn: 6, scale: 2 }, { turn: -6, scale: 2 }, { turn: 12, scale: 1.5 }, { turn: -12, scale: 1.5 },
+]
 /** A larger photograph is shrunk to this long edge first, so the doubled pass stays near 4000 px. */
 const LONG_EDGE = 2000
 
@@ -69,12 +76,21 @@ export async function decodeBarcodes(image: Buffer): Promise<string[]> {
   const { readBarcodes } = await decoder()
   const base = await sharp(image).rotate().resize({ width: LONG_EDGE, height: LONG_EDGE, fit: 'inside', withoutEnlargement: true }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true })
   const found = new Set<string>()
-  for (const pass of PASSES) {
-    let picture = sharp(base.data, { raw: { width: base.info.width, height: base.info.height, channels: 1 } }).rotate(pass.turn)
-    if (pass.scale !== 1) picture = picture.resize({ width: (pass.turn % 180 ? base.info.height : base.info.width) * pass.scale, kernel: 'lanczos3' })
-    if (pass.contrast) picture = picture.normalise()
+  const read = async (picture: Sharp) => {
     const { data, info } = await picture.toColourspace('b-w').raw().toBuffer({ resolveWithObject: true })
-    for (const read of await readBarcodes(pgm(data, info.width, info.height), { formats: ['Code128'], tryInvert: false })) if (read.text.trim()) found.add(read.text.trim())
+    for (const code of await readBarcodes(pgm(data, info.width, info.height), { formats: ['Code128'], tryInvert: false })) if (code.text.trim()) found.add(code.text.trim())
+  }
+  const grey = (data: Buffer, { width, height }: { width: number; height: number }) => sharp(data, { raw: { width, height, channels: 1 } })
+  for (const pass of PASSES) {
+    let picture = grey(base.data, base.info).rotate(pass.turn)
+    if (pass.scale !== 1) picture = picture.resize({ width: (pass.turn % 180 ? base.info.height : base.info.width) * pass.scale, kernel: 'lanczos3' })
+    await read(pass.contrast ? picture.normalise() : picture)
+  }
+  for (const pass of HARD) {
+    if (pairOf(codesOf([...found]))) break
+    const turned = pass.turn ? await grey(base.data, base.info).rotate(pass.turn, { background: '#fff' }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true }) : base
+    const picture = grey(turned.data, turned.info).resize({ width: Math.round(turned.info.width * pass.scale), kernel: 'lanczos3' })
+    await read(pass.sharp ? picture.sharpen({ sigma: 1.5 }) : picture)
   }
   return [...found]
 }

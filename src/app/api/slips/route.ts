@@ -7,7 +7,8 @@ import { isOwnOrigin } from '@/lib/faces/server'
 import { raiseAlert } from '@/lib/flow/alerts'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
-import { listOpenOrders, readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { listForPrint } from '@/lib/shopify/saved-address'
+import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
 import { carrierLookup, delhiveryCheck } from '@/lib/slips/carrier'
 import { decideParcel } from '@/lib/slips/club'
 import { phoneDigits } from '@/lib/slips/plan'
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
     const client = new ShopifyClient()
     const outcome = await printSlips(by, fromNumber, {
       ...(onlyNumber === null && request.headers.get('x-loupe-auto') === '1' ? { autoBufferMin: serverEnv.printBufferMin } : {}),
-      store: supabasePrintStore(), listOpenOrders: () => listOpenOrders(client), readOrders: ids => readOrders(client, ids),
+      store: supabasePrintStore(), listOpenOrders: () => listForPrint(client), readOrders: ids => readOrders(client, ids),
       reportProgress: (id, note) => reportProgress(client, id, note).then(() => undefined),
       carrierFor: carrierLookup(serverEnv.delhiveryApiKey), delhiveryServes: pin => delhiveryCheck(pin, serverEnv.delhiveryApiKey),
       delhiveryPhones: new Set(serverEnv.delhiveryPhones.split(',').map(phone => phoneDigits(phone)).filter((phone): phone is string => !!phone)),

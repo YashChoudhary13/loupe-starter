@@ -120,6 +120,12 @@ export function ParcelsScreen({ initial }: { initial: ParcelLists }) {
           </div>
         )}
 
+        {initial.older > 0 && (
+          <p className="px-1 text-[12.5px] text-ink-soft">
+            {initial.older} older {initial.older === 1 ? 'photo has' : 'photos have'} no order number yet. <Link href="/find/parcels?all=1" className="underline underline-offset-2">Show {initial.older === 1 ? 'it' : 'them'}</Link>
+          </p>
+        )}
+
         {recent.length > 0 && (
           <Card className="p-4 md:p-5">
             <SectionLabel>Latest</SectionLabel>

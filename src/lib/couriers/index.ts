@@ -1,18 +1,28 @@
 import { dtdcConfigured, type DtdcConfig } from '@/lib/slips/dtdc'
 import { delhiveryCourier, type DelhiveryOneConfig } from './delhivery'
 import { dtdcCourier } from './dtdc'
-import { delhiveryTrailsOf, dtdcTrails, pickedUp, type Picked, type TrailRead } from './proof'
-import type { CourierId, Couriers } from './types'
+import { CANCELLED_AT_COURIER, delhiveryTrailsOf, dtdcTrails, pickedUp, type Picked, type TrailRead } from './proof'
+import { CourierError, type Courier, type CourierId, type Couriers } from './types'
+
+/** The last guard before a cancel leaves Loupe (owner, 22 Dec 2026: a number already in transit is never cancelled, Qimati10567).
+ * Every caller passes here, a one-off script too: the courier's own trail is read first, and only a clear pre-pickup trail, or
+ * one already cancelled, lets the call go. Collected, unread or unclear: refused, nothing sent. */
+const guarded = (courier: Courier, read: TrailRead): Courier => ({ ...courier, cancel: async (number, evidence) => {
+  const answer = (await pickedUp(courier.id, [number], read)).get(number) ?? { state: 'unknown' as const, why: 'not read' }
+  if (answer.state !== 'unproven' && !(answer.state === 'unknown' && answer.why === CANCELLED_AT_COURIER))
+    throw new CourierError('unknown', `${number} was not cancelled: ${answer.state === 'proven' ? `${courier.id} already has the parcel` : `its ${courier.id} tracking is not clear (${answer.why})`}.`, 'NOT_CLEAR')
+  return courier.cancel(number, evidence)
+} })
 
 /** The couriers Loupe books at print (R1.5), from the server's env (D192). A courier whose settings are missing is
  * absent: its parcels print naming it, without a number, as before D184. Package D adds Delhivery here. */
 export interface CourierEnv { dtdc: DtdcConfig; delhiveryApiKey: string; delhiveryOne: DelhiveryOneConfig | null }
 export function couriers(env: CourierEnv, send: typeof fetch = fetch): Couriers {
   return {
-    ...(dtdcConfigured(env.dtdc) ? { DTDC: dtdcCourier(env.dtdc, send) } : {}),
+    ...(dtdcConfigured(env.dtdc) ? { DTDC: guarded(dtdcCourier(env.dtdc, send), dtdcTrails(env.dtdc.apiKey, send)) } : {}),
     // D194: whenever the key (the pin check's) is set, so numbers already booked can be cancelled, tracked and labelled;
     // booking itself is behind `canBook` (design 2.4 point 31).
-    ...(env.delhiveryApiKey ? { Delhivery: delhiveryCourier({ apiKey: env.delhiveryApiKey, one: env.delhiveryOne }, send) } : {}),
+    ...(env.delhiveryApiKey ? { Delhivery: guarded(delhiveryCourier({ apiKey: env.delhiveryApiKey, one: env.delhiveryOne }, send), delhiveryTrailsOf(env.delhiveryApiKey, send)) } : {}),
   }
 }
 /** Whether a new booking may be made with this courier (design 2.4 point 31): DTDC always; Delhivery only when

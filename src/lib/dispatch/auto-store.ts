@@ -72,6 +72,12 @@ export function autoDeps(mode: AutoMode): AutoDeps {
     // The audit entry can commit before auto:last, or survive a later unread snapshot.
     record: (event, detail, by) => morning.record(event, detail.proof ? { ...detail, shop_domain: domain } : detail, by),
     booked: async numbers => bookedTimes(await printedPages(domain, 'booked_number', numbers)),
+    // D229: a window's photograph filed on its own booked number (`photos.ts`, outcome `booked`); a trial's never counts.
+    photos: async numbers => {
+      const rows = (await Promise.all(chunks(numbers).map(part => read<{ number: string; created_at: string }>(supabaseServer().from('events').select('number:detail->>number,created_at').eq('entity_type', 'parcel_photo').eq('event', 'parcel.photo')
+        .eq('detail->>outcome', 'booked').eq('detail->>mode', 'on').in('detail->>number', part).order('created_at', { ascending: true }))))).flat()
+      return new Map(rows.map(row => [row.number, row.created_at])) // the last one of each number
+    },
     pages: orderIds => printedPages(domain, 'order_id', orderIds),
     // Shopify's hold notices recorded since then (a few a day): one read a run, and one before each send.
     holds: async since => (await read<{ detail: Record<string, unknown> }>(supabaseServer().from('events').select('detail').eq('entity_type', HOLD_ENTITY).is('entity_id', null).gte('created_at', since).limit(5000)))

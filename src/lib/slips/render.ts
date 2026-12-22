@@ -132,7 +132,8 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length
   const top = kind === 'slip' ? '' : `<div class=topline>${bare ? `Order ID: ${esc(row.order_name)}&nbsp;&nbsp;&nbsp;` : ''}${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`
   if (!order) return `<section class="slip PACK">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
-  const note = (order.note ?? '').split(/\s+/).filter(Boolean).join(' ')
+  // The customer's own standing note first (D230), then what they wrote on this order.
+  const notes = [order.customerNote, order.note].map(note => (note ?? '').split(/\s+/).filter(Boolean).join(' ')).filter(Boolean)
   const printed = roll ? null : printedNumber(row.strip, row.page)
   const head = labelBlock(printed, order) || `<header><div class=shop>QIMATI</div>${trackingBlock(printed)}<div class=right>${orderBarcode(order.name)}<div>Order ${esc(order.name)}</div><div>${esc(fmtDate(order.createdAt))}</div></div></header>
 <div class=cols><div><h6>Ship to</h6>${address(order.shippingAddress)}</div><div><h6>Bill to</h6>${address(order.billingAddress, false)}</div></div>`
@@ -141,7 +142,7 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
   const paste = bare && row.page?.detail.dead ? `<div class=paste>${printed?.rides === null ? 'Paste this label over the old one.' : 'Take the old label off.'}</div>` : ''
   return `<section class="slip ${CLS[row.mark] ?? 'PACK'}" data-order="${esc(order.name)}">${top}${paste}<div class=mark>${strip(row.mark, row.strip, roll)}</div>
 ${head}
-${bare ? '' : `<table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items(order, row.page)}</tbody></table>${note ? `<div class=notes><h6>Notes</h6><div>${esc(note)}</div></div>` : ''}`}
+${bare ? '' : `<table><thead><tr><th colspan=2>Items</th><th class=q>Quantity</th></tr></thead><tbody>${items(order, row.page)}</tbody></table>${notes.length ? `<div class=notes><h6>Notes</h6>${notes.map(note => `<div>${esc(note)}</div>`).join('')}</div>` : ''}`}
 </section>`
 }
 

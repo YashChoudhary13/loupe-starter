@@ -48,8 +48,9 @@ export const DELHIVERY_PROOF: ReadonlySet<string> = new Set([
   'UD:DLYLH-136', 'UD:DLYLH-152', 'UD:DLYDC-101', 'UD:S-MAR', 'UD:S-TAT2', 'DL:EOD-38',
 ])
 /** Not proof: every "Manifested" scan is booking-side: `X-UCI` "Manifest uploaded", `FMPUR-101` "Pickup scheduled",
- * `FMEOD-152` "Shipment not ready for pickup", and `DTUP-203` "Package details changed by shipper" (live watch, 16 Dec). */
-export const DELHIVERY_NOT_PROOF: ReadonlySet<string> = new Set(['UD:X-UCI', 'UD:FMPUR-101', 'UD:FMEOD-152', 'UD:DTUP-203'])
+ * `FMEOD-152` "Shipment not ready for pickup", `DTUP-203` "Package details changed by shipper" (live watch, 16 Dec), and
+ * `DTUP-219` "Pincode updated by Addfix" (Qimati10699, 22 Dec, 8 seconds after its booking). */
+export const DELHIVERY_NOT_PROOF: ReadonlySet<string> = new Set(['UD:X-UCI', 'UD:FMPUR-101', 'UD:FMEOD-152', 'UD:DTUP-203', 'UD:DTUP-219'])
 /** The couriers' own pickup scans. A first proof that is any other event (DTDC's hub inscan for 13 of 349 parcels) came
  * 1.75 to 3.44 h after the parcel left the office. */
 export const PICKUP_SCANS: ReadonlySet<string> = new Set(['pickup_completed', 'UD:X-PPOM'])
@@ -178,6 +179,8 @@ export async function readStates<T extends object = Tracked>(courier: Pick<Couri
  * anything else, also an empty or thin trail, a status that says the parcel moved, a cancel or a return leg, an event Loupe
  * does not know, a proof older than the booking, or no read at all: a person looks, nothing is decided from it (review 2). */
 export type Picked = { state: 'proven'; at: number; by: string } | { state: 'unproven' } | { state: 'unknown'; why: string }
+/** `why` of a number cancelled before any pickup scan. */
+export const CANCELLED_AT_COURIER = 'cancelled at the courier'
 /** For the order watcher (P1, D215): has the courier got these parcels, by the same strict lists and the same pace (DTDC two
  * calls at a time, Delhivery 50 a call)? `read`: `dtdcTrails` or `delhiveryTrailsOf`; `booked`: when Loupe booked each
  * number (epoch ms), for the early check; `until`: the reads stop then (default 30 s from now). No cache: each call reads. */
@@ -199,6 +202,6 @@ export async function pickedUp(courier: CourierId, numbers: readonly string[], r
     if (proof.why === 'unknown') return [number, unknown(`an event Loupe does not know: ${proof.unknown.join(', ') || 'no status'}`)]
     if (proof.why === 'early') return [number, unknown('its pickup scan is older than the booking')]
     const picked = trail.events.some(event => proofList.has(event.type)), cancel = /^(cancelled|CN)/.test(proof.by)
-    return [number, unknown(cancel ? (picked ? 'cancelled after a pickup scan' : 'cancelled at the courier') : `a return or cancel after a pickup scan (${proof.by.split(':')[0]})`)]
+    return [number, unknown(cancel ? (picked ? 'cancelled after a pickup scan' : CANCELLED_AT_COURIER) : `a return or cancel after a pickup scan (${proof.by.split(':')[0]})`)]
   }))
 }

@@ -343,9 +343,10 @@ describe('couriers(env) and the booking switch (D194, design 2.4 point 31)', () 
       const at = (value: string | undefined) => { if (value === undefined) delete process.env.DELHIVERY_BOOKING; else process.env.DELHIVERY_BOOKING = value; return canBook('Delhivery', serverEnv) }
       expect([undefined, '', 'ON', 'On', 'true', '1', 'yes', ' on', 'on '].map(at)).toEqual(Array(9).fill(false))
       expect(canBook('DTDC', serverEnv)).toBe(true)
-      const { seen, send } = network(() => json({ status: true, waybill: WAYBILL, order_id: 'Qimati9001-L', remark: 'Shipment has been cancelled.' }))
+      const booked = { ShipmentData: [{ Shipment: { AWB: WAYBILL, Status: { StatusType: 'UD', Status: 'Manifested' }, Scans: [{ ScanDetail: { ScanDateTime: '2026-12-07T10:30:00', ScanType: 'UD', StatusCode: 'X-UCI' } }] } }] }
+      const { seen, send } = network(url => json(url.includes('/packages/json/') ? booked : { status: true, waybill: WAYBILL, order_id: 'Qimati9001-L', remark: 'Shipment has been cancelled.' }))
       await couriers(serverEnv, send).Delhivery!.cancel(WAYBILL)
-      expect(seen[0].url).toBe('https://track.delhivery.com/api/p/edit')
+      expect(seen.map(request => request.url.split('?')[0])).toEqual(['https://track.delhivery.com/api/v1/packages/json/', 'https://track.delhivery.com/api/p/edit'])
       expect(at('on')).toBe(true)
     } finally {
       for (const [name, value] of [['DELHIVERY_BOOKING', saved.booking], ['DELHIVERY_API_KEY', saved.key]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value

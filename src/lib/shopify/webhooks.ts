@@ -35,7 +35,7 @@ import { parseWebhookSku, productGid, type ProductWebhookPayload } from './webho
  */
 
 const WEBHOOK_PATH = '/api/webhooks/shopify'
-const TOPICS = ['PRODUCTS_CREATE', 'PRODUCTS_UPDATE', 'PRODUCTS_DELETE'] as const
+const TOPICS = ['PRODUCTS_CREATE', 'PRODUCTS_UPDATE', 'PRODUCTS_DELETE', 'FULFILLMENT_HOLDS_ADDED'] as const
 
 /**
  * Raise counters for every recognised SKU in the payload. Monotone by

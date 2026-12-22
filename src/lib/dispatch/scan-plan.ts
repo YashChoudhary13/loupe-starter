@@ -234,6 +234,14 @@ export function editedNow(flag: boolean, stored: readonly StoredLine[] | null | 
 }
 /** One sentence at every door: the scan reads no pages, and the page may not be queued yet (the watcher's next pass). */
 export const editedSay = (name: string, again: 'scan' | 'push' | 'try' = 'scan') => `${name} was edited after its slip printed. Its new slip has not printed yet. Open Print slips and press Print, then ${again} again. If nothing prints, wait 3 minutes and press Print again.`
+/** What changed on an older held order since the job checked it, or '' : read just before its hold is lifted and again after
+ * (22 Dec), so a refund, a cancellation, a new address or an edit in between never sends it. */
+export function changedSince(before: DispatchOrderDetail, now: DispatchOrderDetail): string {
+  if (now.cancelledAt) return `${now.name} was cancelled.`
+  if (!PAID.has(now.financialStatus)) return `${now.name} is no longer fully paid.`
+  if (addressKey(now) !== addressKey(before)) return `${now.name}'s address changed.`
+  return before.linesComplete && before.lines && editedNow(false, slipLines({ lines: before.lines }), now) ? editedSay(now.name) : ''
+}
 /** ED case A (lead, 8 Dec): an order whose slip row carries `edited: true` stops the whole parcel through the stop path
  * (the carrier's line `stop`, a partner's `block`), the LAST of the stops: only when the parcel would otherwise send. Never
  * for an order cancelled, held or not fully paid now (its own line leaves it, R1.3), nor one with nothing left to send
