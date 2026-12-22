@@ -22,12 +22,16 @@ Set the server variable `PARCEL_OPERATOR_ID` to one active operator's `app_users
 
 Choose **Future orders for this customer** to save a courier or return to usual routing. The preference belongs to the Shopify customer account. The supported customer tags are `Courier:Delhivery`, `Courier:DTDC`, `Courier:Tirupati` and `Courier:India Post`. Use one tag. A profile change leaves existing labels untouched. A guest order without a linked customer has no profile to remember.
 
+The customer tag `Address:Saved` (owner, 22 Dec 2026) covers a customer whose orders arrive without an address: before the slip prints, Loupe copies the customer's saved Shopify address onto the order. An address typed at checkout is never replaced. An incomplete saved address leaves the slip on Need Address.
+
 A direct courier change for one parcel, an explicit India Post order tag and the international rule keep their existing priority. For domestic bookings the customer choice comes before regional defaults. Check waiting pages if coverage fails, a courier refuses a parcel or customer tags conflict. Do not hand over a parcel with two labels.
 
 ## Operations
 
 - The watcher, print queue, cancellation request and cancellation worker guard existing courier numbers even with automatic fulfilment off. The worker rechecks all pending numbers for the order before each courier call. The print queue waits for a confirmed cancellation before issuing a replacement.
 - The live courier read must show a pre-pickup trail. Earlier pickup evidence in order-flow events, the latest trial state, the morning pickup list or a retained cancellation vetoes a conflicting answer. Historical evidence alone cannot authorize a Shopify write.
+- In a clubbed parcel the payment is read again just before an older order's hold is lifted. A refund, cancellation, new address or edit since the check keeps the hold. If the newest order was refunded after it was fulfilled, the older ones wait for a person.
+- Each courier's last check runs at 10:30 (Delhivery) and 15:15 (DTDC) IST, only with `AUTO_FULFIL=on`. Shopify's `fulfillment_holds/added` notice is registered by the nightly reconcile.
 - The courier job in shadow mode sends staff warnings and compares Shopify against carrier scans. It never changes Shopify. Keep using the dispatch scan and recording manual stickers until automatic fulfilment is separately verified.
 - WhatsApp destinations belong only to the bot’s alert route. Never put phone numbers in Loupe or use the command allowlist to address alerts.
 - The bot records Meta acceptance per destination. Loupe retries incomplete pairs with the same key after 1, 2 and 5 minutes. A failed alert remains visible in Dispatch. Acceptance does not prove handset delivery. Check the bot execution and provider delivery reports if a warning is missing.
