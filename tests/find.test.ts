@@ -117,6 +117,7 @@ describe('trackingUrl', () => {
 describe('the reader', () => {
   it('narrows the model\'s JSON to what Find accepts', () => {
     expect(parseRead('{"orders":[8558,"x",-1,8501],"pincode":"533 005","sticker":"x1011788479"}')).toEqual({ orders: [8558, 8501], pincode: '533005', sticker: 'X1011788479' })
+    expect(parseRead('{"orders":[],"pincode":"302001","sticker":null,"name":" A Buyer ","phone":null}').to).toEqual({ name: 'A Buyer', phone: null })
     expect(parseRead('{"orders":[],"pincode":"5330","sticker":null}')).toEqual({ orders: [], pincode: null, sticker: null })
     expect(() => parseRead('not json')).toThrow(UnreadableParcel)
     expect(() => parseRead('{"pincode":null}')).toThrow(UnreadableParcel)

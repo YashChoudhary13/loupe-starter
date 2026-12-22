@@ -30,7 +30,9 @@ export function trackingUrl(carrier: string, number: string, shopifyUrl: string 
 }
 
 /** What the reader took from one photograph. Every field is "what the picture seems to say", never a fact. */
-export interface SlipRead { orders: number[]; pincode: string | null; sticker: string | null }
+export interface SlipRead { orders: number[]; pincode: string | null; sticker: string | null; to?: SlipTo }
+/** D230: who the slip is addressed to. Only compared with recent orders (`address.ts`); never stored, logged or shown. */
+export interface SlipTo { name: string | null; phone: string | null }
 /** What Shopify says about one order number. `tracking` is empty until the order is fulfilled. */
 export interface OrderFacts { number: number; found: boolean; zip: string | null; tracking: readonly string[] }
 export interface Verdict { status: 'matched' | 'review'; orders: number[]; problem: string | null }
@@ -94,7 +96,8 @@ export type FindResult = { kind: 'order'; key: string; parcels: ParcelHit[] } | 
 export interface OrderLive { number: number; found: boolean; cancelled: boolean; tracking: Tracking[]; shippedAt: string | null }
 export type ParcelStatus = 'pending' | 'review' | 'matched' | 'dismissed'
 export interface ParcelRow { id: string; status: ParcelStatus; orders: number[]; sticker: string | null; problem: string | null; filename: string; thumbUrl: string | null; by: string; confirmedBy: string | null; at: string }
-export interface ParcelLists { review: ParcelRow[]; recent: ParcelRow[] }
+/** `older`: photographs still to check that this list leaves out (D230). */
+export interface ParcelLists { review: ParcelRow[]; recent: ParcelRow[]; older: number }
 /** `duplicate`: this photograph (same file name, same size) is already here, so nothing is uploaded. */
 export type BeginParcel = { duplicate: true } | { duplicate: false; id: string; uploadUrl: string; contentType: string; thumbUploadUrl: string }
 export type PhotoKind = 'parcel' | 'phone' | 'original'

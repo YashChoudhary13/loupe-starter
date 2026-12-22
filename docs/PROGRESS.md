@@ -27,6 +27,38 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-22 — D230: photographs name their own parcel, a midnight report, special customers (on main 2026-12-23, owner: "Put it live")
+
+**Goal this session:** the owner's points after the first automatic day: no page of 90 photos, fulfil as the photos arrive, a midnight report of what was not
+picked up, and customers' special cases saved. The branch also carries `claude/full-live` and D229.
+
+**Built:**
+- `find/decode.ts` → eight more passes (sharpened, turned) for a photograph without an exact pair.
+- `find/address.ts`, `address-store.ts` → the order from the name, phone number and PIN code; used by both readers (`server.ts` `judge`).
+- `find/reader.ts`, `deploy/agent-runner/parcel-runner.py` → where the order number is on a labelled slip; name and phone read; `claude.log` keeps no readings.
+- `find/server.ts` `claimWindow` → a window waits for its own barcodes; `listParcels` → the last two days, the rest behind a link.
+- `find/settle.ts`, `flow/night.ts`, `flow/night-store.ts`, `api/cron/night-check` → the nightly filing and the midnight report.
+- `scripts/lib/cron-jobs.ts` → the job from 09:30 to 23:50 IST, the report at 23:55. `auto-report.ts` → counts from the last report.
+- `shopify/courier-customers.ts`, `dispatch/customers`, `CustomerCouriers.tsx`, `slip-orders.ts`, `slips/render.ts` → Special customers and the packing note.
+
+**Verified:**
+- The 23 real photographs of 21 and 22 Dec left "To check": the new passes read 11 more barcodes; Claude's readings with the new prompt, matched by address alone on
+  the live orders, gave the right order for 23 of 23 (one whose number was misread, 10634 for 10624, and 10691 and 10608, whose number was not read).
+- The midnight check on live data, every write blocked: 106 parcels, one told, 10615 ("Packed but still in the office"), 76 s. The nightly filing: 86 of the 91
+  waiting photographs would be filed, 5 stay.
+- Shopify took the order query with the note, 50 orders a page.
+- Whole suite: only the 23 files and the webhook HMAC pair that failed before; tsc, eslint and the production build clean.
+
+**Not finished / known broken:**
+- Way back: `scripts/rollback.sh 77ed326` on server 3, then `git revert -m 1` of the merge; the older release has no night-check route, so run its `cron-install.sh` too.
+- After the release: `scripts/cron-install.sh` on server 3 (the new hours and the report do not run without it) and the new `parcel-runner.py` on the
+  Canada server (without it no name or phone number is read, and the address is not compared).
+- The report is a line of at most 400 characters a message (the WhatsApp template); a long list goes as several.
+
+**Surprises:** 10691's slip printed before a courier was chosen, so its record names none; the first version of the match refused its Tirupati sticker.
+
+**Next session should start with:** the first midnight report after the release, and the first tracking window's "To check".
+
 ## 2026-12-22 — D229: a parcel's photograph has the final say (branch `claude/photo-final`, not deployed)
 
 **Goal this session:** the owner's rule: a photographed parcel has been taken, so its orders are fulfilled without waiting for the courier's scan.

@@ -311,7 +311,7 @@ async function choose(order: SlipOrder, flags: readonly string[], forced: SlipCa
 
 /** D226 (owner, 22 Dec 2026). A courier saved on the customer's profile, or picked with Change courier, comes first. */
 const NORTH_EAST_ONLY = 'Mizoram, Assam and Nagaland go by Delhivery only.'
-const ANOTHER_COURIER = 'To send it another way, save a courier for this customer on Customer couriers.'
+const ANOTHER_COURIER = 'To send it another way, save a courier for this customer on Special customers.'
 
 /** The courier after an order refusal (R2.1): DTDC → Delhivery where it serves the pincode → India Post; Delhivery → India
  * Post. null: Delhivery could not be asked, so the page waits red. */

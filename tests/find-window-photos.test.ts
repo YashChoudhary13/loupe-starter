@@ -293,6 +293,22 @@ describe('the end of the window (finishWindow)', () => {
     expect(back.ops.find(op => op.op === 'in' && op.args[0] === 'id')?.args[1]).toEqual([rows[0].id])
     vi.unstubAllGlobals()
   })
+  it('keeps a closed window back while its own barcodes are still being read, for 20 minutes at most (D230)', async () => {
+    vi.stubEnv('PHOTO_FULFIL', 'on')
+    const closed = (minutes: number) => { db.window = { ...db.window, claims: 1, claimed_at: null, created_at: new Date(Date.now() - 3_600_000).toISOString(), ended_at: new Date(Date.now() - minutes * 60_000).toISOString() } }
+    mocks.stall.count = 1
+    closed(1)
+    await storeWindowPhoto(KEY, { filename: 'wa-9.jpg', by: 'WhatsApp Partner', mimeType: 'image/jpeg', bytes: await photo(['Qimati10306', 'D1029635237']) })
+    await vi.waitFor(() => expect(mocks.stall.waiters).toHaveLength(1))
+    closed(10)
+    expect(await claimWindow('canada-1')).toBeNull()
+    closed(23)
+    expect((await claimWindow('canada-1'))?.id).toBe(KEY.window)
+    mocks.stall.waiters.splice(0).forEach(go => go())
+    await decodedSoFar()
+    closed(10)
+    expect((await claimWindow('canada-1'))?.id).toBe(KEY.window)
+  })
   it('hands a normal claim its photographs and never finishes it at once', async () => {
     vi.stubEnv('PHOTO_FULFIL', 'off')
     db.window = { ...db.window, claims: 1, created_at: new Date(Date.now() - 3_600_000).toISOString(), ended_at: new Date(Date.now() - 1_800_000).toISOString() }

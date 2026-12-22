@@ -6010,3 +6010,38 @@ says it is right, and a number a customer was told never changes. Evidence, 301 
 barcode on all 102 stickers and all 47 orders that had both; replayed through the new rule, 242 parcels came out taken, each on its own booking.
 
 **If a photographed parcel stays behind:** the 09:00 check still tells the owner of every fulfilled number its courier has not picked up.
+
+### D230 — The first automatic day: photographs name their own parcel, a midnight report, special customers (2026-12-22)
+
+**The owner, 22 Dec, on the first automatic day:** treat the photograph as the identifier and fulfil once it arrives, keep tracking pickups behind it and
+tell the team in a midnight report of any parcel not picked up all day; a photograph whose order number cannot be read is matched by name,
+address or phone number, not left on a page of 90 pictures; and save the customers with special cases so their next orders carry no mistake.
+
+**A photograph names its parcel in three ways, in this order.** (1) Its barcodes. When the first passes give no exact pair, up to eight more
+are tried: sharpened, and turned 6 and 12 degrees. (2) The order number Claude reads, confirmed by Shopify's PIN code. Both readers are now told that on a
+slip with a DTDC label it is "Ref. No" at the bottom right. (3) The address (`find/address.ts`): two of the phone number, PIN code and name agree with
+exactly one slip of the last 30 days that is open or was settled in the last two days, and the sticker is one that order's parcel can carry. Two orders
+that fit, or none, stay a person's, with the numbers that fit in the line. The name and phone number are compared in memory and never stored,
+logged or shown; the runner's `claude.log` no longer keeps the readings. D229's limit stays: a D or Tirupati number that only Claude read is not
+sent to a customer.
+
+**A window is not handed to the runner while its own barcodes are being read**, for 20 minutes at most. On 18 Dec the report went out with 28 of 130
+photographs still in the queue (about 5.5 s each on server 3), and all 28 were left to a person.
+
+**"To check" shows the last two days, the newest first;** older ones are behind a link. Every night `find/settle.ts` files each waiting photograph whose
+number is the one Shopify sent that very order with. A cancelled order, a number no order was sent with, and a photograph that names another
+order stay.
+
+**The 10-minute job runs 09:30 to 23:50 IST** (it was 11:30 to 21:00), and at 08:50, so a photograph never waits for the next morning. DTDC is still
+asked only from 16:35. The day report counts from the one before it, so an order fulfilled after 21:05 is in the next one.
+
+**The midnight report (`flow/night.ts`), 23:55 IST, to the team's WhatsApp and the owner.** From the last week's slips: a parcel photographed or
+fulfilled that its courier has not scanned ("ask the courier"), and one packed before that day's photographs, in none of them and not scanned
+("still in the office, look for"). Delhivery is given until the working day after its booking. A courier that did not answer is named as such, never
+as a missed pickup. No message when everything was picked up, and none on a Sunday. What it tells of a courier's parcels, the 09:00 check does not repeat.
+Limit: DTDC's tracking answers nothing for a D number (three of 21 Dec asked a day later) and Loupe has no Tirupati tracking, so such a parcel is told only
+while it is packed, not photographed and still open.
+
+**Special customers** (the screen was Customer couriers): beside the courier (D227), the switch for the saved address (`Address:Saved`) and a packing
+note printed above the order's own note on every slip. The note is the Shopify customer metafield `loupe.packing_note`; the tag `Slip:Note` is only how
+the list finds it. No migration.

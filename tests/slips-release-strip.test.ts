@@ -28,6 +28,15 @@ const onPaper = (w: ReturnType<typeof printWorld>, n: number, number: string) =>
 const ITEMS = '<th colspan=2>Items</th>'
 const eleven = (n: number): SlipOrder => order(n, { lines: Array.from({ length: 11 }, (_, i) => ({ title: `Piece ${i + 1}`, variantTitle: null, sku: `P${i + 1}`, quantity: 1, unfulfilledQuantity: 1, requiresShipping: true, imageUrl: null })) })
 
+describe("D230: a special customer's packing note", () => {
+  it("prints on the slip, above the order's own note, and is escaped", async () => {
+    const w = printWorld({ open: [order(1, { note: 'Gift wrap please', customerNote: 'Double box <no plastic>' }), order(2)] })
+    const html = docOf(await print(w))
+    expect(html).toContain('<h6>Notes</h6><div>Double box &lt;no plastic&gt;</div><div>Gift wrap please</div>')
+    expect(html.match(/<h6>Notes<\/h6>/g)).toHaveLength(1) // none for the other order
+  })
+})
+
 describe('D215: the released page with RELEASE_STRIP=on', () => {
   it('a parcel whose X number the hold cancelled: the order and Hold -> In progress, the paste line, the strip and the new label; no items, photos or notes', async () => {
     stripOn()

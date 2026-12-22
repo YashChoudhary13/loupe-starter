@@ -5,6 +5,9 @@ import { listOpenOrders, readOrders } from './slip-orders'
  * address at all, and its slip then prints Need Address. The Shopify customer tag `Address:Saved` marks them, beside the
  * `Courier:` tag. Only an order without an address is filled; one the customer typed at checkout is never replaced. */
 const SAVED = /^address\s*:\s*saved$/i
+export const usesSavedAddress = (tags: readonly string[]): boolean => tags.some(tag => SAVED.test(tag.trim()))
+/** What a parcel needs of a saved address before an order may be sent to it. */
+export const completeAddress = (saved: { address1?: string | null; city: string | null; zip: string | null } | null | undefined): boolean => !!saved?.address1 && !!saved.city && /^\d{6}$/.test(saved.zip?.trim() ?? '')
 const FIELDS = 'firstName lastName company address1 address2 city provinceCode zip countryCodeV2 phone'
 type Saved = Record<'firstName' | 'lastName' | 'company' | 'address1' | 'address2' | 'city' | 'provinceCode' | 'zip' | 'countryCodeV2' | 'phone', string | null>
 
@@ -13,8 +16,8 @@ async function fill(client: ShopifyClient, orderId: string): Promise<boolean> {
   const { order } = await client.graphql<{ order: { shippingAddress: { zip: string | null } | null; customer: { tags: string[]; defaultAddress: Saved | null } | null } | null }>(
     `query LoupeSavedAddress($id: ID!) { order(id: $id) { shippingAddress { zip } customer { tags defaultAddress { ${FIELDS} } } } }`, { id: orderId })
   const saved = order?.customer?.defaultAddress
-  if (!order || order.shippingAddress || !order.customer?.tags.some(tag => SAVED.test(tag.trim()))) return false
-  if (!saved?.address1 || !saved.city || !/^\d{6}$/.test(saved.zip?.trim() ?? '')) return false
+  if (!order || order.shippingAddress || !usesSavedAddress(order.customer?.tags ?? [])) return false
+  if (!saved || !completeAddress(saved)) return false
   const { countryCodeV2, ...address } = saved
   const { orderUpdate } = await client.graphql<{ orderUpdate: { userErrors: { message: string }[] } | null }>(
     `mutation LoupeUseSavedAddress($input: OrderInput!) { orderUpdate(input: $input) { userErrors { field message } } }`, { input: { id: orderId, shippingAddress: { ...address, countryCode: countryCodeV2 } } })

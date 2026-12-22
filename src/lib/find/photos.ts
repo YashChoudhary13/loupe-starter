@@ -101,7 +101,7 @@ export function stray(n: string, number: string, box: readonly string[], shots: 
 }
 
 /** Every number the slip's parcel may travel on: its own, its boxes', the re-sends', or its carrier's. */
-const bookedOn = (strip: SlipStrip) => new Set([assignedNumber(strip)?.number, ...liveNumbers(strip).map(held => held.number), ...(strip.tracking?.resent ?? []).map(sent => sent.number)].filter((n): n is string => !!n))
+export const bookedOn = (strip: SlipStrip) => new Set([assignedNumber(strip)?.number, ...liveNumbers(strip).map(held => held.number), ...(strip.tracking?.resent ?? []).map(sent => sent.number)].filter((n): n is string => !!n))
 const scannable = (strip: SlipStrip) => { const own = assignedNumber(strip); return !!own && (own.courier === 'Delhivery' || /^X/.test(own.number)) }
 
 /** A sticker that is not what the slip says. Typed on the hand list only where the row takes exactly that shape. */
@@ -153,7 +153,7 @@ export function planPair(pair: Pair, f: PairFacts, shots: readonly Shot[]): Plan
   return { act: 'fulfil', orderId: f.row.orderId, travelsWith: [...f.row.travelsWith], held: [...f.row.held], waiting: [...f.row.waiting] }
 }
 
-const HAND: Partial<Record<StickerKind, string>> = { D: 'D tracking', Tirupati: 'Tirupati' }
+export const HAND: Partial<Record<StickerKind, string>> = { D: 'D tracking', Tirupati: 'Tirupati' }
 /** The newest slip of each order. */
 const newestSlips = (slips: readonly SlipPrintRow[]) => new Map([...slips].sort((a, b) => a.printed_at.localeCompare(b.printed_at)).map(slip => [slip.order_number, slip]))
 

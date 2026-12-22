@@ -190,9 +190,10 @@ describe('the cron routes (D217)', () => {
 })
 
 describe('the timed jobs (D217)', () => {
-  it('every 10 minutes 11:30 to 21:00 IST, and at 08:50, before the 09:00 morning check', () => {
+  it('every 10 minutes 09:30 to 23:50 IST (D230), and at 08:50, before the 09:00 morning check; the midnight report at 23:55', () => {
     const schedules = (path: string) => JOBS.filter(job => job.path === path).map(job => job.schedule)
-    expect(schedules('/api/cron/auto-fulfil')).toEqual(['*/10 6-14 * * *', '0-30/10 15 * * *', '20 3 * * *'])
+    expect(schedules('/api/cron/auto-fulfil')).toEqual(['*/10 4-17 * * *', '0-20/10 18 * * *', '20 3 * * *'])
+    expect(schedules('/api/cron/night-check')).toEqual(['25 18 * * *'])
     expect(schedules('/api/cron/morning-check')).toEqual(['30 3 * * *'])
   })
   it('the day report at 21:05 IST, and at 21:20 for a channel that did not take it', () => {

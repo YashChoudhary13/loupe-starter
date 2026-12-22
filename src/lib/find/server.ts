@@ -19,6 +19,7 @@ import { createFulfillment, readDispatchOrder } from '@/lib/shopify/dispatch-ord
 import { loadRowsByNumbers } from '@/lib/slips/store'
 import { supabaseServer } from '@/lib/supabase/server'
 
+import { findByAddress } from './address-store'
 import { codesOf, decodeBarcodes, pairOf, type Codes } from './decode'
 import { judgePhotos, PHOTO_ACTOR, photoMode, photoReport, type PhotoDeps, type Shot } from './photos'
 import { judgeRead, shipState, trackingUrl, WAITING_FOR_CLAUDE, WINDOW_ID, windowReport, type BeginParcel, type FindQuery, type FindResult, type OrderFacts, type OrderLive, type ParcelLists, type ParcelRow, type ParcelStatus, type PhotoKind, type ShipState, type SlipRead, type Tracking, type Verdict, type WindowPhoto } from './query'
@@ -146,6 +147,19 @@ export async function beginParcelUpload(operator: Operator, input: { filename: s
   return { duplicate: false, id, uploadUrl, contentType: mime, thumbUploadUrl }
 }
 
+/** A reading, checked. The order number when Shopify's PIN code confirms it; otherwise (D230) the one recent order whose name,
+ * phone number and PIN code are on the slip. Throws when Shopify did not answer for the order number. */
+async function judge(read: SlipRead): Promise<Verdict> {
+  const orders = read.orders.slice(0, MAX_ORDERS_PER_PARCEL), verdict = judgeRead({ ...read, orders }, orders.length ? await orderFacts(orders) : [])
+  if (verdict.status === 'matched') return verdict
+  const found = await findByAddress(read).catch(cause => { console.error('find: the address on a photo was not compared:', cause instanceof Error ? cause.message : String(cause)); return [] })
+  if (found.length === 1) { // the same last check as a number read off the slip: a real order, and never another parcel's sticker
+    const [fact] = await orderFacts(found), checked = judgeRead({ orders: found, pincode: fact.zip, sticker: read.sticker }, [fact])
+    return checked.status === 'matched' ? { ...checked, orders: [found[0], ...await stripOrders(found[0])] } : checked
+  }
+  return found.length ? { status: 'review', orders: found.slice(0, MAX_ORDERS_PER_PARCEL), problem: `The address fits ${found.map(number => `Qimati${number}`).join(' and ')}. Which one is this parcel?` } : verdict
+}
+
 /** Reads the photograph and checks the reading against Shopify. Any failure on the way leaves the photograph for a person; it never guesses. */
 async function readAndJudge(key: string, bytes: number): Promise<{ verdict: Verdict; sticker: string | null }> {
   if (bytes > READER_MAX_BYTES) return { verdict: { status: 'review', orders: [], problem: 'This photo is too large to be read automatically.' }, sticker: null }
@@ -157,12 +171,11 @@ async function readAndJudge(key: string, bytes: number): Promise<{ verdict: Verd
     console.error('find: a parcel photo was not read:', cause instanceof Error ? cause.message : String(cause))
     return { verdict: { status: 'review', orders: [], problem: 'This photo could not be read automatically.' }, sticker: null }
   }
-  const orders = read.orders.slice(0, MAX_ORDERS_PER_PARCEL)
   try {
-    return { verdict: judgeRead({ ...read, orders }, await orderFacts(orders)), sticker: read.sticker }
+    return { verdict: await judge(read), sticker: read.sticker }
   } catch (cause) {
     console.error('find: Shopify did not confirm a parcel reading:', cause instanceof Error ? cause.message : String(cause))
-    return { verdict: { status: 'review', orders, problem: 'Shopify did not answer, so the order number is not confirmed.' }, sticker: read.sticker }
+    return { verdict: { status: 'review', orders: read.orders.slice(0, MAX_ORDERS_PER_PARCEL), problem: 'Shopify did not answer, so the order number is not confirmed.' }, sticker: read.sticker }
   }
 }
 
@@ -218,15 +231,20 @@ export async function dismissParcel(operator: Operator, id: string): Promise<Par
   return (await views([data]))[0]
 }
 
-export async function listParcels(): Promise<ParcelLists> {
-  const db = supabaseServer()
-  const [review, recent] = await Promise.all([
-    db.from('parcel_photos').select(COLUMNS).eq('status', 'review').order('created_at', { ascending: true }).limit(200),
+/** D230: "To check" opens on the photographs of the last two days, the newest first; `older` counts the rest (`all` lists them too). */
+const CHECK_DAYS = 2
+export async function listParcels(all = false): Promise<ParcelLists> {
+  const db = supabaseServer(), since = new Date(Date.now() - CHECK_DAYS * 86_400_000).toISOString()
+  const waiting = db.from('parcel_photos').select(COLUMNS).eq('status', 'review').order('created_at', { ascending: false }).limit(200)
+  const [review, recent, older] = await Promise.all([
+    all ? waiting : waiting.gte('created_at', since),
     db.from('parcel_photos').select(COLUMNS).in('status', ['matched', 'dismissed']).order('created_at', { ascending: false }).limit(60),
+    all ? null : db.from('parcel_photos').select('id', { count: 'exact', head: true }).eq('status', 'review').lt('created_at', since),
   ])
-  if (review.error || recent.error) throw new ConsoleError('Parcel photos could not be listed.', (review.error ?? recent.error)?.message ?? null, true)
+  const failed = review.error ?? recent.error ?? older?.error
+  if (failed) throw new ConsoleError('Parcel photos could not be listed.', failed.message, true)
   const [reviewRows, recentRows] = await Promise.all([views((review.data ?? []) as ParcelDb[]), views((recent.data ?? []) as ParcelDb[])])
-  return { review: reviewRows, recent: recentRows }
+  return { review: reviewRows, recent: recentRows, older: older?.count ?? 0 }
 }
 
 // --- the WhatsApp TRACKING window (D182) --------------------------------------------------------------------------
@@ -238,6 +256,7 @@ const TRACKING_AGENT = 'agent:claude-tracking'
 const END_GRACE_MS = 150_000        // the bot still takes photographs for two minutes after END
 const OPEN_MAX_MS = 62 * 60_000     // a window nobody closed: the bot shuts it after an hour
 const LEASE_MS = 20 * 60_000
+const DECODE_MAX_MS = 20 * 60_000   // D230: how long a closed window waits for its own barcodes (130 photographs took 12 minutes)
 const MAX_CLAIMS = 6                // two hours of tries (a session limit, a lost sign-in), then the sender is told
 const UNREAD = 'Claude could not read this photo.'
 
@@ -277,7 +296,7 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
   })
   if (error?.code === '23505') return { duplicate: true } // the same WhatsApp message delivered twice at once
   if (error) throw new ConsoleError('The photo could not be recorded.', error.message, true)
-  if (photoMode() !== 'off' && !window.reported_at) decodeLater(id, storageKey)
+  if (photoMode() !== 'off' && !window.reported_at) decodeLater(id, storageKey, window.id)
   return { duplicate: false }
 }
 
@@ -287,7 +306,7 @@ export async function storeWindowPhoto(key: WindowKey, input: { filename: string
  * 100 s. */
 export const WINDOW_WAITS = { queueMs: 30_000, readMs: 20_000, pauseMs: 2_000 }
 let decoding: Promise<void> = Promise.resolve()
-const decodingNow = new Set<string>() // photographs handed in and not decoded yet
+const decodingNow = new Map<string, string | null>() // photographs handed in and not decoded yet, each with its window
 /** Settles once every photograph handed in so far has been decoded (`finishWindow` waits for it, a while at most). */
 export const decodedSoFar = (): Promise<void> => decoding
 const after = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref() })
@@ -301,8 +320,8 @@ const within = <T>(work: Promise<T>, ms: number, what: string): Promise<T> => Pr
  * given to Claude. A restart loses the photographs still queued: they count as photographs without barcodes (Claude's
  * reading, a line for a person).
  */
-function decodeLater(id: string, storageKey: string): void {
-  decodingNow.add(id)
+function decodeLater(id: string, storageKey: string, windowId: string): void {
+  decodingNow.set(id, windowId)
   decoding = decoding.then(async () => {
     const db = supabaseServer()
     let codes: Codes
@@ -329,7 +348,7 @@ function decodeLater(id: string, storageKey: string): void {
  * things: on a slip numbered by hand (D tracking, Tirupati, India Post …) an order that stays out, never filed here, or Find
  * would show it in a parcel it was never in; on a booked slip an older order brought from hold into the parcel (R3.4,
  * R7.8), filed with it. None when the slip is unreadable. */
-async function stripOrders(order: number): Promise<number[]> {
+export async function stripOrders(order: number): Promise<number[]> {
   try {
     const [slip] = (await loadRowsByNumbers([order])).sort((a, b) => b.printed_at.localeCompare(a.printed_at))
     const byHand = !!slip && !!handCourier(slip.strip)
@@ -373,13 +392,15 @@ export async function gateWindow(input: { to: string; phoneNumberId: string; wor
 
 export interface ClaimedWindow { id: string; photos: { id: string; filename: string; url: string }[] }
 
-/** The oldest window that is over and not reported, with links to the photographs still waiting. Null when there is none. */
+/** The oldest window that is over and not reported, with links to the photographs still waiting. Null when there is none. A window
+ * whose barcodes are still being read waits (D230): on 18 Dec 2026 a report went out while 28 of 130 photographs were in the
+ * queue, and all 28 were left to a person as "not read in time". */
 export async function claimWindow(runner: string): Promise<ClaimedWindow | null> {
   const db = supabaseServer(), now = Date.now()
   const { data, error } = await db.from('parcel_windows').select(WINDOW_COLUMNS).is('reported_at', null).order('created_at', { ascending: true }).limit(50)
   if (error) throw new ConsoleError('Tracking windows could not be listed.', error.message, true)
-  const due = ((data ?? []) as WindowDb[]).find(row =>
-    (row.ended_at ? Date.parse(row.ended_at) < now - END_GRACE_MS : Date.parse(row.created_at) < now - OPEN_MAX_MS)
+  const reading = new Set(decodingNow.values()), over = (row: WindowDb) => (row.ended_at ? Date.parse(row.ended_at) + END_GRACE_MS : Date.parse(row.created_at) + OPEN_MAX_MS)
+  const due = ((data ?? []) as WindowDb[]).find(row => over(row) < now && (!reading.has(row.id) || over(row) < now - DECODE_MAX_MS)
     && (!row.claimed_at || Date.parse(row.claimed_at) < now - LEASE_MS))
   if (!due) return null
   // The window is taken (its lease) before anything else, the last try too: a finish that outlives the runner's request
@@ -401,12 +422,11 @@ export async function claimWindow(runner: string): Promise<ClaimedWindow | null>
 export async function fileWindowReading(id: string, read: SlipRead): Promise<Verdict> {
   const row = await parcel(id)
   if (row.status !== 'review' || row.problem !== WAITING_FOR_CLAUDE) return { status: row.status === 'matched' ? 'matched' : 'review', orders: row.order_numbers, problem: row.problem }
-  const orders = read.orders.slice(0, MAX_ORDERS_PER_PARCEL)
   let verdict: Verdict
-  try { verdict = judgeRead({ ...read, orders }, orders.length ? await orderFacts(orders) : []) }
+  try { verdict = await judge(read) }
   catch (cause) {
     console.error('find: Shopify did not confirm a window reading:', cause instanceof Error ? cause.message : String(cause))
-    verdict = { status: 'review', orders, problem: 'Shopify did not answer, so the order number is not confirmed.' }
+    verdict = { status: 'review', orders: read.orders.slice(0, MAX_ORDERS_PER_PARCEL), problem: 'Shopify did not answer, so the order number is not confirmed.' }
   }
   const { data, error } = await supabaseServer().from('parcel_photos')
     .update({ status: verdict.status, order_numbers: verdict.orders, sticker: read.sticker, problem: verdict.problem, confirmed_at: verdict.status === 'matched' ? new Date().toISOString() : null })

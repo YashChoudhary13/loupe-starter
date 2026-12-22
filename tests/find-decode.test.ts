@@ -59,8 +59,13 @@ describe('decoding a photograph (decodeBarcodes)', () => {
     const image = await photo([{ png: await bar('Qimati10200'), left: 900, top: 160 }, { png: await bar('D1029635235'), left: 220, top: 520 }])
     expect((await decodeBarcodes(image)).sort()).toEqual(['D1029635235', 'Qimati10200'])
   })
-  // ponytail: a long barcode turned much more than this (12 degrees here) is missed: its bars no longer share a line of
-  // pixels. Its photograph then goes to a person. Add turned passes if the partner's photographs ever show it.
+  it('reads a sticker put on at a slant, and faint print, by its later passes (D230)', async () => {
+    const order = { png: await bar('Qimati10306'), left: 860, top: 100 }
+    for (const turn of [12, -12, 15]) {
+      const image = await photo([order, { png: await bar('241600516488'), left: 160, top: 380, turn }])
+      expect((await decodeBarcodes(image)).sort(), `sticker turned ${turn}`).toEqual(['241600516488', 'Qimati10306'])
+    }
+  })
   it('reads them turned a quarter, upside down, and a little askew', async () => {
     for (const turn of [90, 180, 270, 6, -5]) {
       const image = await photo([{ png: await bar('Qimati10306'), left: 760, top: 120, turn }, { png: await bar('241600516488'), left: 160, top: 300, turn }])

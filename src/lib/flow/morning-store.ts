@@ -7,6 +7,7 @@ import { supabaseServer } from '@/lib/supabase/server'
 import { openAlerts, raiseAlert, resolveAlert } from './alerts'
 import { guardStops } from './owner-stop'
 import { istDay } from './day'
+import { nightKey } from './night'
 import { bookedOn, MORNING_ACTOR, numbersOf, pickupKey, stillHere, type BookedOn, type MorningDeps, type MorningSlip, type PickupDeps, type PickupMark, type PickupMarkDeps, type PickupRequestDeps, type PickupToday } from './morning'
 
 /** The courier checks' reads and writes (D200): slip rows and pages, `order_flow_state`, `flow_alerts` through H, events.
@@ -53,7 +54,12 @@ export function supabaseMorningDeps(client: ShopifyClient, couriers: Couriers): 
       const { error } = await db().from('order_flow_state').upsert({ shop_domain: domain, key, value, updated_at: new Date().toISOString() }, { onConflict: 'shop_domain,key' })
       if (error) throw new Error('The courier check could not save its state.')
     },
-    told: since => read(db().from('flow_alerts').select('kind,key,orders').eq('shop_domain', domain).in('kind', ['left_without_scan', 'fulfilled_still_here']).gte('created_at', since).limit(5000)),
+    told: async since => {
+      const alerts = await read<{ kind: 'left_without_scan' | 'fulfilled_still_here'; key: string; orders: number[] }>(db().from('flow_alerts').select('kind,key,orders').eq('shop_domain', domain).in('kind', ['left_without_scan', 'fulfilled_still_here']).gte('created_at', since).limit(5000))
+      // D230: last night's report named the parcels its courier had not scanned; 09:00 does not name them again.
+      const night = await state(nightKey(istDay(new Date(Date.now() - 86_400_000)))) as { courier?: unknown } | null
+      return Array.isArray(night?.courier) ? [...alerts, { kind: 'fulfilled_still_here' as const, key: 'fulfilled_still_here:auto:night', orders: night.courier.map(Number) }] : alerts
+    },
     alert: raiseAlert,
     stillOpen: async () => (await openAlerts(['still_in_office'])).map(alert => ({ id: alert.id, orders: alert.orders })),
     close: async id => { await resolveAlert({ id, resolved: true, by: MORNING_ACTOR, note: 'Gone: the order left or was cancelled.', admin: true }) },

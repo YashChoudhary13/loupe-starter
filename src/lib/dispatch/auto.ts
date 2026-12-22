@@ -232,7 +232,7 @@ export interface AutoOutcome {
   fulfilled?: number; wouldFulfil?: number; skipped?: number; done?: number; errors?: number; alerts?: Record<'raised' | 'already' | 'failed', number>
 }
 
-/** One run (every 10 minutes 11:30 to 21:00 IST, and 08:50). Safe twice at once: the engine sends one fulfilment per order
+/** One run (every 10 minutes 09:30 to 23:50 IST, and 08:50). Safe twice at once: the engine sends one fulfilment per order
  * per number (R7.11), alerts are keyed, events are written when a number's decision changes. */
 export async function autoFulfil(now: Date, deps: AutoDeps): Promise<AutoOutcome> {
   const day = istDay(now)
