@@ -1,8 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { actorFor, requireOperatorForAction } from '@/lib/auth/authorize'
-import { canChangeParcel } from '@/lib/auth/parcel-access'
+import { parcelActor } from '@/lib/auth/parcel-access'
 import { canBook, couriers } from '@/lib/couriers'
 import { deskBlock } from '@/lib/flow/desk-check'
 import { serverEnv } from '@/lib/env'
@@ -13,9 +12,10 @@ import { stoppedParcel, COURIER_NAME, courierChoices, leftInParcel, parcelView, 
 import { queuePage } from '@/lib/flow/pages'
 import type { PageKind } from '@/lib/flow/types'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { saveCourierTag } from '@/lib/shopify/courier-customers'
 import { readFlowOrders } from '@/lib/shopify/flow-orders'
 import { listOpenOrders, slipShopifyError } from '@/lib/shopify/slip-orders'
-import { choiceLabel, courierTags, DOMESTIC, preference, type CustomerChoice, type Domestic } from '@/lib/slips/preference'
+import { choiceLabel, DOMESTIC, preference, type CustomerChoice, type Domestic } from '@/lib/slips/preference'
 import { personKey } from '@/lib/slips/club'
 import { num } from '@/lib/slips/plan'
 import { loadRowByNumber, loadRowsByNumbers, rowsOf } from '@/lib/slips/store'
@@ -34,11 +34,6 @@ type Answer = { ok: boolean; message: string; view?: ParcelCard }
 const WAITING = ['queued', 'working', 'red', 'question']
 const fail = (cause: unknown): Answer => ({ ok: false, message: cause instanceof StoppedOrderError ? cause.message : slipShopifyError(cause) })
 
-async function parcelActor(): Promise<string> {
-  const operator = await requireOperatorForAction()
-  if (!canChangeParcel(operator)) throw new Error('This account cannot change parcels.')
-  return actorFor(operator)
-}
 function orderNumberOf(input: unknown): number {
   const n = Number(input)
   if (!Number.isInteger(n) || n < 1 || n > 99_999_999) throw new Error('Type the order number, for example 9801.')
@@ -102,7 +97,7 @@ export async function lookUpParcelAction(orderNumber: number): Promise<Answer> {
 // Save only a Shopify customer tag. Existing labels, fulfilments and unrelated tags stay intact.
 export async function saveCourierChoiceAction(orderNumber: number, previous: CustomerChoice, next: Domestic | null): Promise<Answer> {
   try {
-    await parcelActor()
+    const by = await parcelActor()
     if (next !== null && !DOMESTIC.includes(next)) throw new Error('Pick a courier.')
     const n = orderNumberOf(orderNumber)
     const row = await loadRowByNumber(n)
@@ -113,23 +108,7 @@ export async function saveCourierChoiceAction(orderNumber: number, previous: Cus
     if (!id || order.id !== row.order_id || order.name !== `Qimati${n}` || id !== previous?.id || previous.courier === 'conflict' || preference([order]) !== previous.courier)
       throw new Error('This customer or courier changed. Look up the order again.')
     if (next === previous.courier) return { ok: true, message: 'Already saved.' }
-    const old = courierTags(order.customer?.tags)
-    // Add first so a failed removal leaves a visible conflict instead of routing by default.
-    const change = async (op: 'tagsAdd' | 'tagsRemove', tags: string[]) => {
-      type Result = { node: { id: string; tags: string[] } | null; userErrors: unknown[] }
-      const data = await client.graphql<Record<typeof op, Result>>(`mutation CustomerCourier($id: ID!, $tags: [String!]!) {
-        ${op}(id: $id, tags: $tags) { node { id ... on Customer { tags } } userErrors { field message } }
-      }`, { id, tags })
-      const result = data[op]
-      if (!result?.node || result.node.id !== id || result.userErrors.length) throw new Error('Check the courier tags on the Shopify customer profile.')
-      return courierTags(result.node.tags)
-    }
-    let saved = next ? await change('tagsAdd', [`Courier:${choiceLabel(next)}`]) : []
-    if (next && !saved.some(tag => tag.toLowerCase() === `courier:${choiceLabel(next)}`.toLowerCase()))
-      throw new Error('The courier was not confirmed. Check the customer profile in Shopify.')
-    if (old.length) saved = await change('tagsRemove', old)
-    if (preference([{ ...order, customer: { ...order.customer!, tags: saved } }]) !== next)
-      throw new Error('Check the courier tags on the Shopify customer profile.')
+    await saveCourierTag(client, id, order.customer?.tags ?? [], next, by)
     return { ok: true, message: next ? `Saved ${choiceLabel(next)} for future orders. Existing labels stay the same.` : 'Future orders will use the usual routing rules.' }
   } catch (cause) { return fail(cause) }
 }

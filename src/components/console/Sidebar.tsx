@@ -23,8 +23,8 @@ import { LiveActivity } from '@/components/live/LiveActivity'
  * its cursor alive across navigation. The attention badge starts from the
  * server-rendered count and then follows the live heartbeat.
  */
-type SectionKey = 'home' | 'console' | 'enhance' | 'find' | 'tracking' | 'restock' | 'workflows' | 'labels' | 'qc' | 'dispatch' | 'print'
-type SectionHref = '/home' | '/console' | '/enhance' | '/find' | '/tracking' | '/restock' | '/workflows' | '/labels' | '/qc' | '/dispatch' | '/dispatch/print'
+type SectionKey = 'home' | 'console' | 'enhance' | 'find' | 'tracking' | 'restock' | 'workflows' | 'labels' | 'qc' | 'dispatch' | 'print' | 'customers'
+type SectionHref = '/home' | '/console' | '/enhance' | '/find' | '/tracking' | '/restock' | '/workflows' | '/labels' | '/qc' | '/dispatch' | '/dispatch/print' | '/dispatch/customers'
 
 const ITEMS: readonly { key: SectionKey; href: SectionHref; label: string; icon: React.ReactNode }[] = [
   { key: 'home', href: '/home', label: 'Home', icon: <HomeIcon /> },
@@ -38,6 +38,7 @@ const ITEMS: readonly { key: SectionKey; href: SectionHref; label: string; icon:
   { key: 'qc', href: '/qc', label: 'Order QC', icon: <ListIcon /> },
   { key: 'dispatch', href: '/dispatch', label: 'Dispatch', icon: <ListIcon /> },
   { key: 'print', href: '/dispatch/print', label: 'Print slips', icon: <ListIcon /> },
+  { key: 'customers', href: '/dispatch/customers', label: 'Customer couriers', icon: <ListIcon /> },
 ]
 
 export function Sidebar({

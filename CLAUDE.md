@@ -120,6 +120,8 @@ HOLD / CLUB / PACK by the packing-list rules (`src/lib/slips/plan.ts`, the same 
 `packlist`), printed from the browser in one click; the click records the batch and marks the PACK and CLUB
 orders In progress in Shopify (`fulfillmentOrderReportProgress`). The second place Loupe writes to orders. Needs
 `read_customers` (added 2026-10-10) for the customer-account identity key.
+A slip with a booked number prints with its courier label or waits red (D225). Mizoram, Assam and Nagaland go by Delhivery only (D226).
+**Customer couriers** (`/dispatch/customers`, D227) lists and edits the customers with a courier of their own: a `Courier:` tag on the Shopify profile.
 
 **Find** (`/find` on the Loupe face, D173) is the support desk's look-up, built for many chats at once. One field:
 an order number shows the photograph of the packed parcel with the order and its tracking number in a strip on top

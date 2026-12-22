@@ -5930,3 +5930,39 @@ With `AUTO_FULFIL=pilot`, a closed row also stops keeping its order out of the p
 The Identify screen (D110) is removed: the last photograph went through it on 3 September and the
 restock candidates (D148) do its work. Its tables, functions, worker API and the protected
 `identify/` pictures stay, and so does the Restock screen.
+
+### D225 — A booked slip prints with its courier label or waits (2026-12-22)
+
+**Why.** Qimati10715 printed with a DTDC number and no label. Loupe books the number first and asks DTDC for the label in a second
+call. That call timed out once (30 s). For DTDC there was one try, a line in the server log and the plain header on paper: "a label
+that cannot be read never costs the number". Delhivery had three tries, an alert and a repair on reprint since D216; DTDC did not.
+
+**Now, for both couriers (`src/lib/slips/label.ts`).** Three reads, 2 s apart, 10 s each, none started after the request's deadline.
+Still no label: the number stays, nothing prints, the page waits red (`LABEL`, "Waits for its label"), the owner gets one alert per
+number, and the page asks again every 5 minutes. This replaces D216's plain header and its "Use Reprint one order".
+
+- A page that only waits for its label skips the pickup checks: no label was printed, so no courier has the parcel.
+- Held meanwhile: the number is cancelled and the HOLD slip prints. Roll sticker: the number is cancelled first.
+- Address changed meanwhile: the number is cancelled and booked again (`recover`), never the new address on the old number. The same
+  hole existed for a request that died between booking and paper.
+- Any later page of the parcel (Order edited, a second box, a re-send) reads a missing label before it prints and keeps it on the row.
+- Reprint one order reads a missing label again and refuses when it gets none. A batch reprint leaves that order out and names it; a
+  batch never on paper waits whole, since an order left out of it would have no slip and no page to bring one.
+- No label is right for: D tracking, a rider in a club parcel, India Post, Tirupati, International, a roll sticker, HOLD, Need Address.
+  Rows from before the print queue (no `courier` on the number) reprint as they did.
+
+### D226 — Mizoram, Assam and Nagaland go by Delhivery only (2026-12-22)
+
+**Owner's rule**, "even if they're serviceable by DTDC". `northEast` (`carrier.ts`): state code MZ, AS or NL, or a pin in 781-788, 796,
+797-798. Over 90 days code and pin agreed on all 85 orders of the three states. Where Delhivery does not serve the pin, cannot be asked, or refuses the
+parcel, the page waits red for a person; Loupe never picks DTDC or India Post by itself there. On 22 Dec Delhivery served 25 of
+the 27 pins used in 90 days, not 796091 and 797118. First match wins, before this rule: Change courier, the `india-post` order tag,
+a courier saved on the customer (D227).
+
+### D227 — Customer couriers: the exception list on a screen (2026-12-22)
+
+`/dispatch/customers` lists the customers with a `Courier:` tag on their Shopify profile (the only store, as before), finds one by phone
+number, order number, name or email, and saves, changes or removes the courier. Same accounts as Change a parcel. One writer
+(`saveCourierTag`) serves this screen and Change a parcel; it touches the courier tag only and writes a `courier.customer_saved` event
+(customer id, tags, who). The profile is read again before each write; a courier changed meanwhile writes nothing. Two courier tags on one profile
+can be settled here. Shopify's search shows a new tag after some seconds, so the screen keeps what it saved itself.

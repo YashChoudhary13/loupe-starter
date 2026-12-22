@@ -27,6 +27,38 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-22 — D225, D226, D227: no slip without its label, three states by Delhivery, Customer couriers screen (branch `claude/courier-customers`, not deployed)
+
+**Goal this session:** find why Qimati10715 printed without a label and stop it, add the owner's rule for Mizoram, Assam and Nagaland,
+and give the customer courier exceptions a screen.
+
+**Built:**
+- `lib/slips/label.ts` (new), `book.ts`, `book-page.ts`, `couriers/dtdc.ts` → three label reads for both couriers; without a label the page
+  waits red (`LABEL`) with its number and prints on a later try; `recover` books again when the address changed meanwhile.
+- `slips/reprint.ts`, `api/slips/order/[number]`, `api/slips/[batch]` → a reprint reads a missing label again and never prints without it.
+- `slips/carrier.ts` `northEast`, `book.ts` `choose` and `book` → the three states by Delhivery only, red for a person otherwise.
+- `/dispatch/customers`, `components/dispatch/CustomerCouriers.tsx`, `lib/shopify/courier-customers.ts` → list, find, save, change, remove;
+  `parcelActor` moved to `auth/parcel-access.ts`, the tag writer shared with Change a parcel.
+
+**Verified:**
+- Cause, server log 22 Dec 14:23 IST: `label not read DTDC <number> DTDC did not answer in time.` Of 599 slips with a DTDC number since the
+  print queue, three had no label: two on 10 Dec (branch codes, fixed in D208) and this one.
+- New tests failed first, then passed: `slips-label-wait` (9), `slips-northeast` (4), `customer-couriers` (6), one in `slips-paper`.
+- Whole suite on top of main 10a7846: 3252 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as main; tsc, eslint and the production build clean.
+- The screen in the local twin (invented customers): found by phone, name and order number, saved, changed, removed, kept after a reload, refused
+  for the packing account; no console errors; no sideways scroll at 390 px. A refused tag write showed the error and saved nothing.
+- Read only on the live shop: the tag search finds the two customers saved today; order number, email and name find the right profile.
+
+**Not finished / known broken:**
+- Not deployed. No migration, no new setting. After the deploy the office PC's Print slips page is reloaded once.
+- The new label waiting has not been seen with the real DTDC failing; the tests use the fake courier.
+- Qimati10715's stored row still has no label until Reprint one order or a later page reads it.
+
+**Surprises:** the twin's pretend Shopify had no customer search or customer tags (added there); its seeding stops at Order QC since QC asks for
+`requiresShipping`.
+
+**Next session should start with:** the first live print after the deploy, and an order to one of the three states.
+
 ## 2026-12-16 — D215: the owner's answers (22:10) in the last check and the window (package P1, dormant)
 
 **Goal this session:** apply the owner's answers on how the floor works: pickup times and Sundays, a paper of only the parcels

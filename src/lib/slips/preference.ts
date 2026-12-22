@@ -1,5 +1,3 @@
-import type { SlipOrder } from './types'
-
 export const DOMESTIC = ['DTDC', 'Delhivery', 'Tirupati', 'Speed Post'] as const
 export type Domestic = typeof DOMESTIC[number]
 export const choiceLabel = (courier: Domestic) => courier === 'Speed Post' ? 'India Post' : courier
@@ -8,7 +6,7 @@ export type CustomerChoice = { id: string; courier: Domestic | 'conflict' | null
 
 // A Shopify customer tag travels with the account even after a phone or address change.
 // Unknown or contradictory courier tags require a decision before committing a label.
-export function preference(orders: readonly SlipOrder[]): Domestic | 'conflict' | null {
+export function preference(orders: readonly { customer?: { tags?: readonly string[] } | null }[]): Domestic | 'conflict' | null {
   const choices = new Set<Domestic>()
   for (const order of orders) for (const tag of order.customer?.tags ?? []) {
     const match = /^courier\s*:\s*(.*)$/i.exec(tag.trim())

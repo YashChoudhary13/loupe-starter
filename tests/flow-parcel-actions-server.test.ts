@@ -31,7 +31,7 @@ vi.mock('@/lib/supabase/server', () => ({
   supabaseServer: () => ({
     from: (table: string) => {
       const chain: Record<string, unknown> = {}
-      for (const name of ['select', 'eq', 'in', 'limit']) chain[name] = () => chain
+      for (const name of ['select', 'eq', 'in', 'limit', 'insert']) chain[name] = () => chain
       chain.then = (done: (value: unknown) => void) => done({ data: table === 'slip_pages' ? m.pages : m.riders, error: null })
       return chain
     },
