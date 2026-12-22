@@ -51,8 +51,10 @@ picked up, and customers' special cases saved. The branch also carries `claude/f
 
 **Not finished / known broken:**
 - Way back: `scripts/rollback.sh 77ed326` on server 3, then `git revert -m 1` of the merge; the older release has no night-check route, so run its `cron-install.sh` too.
-- After the release: `scripts/cron-install.sh` on server 3 (the new hours and the report do not run without it) and the new `parcel-runner.py` on the
-  Canada server (without it no name or phone number is read, and the address is not compared).
+- Done after the release, 23 Dec 05:12 to 05:15 IST, on server 3: `scripts/cron-install.sh` (19 jobs; it also starts D215's two last checks before the pickups, 10:30
+  and 15:15) and the new `/opt/qimati-agent/parcel-runner.py` (backup beside it, `.bak-2026-12-23-d230`). An invented slip read there gave all five values.
+- The parcel runner has run on server 3 since 8 Dec, not on the Canada server, with a paid Claude API fallback this repository did not have. The file here is now the
+  installed one. The other runner files on server 3 also differ from this folder: compare before installing any of them.
 - The report is a line of at most 400 characters a message (the WhatsApp template); a long list goes as several.
 
 **Surprises:** 10691's slip printed before a courier was chosen, so its record names none; the first version of the match refused its Tirupati sticker.

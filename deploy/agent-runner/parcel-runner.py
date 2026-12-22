@@ -7,8 +7,12 @@ Code read each photograph, posts every reading to Loupe, and says done. Loupe ch
 files the photograph under its order in Find, and sends the sender one report on WhatsApp.
 
 The reader is Claude Code on this server's own sign-in: model PARCEL_MODEL (claude-fable-5-2), effort PARCEL_EFFORT
-(medium). No API key is used. A session that did not run on that model is thrown away: nothing it read is posted.
+(medium). A session that did not run on that model is thrown away: nothing it read is posted.
 Claude gets one tool, Read, and only for the window's folder.
+
+Since 2026-12-08, when the Max sign-in is at its limit, the same reading runs once more on the Claude API key the Enhance
+runner falls back to (CLAUDE_FALLBACK_API_KEY, same model and effort), counted in the same monthly ledger and cap
+(API_FALLBACK_MONTH_USD). The ChatGPT seat is not used here: the slips carry customers' names and addresses.
 
     parcel-runner.py                  claim and work one window
     parcel-runner.py --local <folder> read the photographs in a folder and print the readings; Loupe is not called
@@ -39,6 +43,8 @@ CLAUDE = os.environ.get('CLAUDE_BIN', 'claude')
 TIMEOUT = int(os.environ.get('PARCEL_TIMEOUT', '900'))
 WORK = os.environ.get('PARCEL_WORK_DIR', os.path.expanduser('~/parcel-windows'))
 EXT = ('.jpg', '.jpeg', '.png', '.webp')
+STATE_DIR = os.environ.get('STATE_DIR') or os.path.join(os.environ.get('WORK_DIR') or os.path.expanduser('~/agent-batches'), '.state')
+LIMIT = re.compile(r'hit your (session|usage|weekly) limit|usage limit reached', re.I)
 
 PROMPT = """You are reading photographs of parcels packed at Qimati, a jewellery shop. Each photograph shows a printed packing slip and usually a courier sticker with a barcode.
 
@@ -66,7 +72,7 @@ def log(*words):
     print(time.strftime('%FT%TZ', time.gmtime()), *words, flush=True)
 
 
-def setting(key):
+def optional(key):
     if os.environ.get(key):
         return os.environ[key]
     try:
@@ -75,7 +81,28 @@ def setting(key):
                 return line.split('=', 1)[1].strip().strip('"\'')
     except OSError:
         pass
-    sys.exit('set %s in %s' % (key, ENV_FILE))
+    return ''
+
+
+def setting(key):
+    return optional(key) or sys.exit('set %s in %s' % (key, ENV_FILE))
+
+
+def api_disabled():
+    # Missing/0 preserves the existing cap behavior; any other value refuses paid fallback.
+    return optional('API_FALLBACK_DISABLED') not in ('', '0')
+
+
+def api_spent():
+    """This month's spend on the fallback key, from the ledger the Enhance runner keeps too."""
+    month, spent = time.strftime('%Y-%m', time.gmtime()), 0.0
+    try:
+        for line in open(os.path.join(STATE_DIR, 'api-spend.jsonl')):
+            row = json.loads(line)
+            spent += float(row.get('usd') or 0) if row.get('month') == month else 0
+    except (OSError, ValueError):
+        pass
+    return spent
 
 
 def api(body):
@@ -105,18 +132,38 @@ def parse_answer(text, files):
 
 
 def read_chunk(folder, files):
+    """Max first; when Max is at its limit, the API key (while this month's spend is under the cap)."""
+    try:
+        return claude_read(folder, files)
+    except Unavailable as problem:
+        key, workspace = optional('CLAUDE_FALLBACK_API_KEY'), optional('CLAUDE_FALLBACK_WORKSPACE_ID')
+        if not (not api_disabled() and LIMIT.search(str(problem)) and key and workspace and api_spent() < float(optional('API_FALLBACK_MONTH_USD') or 75)):
+            raise
+        log('Max is at its limit: reading on the Claude API key')
+        # The key lives only in this one process's environment, as in agent-runner.sh.
+        return claude_read(folder, files, {'ANTHROPIC_API_KEY': key, 'ANTHROPIC_CUSTOM_HEADERS': 'anthropic-workspace-id: ' + workspace})
+
+
+def claude_read(folder, files, api_env=None):
     """One Claude Code session on the photographs in `folder`. Raises Unavailable unless the session ran on MODEL."""
+    if api_env is not None and api_disabled():
+        raise Unavailable('API fallback disabled by runner.env; no API session started.')
     prompt = PROMPT % '\n'.join(os.path.join(folder, f) for f in files)
     command = [CLAUDE, '-p', '--model', MODEL, '--effort', EFFORT, '--allowedTools', 'Read(/%s/**)' % folder, '--output-format', 'json']
     try:
-        done = subprocess.run(command, input=prompt, capture_output=True, text=True, cwd=folder, timeout=TIMEOUT)
+        done = subprocess.run(command, input=prompt, capture_output=True, text=True, cwd=folder, timeout=TIMEOUT,
+                              env={**os.environ, **api_env} if api_env else None)
     except subprocess.TimeoutExpired:
+        if api_env:
+            spend(folder, len(files), None)
         raise Unavailable('Claude did not finish in %d seconds' % TIMEOUT)
     lines = [line for line in done.stdout.splitlines() if line.startswith('{')]
     try:
         result = json.loads(lines[-1])
     except (IndexError, ValueError):
         raise Unavailable('Claude gave no result: ' + (done.stdout + done.stderr).strip()[-200:])
+    if api_env:
+        spend(folder, len(files), result.get('total_cost_usd'))
     with open(os.path.join(folder, 'claude.log'), 'a') as f:  # never the readings: they name buyers (D230)
         f.write(json.dumps({key: value for key, value in result.items() if key != 'result'}) + done.stderr + '\n')
     models = sorted((result.get('modelUsage') or {}).keys())
@@ -124,6 +171,15 @@ def read_chunk(folder, files):
         raise Unavailable('Claude session not usable (models %s): %s' % (models, str(result.get('result'))[:200]))
     log('read', len(files), 'photos on', ', '.join(models))
     return parse_answer(str(result.get('result') or ''), set(files))
+
+
+def spend(folder, photos, usd):
+    """One ledger row per API session; a session that printed no cost counts USD 0.25 a photo, to err safe."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, 'api-spend.jsonl'), 'a') as f:
+        f.write(json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'month': time.strftime('%Y-%m', time.gmtime()),
+                            'label': 'parcels ' + os.path.basename(folder), 'part': 'parcels', 'photos': photos,
+                            'usd': round(float(usd), 4) if usd is not None else 0.25 * photos, 'estimated': usd is None}) + '\n')
 
 
 def local(folder):
@@ -168,6 +224,7 @@ def selftest():
     text = 'Here it is:\n```json\n[{"file": "a.jpg", "orders": [8524, "x", true], "pincode": "302001", "sticker": null}, {"file": "zz.jpg", "orders": [1]}, {"file": "b.jpg", "orders": "8524"}]\n```'
     assert parse_answer(text, files) == {'a.jpg': {'orders': [8524], 'pincode': '302001', 'sticker': None, 'name': None, 'phone': None}}
     assert parse_answer('I could not read them.', files) == {} and parse_answer('[1, 2', files) == {} and parse_answer('{"file": "a.jpg"}', files) == {}
+    assert LIMIT.search("Claude session not usable (models []): You've hit your session limit \u00b7 resets 3pm (UTC)") and not LIMIT.search('Claude did not finish in 900 seconds')
     print('ok')
 
 

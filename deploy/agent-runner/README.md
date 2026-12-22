@@ -69,7 +69,8 @@ Install the runner only after Loupe has the D170 migration and release: it sends
 
 ## D182: the parcel runner (WhatsApp TRACKING window, 2026-12-01)
 
-`parcel-runner.py` is a second, separate runner. Once a minute it asks Loupe for a finished TRACKING window, has
+**It runs on server 3 since 2026-12-08**, under its own user and a sandboxed unit; the files installed there are newer than some here, so compare before
+copying. `parcel-runner.py` is a second, separate runner. Once a minute it asks Loupe for a finished TRACKING window, has
 Claude Code read the parcel photos (`claude -p --model claude-fable-5-2 --effort medium`, the server's own sign-in,
 one tool: Read on the window folder), posts each reading, and says done; Loupe then sends the report to WhatsApp.
 It uses the same `/etc/qimati-agent/runner.env` (`LOUPE_BASE_URL`, `AGENT_SECRET`); optional `PARCEL_MODEL`,
