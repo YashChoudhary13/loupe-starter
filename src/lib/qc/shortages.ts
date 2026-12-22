@@ -49,3 +49,35 @@ export async function resolveShortage(input: ResolveInput): Promise<{ shortage: 
   if (!updated.data) return resolveShortage(input)
   return { shortage: updated.data as QcShortage, changed: true }
 }
+
+export interface SettledPiece { sku: string; name: string; qty: number }
+
+export function parseSettleInput(body: Record<string, unknown>): { order: string; items: SettledPiece[]; coupon: string } {
+  const order = String(body.order ?? '').replace(/\D/g, '')
+  if (!order || order.length > 12) throw new Error('Give the order number.')
+  const coupon = typeof body.coupon === 'string' ? body.coupon.trim().slice(0, 60) : ''
+  if (!coupon) throw new Error('Give the coupon code.')
+  const items = (Array.isArray(body.items) ? body.items : []).map((item): SettledPiece => {
+    const { sku, name, qty } = (item ?? {}) as Record<string, unknown>
+    if (typeof sku !== 'string' || !sku.trim() || typeof name !== 'string' || !Number.isSafeInteger(qty) || Number(qty) < 1) throw new Error('Every piece needs a sku, a name and a quantity.')
+    return { sku: sku.trim().toUpperCase(), name, qty: Number(qty) }
+  })
+  if (!items.length || items.length > 20) throw new Error('Give 1 to 20 pieces.')
+  return { order, items, coupon }
+}
+
+/** The open shortages these coupon pieces pay for. Older products share one SKU between options, so the option has to be in the order line's name too. */
+export function shortagesPaidBy(open: readonly QcShortage[], order: string, items: readonly SettledPiece[]): QcShortage[] {
+  return open.filter((row) => !row.resolved_at && row.order_name.replace(/\D/g, '') === order && items.some((item) =>
+    item.sku === row.sku?.trim().toUpperCase() && item.qty >= row.quantity && (!row.variant_title || item.name.endsWith(row.variant_title))))
+}
+
+/** Staff pressed Create and the bot sent the customer's message link: that order's missing pieces are done (owner, 22 Dec 2026). Safe to repeat. */
+export async function settleShortages(body: Record<string, unknown>, by: string): Promise<number[]> {
+  const { order, items, coupon } = parseSettleInput(body)
+  const settled: number[] = []
+  for (const row of shortagesPaidBy((await listShortages(1)).open, order, items)) {
+    if ((await resolveShortage({ ref: row.ref, resolution: 'coupon', note: `Coupon ${coupon}`, by })).changed) settled.push(row.ref)
+  }
+  return settled
+}

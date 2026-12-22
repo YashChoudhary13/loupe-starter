@@ -8,7 +8,6 @@ import {
   newSkuFromRestockAction,
   refreshRestockAction,
   refreshRestockCandidatesAction,
-  reopenIdentificationAction,
   restockExistingAction,
   saveReferenceOnlyAction,
 } from '@/app/(shell)/restock/actions'
@@ -23,8 +22,8 @@ import { RestockCandidateCard } from './RestockCandidates'
 
 /**
  * Restock. First what Claude believes is a restock (D148): the phone photograph beside
- * the old listing, and three choices. Below that, D112: a photograph an operator said in
- * Identify shows an existing SKU. The operator confirms once more, then
+ * the old listing, and three choices. Below that, D112: a photograph an operator said
+ * shows an existing SKU. The operator confirms once more, then
  * chooses: set the stock on the existing product, or make a new SKU and archive
  * the old one at publish. Nothing here happens without a click.
  */
@@ -121,7 +120,7 @@ export function RestockScreen({ initialSnapshot, initialCandidates }: { initialS
       <div>
         <h1 className="text-[26px] font-medium tracking-[-0.025em]">Restock</h1>
         <div className="text-[12px] text-muted-foreground">
-          Pieces Claude or Identify matched to a product you already sell. Nothing here reaches Pending until you choose.
+          Pieces Claude matched to a product you already sell. Nothing here reaches Pending until you choose.
         </div>
       </div>
 
@@ -165,7 +164,7 @@ export function RestockScreen({ initialSnapshot, initialCandidates }: { initialS
 
       {snapshot.items.length === 0 && candidates.length === 0 ? (
         <div className="rounded-panel bg-surface px-5 py-8 text-center text-[12.5px] text-muted-foreground">
-          Nothing to restock. A photograph lands here when Claude or Identify marks it as a restock.
+          Nothing to restock. A photograph lands here when Claude marks it as a restock.
         </div>
       ) : null}
 
@@ -180,7 +179,6 @@ export function RestockScreen({ initialSnapshot, initialCandidates }: { initialS
           onNewSku={(productId) =>
             void run(item.decisionId, () => newSkuFromRestockAction({ intakeFileId: item.intakeFileId, productId }))
           }
-          onReopen={() => void run(item.decisionId, () => reopenIdentificationAction({ intakeFileId: item.intakeFileId }))}
           onSaveReference={(sku) =>
             void run(item.decisionId, () => saveReferenceOnlyAction({ intakeFileId: item.intakeFileId, decisionId: item.decisionId, sku }))
           }
@@ -196,7 +194,6 @@ function RestockCard({
   busy,
   onRestock,
   onNewSku,
-  onReopen,
   onSaveReference,
   onDelete,
 }: {
@@ -204,7 +201,6 @@ function RestockCard({
   busy: boolean
   onRestock: (productId: string, quantities: { inventoryItemId: string; label: string; before: number; after: number }[]) => void
   onNewSku: (productId: string | null) => void
-  onReopen: () => void
   onSaveReference: (sku: string) => void
   onDelete: () => void
 }) {
@@ -254,14 +250,6 @@ function RestockCard({
                 {product ? `${product.title} · ${product.handle} · ${product.status}` : chosen?.title ?? chosen?.handle ?? ''}
               </div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onReopen}
-              className="ml-auto rounded-pill bg-white/10 px-3 py-1.5 text-[11px] text-white hover:bg-white/20 disabled:opacity-50"
-            >
-              Not this one — back to Identify
-            </button>
           </div>
 
           {item.lastError ? <Notice tone="attention" title="The last attempt did not go through." detail={item.lastError} /> : null}

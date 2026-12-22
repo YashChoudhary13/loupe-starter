@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/app/(shell)/restock/actions', () => ({
   decideRestockCandidateAction: vi.fn(), deleteRestockAction: vi.fn(), newSkuFromRestockAction: vi.fn(), refreshRestockAction: vi.fn(),
-  refreshRestockCandidatesAction: vi.fn(), reopenIdentificationAction: vi.fn(), restockExistingAction: vi.fn(), saveReferenceOnlyAction: vi.fn(),
+  refreshRestockCandidatesAction: vi.fn(), restockExistingAction: vi.fn(), saveReferenceOnlyAction: vi.fn(),
 }))
 import { RestockScreen } from '@/components/restock/RestockScreen'
 import type { RestockCandidateItem } from '@/lib/agent-intake/restock'

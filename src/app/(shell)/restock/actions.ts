@@ -3,7 +3,7 @@
 import { decideRestockCandidate, deleteRestockCandidates, loadRestockCandidates, type RestockCandidateItem, type RestockDecision } from '@/lib/agent-intake/restock'
 import { NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
 import { ConsoleError } from '@/lib/console/mutations'
-import { deleteRestockDecision, newSkuFromRestock, reopenIdentification, restockExisting, saveReferenceOnly, type RestockQuantity } from '@/lib/match/restock-actions'
+import { deleteRestockDecision, newSkuFromRestock, restockExisting, saveReferenceOnly, type RestockQuantity } from '@/lib/match/restock-actions'
 import { loadRestockQueue, type RestockSnapshot } from '@/lib/match/restock-read-model'
 
 export type RestockActionResult<T> =
@@ -54,13 +54,6 @@ export async function saveReferenceOnlyAction(input: {
 }): Promise<RestockActionResult<RestockSnapshot>> {
   return withOperator(async (operator) => {
     await saveReferenceOnly(operator, input)
-    return loadRestockQueue()
-  })
-}
-
-export async function reopenIdentificationAction(input: { readonly intakeFileId: string }): Promise<RestockActionResult<RestockSnapshot>> {
-  return withOperator(async (operator) => {
-    await reopenIdentification(operator, input.intakeFileId)
     return loadRestockQueue()
   })
 }

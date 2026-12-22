@@ -5910,3 +5910,23 @@ separate, so outside changes can race a request. A guarded scan rechecks rides u
 and refuses either rider query at 50 rows. If a staged partner was excluded, ungroup it before
 rescanning. An old listing can still block a separately booked order scanned first. The ordinary
 address-cancellation gap with the switch unset remains. Guarded scan latency at volume is unmeasured.
+
+### D224 — A missing piece closes with its coupon, and Identify leaves (2026-12-22)
+
+Owner, 22 December 2026: a missing piece counts as resolved as soon as staff press Create on the
+bot's message and the bot has sent the customer's message link. Nobody ever used the shortage
+number: 31 rows were open and none had been resolved.
+
+`POST /api/qc/shortages` takes a third action, `settle`: an order number, the coupon code and the
+pieces (SKU, order line name, quantity). It closes that order's open rows as `coupon` with the code
+in the note. A row closes only when the SKU is equal, the coupon covers its whole quantity and, when
+the row has an option, the line name ends with that option, because older products share one SKU
+between colours. Repeating it changes nothing. The bot calls it after its message has gone out, so
+a message that failed leaves the row open.
+
+With `AUTO_FULFIL=pilot`, a closed row also stops keeping its order out of the pilot
+(`pilotReady` in `src/lib/dispatch/auto-store.ts`), as a row closed by hand always did.
+
+The Identify screen (D110) is removed: the last photograph went through it on 3 September and the
+restock candidates (D148) do its work. Its tables, functions, worker API and the protected
+`identify/` pictures stay, and so does the Restock screen.

@@ -5,7 +5,7 @@ vi.mock('@/lib/env', () => ({ serverEnv: { qcBotSecret: 'a'.repeat(64), authBase
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'qc-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ from: mocks.from }) }))
 import { summarizeQc } from '@/lib/qc/summary'
-import { parseResolveInput, resolveShortage } from '@/lib/qc/shortages'
+import { parseResolveInput, resolveShortage, shortagesPaidBy } from '@/lib/qc/shortages'
 import { toneForOutcome } from '@/lib/qc/sound'
 import { POST } from '@/app/api/qc/shortages/route'
 import type { QcSession, QcShortage } from '@/lib/qc/types'
@@ -111,5 +111,31 @@ describe('Bot shortage endpoint', () => {
     expect(response.status).toBe(200)
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ resolved_by: 'WhatsApp 7401', resolution: 'coupon', resolution_note: 'QR-500-ABCDE' }))
     expect((await POST(request({ action: 'resolve', ref: 12, resolution: 'lost' }))).status).toBe(400)
+  })
+  it('closes the missing pieces a coupon was made for, and only those', async () => {
+    const rows = [shortage({}), shortage({ id: 's2', ref: 13, sku: 'NK1', title: 'Necklace', variant_title: null })]
+    const update = vi.fn()
+    mocks.from.mockImplementation(() => ({
+      select: () => ({ eq: () => ({
+        is: () => ({ order: () => ({ limit: async () => ({ data: rows, error: null }) }) }),
+        gte: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }),
+        eq: (_: string, ref: number) => ({ maybeSingle: async () => ({ data: rows.find((row) => row.ref === ref), error: null }) }),
+      }) }),
+      update: (fields: Record<string, unknown>) => { update(fields); return { eq: () => ({ is: () => ({ select: () => ({ maybeSingle: async () => ({ data: { ...rows[0], ...fields }, error: null }) }) }) }) } },
+    }))
+    const response = await POST(request({ action: 'settle', order: '1', by: '7401', coupon: 'QM-115-ABCDE', items: [{ sku: 'RS004-C-GOLD-S-7', name: 'Ring - Gold / 7', qty: 1 }] }))
+    expect(await response.json()).toEqual({ ok: true, settled: [12] })
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resolved_by: 'WhatsApp 7401', resolution: 'coupon', resolution_note: 'Coupon QM-115-ABCDE' }))
+    for (const bad of [{}, { order: '1', coupon: 'X', items: [] }, { order: '1', items: [{ sku: 'NK1', name: 'Necklace', qty: 1 }] }, { order: '1', coupon: 'X', items: [{ sku: 'NK1', name: 'Necklace', qty: 0 }] }])
+      expect((await POST(request({ action: 'settle', ...bad }))).status).toBe(400)
+  })
+  it('keeps another order, another option of a shared SKU, and a larger shortage open', () => {
+    const shared = shortage({ sku: 'RS004', variant_title: 'Gold' })
+    const paid = (order: string, name: string, qty = 1, row = shared) => shortagesPaidBy([row], order, [{ sku: 'RS004', name, qty }]).length
+    expect(paid('1', 'Ring - Gold')).toBe(1)
+    expect(paid('11', 'Ring - Gold')).toBe(0)
+    expect(paid('1', 'Ring - Silver')).toBe(0)
+    expect(paid('1', 'Ring - Gold', 1, { ...shared, quantity: 2 })).toBe(0)
+    expect(paid('1', 'Ring - Gold', 1, { ...shared, resolved_at: '2026-09-18T09:00:00Z' })).toBe(0)
   })
 })
