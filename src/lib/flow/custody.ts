@@ -2,7 +2,10 @@ import 'server-only'
 import { proofReader, type ProofRead } from '@/lib/couriers'
 import type { CourierId } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
+import { sameNumber } from '@/lib/dispatch/scan-plan'
+import { ordersWith } from '@/lib/dispatch/store'
 import { ShopifyClient } from '@/lib/shopify/client'
+import { readDispatchOrder } from '@/lib/shopify/dispatch-orders'
 import { supabaseServer } from '@/lib/supabase/server'
 
 type Observation = { shop_domain?: string; number?: string; courier?: string; proof?: { at?: string; by?: string } }
@@ -36,6 +39,16 @@ export async function protectedLabels(domain: string, courier: CourierId, number
   }
   for (const row of stops.data ?? []) if (row.state === 'picked_up' || row.owner_pickup) out.add(row.number)
   return out
+}
+
+/** Owner, 22 Dec 2026: a number Shopify shows as sent is the customer's tracking, whoever sent it and even before the courier
+ * scans it, so no cancel of Loupe's takes it: read on this order and on every order Loupe sent with the number (a club's). A
+ * fulfilment a person cancelled in Shopify no longer counts (Qimati10583). Throws when a read fails: the caller cancels nothing. */
+export async function sentInShopify(orderId: string, numbers: readonly string[]): Promise<boolean> {
+  const client = new ShopifyClient({ retryDelaysMs: [0], fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8_000) }) })
+  const ids = new Set([orderId, ...(await Promise.all(numbers.map(ordersWith))).flat().map(row => row.order_id)])
+  const orders = await Promise.all([...ids].map(id => readDispatchOrder(client, id)))
+  return orders.some(order => numbers.some(number => !!sameNumber(order, number)))
 }
 
 /** Ask afresh on every change, including the worker's retries. An empty/failed read is never clearance. */

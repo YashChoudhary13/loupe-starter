@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const db = vi.hoisted(() => ({ rpc: [] as { fn: string; args: Record<string, unknown> }[], answer: { data: 'requested' as unknown, error: null as unknown }, inserts: [] as unknown[] }))
-vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
+vi.mock('@/lib/flow/custody', () => ({ sentInShopify: async () => false, custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'flow-test.myshopify.com' } } }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({
@@ -49,6 +49,16 @@ describe('runDueCancels: R4.3, bounded (hard rule 4)', () => {
     expect(w.courier.calls.cancel).toEqual(['X1']); expect(w.courier.calls.track).toEqual([['X1']])
     expect(w.settled).toEqual([{ id: 'c-X1', fields: { state: 'done', done_at: NOW.toISOString(), track_tries: 1, last_error: null } }])
     expect(w.events).toEqual([{ id: 'c-X1', event: 'cancel.done' }]); expect(w.alerts).toEqual([])
+  })
+  it('sent in Shopify after its cancel was queued: never sent to the courier; Shopify down: asked again later', async () => {
+    const w = deps([cancel('X1')]); w.d.sent = async () => true
+    expect(await runDueCancels(NOW, w.d)).toMatchObject({ pickedUp: 1, done: 0 })
+    expect(w.courier.calls.cancel).toEqual([]); expect(w.settled[0].fields).toMatchObject({ state: 'picked_up' })
+    expect(w.alerts).toEqual([{ kind: 'cancel_failed', key: 'cancel_failed:DTDC:X1:sent' }])
+    const down = deps([cancel('X1')]); down.d.sent = async () => { throw new Error('down') }
+    expect(await runDueCancels(NOW, down.d)).toMatchObject({ retried: 1, done: 0 })
+    expect(down.courier.calls.cancel).toEqual([]); expect(down.settled[0].fields).toMatchObject({ state: 'due' })
+    expect(supabaseCancelDeps({}, async () => {}).sent).toBeTypeOf('function')
   })
   it('point 23: a cancel the courier accepted for a parcel that has left (picked up or later) alerts the owner once', async () => {
     for (const state of ['picked_up', 'returned'] as const) {

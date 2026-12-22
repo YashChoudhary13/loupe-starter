@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { custodyReader } from './custody'
+import { custodyReader, sentInShopify } from './custody'
 import type { Picked } from '@/lib/couriers/proof'
 import { CourierError, type CourierId, type Couriers } from '@/lib/couriers/types'
 import { serverEnv } from '@/lib/env'
@@ -124,6 +124,9 @@ async function lateChange(input: CancelInput): Promise<'kept' | 'mixed' | 'morni
   const answers = await custodyReader()(input.courier, numbers, booked, Math.min(input.until ?? Infinity, Date.now() + 8_000)).catch(() => new Map<string, Picked>())
   const picked = numbers.map(n => answers.get(n) ?? { state: 'unknown' as const, why: 'not read' })
   if (picked.every(answer => answer.state === 'unproven')) { // every box goes, from this one answer (no second read can split them)
+    // The owner's own cancel has its answer 'sent' from the SQL (D222); every other one asks Shopify last.
+    const sent = input.reason === 'owner' ? false : await sentInShopify(input.orderId, numbers).catch(() => null)
+    if (sent !== false) { await raiseAlert(notCancelled(input.orderNumber, input.courier, numbers, input.reason, sent, now)); return 'unread' }
     for (const number of numbers) if (number !== input.number && input.reason !== 'owner') await queue({ ...input, number })
     return null
   }
@@ -137,6 +140,12 @@ async function lateChange(input: CancelInput): Promise<'kept' | 'mixed' | 'morni
   return not.length ? 'mixed' : 'kept'
 }
 
+/** The owner and the team, when Shopify shows the number as sent (once) or cannot be read (once a day). */
+const notCancelled = (order: number, courier: CourierId, numbers: readonly string[], reason: CancelReason, sent: boolean | null, now: Date): AlertInput => ({
+  kind: 'cancel_failed', key: `cancel_failed:${courier}:${numbers.join(',')}:${sent ? 'sent' : `shopify:${istDay(now)}`}`, orders: [order], team: true,
+  headline: sent ? `Qimati${order} was already sent with ${courier} ${numbers.join(', ')}; nothing was cancelled.` : `Shopify could not be read for Qimati${order}; nothing was cancelled.`,
+  lines: [`It was to be cancelled: ${WHY[reason]}.`, sent ? 'If the parcel is still in the office, keep it back and ask the owner.' : 'Loupe asks again by itself.'] })
+
 export interface CancelDeps {
   /** At most `limit` cancels due now, each leased to this run for 120 s. */
   claim(token: string, limit: number): Promise<NumberCancel[]>
@@ -148,6 +157,8 @@ export interface CancelDeps {
   newToken(): string
   /** D215 round 4, item 2 (all modes): P3's strict proof for these numbers, read before a cancel is sent. */
   proof(courier: CourierId, numbers: readonly string[], booked?: ReadonlyMap<string, number>): Promise<Map<string, Picked>>
+  /** Whether Shopify shows one of these numbers as sent on the order (`sentInShopify`): such a number is never cancelled. */
+  sent?(orderId: string, numbers: readonly string[]): Promise<boolean>
   /** D215 partner round 5, item b (with `proof`): every cancel row of the order, to decide on its parcel as one. */
   orderCancels?(orderId: string): Promise<{ number: string; state: CancelState; done_at: string | null }[]>
   /** D215 partner round 5, item c (with `proof`): when the page that booked each number printed (none known is protected). */
@@ -238,6 +249,14 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
             cancel.reason === 'address' || cancel.reason === 'courier' ? `Verify the original label and contents against Shopify.${unused.length ? ` Keep ${unused.join(', ')} back for review.` : ''} Do not cancel or resend.` : 'Ask the owner.'], orders: [cancel.order_number] })
         return
       }
+      // Sent in Shopify since the cancel was queued: never cancelled. Shopify not read: nothing is sent, asked again.
+      const sent = deps.sent && cancel.reason !== 'owner' ? await deps.sent(cancel.order_id, numbers).catch(() => null) : false
+      if (sent !== false) {
+        if (!(await deps.settle(cancel.id, token, sent ? { state: 'picked_up', done_at: at, last_error: 'sent in Shopify: not cancelled' } : { state: 'due', next_try_at: new Date(now.getTime() + RETRY_MS).toISOString(), last_error: 'Shopify could not be read: not sent' }))) return
+        if (sent) { run.pickedUp++; await deps.record(cancel.id, 'cancel.kept', what) } else run.retried++
+        await deps.alert(notCancelled(cancel.order_number, cancel.courier, numbers, cancel.reason, sent, now))
+        return
+      }
     }
     let error: string
     try {
@@ -310,7 +329,7 @@ export async function runDueCancels(now: Date, deps: CancelDeps): Promise<Cancel
 export function supabaseCancelDeps(couriers: Couriers, alert: CancelDeps['alert']): CancelDeps {
   const read = custodyReader(8_000)
   return {
-    couriers, alert, newToken: randomUUID,
+    couriers, alert, newToken: randomUUID, sent: sentInShopify,
     proof: (courier: CourierId, numbers: readonly string[], booked = new Map()): Promise<Map<string, Picked>> => read(courier, numbers, booked, Date.now() + 10_000),
     orderCancels: async (orderId: string) => {
       const { data, error } = await supabaseServer().from('number_cancels').select('number,state,done_at').eq('shop_domain', shop()).eq('order_id', orderId)

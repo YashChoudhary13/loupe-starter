@@ -298,3 +298,15 @@ export function supabasePushStore(): PushStore {
     },
   }
 }
+
+/** Every order Loupe put on this number (a club's orders share one). */
+export async function ordersWith(number: string): Promise<{ order_id: string; order_name: string }[]> {
+  const db = supabaseServer(), failed = 'Dispatch could not be read. Reload and try again.'
+  const parcels = await db.from('dispatch_parcels').select('id').eq('shop_domain', shop()).eq('tracking_number', number).limit(50)
+  if (parcels.error) throw new Error(failed)
+  const ids = (parcels.data ?? []).map(row => row.id as string)
+  if (!ids.length) return []
+  const rows = await db.from('dispatch_parcel_orders').select('order_id,order_name').in('parcel_id', ids)
+  if (rows.error) throw new Error(failed)
+  return (rows.data ?? []) as { order_id: string; order_name: string }[]
+}
