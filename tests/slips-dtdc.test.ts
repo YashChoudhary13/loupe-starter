@@ -261,7 +261,8 @@ describe('the slip carries the content of DTDC\'s label (D190)', () => {
     await expect(dtdcClient(config, (async () => new Response('no', { status: 500 })) as unknown as typeof fetch).label!('X1')).rejects.toThrow('500')
   })
   it('keeps the label with the booked number, and keeps the number when the label cannot be read', async () => {
-    const w = printWorld({ open: [worldOrder(1), worldOrder(2)], dtdc: { label: [{ courier: 'DTDC', ...LABEL }, new CourierError('account', 'label down', 'HTTP_500')] } })
+    const down = () => new CourierError('account', 'label down', 'HTTP_500')
+    const w = printWorld({ open: [worldOrder(1), worldOrder(2)], dtdc: { label: [{ courier: 'DTDC', ...LABEL }, down(), down(), down()] } })
     await printSlips('staff', null, w.deps)
     expect(w.row(1).strip.tracking).toMatchObject({ number: 'X9000000001', label: { courier: 'DTDC', ...LABEL } })
     expect(w.row(2).strip.tracking).toMatchObject({ number: 'X9000000002' }); expect(w.row(2).strip.tracking!.label).toBeUndefined()

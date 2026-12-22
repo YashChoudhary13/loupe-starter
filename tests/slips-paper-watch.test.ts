@@ -26,7 +26,7 @@ vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => (
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: env }))
 vi.mock('@/lib/flow/custody', () => ({ custodyReader: () => async (_: string, ns: string[]) => new Map(ns.map(n => [n, { state: 'unproven' }])) }))
-vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC' }))
+vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: { label: async () => ({ courier: 'DTDC', org: 'Q01', dst: 'C48', mode: 'AR', service: 'PRIORITY', weight: '0.35', date: '07-12-2026' }) } }), canBook: (id: string) => id === 'DTDC' }))
 vi.mock('@/lib/flow/alerts', () => ({ raiseAlert: mocks.raiseAlert }))
 vi.mock('@/lib/print-relay/client', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/print-relay/client')>()), relayPrinter: mocks.relayPrinter }))
 vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))

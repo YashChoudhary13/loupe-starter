@@ -384,7 +384,7 @@ describe('select, baseline, nothing to print, In progress', () => {
 
 describe('Reprint one order never books (D181, D192)', () => {
   const stored = (strip: SlipPrintRow['strip'], mark: SlipPrintRow['mark'] = 'PACK'): SlipPrintRow => ({ id: 'r1', batch_id: 'b1', order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark, strip, progress: 'marked', progress_error: null, printed_at: T0.toISOString() })
-  const deps = (row: SlipPrintRow | null, current = order(1)) => ({ loadRow: async () => row, readOrders: async () => [current], requestCancel: vi.fn(async () => 'requested' as const), queuePage: vi.fn(async () => 'queued' as const) })
+  const deps = (row: SlipPrintRow | null, current = order(1)) => ({ loadRow: async () => row, readOrders: async () => [current], requestCancel: vi.fn(async () => 'requested' as const), queuePage: vi.fn(async () => 'queued' as const), label: async () => { throw new Error('no label asked for') } })
   it('renders the stored slip when nothing changed', async () => {
     const d = deps(stored({ detail: '', flags: [], how: [], heldWith: [], with: [], tracking: { number: 'X1000000001', addressKey: addressKey(order(1)) } }))
     expect((await reprintOne(1, 'staff', d)).row.id).toBe('r1'); expect(d.queuePage).not.toHaveBeenCalled()

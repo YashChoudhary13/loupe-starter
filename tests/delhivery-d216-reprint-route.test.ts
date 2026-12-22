@@ -43,12 +43,12 @@ describe('review 8: Reprint one order reads a Delhivery label the slip printed w
     expect(m.label).toHaveBeenCalledWith(WAYBILL)
     expect(await answer.text()).toContain('<small>SORT</small><b>AAA/BBB</b>')
   })
-  it('without a Delhivery adapter, or with a read that fails, the stored slip prints as it was', async () => {
+  it('without a Delhivery adapter, or with a read that fails, nothing prints and the answer says why (D225)', async () => {
     m.adapter = false
     const bare = await reprint()
-    expect(bare.status).toBe(200); expect(await bare.text()).not.toContain('<small>SORT</small>')
+    expect(bare.status).toBe(409)
     m.adapter = true; m.label.mockRejectedValue(new Error('Delhivery answered 500.'))
     const failed = await reprint()
-    expect(failed.status).toBe(200); expect(await failed.text()).toContain('<div class=track><small>DELHIVERY</small>')
+    expect(failed.status).toBe(409); expect(await failed.text()).toContain(`did not give the label of ${WAYBILL} just now`)
   })
 })

@@ -8,7 +8,7 @@ import { addressKey } from '@/lib/slips/dtdc'
  * call; the routes run with the sign-in, Shopify and the batch read pretended. */
 const db = vi.hoisted(() => ({ queue: [] as { data?: unknown; error?: unknown }[], calls: [] as { table: string; method: string; args: unknown[] }[] }))
 const readers = vi.hoisted(() => [] as unknown[][])
-const mocks = vi.hoisted(() => ({ loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS') }))
+const mocks = vi.hoisted(() => ({ label: vi.fn<(number: string) => Promise<unknown>>(async () => ({ courier: 'DTDC', org: 'Q01', dst: 'C48', mode: 'AR', service: 'PRIORITY', weight: '0.35', date: '07-12-2026' })), loadBatch: vi.fn(), rowsOf: vi.fn(), record: vi.fn(async () => undefined), readOrders: vi.fn(), printSlips: vi.fn(), reportProgress: vi.fn(async () => 'IN_PROGRESS') }))
 vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/shopify/client', () => ({ ShopifyClient: class { config = { storeDomain: 'slips-test.myshopify.com' } } }))
@@ -23,7 +23,7 @@ vi.mock('@/lib/supabase/server', () => ({ supabaseServer: () => ({ rpc: (fn: str
 vi.mock('@/lib/auth/authorize', () => ({ requireOperatorForAction: async () => ({ email: 'op@example.test', role: 'operator' }), actorFor: (operator: { email: string }) => operator.email, NotAuthorisedError: class extends Error {} }))
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: (origin: string | null) => origin === 'https://ship.qimati-eng.site' }))
 vi.mock('@/lib/env', () => ({ serverEnv: { delhiveryPhones: '', delhiveryApiKey: '' } }))
-vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: (id: string) => id === 'DTDC', proofReader: (...args: unknown[]) => { readers.push(args); return 'the courier proof reader' } }))
+vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: { label: mocks.label } }), canBook: (id: string) => id === 'DTDC', proofReader: (...args: unknown[]) => { readers.push(args); return 'the courier proof reader' } }))
 vi.mock('@/lib/shopify/slip-orders', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/shopify/slip-orders')>()), readOrders: mocks.readOrders, reportProgress: mocks.reportProgress }))
 vi.mock('@/lib/slips/print', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/print')>()), printSlips: mocks.printSlips }))
 vi.mock('@/lib/slips/store', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/slips/store')>()), loadBatch: mocks.loadBatch, rowsOf: mocks.rowsOf, record: mocks.record }))
@@ -35,6 +35,7 @@ import { supabaseCancelDeps } from '@/lib/flow/cancels'
 import { ackBatch, createBatch, listBatches, liveSlips, loadRowsByNumbers, supabasePrintStore, unackedBatches, waitingOrders } from '@/lib/slips/store'
 
 const BATCH = '11111111-2222-4333-8444-555555555555'
+const DTDC_LABEL = { courier: 'DTDC', org: 'Q01', dst: 'C48', mode: 'AR', service: 'PRIORITY', weight: '0.35', date: '07-12-2026' }
 const did = (table: string, method: string) => db.calls.filter(call => call.table === table && call.method === method)
 const params = (batch: string) => ({ params: Promise.resolve({ batch }) })
 const stored = (n: number): StoredRow => ({ id: `row${n}`, batch_id: BATCH, order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC', tracking: { number: `X900000000${n}`, addressKey: 'k', courier: 'DTDC' } }, progress: 'marked', progress_error: null, printed_at: '2026-12-07T05:00:00Z', firstPrinted: '2026-12-07T05:00:00Z', held_at: null, lines: null })
@@ -137,6 +138,18 @@ describe('a batch reprinted (by hand, or by the office PC when it is not on pape
     db.queue.push({ data: [] })
     expect((await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))).status).toBe(200)
     expect(mocks.reportProgress).not.toHaveBeenCalled(); expect(mocks.record).toHaveBeenCalledWith(BATCH, 'slips.reprinted', { pages: 1, left: [] }, 'op@example.test')
+  })
+  it('a label not given just now (D225): a batch never on paper waits whole and stays open; one on paper leaves that order out and names it', async () => {
+    const down = (number: string) => { mocks.label.mockImplementation(async asked => { if (asked === number) throw new Error('DTDC did not answer in time.'); return DTDC_LABEL }) }
+    mocks.loadBatch.mockResolvedValue(batchOf(1, 2)); mocks.rowsOf.mockResolvedValue([stored(1), stored(2)])
+    down('X9000000002'); db.queue.push({ data: [] })
+    const first = await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))
+    expect([first.status, await first.text()]).toEqual([409, 'Nothing printed: the courier did not give the label of Qimati2 just now. Try again in a minute.'])
+    expect(did('slip_batches', 'update')).toEqual([]); expect(mocks.record).not.toHaveBeenCalled()
+    mocks.loadBatch.mockResolvedValue({ ...batchOf(1, 2), acked_at: '2026-12-07T05:01:00Z' }); db.queue.push({ data: [] })
+    const html = await (await reprint(new Request('https://ship.qimati-eng.site/api/slips/x'), params(BATCH))).text()
+    expect(html).toContain('Not reprinted: Qimati2 (its courier did not give the label just now; try again in a minute).'); expect(html).toContain('<small>DST</small><b>C48</b>')
+    mocks.label.mockImplementation(async () => DTDC_LABEL)
   })
   it('with nothing it may print, answers so and acknowledges the batch, so the office PC stops trying', async () => {
     mocks.loadBatch.mockResolvedValue(batchOf(2)); mocks.rowsOf.mockResolvedValue([{ ...stored(2), strip: { ...stored(2).strip, tracking: { number: '', addressKey: 'k', cancelled: ['X9000000002'] } } }])

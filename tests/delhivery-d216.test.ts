@@ -73,40 +73,37 @@ describe('rule 3: a Delhivery slip prints with its label (the sort code), or the
     expect(doc(outcome)).toContain('<small>SORT</small><b>AAA/BBB</b>')
     expect(w.state.alerts).toEqual([])
   })
-  it('three failed reads: the number is kept and never cancelled, the slip prints its plain header, one alert names the order', async () => {
+  it('three failed reads: the number is kept and never cancelled, the slip waits (D225), one alert names the order', async () => {
     const w = delhiveryWorld([unread(), unread(), unread(), SORTED])
     const outcome = await print(w)
-    expect(outcome).toMatchObject({ printed: 1, booked: { Qimati10321: WAYBILL }, red: [] })
+    expect(outcome).toMatchObject({ printed: 0, booked: { Qimati10321: WAYBILL }, red: [{ name: 'Qimati10321' }] })
     expect([w.delhivery!.calls.label.length, w.state.slept]).toEqual([3, [2000, 2000]])
     expect(w.row(10321).strip.tracking).toMatchObject({ number: WAYBILL, courier: 'Delhivery' }); expect(w.row(10321).strip.tracking?.label ?? null).toBeNull()
     expect([w.state.cancels, w.delhivery!.calls.cancel]).toEqual([[], []])
-    const html = doc(outcome)
-    expect(html).not.toContain('<small>SORT</small>'); expect(html).toContain('<div class=track><small>DELHIVERY</small>') // today's fallback: number barcode, Ship to
-    expect(w.state.alerts).toEqual([{ kind: 'courier_down', key: `label:${WAYBILL}`, headline: 'Delhivery label for 10321 could not be read. Use Reprint one order.', orders: [10321] }])
+    expect(w.state.alerts).toEqual([expect.objectContaining({ kind: 'courier_down', key: `label:${WAYBILL}`, headline: 'Delhivery label for 10321 could not be read, so its slip is waiting.', orders: [10321] })])
   })
-  it('DTDC is as before: one label read, no pause, no alert', async () => {
+  it('DTDC is read the same way (D225)', async () => {
     const w = printWorld({ open: [order(1)], dtdc: { label: [new CourierError('account', 'label down', 'HTTP_500')] } })
     await print(w)
-    expect([w.dtdc!.calls.label.length, w.state.slept, w.state.alerts]).toEqual([1, [], []])
-    expect(w.row(1).strip.tracking?.number).toBe('X9000000001'); expect(w.row(1).strip.tracking?.label ?? null).toBeNull()
+    expect([w.dtdc!.calls.label.length, w.state.slept, w.state.alerts]).toEqual([2, [2000], []])
+    expect(w.row(1).strip.tracking).toMatchObject({ number: 'X9000000001', label: { dst: 'C48' } })
   })
 })
 
-describe('rule 3: Reprint one order reads a missing Delhivery label again', () => {
+describe('rule 3: Reprint one order reads a missing label again', () => {
   const key = addressKey(order(1))
   const stored = (tracking: SlipTracking | undefined, more: Partial<SlipStrip> = {}): SlipPrintRow => ({ id: 'r1', batch_id: 'b1', order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'Delhivery', tracking, ...more }, progress: 'marked', progress_error: null, printed_at: T0.toISOString() })
   const deps = (row: SlipPrintRow, label: ReprintDeps['label']): ReprintDeps => ({ loadRow: async () => row, readOrders: async () => [order(1)], requestCancel: vi.fn(async () => 'requested' as const), queuePage: vi.fn(async () => 'queued' as const), label })
   it('a slip printed without its label (stored as null) reprints with it', async () => {
     const read = vi.fn(async () => SORTED)
     const { row, order: o } = await reprintOne(1, 'staff', deps(stored({ number: WAYBILL, addressKey: key, courier: 'Delhivery', label: null } as unknown as SlipTracking), read))
-    expect(read).toHaveBeenCalledWith(WAYBILL); expect(row.strip.tracking?.label).toEqual(SORTED)
+    expect(read).toHaveBeenCalledWith('Delhivery', WAYBILL); expect(row.strip.tracking?.label).toEqual(SORTED)
     expect(renderSlipDocument({ rows: [row], orders: [o], title: 't', printedBy: 'staff', printedAt: row.printed_at, backHref: '/' })).toContain('<small>SORT</small><b>AAA/BBB</b>')
   })
-  it('still unreadable it prints as stored; a slip with its label, a DTDC slip and a rider are never read again', async () => {
-    const down = await reprintOne(1, 'staff', deps(stored({ number: WAYBILL, addressKey: key, courier: 'Delhivery' }), async () => { throw new CourierError('account', 'Delhivery answered 500.', 'HTTP_500') }))
-    expect(down.row.strip.tracking).toEqual({ number: WAYBILL, addressKey: key, courier: 'Delhivery' })
+  it('still unreadable nothing prints (D225); a slip with its label, one from before the print queue and a rider are never read again', async () => {
+    await expect(reprintOne(1, 'staff', deps(stored({ number: WAYBILL, addressKey: key, courier: 'Delhivery' }), async () => { throw new CourierError('account', 'Delhivery answered 500.', 'HTTP_500') }))).rejects.toThrow(`Qimati1 is not reprinted: Delhivery did not give the label of ${WAYBILL} just now.`)
     const read = vi.fn(async () => SORTED)
-    for (const row of [stored({ number: WAYBILL, addressKey: key, courier: 'Delhivery', label: SORTED }), stored({ number: 'X9000000001', addressKey: key, courier: 'DTDC' }, { carrier: 'DTDC' }), stored(undefined, { ridesOn: { order: 2, number: WAYBILL, courier: 'Delhivery' } })]) await reprintOne(1, 'staff', deps(row, read))
+    for (const row of [stored({ number: WAYBILL, addressKey: key, courier: 'Delhivery', label: SORTED }), stored({ number: 'X9000000001', addressKey: key }, { carrier: 'DTDC' }), stored(undefined, { ridesOn: { order: 2, number: WAYBILL, courier: 'Delhivery' } })]) await reprintOne(1, 'staff', deps(row, read))
     expect(read).not.toHaveBeenCalled()
   })
 })

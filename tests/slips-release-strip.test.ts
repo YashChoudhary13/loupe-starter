@@ -487,7 +487,7 @@ describe('D215 seam C: a page whose cancel requestCancel holds back waits red, w
   it('Reprint one order of a moved address: says it waits; no new page, nothing cancelled', async () => {
     const queuePage = vi.fn(async () => 'queued' as const)
     const stored = { id: 'r1', batch_id: 'b1', order_id: gid(1), order_name: 'Qimati1', order_number: 1, mark: 'PACK' as const, strip: { detail: '', flags: [], how: [], heldWith: [], with: [], tracking: { number: 'X1000000001', addressKey: 'old address', courier: 'DTDC' as const } }, progress: 'marked' as const, progress_error: null, printed_at: T0.toISOString() }
-    const outcome = await reprintOne(1, 'staff', { loadRow: async () => stored, readOrders: async () => [order(1)], requestCancel: async () => 'morning' as const, queuePage }).catch((error: Error) => error)
+    const outcome = await reprintOne(1, 'staff', { loadRow: async () => stored, readOrders: async () => [order(1)], requestCancel: async () => 'morning' as const, queuePage, label: async () => { throw new Error('no label asked for') } }).catch((error: Error) => error)
     expect(outcome).toBeInstanceOf(NewPageQueued)
     expect((outcome as Error).message).toBe('Qimati1: Changed after the pickup time. Waits for the courier\'s morning status (from 9:00 am).')
     expect(queuePage).not.toHaveBeenCalled()

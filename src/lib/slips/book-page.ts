@@ -6,6 +6,8 @@ import { lateCancel, lateHold, WAITS } from '@/lib/flow/react'
 import type { CancelReason, PageKind } from '@/lib/flow/types'
 import type { Ctx, Ready } from './book'
 import { personKey } from './club'
+import { addressKey } from './dtdc'
+import { missingLabel, putLabel, readLabel } from './label'
 import { clubMember, customerParcel, frozen, parcelOf, passClub, readsAtPrint } from './paper'
 import { heldNow, num } from './plan'
 import type { PageOutcome, StoredRow } from './print'
@@ -146,6 +148,39 @@ export async function keptLive(ctx: Ctx, page: SlipPage, order: SlipOrder, row: 
   if (states.some(state => state !== 'unproven')) return red(ctx, page, 'check', 'Waits for the courier\'s status. Loupe asks again by itself.', 'PROOF_UNREAD')
   if (ctx.now < lateHold(courier, row.booked?.[kept[0]!.number], seen)!) return red(ctx, page, 'check', 'Waits for the courier\'s morning status (from 9:00 am).', 'PROOF_MORNING')
   return undefined
+}
+
+/** What this page prints, as `render.ts` reads it. */
+const paperOf = (page: SlipPage, number: string | null) => ({ kind: page.kind, detail: page.detail, firstPrinted: null, number })
+/** D225: a page that booked its number before and waits only for the label. Nothing is decided or changed again, so no pickup check
+ * stands in its way: the same number prints once `labelled` has its label. */
+export function waitsForLabel(ctx: Ctx, page: SlipPage, order: SlipOrder, row: StoredRow): Ready | null {
+  const number = page.booked_number, strip = ctx.strips.get(order.id) ?? row.strip
+  if (!number || page.detail.roll || heldNow(order) || missingLabel(strip, paperOf(page, number))?.number !== number) return null
+  if (strip.tracking?.number === number && strip.tracking.addressKey !== addressKey(order)) return null // `recover` books again
+  const planned = ctx.planned.get(order.id)?.mark ?? (row.mark === 'BASELINE' ? 'PACK' : row.mark)
+  return { page, order, mark: strip.apart?.length && !strip.with.length ? 'PACK' : planned, strip, booked: number } // booked apart (`alone`): PACK
+}
+/** D225: a page ready for paper whose number has no label yet reads it now, or waits red. A roll sticker page needs none. */
+export async function labelled(ctx: Ctx, ready: Ready): Promise<Ready | null> {
+  const { page, order } = ready, strip = ctx.strips.get(order.id) ?? ready.strip
+  const lacks = ready.quiet || page.detail.roll ? null : missingLabel(strip, paperOf(page, ready.booked)), courier = lacks && ctx.deps.couriers[lacks.courier]
+  if (!lacks || !courier) return ready
+  const label = await readLabel(courier, lacks.number, ctx.deps.sleep, ctx.deadline)
+  if (!label) return noLabel(ctx, page, order, courier.id, lacks.number)
+  // Kept on the row, read again first: a further box's list is written whole, and a cancel made meanwhile must stand.
+  const { store } = ctx.deps, t = putLabel((await store.rows([order.id]))[0]?.strip ?? strip, lacks.number, label).tracking!
+  const after = await store.setTracking(order.id, t.number === lacks.number ? { label } : { ...(t.boxes ? { boxes: t.boxes } : {}), ...(t.resent ? { resent: t.resent } : {}) })
+  if (after) ctx.strips.set(order.id, after)
+  return { ...ready, strip: ctx.strips.get(order.id) ?? strip }
+}
+/** D225: booked, but the courier has not given the label: the number stays, nothing prints, and the page asks again in 5 minutes. One
+ * alert per number, never awaited inside a print request (point 20); the key holds the number, never a phone shape. */
+export function noLabel(ctx: Ctx, page: SlipPage, order: SlipOrder, id: CourierId, number: string): Promise<null> {
+  void ctx.deps.alert({ kind: 'courier_down', key: `label:${number}`, headline: `${id} label for ${num(order.name)} could not be read, so its slip is waiting.`,
+    lines: [`It is booked (${number}). Loupe asks for the label again every 5 minutes while the office prints, or press Retry on Print slips.`], orders: [num(order.name)] })
+    .catch(cause => console.error('label alert not raised', number, why(cause)))
+  return red(ctx, page, 'check', `${id} has not given the label of ${number} yet, so the slip is not printed. The number stays; Loupe asks again in 5 minutes.`, 'LABEL')
 }
 
 export async function patch(ctx: Ctx, order: SlipOrder | { id: string }, fields: Record<string, unknown>): Promise<SlipStrip> {

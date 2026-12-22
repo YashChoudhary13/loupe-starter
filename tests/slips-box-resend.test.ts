@@ -28,7 +28,7 @@ describe('a parcel of two boxes whose number is replaced loses both', () => {
     const o = packing(order(9801)), asked: string[] = []
     const stored = { id: 'r', batch_id: 'b', order_id: o.id, order_name: o.name, order_number: 9801, mark: 'PACK' as const, progress: 'marked' as const, progress_error: null, printed_at: '2026-12-07T05:00:00Z',
       strip: { detail: '', flags: [], how: [], heldWith: [], with: [], carrier: 'DTDC' as const, tracking: { number: X1, addressKey: 'another address', boxes: [{ number: B2 }] } } }
-    await expect(reprintOne(9801, 'owner', { readOrders: async () => [o], loadRow: async () => stored, requestCancel: async input => { asked.push(input.number); return 'requested' }, queuePage: async () => { asked.push('page'); return 'queued' } })).rejects.toThrow(/address changed/)
+    await expect(reprintOne(9801, 'owner', { readOrders: async () => [o], loadRow: async () => stored, requestCancel: async input => { asked.push(input.number); return 'requested' }, queuePage: async () => { asked.push('page'); return 'queued' }, label: async () => { throw new Error('no label asked for') } })).rejects.toThrow(/address changed/)
     expect(asked).toEqual([X1, B2, 'page'])
   })
   it('a box booked after one was cancelled takes a reference never used before', async () => {

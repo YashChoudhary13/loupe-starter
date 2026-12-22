@@ -26,8 +26,10 @@ const OUR_SIDE = /origin|pickup|source|customer code|client/i
 /** review-b N3: a courier's words are stored and shown; a run of ten or more digits (a phone) never is. A run straight
  * after a letter is a DTDC number (X or D and digits) and stays readable. */
 export const masked = (text: string) => text.replace(/(?<![A-Za-z0-9])\+?\d[\d\s-]{8,}\d/g, run => (run.replace(/\D/g, '').length >= 10 ? '[number hidden]' : run))
-/** Point 35: one booking call waits at most 20 seconds; labels, cancels and tracking keep the 30 of D184. */
+/** Point 35: one booking call waits at most 20 seconds; cancels and tracking keep the 30 of D184. */
 const BOOK_TIMEOUT_MS = 20_000
+/** D225: one label read waits at most 10 s (a normal answer takes 2 to 3), so three reads stay inside the print request's time. */
+const LABEL_TIMEOUT_MS = 10_000
 /** Connection failures that happen before the request leaves: DTDC cannot have the booking. */
 const BEFORE_SEND = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'])
 const short = (text: string) => masked(text.replace(/\s+/g, ' ').trim()).slice(0, 200)
@@ -97,7 +99,7 @@ export function dtdcCourier(config: DtdcConfig, send: typeof fetch = fetch): Cou
     },
     findByReference: async () => null, // no proven DTDC lookup by reference: an unknown answer waits for a person (design §5, risk 3)
     label: async number => {
-      const response = await call(`${BASE}/shippinglabel/stream?reference_number=${encodeURIComponent(number)}&label_code=SHIP_LABEL_4X6&label_format=pdf`, {})
+      const response = await call(`${BASE}/shippinglabel/stream?reference_number=${encodeURIComponent(number)}&label_code=SHIP_LABEL_4X6&label_format=pdf`, {}, LABEL_TIMEOUT_MS)
       if (!response.ok) throw new CourierError('account', `DTDC answered ${response.status} for the label.`, `HTTP_${response.status}`)
       const label: CourierLabel = { courier: 'DTDC', ...readLabel(new Uint8Array(await response.arrayBuffer())) }
       return label

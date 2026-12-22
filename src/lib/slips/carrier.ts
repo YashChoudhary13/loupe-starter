@@ -4,7 +4,7 @@ import type { SlipCarrier, SlipOrder } from './types'
 
 /**
  * Which courier a parcel goes by, from the destination (D162). The owner's rules (2026-10-29): every Gujarat parcel
- * goes by Tirupati Courier, even where DTDC serves; elsewhere whatever DTDC serves goes by DTDC, flagged pins (special
+ * goes by Tirupati Courier, even where DTDC serves; Mizoram, Assam and Nagaland by Delhivery only (2026-12-22); elsewhere whatever DTDC serves goes by DTDC, flagged pins (special
  * destination, remote area) included since 2026-12-02; a pin DTDC does not serve, or a parcel DTDC refuses to book
  * (D184), goes by Delhivery when Delhivery serves it; a pin neither serves (Manipur) goes
  * by India Post Speed Post from the office. Nothing is guessed: a check that fails leaves the parcel without a courier,
@@ -41,6 +41,11 @@ export function international(order: { shippingAddress: { country: string | null
 /** All Gujarat parcels go by Tirupati Courier (owner, 2026-10-29): the state code, or a pin in Gujarat's 36xxxx to 39xxxx band. */
 export function gujarat(order: { shippingAddress: { provinceCode: string | null; zip: string | null } | null }): boolean {
   return (order.shippingAddress?.provinceCode ?? '').trim().toUpperCase() === 'GJ' || /^3[6-9]/.test(pinOf(order) ?? '')
+}
+/** Mizoram, Assam and Nagaland go by Delhivery only, even where DTDC serves (owner, 2026-12-22, D226): the state code, or a pin in
+ * 781-788 (Assam), 796 (Mizoram) or 797-798 (Nagaland). */
+export function northEast(order: { shippingAddress: { provinceCode: string | null; zip: string | null } | null }): boolean {
+  return /^(MZ|AS|NL)$/.test((order.shippingAddress?.provinceCode ?? '').trim().toUpperCase()) || /^(78[1-8]|79[678])/.test(pinOf(order) ?? '')
 }
 /** Six digits or nothing. */
 export function pinOf(order: { shippingAddress: { zip: string | null } | null }): string | null {

@@ -181,7 +181,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
       <p className="mt-1 text-[13px] text-ink-soft">These did not print. A slip prints only once its courier has booked it; red pages are tried again every 5 minutes while the office prints.</p>
       <ul className="mt-3 grid gap-2">{waiting.map(page => <li key={page.id} className="rounded-panel border border-chip bg-white p-3 text-[13px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><span className="font-medium">{page.name}</span><span className="text-ink-soft"> · {KIND_NAME(page.kind)}</span>{page.state === 'red' && page.red && <span className="ml-2 rounded-pill bg-chip px-2 py-0.5 text-[11px] text-amber">{page.code?.startsWith('PROOF_') ? 'Waits for the courier' : RED_WORD[page.red]}</span>}{page.since && <span className="text-ink-soft"> · since {fmtWhen(page.since)} IST</span>}</div>
+          <div><span className="font-medium">{page.name}</span><span className="text-ink-soft"> · {KIND_NAME(page.kind)}</span>{page.state === 'red' && page.red && <span className="ml-2 rounded-pill bg-chip px-2 py-0.5 text-[11px] text-amber">{page.code === 'LABEL' ? 'Waits for its label' : page.code?.startsWith('PROOF_') ? 'Waits for the courier' : RED_WORD[page.red]}</span>}{page.since && <span className="text-ink-soft"> · since {fmtWhen(page.since)} IST</span>}</div>
           <div className="flex flex-wrap gap-2">
             {page.state === 'question' ? <>
               <button type="button" className={`${pill} bg-ink text-white`} disabled={busy === page.id} onClick={() => act(page.id, () => answerStillHereAction(page.id, 'here'))}>Still here</button>

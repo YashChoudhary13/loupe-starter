@@ -5,6 +5,7 @@ import { serverEnv } from '@/lib/env'
 import { paperWatchOn } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, reportProgress, slipShopifyError } from '@/lib/shopify/slip-orders'
+import { labelReader, withLabel } from '@/lib/slips/label'
 import { refreshCancelled } from '@/lib/slips/owner-print'
 import { renderSlipDocument, SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
 import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
@@ -43,6 +44,17 @@ export async function GET(request: Request, context: Context) {
     }
     const waiting = await waitingOrders(rows.map(row => row.order_id)), live = couriers(serverEnv)
     const why = new Map(rows.map(row => [row, notReprinted(row, waiting, id => canBook(id, serverEnv) && !!live[id])]))
+    // D225: a slip that printed without its label reads it again. Still unreadable, it is left out of a batch that is on paper and
+    // named; a batch never on paper waits whole, because an order left out of it would have no slip and no page to bring one.
+    const unread: SlipDocumentRow[] = []
+    rows = await Promise.all(rows.map(async row => {
+      if (why.get(row)) return row
+      const labelled = await withLabel(row, labelReader(live))
+      if (labelled) why.set(labelled, null)
+      else { unread.push(row); why.set(row, 'its courier did not give the label just now; try again in a minute') }
+      return labelled ?? row
+    }))
+    if (unread.length && (!batch.acked_at || rows.every(row => why.get(row)))) return refused(`Nothing printed: the courier did not give the label of ${unread.map(row => row.order_name).join(', ')} just now. Try again in a minute.`)
     const left = rows.flatMap(row => (why.get(row) ? [`${row.order_name} (${why.get(row)})`] : [])), leftIds = rows.flatMap(row => (why.get(row) ? [row.order_id] : []))
     rows = rows.filter(row => !why.get(row))
     if (!rows.length) {
