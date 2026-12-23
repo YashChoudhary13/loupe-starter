@@ -186,6 +186,8 @@ D185 only; the D185 app ignores a default where choices exist.
 **D236: Kada Bracelets must say its size:** Small (2.2 to 2.4), Regular (2.4 to 2.6), or the sizes 2.2 / 2.4 / 2.6 with their own stock. These are
 three sub-category rows; the third has no title ending and no tag of its own, its tags come from the sizes (`src/lib/publish/kada-size.ts`: up to 2.4
 Small, from 2.4 Regular). The shop's Size filter on Kada Bracelets reads the tags `Small` and `Regular` exactly. The SEO title does not change.
+**D238:** the fourth choice is `Adjustable` (open cuffs, wire coils): it stands instead of a size, sends the tag `Adjustable` and no size tag. `fitType()` turns that
+tag into `custom.fit_type` for the page's Fit Type filter: Adjustable with the tag, Non-adjustable for every other kada. Rings keep their own rule (D235).
 
 `NP` was added in Phase 2 with `shopify_tag` **NULL**, then confirmed from all 20 live Nose Pin
 products as exact tag `NP` on 2026-08-01. Publish still refuses any future category whose tag is

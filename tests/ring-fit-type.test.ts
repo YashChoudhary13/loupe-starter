@@ -1,4 +1,7 @@
-/** D235 — the Rings page's Fit Type filter: a ring sold in sizes is Non-adjustable, any other ring Adjustable. */
+/**
+ * The shop's Fit Type filter. D235: a ring sold in sizes is Non-adjustable, any other ring Adjustable.
+ * D238: a kada is Adjustable only when that was picked as its size in Loupe.
+ */
 import { describe, expect, it, vi } from 'vitest'
 import type { ShopifyClient } from '@/lib/shopify/client'
 import { fitType, syncMaterialMetafield } from '@/lib/shopify/product-set'
@@ -13,8 +16,18 @@ describe('fitType', () => {
     expect(fitType({ ...ring, optionName: 'Color' })).toBe('Adjustable')
   })
 
-  it('says nothing about a product that is not a ring', () => {
-    expect(fitType({ tags: ['kada', 'NEWEST'], optionName: 'Size' })).toBeNull()
+  it('follows the size picked in Loupe for a kada, whatever its options', () => {
+    const kada = (size: string[], optionName: 'Color' | 'Size' | null = null) => fitType({ tags: ['kada', ...size, 'NEWEST', '316L'], optionName })
+    expect(kada(['Adjustable'])).toBe('Adjustable')
+    expect(kada(['Adjustable'], 'Color')).toBe('Adjustable')
+    expect(kada(['Small'])).toBe('Non-adjustable')
+    expect(kada(['Regular'], 'Color')).toBe('Non-adjustable')
+    expect(kada(['Small', 'Regular'], 'Size')).toBe('Non-adjustable')
+  })
+
+  it('says nothing about any other product, a men’s kada included', () => {
+    expect(fitType({ tags: ['Necklace', 'NEWEST'], optionName: null })).toBeNull()
+    expect(fitType({ tags: ['MJ', 'MJ-Kada-Bracelet', 'NEWEST'], optionName: null })).toBeNull()
   })
 })
 

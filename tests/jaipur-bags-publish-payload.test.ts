@@ -116,6 +116,7 @@ it('sends a kada its Small and Regular tags and keeps the jewellery SEO title (D
   const chips = [
     { id: 'small', name: 'Small', title_label: 'Small', shopify_tag: 'Small', default_description: null },
     { id: 'sizes', name: 'Size 2.2 to 2.6', title_label: null, shopify_tag: null, default_description: null },
+    { id: 'adjustable', name: 'Adjustable', title_label: 'Adjustable', shopify_tag: 'Adjustable', default_description: null },
   ]
   const send = async (patch: Record<string, unknown>, sizes: string[]) => {
     const { db } = fakeDb({
@@ -133,7 +134,10 @@ it('sends a kada its Small and Regular tags and keeps the jewellery SEO title (D
   const several = await send({ subcategory_id: 'sizes', variant_kind: 'size' }, ['2.6', '2.2'])
   expect(several.tags).toEqual(['kada', 'Small', 'Regular', 'NEWEST', '316L'])
   expect(several.variants.map((v) => v.optionValue)).toEqual(['2.2', '2.6'])
-  expect([small.seo.title, several.seo.title]).toEqual(Array(2).fill('Wholesale 316L Stainless Steel Kada Bracelet — 900 | Qimati'))
+  // D238: an adjustable kada is in neither size, and its tag is what fitType reads.
+  const adjustable = await send({ subcategory_id: 'adjustable', title_suffix: '(Adjustable)' }, [])
+  expect(adjustable.tags).toEqual(['kada', 'Adjustable', 'NEWEST', '316L'])
+  expect([small.seo.title, several.seo.title, adjustable.seo.title]).toEqual(Array(3).fill('Wholesale 316L Stainless Steel Kada Bracelet — 900 | Qimati'))
 })
 
 it('sends a men’s ring its MJ-Ring tag, never the tag the Rings page collects, and leaves its name alone (D237)', async () => {

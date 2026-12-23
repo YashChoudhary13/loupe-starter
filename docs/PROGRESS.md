@@ -27,6 +27,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D238: a kada can be Adjustable instead of a size (branch claude/kada-adjustable, released on the owner's yes)
+
+**Goal this session:** a fourth size choice, Adjustable, for kadas in Loupe, and the Adjustable / Non-adjustable filter on the shop's Kada Bracelets page.
+
+**Built:**
+- `shopify/product-set.ts` → `fitType` answers for kadas too: Adjustable with the tag `Adjustable`, else Non-adjustable.
+- `scripts/kada-adjustable.sql` → the fourth row, and the published kadas on the list of 116 moved to it (57 are in Loupe), each with an event.
+- Outside this repo, `Qimati SEO/implementation/kada-adjustable-2026-12-23`: `kada_fit.py` (the shop's names, tags and fit; dry run, `--write`, `--undo`) and `theme/` (one line in `qm-filters.liquid`, `push.mjs`).
+
+**Verified:**
+- `tests/ring-fit-type.test.ts`, `kada-size`, `jaipur-bags-publish-payload` (Shopify gets `kada, Adjustable, NEWEST, 316L`, SEO title unchanged), `shopify-product-images` (a kada now sends its fit with the material).
+- The data script on the local copy's database with the real list of 470 kadas: 57 moved, a second run changes nothing, and each name ending equals the one `kada_fit.py` plans for the shop.
+- The local copy (loupe-twin), clicked through: four choices, nothing preselected; sizes then Adjustable goes back to One stock; saved as `Bracelet Kada 363 (Adjustable)` with the Adjustable row.
+- `kada_fit.py` dry run on the live shop: 830 kadas, 116 adjustable (12 in stock), every name matches its code.
+- Whole suite: 3379 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
+- NOT run: a real publish to Shopify, and the filter on the shop's page (it needs the shop's data first).
+
+**Not finished / known broken:**
+- The data script, the shop's data and the theme run by hand right after the deploy, in that order; their result is in the company memory (`qdb search D238`), not here.
+- About 40 elastic pieces (10 in stock, resin) and 3 half-chain kadas keep their size; the owner has not said whether they count as adjustable.
+- `kada_sizes.py` and `kada_names.py` of the same day do not know Adjustable: run again, they would put Regular back.
+
+**Next session should start with:** after the next real adjustable kada is published, read its tags and `custom.fit_type` back. Undo: `scripts/rollback.sh bd995fc`; `kada_fit.py --undo`; `theme/push.mjs 185807143209 before`.
+
 ## 2026-12-23 — D237: every men's piece says what it is (branch claude/mens-type, released on the owner's request)
 
 **Goal this session:** Loupe asks for the type of every Men's Jewellery piece and sends a tag that no other page of the shop collects.
