@@ -27,6 +27,26 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D237: every men's piece says what it is (branch claude/mens-type, released on the owner's request)
+
+**Goal this session:** Loupe asks for the type of every Men's Jewellery piece and sends a tag that no other page of the shop collects.
+
+**Built:**
+- `20261223150000_tag_only_subcategory.sql` → a sub-category may have a tag and no title ending; `SubcategoryOption.bySizes` replaces reading that from the title ending.
+- `scripts/mens-types.sql` → the five types and the type of the 149 pieces already in the shop.
+
+**Verified:**
+- `tests/mens-type.test.ts` (3) and one more in `jaipur-bags-publish-payload` (Shopify gets `MJ, MJ-Ring, NEWEST, 316L`, name unchanged).
+- The data script on the local copy's database with the real list of 149 codes: 149 filled, equal to the list read from the photographs; a second run changes nothing; an unfinished draft stays empty.
+- The local copy (loupe-twin), clicked through: five choices, nothing preselected; without one the piece gets no SKU; with Rings it is saved as `MJ-Ring` and stays "Men's Jewellery 001". Kadas ask for their size as before.
+- Whole suite: 3378 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
+- NOT run: a real publish to Shopify.
+
+**Not finished / known broken:**
+- The migration and the data script run by hand right after the deploy; their result, and the shop's side (tags, label on the photograph, Type and Category filters), is in the company memory (`qdb search D237`), not here.
+
+**Next session should start with:** after the next real men's piece is published, read its tags back. Undo: set the five men's rows `active = false` first, then `scripts/rollback.sh 1199f99`.
+
 ## 2026-12-23 — D236: a kada must say Small, Regular or its sizes (branch claude/kada-size, released on the owner's yes)
 
 **Goal this session:** Loupe asks for the size of every kada and sends the tags the shop's new Size filter reads.

@@ -6095,3 +6095,14 @@ sizes 2.2 / 2.4 / 2.6; Loupe decides the tags. For the old ones the name decides
 - **Published kadas are filled in once** by `scripts/kada-sizes.sql`. 43 of them had been renamed in Shopify since Loupe published them; the shop's name counts, so they are listed by SKU.
   Three SKUs (BK410, BK411, BK416) are another category in the shop now and stay empty. Unfinished drafts stay empty too: the console asks.
 - Order: app, migration, data. Before a rollback past D236, set the kada rows `active = false`: the older app cannot read a row without a label.
+
+### D237 — Every Men's Jewellery piece says what it is, and Loupe asks (2026-12-23)
+
+**The owner, 23 Dec:** Men's Jewellery gets sub-categories (rings, necklaces, earrings and so on), mandatory in Loupe; the piece carries the tag and shows it beside the material, can be filtered by it, and
+stays out of the shop's Rings, Necklaces and other pages.
+- **Five sub-categories (D183): Necklaces, Chain Bracelets, Rings, Kada Bracelets, Earrings**, tags `MJ-Necklace`, `MJ-Chain-Bracelet`, `MJ-Ring`, `MJ-Kada-Bracelet`, `MJ-Earrings`. The prefix is the rule, as for
+  bags (`JBG-Tote`): the shop's pages collect the plain tags `Necklace`, `rings`, `earrings`, `kada` and `cb`, and compare them whole.
+- **The name does not change** ("Men's Jewellery 152"): the owner asked for a tag, and 149 live pieces have no ending. So `title_label` may be NULL while `shopify_tag` is not (migration `20261223150000`).
+  "Sold in several sizes" (D236) is now read from `shopify_tag` being NULL alone, in the editor as `bySizes`.
+- The 149 pieces already in the shop were typed from their photographs, each checked against the photograph's own description, and are listed by SKU in `scripts/mens-types.sql`.
+- Order: app, migration, data, then the shop's tags. Before a rollback past D237, set the men's rows `active = false`: the D236 app would ask a men's ring for its bangle sizes.

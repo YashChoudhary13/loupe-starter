@@ -164,7 +164,7 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
       db.from('materials').select('id, name').eq('active', true).order('sort_order', { ascending: true }),
       db
         .from('category_subcategories')
-        .select('id, category_id, name, title_label, default_description')
+        .select('id, category_id, name, title_label, shopify_tag, default_description')
         .eq('active', true)
         .order('sort_order', { ascending: true }),
     ])
@@ -173,7 +173,7 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
   if (counterError) throw new Error(`sku_counters: ${counterError.message}`)
   if (materialError) throw new Error(`materials: ${materialError.message}`)
   if (subcategoryError) throw new Error(`category_subcategories: ${subcategoryError.message}`)
-  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string | null; default_description: string | null }[]
+  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string | null; shopify_tag: string | null; default_description: string | null }[]
 
   const lastNumbers = new Map(
     ((counters ?? []) as { sku_prefix: string; last_number: number }[]).map((c) => [
@@ -194,7 +194,7 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
       lastNumber: lastNumbers.get(c.sku_prefix) ?? 0,
       subcategories: subcategoryRows
         .filter((s) => s.category_id === c.id)
-        .map((s) => ({ id: s.id, name: s.name, titleLabel: s.title_label, defaultDescription: s.default_description })),
+        .map((s) => ({ id: s.id, name: s.name, titleLabel: s.title_label, bySizes: s.shopify_tag === null, defaultDescription: s.default_description })),
       defaultMaterial: c.default_material,
       defaultDescription: c.default_description,
       materialChoices: c.material_choices?.length ? c.material_choices : null,

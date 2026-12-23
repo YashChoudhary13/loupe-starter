@@ -186,7 +186,7 @@ describe('the editor’s category switch', () => {
   })
   const bags = option({
     id: 'cat-bags', name: 'Jaipur Bags', defaultMaterial: '250 GSM cotton, quilted', defaultDescription: BAG_TEXT,
-    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', defaultDescription: null }],
+    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', bySizes: false, defaultDescription: null }],
   })
   const necklaces = option({})
   const form = (patch: Partial<EditorForm>): EditorForm => ({

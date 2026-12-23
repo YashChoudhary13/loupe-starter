@@ -1445,7 +1445,7 @@ function localBlocks(
       message: `The ${category.name} category (${category.skuPrefix}) has no confirmed Shopify tag. Collections are tag-driven, so guessing one publishes the product straight out of its collection without any error.`,
     })
   }
-  const subcategories = (category?.subcategories ?? []).map((s) => ({ id: s.id, name: s.name, bySizes: s.titleLabel === null }))
+  const subcategories = category?.subcategories ?? []
   const missing = subcategoryBlock(
     category?.name ?? '',
     subcategories,
