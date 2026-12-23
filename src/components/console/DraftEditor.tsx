@@ -21,6 +21,7 @@ import {
   defaultDescriptionText,
   DESCRIPTION_OVERRIDE_MAX_LENGTH,
 } from '@/lib/publish/description'
+import { ascendingVariants } from '@/lib/publish/variant-order'
 import { variantSkus, type SkuScheme } from '@/lib/publish/variant-sku'
 import type { PublishBlock } from '@/lib/publish/validate'
 import { cn } from '@/lib/utils'
@@ -286,7 +287,7 @@ export function DraftEditor(props: DraftEditorProps) {
     ) {
       return
     }
-    onChange({ variants: [...form.variants, { value, stock: newOptionStock }] })
+    onChange({ variants: ascendingVariants('size', [...form.variants, { value, stock: newOptionStock }]) })
   }
 
   const setVariantStock = (value: string, stock: string) =>

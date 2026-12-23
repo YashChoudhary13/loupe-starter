@@ -48,6 +48,7 @@ import { publishToSalesChannels } from '@/lib/shopify/publications'
 import { buildDescriptionHtml, isControlledMaterial } from './description'
 import { buildSeo } from './seo'
 import { variantSkus } from './variant-sku'
+import { ascendingVariants } from './variant-order'
 import { assertVariantCodesAvailable } from '@/lib/shopify/barcode-lookup'
 import { assertHandleIsWritable, classifyHandleOwnership } from './handle-ownership'
 import { inclusivePaise, paiseToShopifyPrice } from './identity'
@@ -170,9 +171,13 @@ export async function loadPublishInput(
     throw new Error(`Could not read variants for draft ${draftId}: ${variantError.message}`)
   }
 
-  const variants = (
-    (variantRows ?? []) as { option_value: string; size_value?: string | null; stock: number; position: number }[]
-  ).map((row) => ({ value: row.option_value, sizeValue: row.size_value ?? null, stock: row.stock }))
+  // D234: ascending here, on the one road to Shopify, so a draft saved in any order goes out 6, 7, 8.
+  const variants = ascendingVariants(
+    draft.variant_kind,
+    ((variantRows ?? []) as { option_value: string; size_value?: string | null; stock: number; position: number }[]).map(
+      (row) => ({ value: row.option_value, sizeValue: row.size_value ?? null, stock: row.stock }),
+    ),
+  )
 
   // D183: the category's active sub-categories. Empty for every jewellery category.
   const { data: subcategories, error: subcategoryError } = await db

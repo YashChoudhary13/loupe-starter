@@ -27,6 +27,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D234: every series in ascending order (branch `claude/variants-ascending`, not deployed)
+
+**Goal this session:** the owner's rule: sizes always show 6 7 8, however they were picked, and a rule file for all of Qimati.
+
+**Built:**
+- `publish/variant-order.ts` (new) → `ascending`, `ascendingVariants`; used in `DraftEditor`, `CombinationChoices`, `publish-product.ts`, `product-set.ts`.
+- `scripts/sort-variants.ts` (new) → the same order for products already in the shop: dry run, `--apply`, `--only`, `--undo <receipt>`.
+- `operations/rule.md` in the company memory, linked from its index and the catalogue contracts; a section in CLAUDE.md.
+
+**Verified:**
+- New tests failed first, then passed: `variant-order` (7), one more in `jaipur-bags-publish-payload` (sizes saved 8 10 6 7 go to Shopify 6 7 8 10, each with its own code and stock).
+- Dry run on the live shop, read only: 6,962 active and draft products, 47 out of order: 31 rings by size, 1 ring by initials, 15 others.
+- Whole suite: 3355 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
+
+**Not finished / known broken:**
+- Not deployed, and the 47 live products are not reordered: `--apply` has never run, so the reorder call itself is untested on the shop. Start with `--only "Rings 076"`.
+- Whether `productSet` moves the choices of a product that already exists in Shopify was not tested; if it does not, `sort-variants.ts` puts it right.
+
+**Surprises:** most of the wrong rings are old hand-made listings with an option called `Ring size`, not Loupe's `Size`.
+
+**Next session should start with:** the owner's yes, then `sort-variants.ts --apply` on one ring, then the rest.
+
 ## 2026-12-23 — D233: the material check also corrects the metal saved in Loupe
 
 **Goal this session:** the gap D232 left: the workflow corrected Shopify, not `product_drafts.material_id`.
