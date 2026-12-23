@@ -77,13 +77,14 @@ export const WORKFLOWS: readonly WorkflowDefinition[] = [
     key: 'material',
     title: 'Material consistency',
     description:
-      'Every product states its material four times: the 316L / 304 / Brass tag that drives the image badge, the description, the custom.material metafield and the SEO title. Admin "Duplicate product" copies three of them from the source and the operator retypes only the description, so they drift apart. The description is the truth; the other three are made to follow it.',
-    writes: 'Rewrites tags, metafield and SEO fields on products whose description disagrees. Before and after values are kept in the run.',
+      'Every product states its material four times: the 316L / 304 / Brass tag that drives the image badge, the description, the custom.material metafield and the SEO title. Admin "Duplicate product" copies three of them from the source and the operator retypes only the description, so they drift apart. The description is the truth; the other three are made to follow it, and so is the metal saved in Loupe.',
+    writes: 'Rewrites tags, metafield, SEO fields and the magnet line on products whose description disagrees, then the metal on Loupe’s own published record. Before and after values are kept in the run.',
     steps: [
       { key: 'pull', label: 'Pull the catalogue' },
       { key: 'plan', label: 'Compare description with tag, metafield and SEO' },
       { key: 'write', label: 'Write the fixes' },
       { key: 'verify', label: 'Read back and verify' },
+      { key: 'loupe', label: 'Correct the metal saved in Loupe' },
     ],
   },
   {

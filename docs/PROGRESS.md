@@ -27,6 +27,21 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D233: the material check also corrects the metal saved in Loupe
+
+**Goal this session:** the gap D232 left: the workflow corrected Shopify, not `product_drafts.material_id`.
+
+**Built:**
+- `workflows/material-drafts.ts` → `correctDraftMaterials`; `material-plan.ts` → `stated`; `material.ts` + `types.ts` → fifth step "Correct the metal saved in Loupe".
+
+**Verified:** four new tests. The real function against a throwaway Postgres 17 + PostgREST 16.5 filled with the 4,497 live draft rows and the live catalogue: 184 corrected
+(100 316L → 304, 58 316L → Brass, 22 304 → 316L, 2 Brass → 316L, 2 had none), 184 events, 0 unpublished or custom rows touched, 0 still differ, a second run corrects 0.
+tsc, eslint, production build clean; whole suite fails only in the 23 database files and the webhook HMAC pair.
+
+**Not finished / known broken:** the 184 are corrected when somebody presses Material consistency; not pressed yet. Archived and unlisted products are not looked at (8 differ).
+
+**Next session should start with:** reading the first run's result under Workflows.
+
 ## 2026-12-23 — D232: the material check reads past the magnet line
 
 **Goal this session:** close the gap D231 noted: a metal corrected in the description's first line only was skipped by Material consistency.

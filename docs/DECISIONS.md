@@ -6059,3 +6059,10 @@ A sign-in that fails still ends on Loupe's sign-in screen, and a second try from
 corrects the metal in Shopify edits the first line only, so D122 saw two metals and skipped the product: 20 listings stood wrong that way. The two standard magnet lines now follow
 like the tag does, and are read as the metal only when no other line names one. Two metals in the other lines still go to a person. The workflow still runs only on a click, and does
 not change `product_drafts.material_id`.
+
+### D233 — The material check also corrects the metal on Loupe's published drafts (2026-12-23, amends D122 and D232)
+
+**The owner, 23 Dec:** yes to correcting the metal saved in Loupe as well. A fifth step compares every published draft with the metal its live, active product states, also when nothing
+in the shop needs a change, and sets `material_id` with one `draft.material_changed` event each (from, to, who pressed). 184 drafts back to August had stayed behind, because every
+earlier run corrected Shopify only. Only `published` drafts: the console refuses to save those, so a difference is never an operator's unsent choice. Custom materials stay. A product
+whose Shopify write did not stick waits for the next run. `updated_at` guards each write. No migration: update and event are two calls, and a missing event is shown as a problem.

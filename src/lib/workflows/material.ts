@@ -6,6 +6,7 @@ import { supabaseServer } from '@/lib/supabase/server'
 
 import { readCatalogue } from './catalogue'
 import { stripHtml } from './html'
+import { correctDraftMaterials } from './material-drafts'
 import {
   bodyMaterials,
   describeChange,
@@ -20,6 +21,7 @@ import type { StepContext, WorkflowProgram } from './runner'
  * D122 — "Material consistency": the 4 Sep 2026 audit script as a one-click
  * Loupe workflow. Reads the whole store, makes tag, metafield, SEO and the
  * description's own magnet line (D232) follow the description, writes, then reads back to prove it.
+ * Last, the material saved on Loupe's published drafts follows as well (D233).
  */
 
 const PRODUCT_UPDATE = /* GraphQL */ `
@@ -142,6 +144,9 @@ export function materialProgram(): WorkflowProgram {
   const client = new ShopifyClient()
   let products: MaterialProductInput[] = []
   let plan: MaterialPlan | null = null
+  let shopSummary = ''
+  /** Products whose Shopify write did not stick; Loupe's record waits for them. */
+  let unproven: readonly string[] = []
 
   return {
     steps: [
@@ -173,7 +178,8 @@ export function materialProgram(): WorkflowProgram {
           }
           for (const finding of plan.findings) context.log(`${finding.handle}: ${finding.issue}`)
           if (plan.findings.length === 0) {
-            context.summary(`All ${plan.active.toLocaleString('en-IN')} active products are consistent.`)
+            shopSummary = `All ${plan.active.toLocaleString('en-IN')} active products are consistent.`
+            context.summary(shopSummary)
             return 'Everything consistent'
           }
           const human = plan.needsHuman.length
@@ -213,19 +219,40 @@ export function materialProgram(): WorkflowProgram {
         async run(context: StepContext) {
           if (!plan || plan.changes.length === 0) return 'Nothing to verify'
           const mismatched = await verifyChanges(client, plan.changes)
+          unproven = mismatched
           const fixed = plan.changes.length - mismatched.length
           const human = plan.needsHuman.length
-          context.summary(
+          shopSummary =
             `${fixed} product${fixed === 1 ? '' : 's'} fixed` +
-              (mismatched.length > 0 ? `, ${mismatched.length} did not stick` : '') +
-              (human > 0 ? `, ${human} need a human` : '') +
-              '.',
-          )
+            (mismatched.length > 0 ? `, ${mismatched.length} did not stick` : '') +
+            (human > 0 ? `, ${human} need a human` : '') +
+            '.'
+          context.summary(shopSummary)
           if (mismatched.length > 0) {
             context.section('Did not match after writing — run again', mismatched)
             return { detail: `${fixed} of ${plan.changes.length} match; ${mismatched.length} do not`, warning: true }
           }
           return `${fixed} of ${plan.changes.length} match the intended state`
+        },
+      },
+      {
+        key: 'loupe',
+        label: 'Correct the metal saved in Loupe',
+        async run(context: StepContext) {
+          if (!plan) return 'Nothing to compare'
+          const stated = new Map(plan.stated)
+          for (const change of plan.changes) if (unproven.includes(change.handle)) stated.delete(change.id)
+          const { corrected, problems } = await correctDraftMaterials(supabaseServer(), stated, context.actor)
+          if (corrected.length > 0) {
+            context.section('Corrected in Loupe — nothing changes in the shop', corrected)
+            context.summary(`${shopSummary} ${corrected.length} corrected in Loupe's own record.`.trim())
+          }
+          if (problems.length > 0) context.section('Not fully corrected in Loupe — run again', problems)
+          if (corrected.length === 0 && problems.length === 0) return 'Loupe already matches'
+          return {
+            detail: `${corrected.length} corrected${problems.length > 0 ? `, ${problems.length} with a problem` : ''}`,
+            warning: problems.length > 0,
+          }
         },
       },
     ],

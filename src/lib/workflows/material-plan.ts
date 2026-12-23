@@ -58,6 +58,8 @@ export interface MaterialPlan {
   readonly needsHuman: readonly MaterialFinding[]
   /** Everything not fully consistent, fixable or not, one line each. */
   readonly findings: readonly MaterialFinding[]
+  /** Product id → the one metal its description states. Every active product that states one, changed or not. */
+  readonly stated: ReadonlyMap<string, Material>
 }
 
 export function bodyMaterials(text: string): Set<Material> {
@@ -125,6 +127,7 @@ export function planMaterialFixes(
   const changes: MaterialChange[] = []
   const needsHuman: MaterialFinding[] = []
   const findings: MaterialFinding[] = []
+  const stated = new Map<string, Material>()
   let active = 0
 
   for (const product of products) {
@@ -149,6 +152,7 @@ export function planMaterialFixes(
     }
 
     const material = [...inBody][0]
+    stated.set(product.id, material)
     const issues: string[] = []
     let change: MaterialChange = { id: product.id, handle: product.handle, material }
 
@@ -196,7 +200,7 @@ export function planMaterialFixes(
     if (change.tags || change.metafield || change.description || change.seo) changes.push(change)
   }
 
-  return { active, changes, needsHuman, findings }
+  return { active, changes, needsHuman, findings, stated }
 }
 
 export function describeChange(change: MaterialChange): string {
