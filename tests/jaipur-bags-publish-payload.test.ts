@@ -112,6 +112,22 @@ describe('publishProduct for a bag', () => {
   })
 })
 
+it('sends ring sizes in ascending order, each with its own code and stock, whatever order they were saved in (D234)', async () => {
+  const { db } = fakeDb({
+    product_drafts: draft({ custom_material: '316L', variant_kind: 'size' }),
+    categories: category({ name: 'Rings', sku_prefix: 'RS', title_pattern: 'Rings {n}', shopify_tag: 'Rings' }),
+    category_subcategories: [],
+    product_draft_variants: [['8', 80], ['10', 100], ['6', 60], ['7', 70]].map(([option_value, stock], position) => ({ position, option_value, size_value: null, stock })),
+  }, { draft_id: 'draft-1', sku: 'RS500', sku_number: 500, handle: 'rings-500', title: 'Rings 500', shopify_tag: 'Rings', reused: true })
+
+  await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
+
+  const sent = productSet.mock.calls[0][1] as { variants: { optionValue: string; sku: string; stock: number }[] }
+  expect(sent.variants.map((v) => [v.optionValue, v.sku, v.stock])).toEqual([
+    ['6', 'RS500-S-6', 60], ['7', 'RS500-S-7', 70], ['8', 'RS500-S-8', 80], ['10', 'RS500-S-10', 100],
+  ])
+})
+
 describe('the price Shopify gets follows the shop switch qimati.gst_inclusive (D211)', () => {
   const NK_IDENTITY = { draft_id: 'draft-1', sku: 'NK001', sku_number: 1, handle: 'x-001', title: 'X 001', shopify_tag: 'X', reused: true }
   const sent = () => productSet.mock.calls.at(-1)![1] as { variants: { price: string; optionValue?: string }[]; status?: string }

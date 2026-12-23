@@ -6066,3 +6066,12 @@ not change `product_drafts.material_id`.
 in the shop needs a change, and sets `material_id` with one `draft.material_changed` event each (from, to, who pressed). 184 drafts back to August had stayed behind, because every
 earlier run corrected Shopify only. Only `published` drafts: the console refuses to save those, so a difference is never an operator's unsent choice. Custom materials stay. A product
 whose Shopify write did not stick waits for the next run. `updated_at` guards each write. No migration: update and event are two calls, and a missing event is shown as a problem.
+
+### D234 — Every series goes out in ascending order (2026-12-23)
+
+**The owner, 23 Dec:** however the choices are picked, they are shown 6 7 8, never 8 6 7 9; a rule for all of Qimati (`operations/rule.md` in the company memory).
+`publish/variant-order.ts` holds the order: by number, bangle sizes as sixteenths (2.10 after 2.8), size words, initials; a plain name such as Adjustable goes last. Colours have no
+order and stay as chosen; with colour and size, the sizes ascend inside each colour. It is applied when a size is added in the editor and where publish reads the draft, the one road to
+Shopify, so a draft saved earlier in any order also goes out right. Sorting in the draft save was rejected: the editor compares its form with the saved one, and a different order there
+would autosave every 1.5 seconds without end. No migration. Products already in the shop: `scripts/sort-variants.ts`, a dry run unless `--apply`, with a receipt to undo it; it uses
+`productOptionsReorder`, which changes the order only.

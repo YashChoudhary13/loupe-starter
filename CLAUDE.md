@@ -277,6 +277,14 @@ and independent stock per number. New-policy numbered variants use `<parent>-N-<
 so Loupe does not multiply it by a second colour dimension. The console supports
 up to 100 numbered choices on one product.
 
+### Every series in ascending order (D234)
+
+Owner's rule, 2026-12-23, for all of Qimati (`operations/rule.md` in the company memory, `qdb get operations/rule`):
+sizes, numbers, S/M/L and initials are always shown ascending (6 7 8, never 8 6 7), however they were picked.
+`src/lib/publish/variant-order.ts` is the one place that decides the order; use it wherever options are written
+to Shopify. Colours keep the operator's order. Do not sort inside the draft save: the editor compares what it
+typed with what was saved, and a different order would autosave forever.
+
 ### Ring sizes
 
 Ring sizes publish as one Shopify option named exactly **`Size`**, with independent stock

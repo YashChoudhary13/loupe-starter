@@ -15,6 +15,7 @@
  * something that might still fail. Volume here is ~300/month; there is nothing to
  * gain by not waiting.
  */
+import { ascending } from '@/lib/publish/variant-order'
 import type { ShopifyClient } from './client'
 import { colourMetafieldFor } from './colour-options'
 import { ShopifyError } from './errors'
@@ -486,7 +487,7 @@ export function buildInput(args: ProductSetArgs): Record<string, unknown> {
                 name: args.optionName,
                 values: [...new Set(args.variants.map((variant) => variant.optionValue!))].map(name => ({ name })),
               },
-          ...(args.secondaryOptionName ? [{ name: args.secondaryOptionName, values: [...new Set(args.variants.map(v => v.sizeValue!))].map(name => ({ name })) }] : []),
+          ...(args.secondaryOptionName ? [{ name: args.secondaryOptionName, values: ascending([...new Set(args.variants.map(v => v.sizeValue!))], v => v).map(name => ({ name })) }] : []),
         ]
       : [{ name: DEFAULT_OPTION_NAME, values: [{ name: DEFAULT_OPTION_VALUE }] }],
     variants,

@@ -1,5 +1,6 @@
 'use client'
 
+import { ascendingVariants } from '@/lib/publish/variant-order'
 import type { EditorVariant } from './DraftEditor'
 
 /** Explicit rows keep each colour's sizes independent; never manufacture a cross-product. */
@@ -20,6 +21,6 @@ export function CombinationChoices({ variants, colours, disabled, onChange }: {
       <label className="min-w-0 text-[10px] text-ink-soft">Stock<input aria-label={`Stock ${index + 1}`} type="number" min={0} step={1} value={row.stock} disabled={disabled} className={field} onChange={e => update(index, { stock: e.target.value })} /></label>
       <button type="button" aria-label={`Remove combination ${index + 1}`} disabled={disabled} onClick={() => onChange(variants.filter((_, i) => i !== index))} className="rounded-pill px-2 py-2 text-[12px] text-ink-soft">×</button>
     </div>)}
-    <button type="button" disabled={disabled || variants.length >= 100} className="rounded-pill bg-surface px-4 py-2 text-[12px] disabled:opacity-40" onClick={() => onChange([...variants, { value: variants.at(-1)?.value ?? '', sizeValue: '', stock: '0' }])}>Add colour + size</button>
+    <button type="button" disabled={disabled || variants.length >= 100} className="rounded-pill bg-surface px-4 py-2 text-[12px] disabled:opacity-40" onClick={() => onChange([...ascendingVariants('colour_size', variants), { value: variants.at(-1)?.value ?? '', sizeValue: '', stock: '0' }])}>Add colour + size</button>
   </div>
 }
