@@ -147,7 +147,7 @@ describe('the editor’s category switch with a choice list', () => {
   // As production holds it: the choice list, and the cotton default kept for the app before D185.
   const bags = option({
     id: 'cat-bags', name: 'Jaipur Bags', materialChoices: PRINTS, materialLabel: 'Print', defaultMaterial: '250 GSM cotton, quilted',
-    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', defaultDescription: TOTE_TEXT }],
+    subcategories: [{ id: 'sub-tote', name: 'Totes', titleLabel: 'Tote Bag', bySizes: false, defaultDescription: TOTE_TEXT }],
   })
   const necklaces = option({})
   const form = (patch: Partial<EditorForm>): EditorForm => ({

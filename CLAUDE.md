@@ -176,6 +176,8 @@ behaviour) are what a non-jewellery category sets. **Jaipur Bags (`JBG`, title `
 tag `JBG`, six sub-categories) is in the live database since 2026-12-02**
 (`scripts/jaipur-bags-category.sql`, run by the owner; taxonomy `lb` Luggage & Bags, read from Shopify).
 Before rolling the app back past D183, set the category inactive: the older app would publish a bag as jewellery.
+**D237:** Men's Jewellery (`MJ`) requires a type (Necklaces, Chain Bracelets, Rings, Kada Bracelets, Earrings), sent as `MJ-Ring` and so on: never the plain
+tag, which would put the piece on the shop's Rings page too. `title_label` NULL leaves the title alone; `shopify_tag` NULL means the sizes decide (kadas, D236).
 **D185:** `categories.material_choices` / `material_label` replace the three metals with the category's own chips
 (Jaipur Bags: Block / Screen / Digital Print, field "Print", required on Draft and Publish, stored as `custom_material`,
 written as a tag since D187 the way `304`/`316L`/`Brass` are, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's

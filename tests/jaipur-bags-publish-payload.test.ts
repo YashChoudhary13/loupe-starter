@@ -136,6 +136,20 @@ it('sends a kada its Small and Regular tags and keeps the jewellery SEO title (D
   expect([small.seo.title, several.seo.title]).toEqual(Array(2).fill('Wholesale 316L Stainless Steel Kada Bracelet — 900 | Qimati'))
 })
 
+it('sends a men’s ring its MJ-Ring tag, never the tag the Rings page collects, and leaves its name alone (D237)', async () => {
+  const { db } = fakeDb({
+    product_drafts: draft({ custom_material: '316L', subcategory_id: 'ring' }),
+    categories: category({ name: "Men's Jewellery", sku_prefix: 'MJ', title_pattern: "Men's Jewellery {n}", shopify_tag: 'MJ' }),
+    category_subcategories: [{ id: 'ring', name: 'Rings', title_label: null, shopify_tag: 'MJ-Ring', default_description: null }],
+  }, { draft_id: 'draft-1', sku: 'MJ152', sku_number: 152, handle: 'men-s-jewellery-152', title: "Men's Jewellery 152", shopify_tag: 'MJ', reused: true })
+
+  await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
+
+  const sent = productSet.mock.calls.at(-1)![1] as { tags: string[]; title: string }
+  expect(sent.tags).toEqual(['MJ', 'MJ-Ring', 'NEWEST', '316L'])
+  expect(sent.title).toBe("Men's Jewellery 152")
+})
+
 it('sends ring sizes in ascending order, each with its own code and stock, whatever order they were saved in (D234)', async () => {
   const { db } = fakeDb({
     product_drafts: draft({ custom_material: '316L', variant_kind: 'size' }),

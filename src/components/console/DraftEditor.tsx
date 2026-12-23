@@ -193,7 +193,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const template = subcategory?.defaultDescription ?? category?.defaultDescription ?? null
   const defaultDescription = defaultDescriptionText(materialName, template)
   /** D236: a kada's sub-category is its size; one chip stands for several sizes. */
-  const sized = Boolean(category?.subcategories.some((option) => option.titleLabel === null))
+  const sized = Boolean(category?.subcategories.some((option) => option.bySizes))
   const sizeSuggestions = sized ? KADA_SIZES : RING_SIZE_SUGGESTIONS
   /** D183: the title ending is still the one a sub-category chip wrote (or empty), so a chip may rewrite it. */
   const suffixIsChips =
@@ -845,14 +845,14 @@ export function DraftEditor(props: DraftEditorProps) {
                   key={option.id}
                   selected={option.id === form.subcategoryId}
                   disabled={readOnly}
-                  title={option.titleLabel ? `Title ends (${option.titleLabel})` : 'Each size gets its own stock'}
+                  title={option.bySizes ? 'Each size gets its own stock' : option.titleLabel ? `Title ends (${option.titleLabel})` : undefined}
                   onClick={() => {
                     onChange({
                       subcategoryId: option.id,
                       ...(suffixIsChips ? { titleSuffix: option.titleLabel ? `(${option.titleLabel})` : '' } : {}),
                     })
                     // D236: several sizes need a stock method that holds them; one size does not. Colours stay.
-                    if (!option.titleLabel) {
+                    if (option.bySizes) {
                       if (form.variantKind === 'colour' && skuScheme !== 'legacy') setVariantKind('colour_size')
                       else if (form.variantKind === 'none' || form.variantKind === 'number') setVariantKind('size')
                     } else if (sized && pickedSizes(form.variantKind, form.variants).length === 0) {
@@ -998,7 +998,7 @@ export function DraftEditor(props: DraftEditorProps) {
             </>
           )}
           <p className="mt-2 text-[11px] text-muted-foreground">
-            The standard text follows the {category?.subcategories.length && !sized ? 'sub-category and the ' : ''}
+            The standard text follows the {category?.subcategories.some((option) => option.defaultDescription) ? 'sub-category and the ' : ''}
             {materialLabel.toLowerCase()}. Editing creates a plain-text exception for this product only.
           </p>
         </Disclosure>

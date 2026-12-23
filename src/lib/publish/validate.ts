@@ -127,7 +127,7 @@ export function subcategoryBlock(
     ...block,
     message:
       `No sub-category. Every ${categoryName} product needs one (${names}): ` +
-      'its tag puts the product in that collection, and Shopify keeps only the tags Loupe sends.',
+      "the store's collections and filters read its tag, and Shopify keeps only the tags Loupe sends.",
   }
 }
 
