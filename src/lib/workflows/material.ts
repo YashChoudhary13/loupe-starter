@@ -4,8 +4,10 @@ import { ShopifyClient } from '@/lib/shopify/client'
 import { MATERIAL_METAFIELD } from '@/lib/shopify/product-set'
 import { supabaseServer } from '@/lib/supabase/server'
 
-import { readCatalogue, stripHtml } from './catalogue'
+import { readCatalogue } from './catalogue'
+import { stripHtml } from './html'
 import {
+  bodyMaterials,
   describeChange,
   planMaterialFixes,
   type MaterialChange,
@@ -16,8 +18,8 @@ import type { StepContext, WorkflowProgram } from './runner'
 
 /**
  * D122 — "Material consistency": the 4 Sep 2026 audit script as a one-click
- * Loupe workflow. Reads the whole store, makes tag, metafield and SEO follow
- * the description, writes, then reads back to prove it.
+ * Loupe workflow. Reads the whole store, makes tag, metafield, SEO and the
+ * description's own magnet line (D232) follow the description, writes, then reads back to prove it.
  */
 
 const PRODUCT_UPDATE = /* GraphQL */ `
@@ -42,7 +44,7 @@ const VERIFY = /* GraphQL */ `
   query LoupeWorkflowMaterialVerify($ids: [ID!]!) {
     nodes(ids: $ids) {
       ... on Product {
-        id tags
+        id tags descriptionHtml
         seo { title description }
         metafield(namespace: "custom", key: "material") { value }
       }
@@ -58,6 +60,7 @@ interface UserError {
 interface VerifyNode {
   id: string
   tags: readonly string[]
+  descriptionHtml: string | null
   seo: { title: string | null; description: string | null } | null
   metafield: { value: string | null } | null
 }
@@ -78,6 +81,7 @@ async function writeChange(client: ShopifyClient, change: MaterialChange): Promi
   const errors: string[] = []
   const product: Record<string, unknown> = { id: change.id }
   if (change.tags) product.tags = change.tags.after
+  if (change.description) product.descriptionHtml = change.description.after
   // Title and description always together — SEOInput replaces the whole object.
   if (change.seo) product.seo = change.seo.after
   if (Object.keys(product).length > 1) {
@@ -118,6 +122,11 @@ async function verifyChanges(
       let ok = node !== undefined
       if (ok && change.tags) ok = sameSet(node!.tags, change.tags.after)
       if (ok && change.metafield) ok = (node!.metafield?.value ?? '') === change.metafield.after
+      // Shopify may re-serialise the HTML, so the proof is what it says, not its bytes.
+      if (ok && change.description) {
+        const named = bodyMaterials(stripHtml(node!.descriptionHtml ?? ''))
+        ok = named.size === 1 && named.has(change.material)
+      }
       if (ok && change.seo) {
         ok =
           node!.seo?.title === change.seo.after.title &&
@@ -143,10 +152,7 @@ export function materialProgram(): WorkflowProgram {
           const catalogue = await readCatalogue(client, (count) =>
             context.report(`${count.toLocaleString('en-IN')} products so far`),
           )
-          products = catalogue.map((product) => ({
-            ...product,
-            bodyText: stripHtml(product.descriptionHtml),
-          }))
+          products = catalogue
           const active = products.filter((product) => product.status === 'ACTIVE').length
           return `${catalogue.length.toLocaleString('en-IN')} products, ${active.toLocaleString('en-IN')} active`
         },

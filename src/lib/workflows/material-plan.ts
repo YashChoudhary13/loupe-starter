@@ -1,4 +1,7 @@
+import { magnetBullet } from '@/lib/publish/description'
 import { buildSeo, type SeoFields } from '@/lib/publish/seo'
+
+import { stripHtml } from './html'
 
 /**
  * D122 — the material-consistency planner. Pure: takes the catalogue, returns
@@ -8,6 +11,10 @@ import { buildSeo, type SeoFields } from '@/lib/publish/seo'
  * types on purpose after "Duplicate product"; tags, metafield and SEO follow.
  *
  * A description naming no material or two is reported, never guessed.
+ *
+ * D232 — the magnet line does not count as a second material. Loupe writes it
+ * from the material chosen at intake; an operator who corrects the metal in
+ * Shopify edits the first line and leaves this one. It follows, like the tag.
  */
 
 export const MATERIALS = ['316L', '304', 'Brass'] as const
@@ -22,8 +29,7 @@ export interface MaterialProductInput {
   readonly title: string
   readonly status: string
   readonly tags: readonly string[]
-  /** Visible description text, HTML already stripped. */
-  readonly bodyText: string
+  readonly descriptionHtml: string
   readonly createdAt: string
   readonly seoTitle: string
   readonly seoDescription: string
@@ -36,6 +42,7 @@ export interface MaterialChange {
   readonly material: Material
   readonly tags?: { readonly before: readonly string[]; readonly after: readonly string[] }
   readonly metafield?: { readonly before: string; readonly after: Material }
+  readonly description?: { readonly before: string; readonly after: string }
   readonly seo?: { readonly before: SeoFields; readonly after: SeoFields }
 }
 
@@ -59,6 +66,35 @@ export function bodyMaterials(text: string): Set<Material> {
   if (/\b304\b/.test(text)) found.add('304')
   if (/\bbrass\b/i.test(text)) found.add('Brass')
   return found
+}
+
+/** One innermost list item, paragraph or heading; a nested list's outer item never matches. */
+const TEXT_BLOCK = /(<(li|p|h[1-6])\b[^>]*>)((?:(?!<\/?(?:li|p|h[1-6])\b)[\s\S])*)(<\/\2>)/gi
+
+/** Only the two standard lines of `magnetBullet`, never an operator's own sentence about magnets. */
+function isMagnetLine(html: string): boolean {
+  return /attract a magnet|brass is non-magnetic/i.test(stripHtml(html))
+}
+
+/** The material the description states; the magnet line is asked only when no other line names one. */
+export function statedMaterials(html: string): Set<Material> {
+  const rest = html.replace(TEXT_BLOCK, (block, _open, _tag, inner: string) => (isMagnetLine(inner) ? ' ' : block))
+  const found = bodyMaterials(stripHtml(rest))
+  return found.size > 0 ? found : bodyMaterials(stripHtml(html))
+}
+
+/** The same description with its magnet line speaking of `material`. Steel to steel swaps the grade and keeps the wording. */
+export function alignMagnetLine(html: string, material: Material): string {
+  return html.replace(TEXT_BLOCK, (block, open: string, _tag, inner: string, close: string) => {
+    if (!isMagnetLine(inner)) return block
+    const named = bodyMaterials(stripHtml(inner))
+    if (named.size === 1 && named.has(material)) return block
+    if (material !== 'Brass' && !named.has('Brass')) {
+      return `${open}${inner.replace(/\b(?:316\s*L?|304)\b/gi, material)}${close}`
+    }
+    const bullet = /^(?:\s|•|\u2060|\u00a0|&nbsp;)*/.exec(inner)?.[0] ?? ''
+    return `${open}${bullet}${magnetBullet(material) ?? ''}${close}`
+  })
 }
 
 function isMaterialTag(tag: string): boolean {
@@ -95,7 +131,7 @@ export function planMaterialFixes(
     if (product.status !== 'ACTIVE' || product.handle.startsWith('zz-')) continue
     active += 1
 
-    const inBody = bodyMaterials(product.bodyText)
+    const inBody = statedMaterials(product.descriptionHtml)
     const materialTags = product.tags.filter(isMaterialTag)
     const badge = badgeFor(product.tags)
     const metafield = product.material ?? ''
@@ -126,6 +162,12 @@ export function planMaterialFixes(
       change = { ...change, metafield: { before: metafield, after: material } }
     }
 
+    const alignedHtml = alignMagnetLine(product.descriptionHtml, material)
+    if (alignedHtml !== product.descriptionHtml) {
+      issues.push(`magnet line ≠ description ${material}`)
+      change = { ...change, description: { before: product.descriptionHtml, after: alignedHtml } }
+    }
+
     const seoMaterial = /^Wholesale (316L|304|Brass)\b/.exec(product.seoTitle)?.[1] ?? null
     const number = titleNumber(product.title)
     const seoN = seoNumber(product.seoTitle)
@@ -151,7 +193,7 @@ export function planMaterialFixes(
     }
 
     if (issues.length > 0) findings.push({ handle: product.handle, issue: issues.join('; ') })
-    if (change.tags || change.metafield || change.seo) changes.push(change)
+    if (change.tags || change.metafield || change.description || change.seo) changes.push(change)
   }
 
   return { active, changes, needsHuman, findings }
@@ -161,6 +203,7 @@ export function describeChange(change: MaterialChange): string {
   const parts: string[] = []
   if (change.tags) parts.push(`tags [${change.tags.before.filter(isMaterialTag).join(', ') || 'none'}] → [${change.material}]`)
   if (change.metafield) parts.push(`metafield ${change.metafield.before} → ${change.metafield.after}`)
+  if (change.description) parts.push(`magnet line → ${change.material}`)
   if (change.seo) parts.push(`SEO "${change.seo.before.title || '(empty)'}" → "${change.seo.after.title}"`)
   return `${change.handle}: ${parts.join(' · ')}`
 }

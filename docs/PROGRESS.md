@@ -27,6 +27,22 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D232: the material check reads past the magnet line
+
+**Goal this session:** close the gap D231 noted: a metal corrected in the description's first line only was skipped by Material consistency.
+
+**Built** (taken from the cloud session's branch `claude/seo-return-and-material-line`; its sign-in half was dropped, D231 does that):
+- `workflows/material-plan.ts` → `statedMaterials`, `alignMagnetLine`; `workflows/material.ts` → the magnet line is corrected with the tag, field and search listing, and read back.
+- `workflows/html.ts` → `stripHtml`, moved out of the server-only `catalogue.ts` so the planner stays pure.
+
+**Verified:** the planner on the 20 listings as they stood before this morning's correction (backup): 20 caught, same metal and same text as the correction gave, 0 for a person.
+On today's catalogue (6,846 active): 0 changes, 98 for a person. tsc, eslint, production build clean; whole suite fails only in the 23 database files and the webhook HMAC pair.
+
+**Not finished / known broken:** the workflow runs only on a click, writes without a preview, and does not change `product_drafts.material_id`: after it corrects a product made
+in Loupe, a re-push from Loupe brings the old metal back.
+
+**Next session should start with:** the owner's word on whether the workflow should also correct Loupe's own record.
+
 ## 2026-12-23 — D231: sign-in returns to the SEO team's page
 
 **Goal this session:** the owner signed in from `seo.qimati-eng.site` and stayed on Loupe.

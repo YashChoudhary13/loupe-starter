@@ -6052,3 +6052,10 @@ the list finds it. No migration.
 app, and a finished sign-in could only return to a face. Its button now opens `/api/auth/google/start?for=seo`; the name goes into the signed handshake cookie and
 `faceReturnUrl` turns it into the one fixed address. A return address taken from the link was rejected: anyone could then send a signed-in operator to a page of their own.
 A sign-in that fails still ends on Loupe's sign-in screen, and a second try from there ends on Loupe.
+
+### D232 — The material check reads past the magnet line (2026-12-23, amends D122)
+
+**The owner, 23 Dec:** the metal in the description is always right. Since 3 November a description names the metal twice, in its first line and in the magnet line. Someone who
+corrects the metal in Shopify edits the first line only, so D122 saw two metals and skipped the product: 20 listings stood wrong that way. The two standard magnet lines now follow
+like the tag does, and are read as the metal only when no other line names one. Two metals in the other lines still go to a person. The workflow still runs only on a click, and does
+not change `product_drafts.material_id`.

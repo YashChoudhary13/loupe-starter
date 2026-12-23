@@ -20,7 +20,7 @@ function product(overrides: Partial<MaterialProductInput>): MaterialProductInput
     title: 'Rings 263',
     status: 'ACTIVE',
     tags: ['304', 'NEWEST', 'Rings'],
-    bodyText: 'Premium 316L Stainless Steel – highly durable, rust-resistant and ready for everyday wear',
+    descriptionHtml: 'Premium 316L Stainless Steel – highly durable, rust-resistant and ready for everyday wear',
     createdAt: '2026-09-01T00:00:00Z',
     seoTitle: 'Wholesale 304 Stainless Steel Ring — 256 | Qimati',
     seoDescription: 'x',
@@ -53,14 +53,45 @@ describe('material planner (D122)', () => {
   it('reports, never guesses, when the description names two materials or none', () => {
     const plan = planMaterialFixes(
       [
-        product({ handle: 'necklace-843', bodyText: 'Premium 316L Stainless Steel … Premium 304 Stainless Steel' }),
-        product({ handle: 'bag-1', bodyText: 'A canvas bag', tags: ['AS', 'NEWEST'], material: null }),
-        product({ handle: 'np-2', bodyText: 'Premium something', tags: ['NP', '304'], material: null }),
+        product({ handle: 'necklace-843', descriptionHtml: 'Premium 316L Stainless Steel … Premium 304 Stainless Steel' }),
+        product({ handle: 'bag-1', descriptionHtml: 'A canvas bag', tags: ['AS', 'NEWEST'], material: null }),
+        product({ handle: 'np-2', descriptionHtml: 'Premium something', tags: ['NP', '304'], material: null }),
       ],
       PREFIXES,
     )
     expect(plan.changes).toEqual([])
     expect(plan.needsHuman.map((row) => row.handle)).toEqual(['necklace-843', 'np-2'])
+  })
+
+  // The live shape on 23 Dec 2026: metal corrected by hand in the first line, magnet line left from intake.
+  const listing = (first: string, magnet: string) =>
+    `<ul>\n<li style="list-style-type: none;">\n<ul>\n<li>Premium ${first} – highly durable</li>\n<li>Finished in 18KT Gold Tone</li>\n<li>May or may not attract a magnet – normal for ${magnet} stainless steel after shaping and polishing.</li>\n<li>Extra E-Coating Layer on top</li>\n</ul>\n</li>\n</ul>`
+
+  it('takes the first line as the truth and makes the magnet line follow (D232)', () => {
+    const before = listing('304 Stainless Steel', '316L')
+    const plan = planMaterialFixes([product({ descriptionHtml: before, tags: ['316L', 'Rings'], material: '316L' })], PREFIXES)
+    expect(plan.needsHuman).toEqual([])
+    expect(plan.changes[0]).toMatchObject({ material: '304', tags: { after: ['Rings', '304'] }, metafield: { after: '304' } })
+    expect(plan.changes[0].description?.after).toBe(listing('304 Stainless Steel', '304'))
+  })
+
+  it('gives a brass product the brass magnet line and touches no other line', () => {
+    const plan = planMaterialFixes([product({ descriptionHtml: listing('Brass', '316L'), tags: ['Brass', 'Rings'], material: '316L' })], PREFIXES)
+    const after = plan.changes[0].description?.after ?? ''
+    expect(plan.changes[0].material).toBe('Brass')
+    expect(after).toContain('<li>Brass is non-magnetic –')
+    expect(after).not.toContain('316L')
+    expect(after).toContain('<li>Premium Brass – highly durable</li>')
+    expect(after).toContain('<li>Extra E-Coating Layer on top</li>')
+  })
+
+  it('still reports two metals outside the magnet line, and reads the magnet line when it is all there is', () => {
+    const two = listing('316L Stainless Steel', '316L').replace('Finished in', 'Premium 304 Stainless Steel, finished in')
+    const only = listing('steel', '304')
+    const plan = planMaterialFixes([product({ handle: 'two', descriptionHtml: two }), product({ handle: 'only', descriptionHtml: only })], PREFIXES)
+    expect(plan.needsHuman.map((row) => row.handle)).toEqual(['two'])
+    expect(plan.changes.map((change) => [change.handle, change.material])).toEqual([['only', '304']])
+    expect(plan.changes[0].description).toBeUndefined()
   })
 
   it('leaves consistent products, drafts and zz- test products alone', () => {
