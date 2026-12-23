@@ -6,8 +6,8 @@
  *   npx tsx scripts/sort-variants.ts --only 2078 --apply   # only products whose title contains the text
  *   npx tsx scripts/sort-variants.ts --undo <receipt.json> # puts the old order back
  *
- * Only the order changes: productOptionsReorder keeps every variant's id, SKU, barcode, price and
- * stock, and the read-back checks that. Colours and archived products are left alone.
+ * Only the order changes. The read-back checks every variant's id, SKU, barcode and price; stock is not
+ * compared, because a sale may change it meanwhile. Colours and archived products are left alone.
  * ENV_FILE names another credentials file than ./.env.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -96,10 +96,11 @@ async function main() {
   const folder = join(homedir(), '.local/state/loupe/receipts')
   mkdirSync(folder, { recursive: true })
   const receipt = join(folder, `sort-variants-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-  for (const c of changes) {
+  // Every planned change, written before the first call: a stop in the middle still leaves the way back,
+  // and --undo refuses a product whose order is not the one it would undo.
+  writeFileSync(receipt, JSON.stringify(changes))
+  const one = async (c: Change) => {
     try {
-      // Written before the call, so a stop in the middle still leaves the way back.
-      writeFileSync(receipt, JSON.stringify([...done, c]))
       await reorder(client, c.id, c.before, c.after)
       done.push(c)
     } catch (error) {
@@ -107,6 +108,7 @@ async function main() {
       console.error(`FAILED ${c.title}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  for (let i = 0; i < changes.length; i += 4) await Promise.all(changes.slice(i, i + 4).map(one))
   writeFileSync(receipt, JSON.stringify(done))
   console.log(`${done.length} reordered, ${failed} failed. Undo: npx tsx scripts/sort-variants.ts --undo ${receipt}`)
   if (failed) process.exitCode = 1

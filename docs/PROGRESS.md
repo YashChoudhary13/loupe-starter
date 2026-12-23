@@ -27,7 +27,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
-## 2026-12-23 — D234: every series in ascending order (branch `claude/variants-ascending`, not deployed)
+## 2026-12-23 — D234: every series in ascending order (on main 2026-12-23, owner: "Put it live")
 
 **Goal this session:** the owner's rule: sizes always show 6 7 8, however they were picked, and a rule file for all of Qimati.
 
@@ -38,16 +38,19 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Verified:**
 - New tests failed first, then passed: `variant-order` (7), one more in `jaipur-bags-publish-payload` (sizes saved 8 10 6 7 go to Shopify 6 7 8 10, each with its own code and stock).
-- Dry run on the live shop, read only: 6,962 active and draft products, 47 out of order: 31 rings by size, 1 ring by initials, 15 others.
+- The live shop, 23 Dec 15:37 to 15:39 IST: 47 of 6,963 active and draft products were out of order (31 rings by size, 1 ring by initials, 15 others). All 47 reordered,
+  0 failed. Of the 46 after Rings 076, the SKU, barcode, price and stock of every variant were compared before and after: no difference.
 - Whole suite: 3355 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
 
 **Not finished / known broken:**
-- Not deployed, and the 47 live products are not reordered: `--apply` has never run, so the reorder call itself is untested on the shop. Start with `--only "Rings 076"`.
+- Way back: `scripts/rollback.sh 3025316` on server 3, then `git revert -m 1` of the merge. The shop's old order: `sort-variants.ts --undo` with the two receipts of
+  23 Dec in `~/.local/state/loupe/receipts/` on the owner's Mac (`…10-07-50-690Z` is Rings 076, `…10-08-51-771Z` the other 46).
 - Whether `productSet` moves the choices of a product that already exists in Shopify was not tested; if it does not, `sort-variants.ts` puts it right.
+- A size added by hand in Shopify admin still lands last. The dry run of `sort-variants.ts` finds it.
 
 **Surprises:** most of the wrong rings are old hand-made listings with an option called `Ring size`, not Loupe's `Size`.
 
-**Next session should start with:** the owner's yes, then `sort-variants.ts --apply` on one ring, then the rest.
+**Next session should start with:** the dry run of `scripts/sort-variants.ts`; it should say 0 out of order.
 
 ## 2026-12-23 — D233: the material check also corrects the metal saved in Loupe
 
