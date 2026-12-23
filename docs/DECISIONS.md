@@ -6106,3 +6106,14 @@ stays out of the shop's Rings, Necklaces and other pages.
   "Sold in several sizes" (D236) is now read from `shopify_tag` being NULL alone, in the editor as `bySizes`.
 - The 149 pieces already in the shop were typed from their photographs, each checked against the photograph's own description, and are listed by SKU in `scripts/mens-types.sql`.
 - Order: app, migration, data, then the shop's tags. Before a rollback past D237, set the men's rows `active = false`: the D236 app would ask a men's ring for its bangle sizes.
+
+### D238 — A kada can be Adjustable instead of a size, and the shop filters on it (2026-12-23)
+
+**The owner, 23 Dec:** the Kada Bracelets page gets one more filter, Adjustable or Non-adjustable; in Loupe, beside Small, Regular and the sizes, a fourth choice Adjustable, because an adjustable kada
+does not belong in the other three.
+- **The fourth choice is one more sub-category row** (label and tag `Adjustable`), so the editor, the block and the title ending needed no code and no migration. It sends no Small or Regular tag.
+- **The filter is the Rings page's own Fit Type** (`custom.fit_type`, D235), already switched on in Search & Discovery. `fitType()` reads the `Adjustable` tag of a product tagged `kada`; every other kada is
+  Non-adjustable. A men's kada (tag `MJ-Kada-Bracelet`) gets none: it is on another page.
+- **What counts as adjustable among the kadas already in the shop:** open-ended cuffs and wire coils, 116 of 830, read from the photographs (`scripts/kada-adjustable.sql`; 57 of them are in Loupe). It is the meaning the
+  word already has on open rings. Their "(Regular)" becomes "(Adjustable)", because Loupe writes the choice into the name. Elastic resin pieces and hinged bangles keep their size until the owner says otherwise.
+- Order: app, `scripts/kada-adjustable.sql`, the shop's data, then the theme. A rollback to D237 is safe with the row in place: that app treats it as any sub-category and only leaves the fit out.

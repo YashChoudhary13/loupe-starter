@@ -27,7 +27,7 @@ export const MATERIAL_METAFIELD = {
   type: 'single_line_text_field',
 } as const
 
-/** What the Rings page's Fit Type filter reads. See docs/DECISIONS.md D235. */
+/** What the Fit Type filter of the Rings and Kada Bracelets pages reads. See docs/DECISIONS.md D235, D238. */
 export const FIT_TYPE_METAFIELD = {
   namespace: 'custom',
   key: 'fit_type',
@@ -292,10 +292,14 @@ function materialError(action: 'save' | 'clear', errors: readonly { field?: read
   )
 }
 
-/** Owner's rule (D235): a ring sold in sizes is Non-adjustable, any other ring Adjustable. Null for everything that is not a ring. */
+/**
+ * Owner's rules. D235: a ring sold in sizes is Non-adjustable, any other ring Adjustable. D238: a kada is
+ * Adjustable when that is the size picked in Loupe (its tag), else Non-adjustable. Null for everything else.
+ */
 export function fitType(
   args: Pick<ProductSetArgs, 'tags' | 'optionName' | 'secondaryOptionName'>,
 ): 'Adjustable' | 'Non-adjustable' | null {
+  if (args.tags.includes('kada')) return args.tags.includes('Adjustable') ? 'Adjustable' : 'Non-adjustable'
   if (!args.tags.includes('Rings')) return null
   return args.optionName === SIZE_OPTION_NAME || args.secondaryOptionName === SIZE_OPTION_NAME
     ? 'Non-adjustable'

@@ -16,6 +16,7 @@ const CHIPS: SubcategoryRow[] = [
   { id: 'small', name: 'Small', title_label: 'Small', shopify_tag: 'Small' },
   { id: 'regular', name: 'Regular', title_label: 'Regular', shopify_tag: 'Regular' },
   { id: 'sizes', name: 'Size 2.2 to 2.6', title_label: null, shopify_tag: null },
+  { id: 'adjustable', name: 'Adjustable', title_label: 'Adjustable', shopify_tag: 'Adjustable' }, // D238
 ]
 const kada = (draft: Partial<DraftRow> = {}, variants: PublishInput['variants'] = []): PublishInput => ({
   draft: {
@@ -54,19 +55,21 @@ describe('the tags', () => {
     expect(subcategoryTags(kada({ subcategory_id: 'small' }))).toEqual(['Small'])
     expect(subcategoryTags(kada({ subcategory_id: 'regular', variant_kind: 'colour' }, sizes('Gold')))).toEqual(['Regular'])
     expect(subcategoryTags(kada({ subcategory_id: 'sizes', variant_kind: 'size' }, sizes(...KADA_SIZES)))).toEqual(['Small', 'Regular'])
+    expect(subcategoryTags(kada({ subcategory_id: 'adjustable', variant_kind: 'colour' }, sizes('Gold')))).toEqual(['Adjustable'])
     expect(subcategoryTags(kada())).toEqual([])
   })
 })
 
 describe('the required choice', () => {
-  it('stops Publish and Save draft without one, naming the three', () => {
-    expect(blocks(kada())).toEqual([['subcategory_missing', expect.stringContaining('Small, Regular, Size 2.2 to 2.6')]])
+  it('stops Publish and Save draft without one, naming the four', () => {
+    expect(blocks(kada())).toEqual([['subcategory_missing', expect.stringContaining('Small, Regular, Size 2.2 to 2.6, Adjustable')]])
     expect(() => assertDraftPushable(kada())).toThrow(PublishBlockedError)
   })
 
-  it('takes Small or Regular as it is, and asks for at least one size on the third', () => {
+  it('takes Small, Regular or Adjustable as it is, and asks for at least one size on the third', () => {
     expect(blocks(kada({ subcategory_id: 'small' }))).toEqual([])
     expect(blocks(kada({ subcategory_id: 'regular' }))).toEqual([])
+    expect(blocks(kada({ subcategory_id: 'adjustable' }))).toEqual([])
     expect(blocks(kada({ subcategory_id: 'sizes' }))).toEqual([['subcategory_missing', expect.stringContaining('No size picked')]])
     expect(blocks(kada({ subcategory_id: 'sizes', variant_kind: 'size' }, sizes('2.2', '2.4')))).toEqual([])
   })

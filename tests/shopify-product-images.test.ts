@@ -295,6 +295,13 @@ describe('Shopify customer choices', () => {
           type: 'single_line_text_field',
           value: '316L',
         },
+        {
+          ownerId: 'gid://shopify/Product/364',
+          namespace: 'custom',
+          key: 'fit_type',
+          type: 'single_line_text_field',
+          value: 'Non-adjustable', // D238: a kada carries its fit, as rings do
+        },
       ],
     })
   })
