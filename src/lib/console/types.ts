@@ -129,8 +129,8 @@ export interface CategoryOption {
 export interface SubcategoryOption {
   readonly id: string
   readonly name: string
-  /** Singular; picking the chip fills the title ending `(<titleLabel>)`. */
-  readonly titleLabel: string
+  /** Singular; picking the chip fills the title ending `(<titleLabel>)`. Null: sold in several sizes, which decide the tags (D236). */
+  readonly titleLabel: string | null
   /** D185: its own standard description; null uses the category's. */
   readonly defaultDescription: string | null
 }

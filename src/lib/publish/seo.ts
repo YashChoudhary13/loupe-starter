@@ -65,8 +65,7 @@ export function buildSeo(args: SeoArgs): SeoFields {
     // D183 (Jaipur Bags): "Wholesale Tote Bag — Jaipur Bags 001 | Qimati". The brand words
     // stay beside the number and the material moves to the description: a free-text material
     // ("250 GSM cotton, quilted") does not read inside a title, and a bag gets no finish claim.
-    // ponytail: written for bags; a jewellery category given sub-categories would want its
-    // material back in the title.
+    // D236: the publisher passes a label only for a category with its own product type.
     const material = args.material?.trim().replace(/\s+/g, ' ')
     // D185: a print from the category's list is a word of the name: "Wholesale Block Print Tote Bag".
     const name = args.materialIsChoice && material ? `${material} ${label}` : label

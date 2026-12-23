@@ -47,7 +47,8 @@ import {
   type LiveActivityUpdate,
 } from '@/lib/live/types'
 import type { DraftLabelOffer } from '@/lib/labels/draft-print'
-import { choiceBlock, type PublishBlock } from '@/lib/publish/validate'
+import { pickedSizes } from '@/lib/publish/kada-size'
+import { choiceBlock, subcategoryBlock, type PublishBlock } from '@/lib/publish/validate'
 
 import { putUploadedObject } from '@/components/upload/put-object'
 
@@ -1414,7 +1415,7 @@ function localBlocks(
         (form.variantKind === 'colour' || form.variantKind === 'colour_size')
           ? 'Stock is set to “By colour”, but no colours have been added.'
           : form.variantKind === 'size'
-            ? 'Stock is set to “By size”, but no ring sizes have been added.'
+            ? 'Stock is set to “By size”, but no sizes have been added.'
             : 'Stock is set to “Numbered choices”, but no numbered pieces have been added.',
     })
   }
@@ -1444,15 +1445,14 @@ function localBlocks(
       message: `The ${category.name} category (${category.skuPrefix}) has no confirmed Shopify tag. Collections are tag-driven, so guessing one publishes the product straight out of its collection without any error.`,
     })
   }
-  if (category && category.subcategories.length > 0 && !category.subcategories.some((s) => s.id === form.subcategoryId)) {
-    blocks.push({
-      code: 'subcategory_missing',
-      field: 'subcategory',
-      message:
-        `No sub-category. Every ${category.name} product needs one (${category.subcategories.map((s) => s.name).join(', ')}): ` +
-        'its tag puts the product in that collection, and Shopify keeps only the tags Loupe sends.',
-    })
-  }
+  const subcategories = (category?.subcategories ?? []).map((s) => ({ id: s.id, name: s.name, bySizes: s.titleLabel === null }))
+  const missing = subcategoryBlock(
+    category?.name ?? '',
+    subcategories,
+    subcategories.find((s) => s.id === form.subcategoryId) ?? null,
+    pickedSizes(form.variantKind, form.variants),
+  )
+  if (missing) blocks.push(missing)
   if (form.images.length === 0) {
     blocks.push({
       code: 'images_missing',
