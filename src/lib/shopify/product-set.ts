@@ -27,6 +27,13 @@ export const MATERIAL_METAFIELD = {
   type: 'single_line_text_field',
 } as const
 
+/** What the Rings page's Fit Type filter reads. See docs/DECISIONS.md D235. */
+export const FIT_TYPE_METAFIELD = {
+  namespace: 'custom',
+  key: 'fit_type',
+  type: 'single_line_text_field',
+} as const
+
 /** Shopify's native category attribute uses the American-spelled option name. */
 export const COLOUR_OPTION_NAME = 'Color'
 /** Number is used for tray photographs where customers pick the labelled piece. */
@@ -285,6 +292,16 @@ function materialError(action: 'save' | 'clear', errors: readonly { field?: read
   )
 }
 
+/** Owner's rule (D235): a ring sold in sizes is Non-adjustable, any other ring Adjustable. Null for everything that is not a ring. */
+export function fitType(
+  args: Pick<ProductSetArgs, 'tags' | 'optionName' | 'secondaryOptionName'>,
+): 'Adjustable' | 'Non-adjustable' | null {
+  if (!args.tags.includes('Rings')) return null
+  return args.optionName === SIZE_OPTION_NAME || args.secondaryOptionName === SIZE_OPTION_NAME
+    ? 'Non-adjustable'
+    : 'Adjustable'
+}
+
 /**
  * Material is ALWAYS written here, never through `productSet.metafields`.
  *
@@ -316,12 +333,16 @@ export async function syncMaterialMetafield(
   client: ShopifyClient,
   productId: string,
   material: string | null,
+  fit: ReturnType<typeof fitType> = null,
 ): Promise<void> {
   if (material) {
     const response = await client.graphql<MaterialMetafieldSetResponse>(
       MATERIAL_METAFIELDS_SET_MUTATION,
       {
-        metafields: [{ ownerId: productId, ...MATERIAL_METAFIELD, value: material }],
+        metafields: [
+          { ownerId: productId, ...MATERIAL_METAFIELD, value: material },
+          ...(fit ? [{ ownerId: productId, ...FIT_TYPE_METAFIELD, value: fit }] : []),
+        ],
       },
     )
     const result = response.metafieldsSet
@@ -534,7 +555,7 @@ export async function productSet(
     })
   }
 
-  await syncMaterialMetafield(client, result.product.id, args.material)
+  await syncMaterialMetafield(client, result.product.id, args.material, fitType(args))
 
   return result.product
 }
