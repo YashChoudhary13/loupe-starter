@@ -6045,3 +6045,13 @@ while it is packed, not photographed and still open.
 **Special customers** (the screen was Customer couriers): beside the courier (D227), the switch for the saved address (`Address:Saved`) and a packing
 note printed above the order's own note on every slip. The note is the Shopify customer metafield `loupe.packing_note`; the tag `Slip:Note` is only how
 the list finds it. No migration.
+
+### D231 — Sign-in may return to the SEO site; the magnet line is not a second metal (2026-12-23)
+
+**Sign-in.** `seo.qimati-eng.site` is a separate app that relies on Loupe's sign-in. `next` accepted only a path, so nobody could be sent back there. It now
+also accepts a full address on the sites in `RETURN_SITES` (one today), matched on the exact https origin. Not every `*.qimati-eng.site` name: a new
+neighbour is added on purpose. The Referer was no alternative, the SEO site sends `no-referrer`.
+
+**Material check (amends D122).** The owner: the metal in the description is always right. Since 3 November the description names the metal twice, in its
+first line and in the magnet line, and staff who correct the metal in Shopify edit the first line only; D122 then saw two metals and skipped the product.
+The standard magnet line now follows like the tag does. It is read as the metal only when no other line names one. Two metals elsewhere still go to a human.

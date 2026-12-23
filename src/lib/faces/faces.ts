@@ -8,6 +8,8 @@ export const FACES = {
 } as const
 export type Face = keyof typeof FACES
 export const FACE_KEYS = Object.keys(FACES) as Face[]
+/** Neighbour sites that sign in through Loupe but are not part of this app (D231). A finished sign-in may return to one of these, and to nowhere else outside the platform. */
+export const RETURN_SITES: readonly string[] = [`https://seo.${FACE_DOMAIN}`]
 /** Served by every face: the API, sign-in, diagnostics, Next's own assets and any file with an extension. */
 const OPEN_PREFIXES = ['/api/', '/login', '/health', '/_next/']
 

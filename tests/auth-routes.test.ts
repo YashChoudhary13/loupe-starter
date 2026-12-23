@@ -38,6 +38,15 @@ describe('sign-in start', () => {
     expect(await next('https://evil.example')).toBeUndefined()
     expect(await next('/x\\evil')).toBeUndefined()
   })
+  it('carries the SEO site as the place to return to, and nothing that only looks like it (D231)', async () => {
+    const next = async (value: string) => {
+      const response = await start(new NextRequest(`https://loupe.qimati-eng.site/api/auth/google/start?next=${encodeURIComponent(value)}`, { headers: { host: 'loupe.qimati-eng.site' } }))
+      return decodeSignedValue<{ next?: string }>(SECRET, response.cookies.get(OAUTH_COOKIE)?.value)?.next
+    }
+    expect(await next('https://seo.qimati-eng.site/')).toBe('https://seo.qimati-eng.site/')
+    expect(await next('https://seo.qimati-eng.site')).toBe('https://seo.qimati-eng.site')
+    for (const bad of ['http://seo.qimati-eng.site/', 'https://seo.qimati-eng.site.evil.example/', 'https://seo.qimati-eng.site@evil.example/', 'https://seo.qimati-eng.site:8443/', 'https://packaging.qimati-eng.site/', 'https://seo.qimati-eng.site/\\evil']) expect(await next(bad)).toBeUndefined()
+  })
 })
 describe('sign-out', () => {
   it('clears the domain cookie and the old host-only cookie, then returns to the home sign-in', async () => {

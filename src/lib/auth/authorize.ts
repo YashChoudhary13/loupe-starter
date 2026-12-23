@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { cache } from 'react'
 
+import { RETURN_SITES } from '@/lib/faces/faces'
 import { serverEnv } from '@/lib/env'
 import { supabaseServer } from '@/lib/supabase/server'
 
@@ -125,10 +126,12 @@ export const currentOperator = cache(async function currentOperator(): Promise<O
   return findActiveAppUserById(session.uid)
 })
 
-/** A path on this site to come back to after sign-in, or null: one leading slash, no scheme, host, backslash or control
- * character, so `next` can never send anyone off the platform. */
+/** Where to come back to after sign-in, or null: a path on this site (one leading slash, no scheme, host, backslash or
+ * control character), or a full address on one of `RETURN_SITES` (D231), so `next` can never send anyone off the platform. */
 export function safeNext(value: string | string[] | null | undefined): string | null {
-  return typeof value === 'string' && /^\/(?!\/)[\x21-\x5b\x5d-\x7e]*$/.test(value) ? value : null
+  if (typeof value !== 'string' || !/^[\x21-\x5b\x5d-\x7e]+$/.test(value)) return null
+  if (/^\/(?!\/)/.test(value)) return value
+  return RETURN_SITES.some(site => value === site || value.startsWith(`${site}/`)) ? value : null
 }
 
 /** For pages. Sends an unauthenticated visitor to the sign-in screen, and back to `next` afterwards. */

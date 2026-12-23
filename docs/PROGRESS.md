@@ -27,6 +27,30 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D231: sign-in returns to the SEO site; the material check reads past the magnet line (branch, not on main)
+
+**Goal this session:** the owner's three points: signing in from `seo.qimati-eng.site` ends on Loupe; 17 + 4 products name two metals; why that happens.
+
+**Built (branch `claude/seo-return-and-material-line`):**
+- `faces.ts` `RETURN_SITES`, `auth/authorize.ts` `safeNext` → `next` may also be an address on the SEO site, exact https origin only.
+- `workflows/material-plan.ts` `statedMaterials`, `alignMagnetLine`; `material.ts` → the magnet line is no second metal; it is corrected with the tag, field and SEO.
+- `workflows/html.ts` → `stripHtml` moved out of the server-only `catalogue.ts` so the planner stays pure.
+
+**Verified:**
+- Dry run of the planner on the public descriptions and tags of all 21 products: 20 planned to the metal of the first line, Hand Chain 028 unchanged (316L everywhere), none left for a human.
+- Typecheck, eslint and the production build clean; the sign-in, face and workflow tests pass. Whole suite: only the 23 files and the webhook HMAC pair that also fail on main.
+
+**Not finished / known broken:**
+- No product has been changed. After the deploy: `/workflows` → Material consistency → run, then read the products back.
+- The SEO site's own button still links to plain `/login`. Its code is not in this repository; it must link to `https://loupe.qimati-eng.site/login?next=https%3A%2F%2Fseo.qimati-eng.site%2F`.
+- The workflow does not change Loupe's own `product_drafts.material_id`: a re-push from Loupe would write the old metal again (as noted on 21 Nov and 8 Dec).
+
+**Surprises:** the cause left open on 12 Oct. Loupe writes one metal to all places in one push. On these products the first line was edited outside Loupe afterwards:
+the brass ones read "Premium Brass – highly durable, rust-resistant", the steel sentence with one word replaced, which `materialBullet` never writes.
+Who did it, and when, is not known from here (Shopify's product timeline shows it).
+
+**Next session should start with:** checking whether the branch is on main and the workflow has been run.
+
 ## 2026-12-22 — D230: photographs name their own parcel, a midnight report, special customers (on main 2026-12-23, owner: "Put it live")
 
 **Goal this session:** the owner's points after the first automatic day: no page of 90 photos, fulfil as the photos arrive, a midnight report of what was not
