@@ -372,6 +372,14 @@ describe('Shopify customer choices', () => {
           type: 'single_line_text_field',
           value: '316L',
         },
+        // D235: a ring carries its fit in the same call.
+        {
+          ownerId: 'gid://shopify/Product/228',
+          namespace: 'custom',
+          key: 'fit_type',
+          type: 'single_line_text_field',
+          value: optionName === 'Size' ? 'Non-adjustable' : 'Adjustable',
+        },
       ],
     })
   })

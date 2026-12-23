@@ -27,6 +27,23 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D235: rings carry a Fit Type (branch claude/ring-fit-type, released on the owner's yes)
+
+**Goal this session:** new rings from Loupe appear under the Rings page's new Fit Type filter without anybody setting it.
+
+**Built:**
+- `shopify/product-set.ts` → `fitType`, `FIT_TYPE_METAFIELD`; sent with the material for products tagged `Rings`.
+
+**Verified:**
+- `tests/ring-fit-type.test.ts` (3) and the ring cases in `shopify-product-images` (Size, Number, no option).
+- Whole suite: 3358 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
+- NOT run: a real publish of a new ring to Shopify.
+
+**Not finished / known broken:**
+- A ring whose sizes are changed by hand in Shopify admin keeps its old Fit Type until `fit_type.py --write` is run or Loupe sends it again.
+
+**Next session should start with:** after the next real ring is published, read its `custom.fit_type` back. Undo: `scripts/rollback.sh d867d03` on the server, or `git revert -m 1` of the release commit.
+
 ## 2026-12-23 — D234: every series in ascending order (on main 2026-12-23, owner: "Put it live")
 
 **Goal this session:** the owner's rule: sizes always show 6 7 8, however they were picked, and a rule file for all of Qimati.

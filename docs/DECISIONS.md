@@ -6075,3 +6075,10 @@ order and stay as chosen; with colour and size, the sizes ascend inside each col
 Shopify, so a draft saved earlier in any order also goes out right. Sorting in the draft save was rejected: the editor compares its form with the saved one, and a different order there
 would autosave every 1.5 seconds without end. No migration. Products already in the shop: `scripts/sort-variants.ts`, a dry run unless `--apply`, with a receipt to undo it; it uses
 `productOptionsReorder`, which changes the order only.
+
+### D235 — Rings carry a Fit Type for the store's filter (2026-12-23)
+
+**The owner, 23 Dec:** the Rings page gets a Fit Type filter; a ring sold in sizes is Non-adjustable, a ring without sizes is Adjustable. Shopify cannot filter on "has a Size
+option", so the answer is stored in the product metafield `custom.fit_type` (choices Adjustable / Non-adjustable). `fitType()` in `shopify/product-set.ts` works it out from the option
+names of a product tagged `Rings`, and it goes out in the same call as `custom.material`, so publish makes no extra request. A ring in colours only is Adjustable. No migration.
+The 665 rings already in the shop were filled by `Qimati SEO/implementation/rings-filters-2026-12-23/fit_type.py`, which can be run again at any time and has `--undo`.
