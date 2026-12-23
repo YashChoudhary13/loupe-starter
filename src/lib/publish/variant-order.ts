@@ -13,7 +13,7 @@ const WORDS: Readonly<Record<string, number>> = {
 const WORD = new RegExp(`^(${Object.keys(WORDS).sort((a, b) => b.length - a.length).join('|')})\\b`, 'i')
 
 /** Where a value stands in its series; Infinity for a plain name, which goes last. */
-function rank(value: string): number {
+export function seriesRank(value: string): number {
   const word = WORD.exec(value)
   if (word) return 1_000_000 + WORDS[word[1].toLowerCase()]
   // Bangle sizes are inches and sixteenths: 2.10 is 2 10/16, bigger than 2.8.
@@ -30,7 +30,7 @@ export function ascending<T>(items: readonly T[], valueOf: (item: T) => string):
   // S, M and L alone are sizes; any other set of single letters is initials.
   const initials = values.every((v) => /^[a-z]$/i.test(v)) && values.some((v) => !/^[sml]$/i.test(v))
   return items
-    .map((item, i) => ({ item, at: initials ? values[i].toUpperCase().charCodeAt(0) : rank(values[i]) }))
+    .map((item, i) => ({ item, at: initials ? values[i].toUpperCase().charCodeAt(0) : seriesRank(values[i]) }))
     .sort((a, b) => (a.at === b.at ? 0 : a.at - b.at))
     .map(({ item }) => item)
 }

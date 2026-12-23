@@ -27,6 +27,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D236: a kada must say Small, Regular or its sizes (branch claude/kada-size, released on the owner's yes)
+
+**Goal this session:** Loupe asks for the size of every kada and sends the tags the shop's new Size filter reads.
+
+**Built:**
+- `publish/kada-size.ts` (new) → the size rule; `subcategoryBlock` and `subcategoryTags` in `publish/validate.ts`, one check for the editor and the server.
+- `DraftEditor` → the Size chips; By size offers 2.2, 2.4, 2.6 for kadas; colours survive the switch to Colour + size and back; "Use suggestion" picks Small or Regular from the old title.
+- `20261223110000_sizes_subcategory.sql` (a row may have no label and no tag) and `scripts/kada-sizes.sql` (the three rows and the published kadas).
+
+**Verified:**
+- `tests/kada-size.test.ts` (15) and one more in `jaipur-bags-publish-payload` (what goes to Shopify: `kada, Small, Regular, NEWEST, 316L`, sizes ascending, SEO title unchanged).
+- The data script on a scratch database holding the real list of 470 kadas: 454 filled, and Loupe's tags equal Shopify's tags for all 454; a second run changes nothing.
+- The local copy (loupe-twin), clicked through: nothing preselected, Publish blocked with the reason, each chip, a colour kada both ways, a kada saved with 2.2 = 3 and 2.6 = 4.
+- Whole suite, on the final code: 3374 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean.
+- NOT run: a real publish to Shopify. The local copy stops at `readGstInclusive`, because its pretend shop has no `qimati.gst_inclusive`.
+
+**Not finished / known broken:**
+- The migration and `scripts/kada-sizes.sql` run by hand right after the deploy; their result is in the company memory (`qdb search D236`), not here.
+- 332 kadas, nearly all sold out, have no `custom.material`: restocked, they would be missing under the shop's Material filter.
+
+**Next session should start with:** after the next real kada is published, read its tags back. Undo: set the three kada rows `active = false` first, then `scripts/rollback.sh a24e7a8`.
+
 ## 2026-12-23 — D235: rings carry a Fit Type (branch claude/ring-fit-type, released on the owner's yes)
 
 **Goal this session:** new rings from Loupe appear under the Rings page's new Fit Type filter without anybody setting it.

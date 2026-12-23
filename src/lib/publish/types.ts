@@ -28,10 +28,10 @@ export interface SubcategoryRow {
   readonly id: string
   /** The chip, plural: "Totes". */
   readonly name: string
-  /** Singular, without brackets: the title ending "(Tote Bag)" and the noun of the SEO title. */
-  readonly title_label: string
-  /** Sent beside the category tag; the sub-category's collection reads it. */
-  readonly shopify_tag: string
+  /** Singular, without brackets: the title ending "(Tote Bag)" and the noun of the SEO title. Null: sold in several sizes (D236). */
+  readonly title_label: string | null
+  /** Sent beside the category tag; the sub-category's collection reads it. Null: the sizes picked decide the tags (D236). */
+  readonly shopify_tag: string | null
   /** D185: its own standard description; null (or absent) uses the category's. */
   readonly default_description?: string | null
 }

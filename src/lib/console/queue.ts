@@ -173,7 +173,7 @@ export async function loadCatalog(): Promise<ConsoleCatalog> {
   if (counterError) throw new Error(`sku_counters: ${counterError.message}`)
   if (materialError) throw new Error(`materials: ${materialError.message}`)
   if (subcategoryError) throw new Error(`category_subcategories: ${subcategoryError.message}`)
-  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string; default_description: string | null }[]
+  const subcategoryRows = (subcategories ?? []) as { id: string; category_id: string; name: string; title_label: string | null; default_description: string | null }[]
 
   const lastNumbers = new Map(
     ((counters ?? []) as { sku_prefix: string; last_number: number }[]).map((c) => [

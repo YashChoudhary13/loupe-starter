@@ -112,6 +112,30 @@ describe('publishProduct for a bag', () => {
   })
 })
 
+it('sends a kada its Small and Regular tags and keeps the jewellery SEO title (D236)', async () => {
+  const chips = [
+    { id: 'small', name: 'Small', title_label: 'Small', shopify_tag: 'Small', default_description: null },
+    { id: 'sizes', name: 'Size 2.2 to 2.6', title_label: null, shopify_tag: null, default_description: null },
+  ]
+  const send = async (patch: Record<string, unknown>, sizes: string[]) => {
+    const { db } = fakeDb({
+      product_drafts: draft({ custom_material: '316L', ...patch }),
+      categories: category({ name: 'Kada Bracelets', sku_prefix: 'BK', title_pattern: 'Bracelet Kada {n}', shopify_tag: 'kada' }),
+      category_subcategories: chips,
+      product_draft_variants: sizes.map((option_value, position) => ({ position, option_value, size_value: null, stock: 2 })),
+    }, { draft_id: 'draft-1', sku: 'BK900', sku_number: 900, handle: 'bracelet-kada-900', title: 'Bracelet Kada 900', shopify_tag: 'kada', reused: true })
+    await publishProduct(db, {} as ShopifyClient, 'draft-1', { requireImages: false })
+    return productSet.mock.calls.at(-1)![1] as { tags: string[]; seo: { title: string }; variants: { optionValue: string }[] }
+  }
+
+  const small = await send({ subcategory_id: 'small', title_suffix: '(Small)' }, [])
+  expect(small.tags).toEqual(['kada', 'Small', 'NEWEST', '316L'])
+  const several = await send({ subcategory_id: 'sizes', variant_kind: 'size' }, ['2.6', '2.2'])
+  expect(several.tags).toEqual(['kada', 'Small', 'Regular', 'NEWEST', '316L'])
+  expect(several.variants.map((v) => v.optionValue)).toEqual(['2.2', '2.6'])
+  expect([small.seo.title, several.seo.title]).toEqual(Array(2).fill('Wholesale 316L Stainless Steel Kada Bracelet — 900 | Qimati'))
+})
+
 it('sends ring sizes in ascending order, each with its own code and stock, whatever order they were saved in (D234)', async () => {
   const { db } = fakeDb({
     product_drafts: draft({ custom_material: '316L', variant_kind: 'size' }),

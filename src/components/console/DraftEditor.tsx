@@ -21,6 +21,7 @@ import {
   defaultDescriptionText,
   DESCRIPTION_OVERRIDE_MAX_LENGTH,
 } from '@/lib/publish/description'
+import { KADA_SIZES, pickedSizes } from '@/lib/publish/kada-size'
 import { ascendingVariants } from '@/lib/publish/variant-order'
 import { variantSkus, type SkuScheme } from '@/lib/publish/variant-sku'
 import type { PublishBlock } from '@/lib/publish/validate'
@@ -191,6 +192,9 @@ export function DraftEditor(props: DraftEditorProps) {
   const subcategory = category?.subcategories.find((option) => option.id === form.subcategoryId) ?? null
   const template = subcategory?.defaultDescription ?? category?.defaultDescription ?? null
   const defaultDescription = defaultDescriptionText(materialName, template)
+  /** D236: a kada's sub-category is its size; one chip stands for several sizes. */
+  const sized = Boolean(category?.subcategories.some((option) => option.titleLabel === null))
+  const sizeSuggestions = sized ? KADA_SIZES : RING_SIZE_SUGGESTIONS
   /** D183: the title ending is still the one a sub-category chip wrote (or empty), so a chip may rewrite it. */
   const suffixIsChips =
     !form.titleSuffix.trim() ||
@@ -219,6 +223,11 @@ export function DraftEditor(props: DraftEditorProps) {
     if (kind === form.variantKind) return
     if (kind === 'colour_size' && form.variantKind === 'colour') {
       onChange({ variantKind: kind, variants: form.variants.map(v => ({ ...v, sizeValue: '' })) })
+      return
+    }
+    // The way back, while no size has been typed.
+    if (kind === 'colour' && form.variantKind === 'colour_size' && pickedSizes('colour_size', form.variants).length === 0) {
+      onChange({ variantKind: kind, variants: form.variants.map(({ value, stock }) => ({ value, stock })) })
       return
     }
     if (kind === 'none') {
@@ -304,6 +313,9 @@ export function DraftEditor(props: DraftEditorProps) {
     const s = restockPhoto.agentSuggest
     // The suggestion knows the three metals only; a category with its own choices keeps its pick.
     const material = s.material && !choices ? materials.find((m) => m.name === s.material) : undefined
+    const suggestedSize = sized
+      ? category?.subcategories.find((option) => option.titleLabel && s.titleSuffix?.toLowerCase().includes(option.titleLabel.toLowerCase()))
+      : undefined
     const kind: VariantKind = s.variantKind ?? (s.colours.length > 0 ? 'colour' : form.variantKind)
     const colourKind = (kind === 'colour' || kind === 'colour_size') && s.colours.length > 0
     if (!colourKind && kind !== form.variantKind) setVariantKind(kind)
@@ -311,6 +323,8 @@ export function DraftEditor(props: DraftEditorProps) {
       ...(s.pricePaise !== null && s.pricePaise > 0 ? { price: rupeesText(s.pricePaise) } : {}),
       ...(material ? { materialId: material.id, customMaterial: '' } : {}),
       ...(s.titleSuffix !== null ? { titleSuffix: s.titleSuffix } : {}),
+      // D236: "(Small)" on the old kada picks the Small chip.
+      ...(suggestedSize ? { subcategoryId: suggestedSize.id } : {}),
       ...(colourKind
         ? { variantKind: kind, variants: s.colours.map((value) => ({ value, stock: newOptionStock, ...(kind === 'colour_size' ? { sizeValue: '' } : {}) })) }
         : {}),
@@ -824,20 +838,28 @@ export function DraftEditor(props: DraftEditorProps) {
 
         {/* D183: right under the category it belongs to, never collapsed: a required choice. */}
         {category && category.subcategories.length > 0 ? (
-          <Field label="Sub-category">
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${category.name} sub-category`}>
+          <Field label={sized ? 'Size' : 'Sub-category'}>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${category.name} ${sized ? 'size' : 'sub-category'}`}>
               {category.subcategories.map((option) => (
                 <Chip
                   key={option.id}
                   selected={option.id === form.subcategoryId}
                   disabled={readOnly}
-                  title={`Title ends (${option.titleLabel})`}
-                  onClick={() =>
+                  title={option.titleLabel ? `Title ends (${option.titleLabel})` : 'Each size gets its own stock'}
+                  onClick={() => {
                     onChange({
                       subcategoryId: option.id,
-                      ...(suffixIsChips ? { titleSuffix: `(${option.titleLabel})` } : {}),
+                      ...(suffixIsChips ? { titleSuffix: option.titleLabel ? `(${option.titleLabel})` : '' } : {}),
                     })
-                  }
+                    // D236: several sizes need a stock method that holds them; one size does not. Colours stay.
+                    if (!option.titleLabel) {
+                      if (form.variantKind === 'colour' && skuScheme !== 'legacy') setVariantKind('colour_size')
+                      else if (form.variantKind === 'none' || form.variantKind === 'number') setVariantKind('size')
+                    } else if (sized && pickedSizes(form.variantKind, form.variants).length === 0) {
+                      if (form.variantKind === 'size') setVariantKind('none')
+                      else if (form.variantKind === 'colour_size') setVariantKind('colour')
+                    }
+                  }}
                 >
                   {option.name}
                 </Chip>
@@ -976,7 +998,7 @@ export function DraftEditor(props: DraftEditorProps) {
             </>
           )}
           <p className="mt-2 text-[11px] text-muted-foreground">
-            The standard text follows the {category?.subcategories.length ? 'sub-category and the ' : ''}
+            The standard text follows the {category?.subcategories.length && !sized ? 'sub-category and the ' : ''}
             {materialLabel.toLowerCase()}. Editing creates a plain-text exception for this product only.
           </p>
         </Disclosure>
@@ -1014,7 +1036,7 @@ export function DraftEditor(props: DraftEditorProps) {
             <Chip selected={form.variantKind === 'colour_size'} disabled={readOnly || skuScheme === 'legacy'} onClick={() => setVariantKind('colour_size')}>Colour + size</Chip>
           </div>
 
-          {form.variantKind === 'colour_size' && <CombinationChoices variants={form.variants} colours={availableColourNames} disabled={readOnly} onChange={variants => onChange({ variants, images: form.images.map(image => ({ ...image, colourValue: variants.some(v => v.value.trim().toLowerCase() === image.colourValue?.toLowerCase()) ? image.colourValue : null })) })} />}
+          {form.variantKind === 'colour_size' && <CombinationChoices variants={form.variants} colours={availableColourNames} sizes={sizeSuggestions} disabled={readOnly} onChange={variants => onChange({ variants, images: form.images.map(image => ({ ...image, colourValue: variants.some(v => v.value.trim().toLowerCase() === image.colourValue?.toLowerCase()) ? image.colourValue : null })) })} />}
 
           {form.variantKind === 'colour' ? (
             <div className="mt-3">
@@ -1139,8 +1161,8 @@ export function DraftEditor(props: DraftEditorProps) {
 
           {form.variantKind === 'size' ? (
             <div className="mt-3">
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ring sizes">
-                {RING_SIZE_SUGGESTIONS.filter(
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={sized ? 'Kada sizes' : 'Ring sizes'}>
+                {sizeSuggestions.filter(
                   (size) => !form.variants.some((variant) => variant.value === size),
                 ).map((size) => (
                   <button
@@ -1171,7 +1193,7 @@ export function DraftEditor(props: DraftEditorProps) {
                     }
                   }}
                   placeholder="+ custom"
-                  aria-label="Add a custom ring size"
+                  aria-label={sized ? 'Add another size' : 'Add a custom ring size'}
                   className="w-[104px] rounded-pill border border-dashed border-[#d5d5d5] bg-transparent px-3 py-[7px] text-[11.5px] text-ink-soft outline-none placeholder:text-muted-foreground"
                 />
               </div>
@@ -1203,16 +1225,16 @@ export function DraftEditor(props: DraftEditorProps) {
                       disabled={readOnly}
                       onChange={(event) => setVariantStock(variant.value, event.target.value)}
                       inputMode="numeric"
-                      aria-label={`Ring size ${variant.value} stock`}
+                      aria-label={`${sized ? 'Size' : 'Ring size'} ${variant.value} stock`}
                       className="min-w-0 flex-1 rounded bg-surface px-2 py-1 text-right text-[12px] text-ink outline-none focus:shadow-[0_0_0_2px_var(--ink)_inset]"
                     />
                   </div>
                 ))}
               </div>
               <p className="mt-2 text-[11px] text-muted-foreground">
-                Pick the available ring sizes and enter stock for each one. Custom values such
-                as 4.5, US 7, or Adjustable are supported. Shopify receives a Size variant for
-                every selected value.
+                {sized
+                  ? 'Pick the sizes this piece comes in and enter stock for each one. 2.2 shows under Small in the store, 2.4 under both, 2.6 under Regular.'
+                  : 'Pick the available ring sizes and enter stock for each one. Custom values such as 4.5, US 7, or Adjustable are supported. Shopify receives a Size variant for every selected value.'}
               </p>
             </div>
           ) : null}

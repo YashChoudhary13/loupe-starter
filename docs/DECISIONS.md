@@ -6082,3 +6082,16 @@ would autosave every 1.5 seconds without end. No migration. Products already in 
 option", so the answer is stored in the product metafield `custom.fit_type` (choices Adjustable / Non-adjustable). `fitType()` in `shopify/product-set.ts` works it out from the option
 names of a product tagged `Rings`, and it goes out in the same call as `custom.material`, so publish makes no extra request. A ring in colours only is Adjustable. No migration.
 The 665 rings already in the shop were filled by `Qimati SEO/implementation/rings-filters-2026-12-23/fit_type.py`, which can be run again at any time and has `--undo`.
+
+### D236 — A kada is Small, Regular, or sold in sizes, and Loupe asks (2026-12-23)
+
+**The owner, 23 Dec:** Kada Bracelets gets a Size filter with Small (2.2 to 2.4) and Regular (2.4 to 2.6). In Loupe the category asks one required question: Small, Regular, or the
+sizes 2.2 / 2.4 / 2.6; Loupe decides the tags. For the old ones the name decides: "(Small)" is Small, "(Regular)" or nothing is Regular.
+- **Sub-categories (D183) already are a required choice with a tag and a title ending**, so Small and Regular are two rows. The third row has NULL `title_label` and `shopify_tag`
+  (migration `20261223110000`): its tags come from the sizes picked. 2.2 gives Small, 2.6 gives Regular, 2.4 gives both, because the owner's two ranges share it.
+- The third chip switches Stock method to By size (a colour kada to Colour + size, colours kept) and is not complete until one size is picked.
+- A jewellery category's sub-category stays out of the SEO title: kadas keep "Wholesale 316L Stainless Steel Kada Bracelet — n". Only a category with its own `product_type` (bags) uses it.
+- The filter reads tags, not a metafield, because the owner asked for tags; `productSet` replaces all tags, so a kada sent again without this choice would leave the filter.
+- **Published kadas are filled in once** by `scripts/kada-sizes.sql`. 43 of them had been renamed in Shopify since Loupe published them; the shop's name counts, so they are listed by SKU.
+  Three SKUs (BK410, BK411, BK416) are another category in the shop now and stay empty. Unfinished drafts stay empty too: the console asks.
+- Order: app, migration, data. Before a rollback past D236, set the kada rows `active = false`: the older app cannot read a row without a label.

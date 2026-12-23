@@ -69,6 +69,7 @@ import {
   assertDraftPushable,
   assertPublishable,
   chosenSubcategory,
+  subcategoryTags,
   resolveWeightG,
   totalAvailableStock,
 } from './validate'
@@ -86,7 +87,7 @@ export const PRODUCT_TYPE = 'Jewellery'
 export const NEWEST_TAG = 'NEWEST'
 
 /**
- * Category tag, the sub-category's tag (D183), NEWEST, then the material tag when
+ * Category tag, the sub-category's tag (D183; a kada's size tags, D236), NEWEST, then the material tag when
  * it is one of the three controlled names. The theme's product-card badge
  * ("Material badge (Qimati)") and the material collections read the tags `304` /
  * `316L` / `Brass`, so a product published without one shows no badge. A custom
@@ -98,12 +99,12 @@ export function buildProductTags(
   categoryTag: string,
   extraTags: readonly string[] = [],
   material: string | null = null,
-  subcategoryTag: string | null = null,
+  subcategoryTag: string | readonly string[] | null = null,
   materialChoices: readonly string[] | null = null,
 ): readonly string[] {
   const clean = material?.trim().replace(/\s+/g, ' ') ?? ''
   const materialTags = isControlledMaterial(clean) || materialChoices?.includes(clean) ? [clean] : []
-  return [categoryTag, ...(subcategoryTag ? [subcategoryTag] : []), NEWEST_TAG, ...materialTags, ...extraTags]
+  return [categoryTag, ...[subcategoryTag ?? []].flat(), NEWEST_TAG, ...materialTags, ...extraTags]
 }
 
 /**
@@ -683,14 +684,15 @@ export async function publishProduct(
       handle: identity.handle,
       title: identity.title,
       productType,
-      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName, subcategory?.shopify_tag ?? null, input.category.material_choices ?? null),
+      tags: buildProductTags(identity.shopifyTag, options.extraTags, input.materialName, subcategoryTags(input), input.category.material_choices ?? null),
       descriptionHtml,
       seo: buildSeo({
         skuPrefix: input.category.sku_prefix,
         skuNumber: identity.skuNumber,
         material: input.materialName,
         categoryName: input.category.name,
-        subcategoryLabel: subcategory?.title_label ?? null,
+        // D236: a jewellery category's sub-category is a size (kadas), not the product's name.
+        subcategoryLabel: input.category.product_type ? subcategory?.title_label ?? null : null,
         materialIsChoice: fromChoices,
       }),
       material: fromChoices ? null : input.materialName,

@@ -16,6 +16,7 @@
  */
 import { variantSkus } from './variant-sku'
 import { isControlledMaterial } from './description'
+import { KADA_SIZES, kadaSizeTags, pickedSizes } from './kada-size'
 import type { PublishInput, PublishOptions, SubcategoryRow } from './types'
 
 /** The controlled material names a description can state. `316` alone counts as 316L. */
@@ -97,15 +98,44 @@ export function chosenSubcategory(input: PublishInput): SubcategoryRow | null {
  * sub-category collection and no error says so.
  */
 function subcategoryBlocks(input: PublishInput): PublishBlock[] {
-  const options = input.subcategories ?? []
-  if (options.length === 0 || chosenSubcategory(input)) return []
-  return [{
-    code: 'subcategory_missing',
-    field: 'subcategory',
+  const chosen = chosenSubcategory(input)
+  const block = subcategoryBlock(
+    input.category.name,
+    (input.subcategories ?? []).map((option) => ({ name: option.name, bySizes: option.shopify_tag === null })),
+    chosen && { bySizes: chosen.shopify_tag === null },
+    pickedSizes(input.draft.variant_kind, input.variants),
+  )
+  return block ? [block] : []
+}
+
+/** What is still missing from a category's required choice; null when nothing is. The editor runs the same function. */
+export function subcategoryBlock(
+  categoryName: string,
+  options: readonly { readonly name: string; readonly bySizes: boolean }[],
+  chosen: { readonly bySizes: boolean } | null,
+  sizes: readonly string[],
+): PublishBlock | null {
+  if (options.length === 0 || (chosen && (!chosen.bySizes || sizes.length > 0))) return null
+  const block = { code: 'subcategory_missing', field: 'subcategory' } as const
+  // D236: kadas.
+  if (chosen) return { ...block, message: `No size picked. Add the sizes this piece comes in (${KADA_SIZES.join(', ')}) under Stock method.` }
+  const names = options.map((option) => option.name).join(', ')
+  if (options.some((option) => option.bySizes)) {
+    return { ...block, message: `No size. Every ${categoryName} product needs one (${names}): the store's Size filter reads it, and Shopify keeps only the tags Loupe sends.` }
+  }
+  return {
+    ...block,
     message:
-      `No sub-category. Every ${input.category.name} product needs one (${options.map((o) => o.name).join(', ')}): ` +
+      `No sub-category. Every ${categoryName} product needs one (${names}): ` +
       'its tag puts the product in that collection, and Shopify keeps only the tags Loupe sends.',
-  }]
+  }
+}
+
+/** The tags the draft's sub-category sends: its own, or for a kada in several sizes the ones its sizes ask for (D236). */
+export function subcategoryTags(input: PublishInput): readonly string[] {
+  const chosen = chosenSubcategory(input)
+  if (!chosen) return []
+  return chosen.shopify_tag === null ? kadaSizeTags(pickedSizes(input.draft.variant_kind, input.variants)) : [chosen.shopify_tag]
 }
 
 /**
@@ -186,7 +216,7 @@ export function validateDraftForPublish(
         (draft.variant_kind === 'colour' || draft.variant_kind === 'colour_size')
           ? 'Stock is set to “By colour”, but no colours have been added.'
           : draft.variant_kind === 'size'
-            ? 'Stock is set to “By size”, but no ring sizes have been added.'
+            ? 'Stock is set to “By size”, but no sizes have been added.'
             : 'Stock is set to “Numbered choices”, but no numbered pieces have been added.',
     })
   }

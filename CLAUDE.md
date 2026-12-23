@@ -181,6 +181,9 @@ Before rolling the app back past D183, set the category inactive: the older app 
 written as a tag since D187 the way `304`/`316L`/`Brass` are, `custom.material` cleared), and `category_subcategories.default_description` is each sub-category's
 standard text, the print wherever `{print}` stands. Jaipur Bags keeps `default_material` (cotton) for the app before
 D185 only; the D185 app ignores a default where choices exist.
+**D236: Kada Bracelets must say its size:** Small (2.2 to 2.4), Regular (2.4 to 2.6), or the sizes 2.2 / 2.4 / 2.6 with their own stock. These are
+three sub-category rows; the third has no title ending and no tag of its own, its tags come from the sizes (`src/lib/publish/kada-size.ts`: up to 2.4
+Small, from 2.4 Regular). The shop's Size filter on Kada Bracelets reads the tags `Small` and `Regular` exactly. The SEO title does not change.
 
 `NP` was added in Phase 2 with `shopify_tag` **NULL**, then confirmed from all 20 live Nose Pin
 products as exact tag `NP` on 2026-08-01. Publish still refuses any future category whose tag is
