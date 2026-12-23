@@ -60,6 +60,7 @@ describe('routing one request', () => {
   it('returns a finished sign-in to the recorded face host, else to the configured base', () => {
     expect(faceReturnUrl('qc', 'https://qimati-eng.site')).toBe('https://qc.qimati-eng.site/')
     expect(faceReturnUrl('evil.example', 'https://qimati-eng.site/')).toBe('https://qimati-eng.site/')
+    expect(faceReturnUrl('seo', 'https://qimati-eng.site')).toBe('https://seo.qimati-eng.site/')
     expect(faceReturnUrl(undefined, 'http://localhost:3000')).toBe('http://localhost:3000/')
   })
 })

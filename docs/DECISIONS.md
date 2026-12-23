@@ -6045,3 +6045,10 @@ while it is packed, not photographed and still open.
 **Special customers** (the screen was Customer couriers): beside the courier (D227), the switch for the saved address (`Address:Saved`) and a packing
 note printed above the order's own note on every slip. The note is the Shopify customer metafield `loupe.packing_note`; the tag `Slip:Note` is only how
 the list finds it. No migration.
+
+### D231 — Sign-in returns to the SEO team's page (2026-12-23)
+
+**The owner, 23 Dec:** signing in from `seo.qimati-eng.site` left them on Loupe. That page (server 3, `~/Desktop/Qimati/seo-team`) trusts Loupe's session cookie but is no face of this
+app, and a finished sign-in could only return to a face. Its button now opens `/api/auth/google/start?for=seo`; the name goes into the signed handshake cookie and
+`faceReturnUrl` turns it into the one fixed address. A return address taken from the link was rejected: anyone could then send a signed-in operator to a page of their own.
+A sign-in that fails still ends on Loupe's sign-in screen, and a second try from there ends on Loupe.

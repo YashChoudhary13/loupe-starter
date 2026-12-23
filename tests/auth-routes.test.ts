@@ -39,6 +39,19 @@ describe('sign-in start', () => {
     expect(await next('/x\\evil')).toBeUndefined()
   })
 })
+describe('sign-in for the SEO page', () => {
+  const faceOf = async (query: string) => {
+    const host = 'loupe.qimati-eng.site'
+    const response = await start(new NextRequest(`https://${host}/api/auth/google/start${query}`, { headers: { host } }))
+    return decodeSignedValue<{ face?: string }>(SECRET, response.cookies.get(OAUTH_COOKIE)?.value)?.face
+  }
+  it('is remembered when the SEO page asks for it, and nothing else can be asked for', async () => {
+    expect(await faceOf('?for=seo')).toBe('seo')
+    expect(await faceOf('')).toBe('loupe')
+    expect(await faceOf('?for=evil.example')).toBe('loupe')
+    expect(await faceOf('?for=https%3A%2F%2Fevil.example')).toBe('loupe')
+  })
+})
 describe('sign-out', () => {
   it('clears the domain cookie and the old host-only cookie, then returns to the home sign-in', async () => {
     const response = await signout()

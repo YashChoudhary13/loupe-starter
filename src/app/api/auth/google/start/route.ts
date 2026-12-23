@@ -11,7 +11,7 @@ import {
   randomToken,
 } from '@/lib/auth/session'
 import { serverEnv } from '@/lib/env'
-import { faceOfHost } from '@/lib/faces/faces'
+import { faceOfHost, SEO_RETURN } from '@/lib/faces/faces'
 
 /** Ten minutes is longer than any real sign-in and shorter than any real absence. */
 const HANDSHAKE_TTL_SECONDS = 600
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     authorizationUrl(googleOAuthConfig(), { state, codeVerifier }),
   )
 
-  const face = faceOfHost(request.headers.get('host'))
+  const face = request.nextUrl.searchParams.get('for') === SEO_RETURN ? SEO_RETURN : faceOfHost(request.headers.get('host'))
   const next = safeNext(request.nextUrl.searchParams.get('next'))
   response.cookies.set(
     OAUTH_COOKIE,

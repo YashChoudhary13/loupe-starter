@@ -35,8 +35,10 @@ export function screenAllowed(face: Face | null, pathname: string): boolean {
 export function owningFace(pathname: string): Face | null { return FACE_KEYS.find(face => FACES[face].screens.some(screen => under(pathname, screen))) ?? null }
 export function faceHome(face: Face | null): string { return face ? FACES[face].screens[0] : '/console' }
 export function faceOrigins(): string[] { return FACE_KEYS.map(face => `https://${FACES[face].host}`) }
+/** D231: the SEO team's page signs in through Loupe but is no face of this app. Its button asks for this one fixed return address by name. */
+export const SEO_RETURN = 'seo'
 /** Where a finished sign-in returns to: the face host recorded when it started, else the configured base. Never a value the browser chose. */
-export function faceReturnUrl(face: unknown, fallbackBase: string): string { return isFace(face) ? `https://${FACES[face].host}/` : `${fallbackBase.replace(/\/+$/, '')}/` }
+export function faceReturnUrl(face: unknown, fallbackBase: string): string { return face === SEO_RETURN ? 'https://seo.qimati-eng.site/' : isFace(face) ? `https://${FACES[face].host}/` : `${fallbackBase.replace(/\/+$/, '')}/` }
 
 export interface FaceRoute { face: Face | null; redirect: string | null }
 /** The proxy's decision for one request. A redirect is absolute whenever the request arrived on a real face host or the app is in production, so it can never resolve against a bind address like 127.0.0.1 behind nginx.

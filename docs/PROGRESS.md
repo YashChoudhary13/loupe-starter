@@ -27,6 +27,24 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-23 — D231: sign-in returns to the SEO team's page
+
+**Goal this session:** the owner signed in from `seo.qimati-eng.site` and stayed on Loupe.
+
+**Built:**
+- `lib/faces/faces.ts` → `SEO_RETURN`, one fixed return address beside the faces; `auth/google/start` → takes it from `?for=seo`.
+
+**Verified:** the two new tests failed before the change; after it the 8 sign-in and face test files pass (55), tsc, eslint and the production build are clean, and the whole
+suite fails only in the 23 database files and the webhook HMAC pair that failed before.
+
+**Store data the same day (no code):** 20 listings had one metal in Loupe and another typed over the description's first line in Shopify after the push. The owner's rule: the
+description is right. Listings and `product_drafts.material_id` follow it now (`draft.material_changed` events, no push).
+
+**Not finished / known broken:** the Material consistency workflow does not catch such a listing: since the magnet line (3 Nov) names the draft's metal, the description names two
+metals and the plan skips it (`workflows/material-plan.ts`, `bodyMaterials`).
+
+**Next session should start with:** ask the owner whether `bodyMaterials` should leave the magnet line out.
+
 ## 2026-12-22 — D230: photographs name their own parcel, a midnight report, special customers (on main 2026-12-23, owner: "Put it live")
 
 **Goal this session:** the owner's points after the first automatic day: no page of 90 photos, fulfil as the photos arrive, a midnight report of what was not
