@@ -2,7 +2,7 @@ import 'server-only'
 import { RelayError, type AgentStatus, type PcWord } from '@/lib/print-relay/client'
 import { AUTO_EVERY_MS } from './auto'
 import type { PdfPart } from './pdf'
-import { AUTO_TRIES, retryable, takenBack, type AgentWord } from './paper-watch'
+import { agentHand, AUTO_TRIES, NOT_ON_PAPER_ALERT_S, retryable, takenBack, type AgentWord } from './paper-watch'
 import type { PrintOutcome } from './print'
 import type { SlipDocument } from './render'
 import type { PaperBatch } from './store'
@@ -34,8 +34,8 @@ export interface DuePaper {
   label: string
   /** True: `mayFinish` is enough (the hold list); else as a new batch. */
   finish: boolean
-  /** `key`: one paper a day under each, so it is never sent twice. `claim`: the office PC has its one copy, said once the
-   * relay holds it. */
+  /** `key`: one paper a day under each, so it is never sent twice. `claim`: the office PC has printed its one copy, said
+   * once Windows has it. */
   make(): Promise<{ key: string; html: string; claim(): Promise<unknown> }>
 }
 export type AgentBatch = PaperBatch & { agent?: AgentWord[] }
@@ -61,8 +61,8 @@ export interface AgentPrintDeps {
   retry(id: string): Promise<void>
   /** Batches no printer ever got, which may print by themselves (`mayReprint`). */
   unhanded(alive: boolean): Promise<string[]>
-  /** A stored batch's document again; `refused`: why not now. */
-  again(batchId: string): Promise<{ refused: string } | { refused?: undefined; document: SlipDocument }>
+  /** What of a stored batch is not on paper, again; `kept`: its jobs that are. `refused`: why not now. */
+  again(batchId: string): Promise<{ refused: string } | { refused?: undefined; document: SlipDocument; kept?: AgentJob[] }>
   /** Orders and pages waiting, and how many of them may print now (D219 keeps new orders back a few minutes). */
   waiting(): Promise<{ waiting: number; ready: number }>
   /** The page's own print request; null when there was nothing to print. */
@@ -92,7 +92,7 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
     const { batches, papers } = await deps.settle()
     for (const batch of batches) {
       const paper = papers.get(batch.id)
-      if (paper && (paper.state === 'waiting' || paper.state === 'failed') && batch.agent?.some(job => !takenBack(job))) await deps.takeBack(batch, paper).catch(cause => console.error('agent print: not taken back', batch.id, why(cause)))
+      if (paper && agentHand(batch) && (paper.state === 'waiting' || paper.state === 'failed') && batch.agent?.some(job => !takenBack(job))) await deps.takeBack(batch, paper).catch(cause => console.error('agent print: not taken back', batch.id, why(cause)))
     }
     return { via: 'chrome' }
   }
@@ -103,7 +103,8 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
     return { via: 'agent', skipped: 'another run is at work' }
   }
   const did: string[] = []
-  let trouble: string | null = null, sending = false
+  /** `undelivered`: slips already made cannot reach the office PC, so no courier is booked for more of them. */
+  let trouble: string | null = null, sending = false, undelivered = false
   const renew = async () => { if (!(await deps.lock(token))) throw new TakenOver() }
   const attempt = async (message: string, work: () => Promise<void>) => {
     try { await work() } catch (cause) {
@@ -112,13 +113,14 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
     }
   }
 
+  const pdfs = (document: SlipDocument) => deps.pdfs(document).catch(cause => { undelivered = true; throw cause })
   /** One PDF to the relay. An answer that never came is not a refusal: the relay is asked for this very id, and a job it
    * does not have stays unsent for the next minute, under the same id. False: stop here, the parts go in order. */
   const send = async (job: AgentJob, body: Uint8Array, filename: string): Promise<boolean> => {
     try { await deps.send(job, body, filename) } catch (cause) {
       const status = cause instanceof RelayError ? cause.status : 0
-      if (FINAL.has(status)) { job.refused = why(cause).slice(0, 120); return true }
-      if (!(await deps.ask(job.id))) { console.error('agent print: not sent yet', job.id, why(cause)); trouble ||= words.relay; return false }
+      if (FINAL.has(status)) { job.refused = why(cause).slice(0, 120); undelivered = true; return true }
+      if (!(await deps.ask(job.id))) { console.error('agent print: not sent yet', job.id, why(cause)); trouble ||= words.relay; undelivered = true; return false }
     }
     job.sent = true
     return true
@@ -134,21 +136,22 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
       sending = true
     }
   }
-  /** A batch's first hand-off to the agent. The job ids are stored before anything is sent. */
-  const handOver = async (batchId: string, document: SlipDocument) => {
-    const parts = await deps.pdfs(document)
+  /** A batch's first hand-off to the agent, or what is left of one (`kept`: its jobs on paper). The job ids are stored
+   * before anything is sent. */
+  const handOver = async (batchId: string, document: SlipDocument, kept: AgentJob[] = []) => {
+    const parts = await pdfs(document)
     await renew()
-    const jobs = parts.map((part): AgentJob => ({ id: deps.newId(), pages: part.pages, orders: part.orders }))
+    const made = parts.map((part): AgentJob => ({ id: deps.newId(), pages: part.pages, orders: part.orders })), jobs = [...kept, ...made]
     await deps.saveJobs(batchId, jobs)
     if ((await deps.hand(batchId)) === null) return // somebody holds its paper already
     notes.last = { slips: document.rows.length, at: Math.floor(deps.now().getTime() / 1000) }
-    did.push(`${document.rows.length} slips in ${jobs.length} PDF${jobs.length === 1 ? '' : 's'}`)
-    await deliver(batchId, jobs, new Map(jobs.map((job, index) => [job.id, parts[index]!.body])))
+    did.push(`${document.rows.length} slips in ${made.length} PDF${made.length === 1 ? '' : 's'}`)
+    await deliver(batchId, jobs, new Map(made.map((job, index) => [job.id, parts[index]!.body])))
   }
   /** A batch the agent has: a part the relay never got goes again under its own id; one that certainly never reached
    * Windows is tried again, as a new hand-off, three times at most. */
   const mend = async (batch: AgentBatch, paper: Paper) => {
-    const jobs = batch.agent!.map(({ relay, ...job }): AgentJob => ({ ...job, ...(relay ? { sent: true } : {}) })), done = new Set(paper.done ?? [])
+    const jobs = batch.agent!.map(({ relay, ...job }): AgentJob => ({ ...job, ...(relay ? { sent: true } : {}) }))
     if (batch.agent!.some(takenBack)) return // a person prints it from their own computer
     const missing = new Set(batch.agent!.filter(job => !job.sent && !job.refused && job.relay === null).map(job => job.id))
     if (missing.size) {
@@ -159,7 +162,7 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
         if (!missing.has(job.id)) { next.push(job); continue }
         const rows = again.document.rows.filter(row => job.orders.includes(row.order_number))
         if (!rows.length) continue // each of its orders has a newer slip by now
-        for (const [index, part] of (await deps.pdfs({ ...again.document, rows })).entries()) {
+        for (const [index, part] of (await pdfs({ ...again.document, rows })).entries()) {
           const made: AgentJob = { id: index ? deps.newId() : job.id, pages: part.pages, orders: part.orders }
           next.push(made); bodies.set(made.id, part.body)
         }
@@ -168,7 +171,7 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
       await deliver(batch.id, next, bodies)
       return
     }
-    const failed = batch.agent!.filter(job => !done.has(job.id) && retryable(job))
+    const failed = batch.agent!.filter(job => paper.again?.includes(job.id) && retryable(job))
     if (!failed.length || batch.handed_count > AUTO_TRIES || (await deps.hand(batch.id)) === null) return
     for (const job of failed) await deps.retry(job.id)
     sending = true; did.push(`retried ${failed.length}`)
@@ -178,16 +181,19 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
     let word = await tell(said())
     const { alive, papers, batches } = await deps.settle()
     const now = deps.now().getTime(), loose = (notes.papers ??= {})
+    // One the relay refused for good waits for a person: the next would be refused too.
+    undelivered = batches.some(batch => agentHand(batch) && batch.agent?.some(job => job.refused && !job.back && !papers.get(batch.id)?.done?.includes(job.id)))
     if (mayFinish(word)) for (const batch of batches) {
       const paper = papers.get(batch.id)
-      if (batch.agent && paper && paper.state !== 'printed') await attempt(words.relay, () => mend(batch, paper))
+      if (agentHand(batch) && batch.agent && paper && paper.state !== 'printed') await attempt(words.relay, () => mend(batch, paper))
     }
     for (const paper of Object.values(loose)) {
       if (!paper.sent || paper.done) continue
       const relay = await deps.ask(paper.id), job: AgentWord = { ...paper, relay }
+      if (relay?.status !== 'Sent to printer' && now - paper.at >= NOT_ON_PAPER_ALERT_S * 1000) paper.trouble = true
       if (!relay || relay.retrying) continue
       if (retryable(job) && paper.tries < AUTO_TRIES) { if (mayFinish(word)) await attempt(words.relay, async () => { paper.tries++; await deps.save(notes); await deps.retry(paper.id) }) }
-      else if (relay.status === 'Sent to printer') paper.done = true
+      else if (relay.status === 'Sent to printer') { paper.done = true; delete paper.trouble }
       else if (relay.status === 'Failed' || relay.status === 'Cancelled') { paper.done = true; paper.trouble = true }
     }
 
@@ -197,13 +203,13 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
         for (const id of await deps.unhanded(alive)) await attempt(words.print, async () => {
           const again = await deps.again(id)
           if (again.refused !== undefined) { trouble ||= again.refused; return }
-          await handOver(id, again.document)
+          await handOver(id, again.document, again.kept)
         })
       })
       await attempt(words.print, async () => {
         const open = await deps.waiting()
         notes.waiting = open.waiting
-        if (!open.ready) return
+        if (!open.ready || undelivered || !mayStart(word)) return
         await renew()
         word = await tell(said()) // the PC's word as it is now: a courier is booked next
         if (!mayStart(word)) return
@@ -229,8 +235,7 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
               if (!(await send(paper, pdf.body, `Qimati ${due.label}.pdf`))) return
               if (paper.refused) { paper.trouble = true; return }
               sending = true; did.push(due.label); await deps.save(notes)
-            }
-            await made.claim()
+            } else if (old.done && !old.trouble) await made.claim()
           })
         }
       })
@@ -239,7 +244,7 @@ export async function runAgentPrint(deps: AgentPrintDeps): Promise<Record<string
     for (const [key, paper] of Object.entries(loose)) if (now - paper.at > 24 * 3600_000) delete loose[key]
 
     // What the widget on the office PC shows: a batch that needs a person first, then Loupe's own trouble.
-    const mine = batches.filter(batch => batch.agent).map(batch => ({ batch, paper: papers.get(batch.id)! })).filter(item => item.paper)
+    const mine = batches.filter(agentHand).map(batch => ({ batch, paper: papers.get(batch.id)! })).filter(item => item.paper)
     const stopped = mine.find(({ batch, paper }) => paper.state === 'unchecked' || paper.state === 'stuck' || paper.state === 'cancelled' || (paper.state === 'failed' && batch.handed_count > AUTO_TRIES))
     const lost = Object.values(loose).find(paper => paper.trouble && now - paper.at < PAPER_TROUBLE_MS)
     const message = stopped?.paper.note ?? (lost ? words.paper(lost.label) : trouble ?? notes.trouble ?? '')

@@ -118,6 +118,28 @@ describe('never twice', () => {
     expect(w.batch().hands).toHaveLength(4); expect(w.s.sentIds).toHaveLength(1)
     await w.run(1); expect(w.last()).toMatchObject({ state: 'problem', message: expect.stringContaining('Loupe stops') })
   })
+  it.each([['printing', 0], ['stuck', 0], ['failed', 3]])('the office PC says nothing reached Windows, the printer says %s: never tried again by itself', async (outcome, printed) => {
+    const w = agentWorld([order(7001)])
+    await w.run(); w.office(); w.paper(); Object.assign(w.s.lines[0]!, { outcome, printed }); Object.assign(w.jobs()[0]!, { status: 'Failed', ambiguous: 0, message: 'Spooler.' })
+    await w.run(1); await w.run(1)
+    expect(w.jobs()[0]!.retrying).toBe(false); expect(w.batch().hands).toHaveLength(1)
+  })
+  it('no PDF can be made, or the relay takes none: one batch waits, and no courier is booked for the next', async () => {
+    const w = agentWorld([order(7001)]), broken = () => ({ ...w.deps(), pdfs: async () => { throw new Error('Chrome is not there') } })
+    const more = (n: number) => { w.print.state.open.push(order(n)); w.print.advance(3 * 60_000) }
+    await runAgentPrint(broken()); more(7002); await runAgentPrint(broken()); more(7003); await runAgentPrint(broken())
+    expect(w.s.prints).toBe(1); expect(w.last()).toMatchObject({ state: 'problem' })
+    w.s.sendFaults = [503]; await w.run(3); expect(w.s.prints).toBe(1) // the relay's turn to refuse
+    await w.run(3); expect(w.s.prints).toBe(2); expect(w.jobs()).toHaveLength(2)
+    const refused = agentWorld([order(7001)]); refused.s.sendFaults = [400]
+    await refused.run(); refused.print.state.open.push(order(7002)); await refused.run(3); expect(refused.s.prints).toBe(1)
+  })
+  it('a part on paper is kept beside the new job when the rest goes to the office PC again', async () => {
+    const w = agentWorld([order(7001)]), deps = w.deps(), old = { id: 'old', pages: 40, orders: [6999], sent: true as const }
+    await runAgentPrint({ ...deps, pdfs: async () => { throw new Error('once') } }); w.print.advance(3 * 60_000)
+    await runAgentPrint({ ...w.deps(), again: async id => ({ ...(await deps.again(id)) as { document: never }, kept: [old] }) })
+    expect([...w.s.stored.values()][0]!.map(job => job.id)).toEqual(['old', w.jobs()[0]!.id])
+  })
   it('Loupe stopped after booking, before the hand-off: the same batch goes at a later look, once', async () => {
     const w = agentWorld([order(7001)]), deps = w.deps()
     await runAgentPrint({ ...deps, pdfs: async () => { throw new Error('Chrome is not there') } })
@@ -153,8 +175,15 @@ describe('the hold list and the courier checks', () => {
     const w = agentWorld([])
     Object.assign(w.word, { on: false, by: 'clock' }); w.s.due = [holdList(w)]
     await w.run()
-    expect(w.jobs()).toMatchObject([{ expect_pages: 1 }]); expect(w.s.claims).toEqual(['claimed']); expect(w.s.storedAtSend).toEqual([true])
-    await w.run(3); expect(w.s.sentIds).toHaveLength(1)
+    expect(w.jobs()).toMatchObject([{ expect_pages: 1 }]); expect(w.s.storedAtSend).toEqual([true])
+    expect(w.s.claims).toEqual([]) // the relay has it, Windows not yet
+    w.office(); await w.run(3); expect(w.s.sentIds).toHaveLength(1); expect(w.s.claims).toEqual(['claimed'])
+  })
+  it('sent, and the office PC never took it: staff read so after 15 minutes, and it does not count as printed', async () => {
+    const w = agentWorld([]); w.s.due = [holdList(w)]
+    await w.run(); for (let i = 0; i < 4; i++) await w.run(3)
+    expect(w.last().state).not.toBe('problem'); await w.run(4)
+    expect(w.last()).toMatchObject({ state: 'problem', message: expect.stringContaining('hold list may not have printed') }); expect(w.s.claims).toEqual([]); expect(w.s.sentIds).toHaveLength(1)
   })
   it.each([['a person switched it off', { on: false, by: 'person' as const }], ['the PC silent', { on: false, age: 40 }], ['the printer not ready', { on: false, ready: false }]])('%s: it waits, and its one copy is not used up', async (_, change) => {
     const w = agentWorld([])
@@ -165,13 +194,13 @@ describe('the hold list and the courier checks', () => {
     const w = agentWorld([])
     w.s.due = [holdList(w)]; w.s.sendFaults = ['gone']
     await w.run(); expect(w.s.claims).toEqual([])
-    await w.run(3); expect(new Set(w.s.sentIds).size).toBe(1); expect(w.s.sentIds).toHaveLength(2); expect(w.s.claims).toEqual(['claimed'])
+    await w.run(3); w.office(); await w.run(3); expect(new Set(w.s.sentIds).size).toBe(1); expect(w.s.sentIds).toHaveLength(2); expect(w.s.claims).toEqual(['claimed'])
   })
   it('sent, but the claim could not be stored: claimed at the next look, never sent again', async () => {
     const w = agentWorld([]), due = holdList(w)
     let fail = true
     w.s.due = [{ ...due, make: async () => { const made = await due.make(); return { ...made, claim: async () => { if (fail) { fail = false; throw new Error('database') } return made.claim() } } } }]
-    await w.run(); await w.run(3)
+    await w.run(); w.office(); await w.run(3); expect(fail).toBe(false); await w.run(3)
     expect(w.s.sentIds).toHaveLength(1); expect(w.s.claims).toEqual(['claimed'])
   })
   it('a courier check needs the switch on, like a new batch', async () => {

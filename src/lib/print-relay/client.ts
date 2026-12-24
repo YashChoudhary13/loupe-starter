@@ -37,8 +37,9 @@ export async function relaySend(input: { filename: string; body: string | Uint8A
 }
 
 /** A job as the relay last heard of it. `ambiguous`: Windows may have it, so it may have printed; `expect_pages`: what Loupe
- * said it has, `pages` what the desktop counted (0: it never opened it); `retrying`: a retry waits for the desktop. */
-export interface RelayJob { id: string; status: string; message: string; pages: number | null; expect_pages?: number; ambiguous?: number; expired?: number; retrying?: boolean }
+ * said it has, `pages` what the desktop counted (0: it never opened it); `retrying`: a retry waits for the desktop;
+ * `cancelling`: it was taken back and the desktop has not answered yet, so it may have started on it. */
+export interface RelayJob { id: string; status: string; message: string; pages: number | null; expect_pages?: number; ambiguous?: number; expired?: number; retrying?: boolean; cancelling?: boolean }
 export async function relayJob(id: string): Promise<RelayJob> {
   return (await (await call(`/system/jobs/${encodeURIComponent(id)}`)).json()) as RelayJob
 }

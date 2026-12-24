@@ -1,6 +1,6 @@
 import { actorFor, NotAuthorisedError, requireOperatorForAction } from '@/lib/auth/authorize'
 import { isOwnOrigin } from '@/lib/faces/server'
-import { agentPrintOn, paperWatchOn } from '@/lib/print-relay/client'
+import { paperWatchOn } from '@/lib/print-relay/client'
 import { stopJobs } from '@/lib/slips/agent-store'
 import { confirmLive, livePaperDeps, paperAnswer } from '@/lib/slips/paper-watch'
 import { loadBatch } from '@/lib/slips/store'
@@ -36,8 +36,9 @@ export async function POST(request: Request, context: Context) {
     const { batch } = await context.params
     if (!UUID.test(batch)) return text('No such batch.', 404)
     if (!(await confirmLive(batch, by, 'slips.paper_by_hand'))) return text('Already on paper.', 409)
-    if (agentPrintOn()) await stopJobs(batch) // D239: a copy still waiting for the office PC must not print after this
-    return text('Recorded as on paper and its orders marked In progress; any order Shopify refused shows under Retry marking.', 200)
+    // D239: a copy still waiting for the office PC must not print after this, whichever way new slips print now.
+    const stopped = !paperWatchOn() || (await stopJobs(batch))
+    return text(`Recorded as on paper and its orders marked In progress; any order Shopify refused shows under Retry marking.${stopped ? '' : ' The office print relay did not answer: if a second copy comes out at the office PC, throw it away.'}`, 200)
   } catch (error) {
     if (error instanceof NotAuthorisedError) return text(error.message, 401)
     return text(error instanceof Error ? error.message : 'Not recorded.', 400)

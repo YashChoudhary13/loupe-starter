@@ -37,7 +37,7 @@ export async function GET(request: Request, context: Context) {
     if (!batch) return new Response('No such batch.', { status: 404 })
     if (watched && batch.acked_at && auto) return refused('Not printed again: it is on paper already.')
     if (watched && !batch.acked_at && (auto ? !mayReprint(batch, alive) : AT_PRINTER.has(batch.paper?.state ?? '') && !agentHand(batch))) return refused(`Not printed again: ${batch.paper?.note ?? 'Loupe has no word from the printer on it yet.'}`)
-    if (watched && !batch.acked_at) { const why = await clearForPrint(batch, agent); if (why) return refused(why) }
+    if (watched && !batch.acked_at) { const why = await clearForPrint(batch, agent, auto); if (why) return refused(why) }
     const again = await reprintBatch(batch, actorFor(operator), watched)
     if (again.refused !== undefined) return refused(again.refused)
     const html = renderSlipDocument(again.document)

@@ -10,7 +10,7 @@ vi.mock('@/lib/auth/authorize', () => ({ actorFor: () => 'office', requireOperat
 vi.mock('@/lib/faces/server', () => ({ isOwnOrigin: () => true }))
 vi.mock('@/lib/slips/live-print', () => ({ printLive: mocks.printLive }))
 vi.mock('@/lib/slips/reprint-batch', () => ({ reprintBatch: mocks.reprintBatch }))
-vi.mock('@/lib/slips/agent-store', () => ({ clearForPrint: mocks.clearForPrint, withAgentJobs: async <T>(batches: T) => batches }))
+vi.mock('@/lib/slips/agent-store', () => ({ clearForPrint: mocks.clearForPrint, stopJobs: async () => true, withAgentJobs: async <T>(batches: T) => batches }))
 vi.mock('@/lib/slips/agent-live', () => ({ liveAgentDeps: () => ({}) }))
 vi.mock('@/lib/slips/agent-print', () => ({ runAgentPrint: mocks.run }))
 vi.mock('@/lib/slips/store', () => ({ loadBatch: mocks.loadBatch, loadRowByNumber: vi.fn(), firstSlipState: vi.fn(), listBatches: async () => [], printedOrderIds: async () => new Set(), unackedBatches: mocks.unacked, paperBatches: async () => [], savePaper: vi.fn() }))
@@ -66,7 +66,7 @@ describe('AUTO_PRINT_VIA', () => {
     for (const response of await auto()) { expect(response.status).toBe(409); expect(await response.text()).toContain('The office print agent prints new slips now') }
     for (const mock of [mocks.printLive, mocks.reprintBatch, mocks.printHoldList, mocks.printCourierCheck]) expect(mock).not.toHaveBeenCalled()
     expect((await byHand()).map(response => response.status)).toEqual([200, 200, 200, 200])
-    expect(mocks.clearForPrint).toHaveBeenCalledWith(expect.objectContaining({ id: BATCH }), true)
+    expect(mocks.clearForPrint).toHaveBeenCalledWith(expect.objectContaining({ id: BATCH }), true, false)
   })
   it('chrome: every door prints as before', async () => {
     expect((await auto()).map(response => response.status)).toEqual([200, 200, 200, 200])

@@ -1,10 +1,14 @@
+import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { SlipDocumentRow } from '@/lib/slips/types'
 import { gid, order } from './helpers/print-world'
 
 /** D239: a batch as PDFs for the office PC's print agent: every order in it, split between orders at about 40 pages. */
 vi.mock('server-only', () => ({}))
-import { forPdf, htmlToPdf, JOB_PAGES, PdfError, slipPdfs, type MakePdf } from '@/lib/slips/pdf'
+vi.mock('@/lib/env', () => ({ serverEnv: { chromeBin: process.env.CHROME_BIN ?? '/no/chrome' } }))
+import { forPdf, htmlToPdf, JOB_PAGES, slipPdfs, type MakePdf } from '@/lib/slips/pdf'
 
 const row = (n: number, changes: Partial<SlipDocumentRow> = {}) => ({ order_id: gid(n), order_name: `Qimati${n}`, order_number: n, mark: 'PACK', strip: { detail: '', flags: [], how: [], heldWith: [], with: [] }, progress: 'marked', ...changes }) as unknown as SlipDocumentRow
 const doc = (numbers: number[]) => ({ rows: numbers.map(n => row(n)), orders: numbers.map(n => order(n)), title: 'Qimati packing slips', printedBy: 'Loupe auto print', printedAt: '2026-12-24T05:00:00Z' })
@@ -42,11 +46,20 @@ describe('a batch as PDFs', () => {
   })
   it('an order missing from the PDF, or one Shopify did not return, stops the batch', async () => {
     await expect(slipPdfs(doc([6101, 6102]), chrome({}, [6102]).make)).rejects.toThrow('does not hold every slip: 2 expected, 1 found')
-    await expect(slipPdfs({ ...doc([6101, 6102]), orders: [order(6101)] }, chrome().make)).rejects.toBeInstanceOf(PdfError)
+  })
+  it('an order Shopify did not return has its own page saying so, as in the browser, and stops nobody else\'s slip', async () => {
+    expect((await slipPdfs({ ...doc([6101, 6102]), orders: [order(6101)] }, chrome().make)).map(part => part.orders)).toEqual([[6101, 6102]])
   })
   it('one order longer than the agent takes stops the batch', async () => {
     await expect(slipPdfs(doc([6101]), chrome({ 6101: 51 }).make)).rejects.toThrow('51 pages is more than the office PC takes')
   })
+})
+
+it.skipIf(!!process.env.CHROME_BIN)('a folder a killed run left behind is removed by the next PDF; a fresh one is another run\'s', async () => {
+  const old = mkdtempSync(join(tmpdir(), 'loupe-pdf-')), fresh = mkdtempSync(join(tmpdir(), 'loupe-pdf-')), then = new Date(Date.now() - 11 * 60_000)
+  utimesSync(old, then, then)
+  await expect(htmlToPdf('<html>')).rejects.toThrow('could not be made') // no Chrome at this path
+  expect([existsSync(old), existsSync(fresh)]).toEqual([false, true]); rmSync(fresh, { recursive: true })
 })
 
 // Real Chrome and pdftotext, where this machine has them: CHROME_BIN=… npx vitest run tests/agent-pdf.test.ts

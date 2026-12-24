@@ -1,6 +1,6 @@
 import 'server-only'
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -31,10 +31,19 @@ const PDF_STYLE = `<style>@page{size:A4;margin:5mm 0}@media print{.slip{padding:
 export const forPdf = (html: string): string => html.replace('</head>', PDF_STYLE).replace(/<section class="slip [^"]*" data-order="([^"]*)">/g, (section, order: string) => `${section}<div class=pdfmark>[[${order}]]</div>`)
 
 const run = promisify(execFile)
+const FOLDER = 'loupe-pdf-'
+/** A deploy or a crash in the middle of a PDF leaves its folder behind, addresses in it: the next PDF removes it. */
+async function sweep(): Promise<void> {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    const folder = join(tmpdir(), name)
+    if (name.startsWith(FOLDER) && Date.now() - (await stat(folder).then(item => item.mtimeMs, () => Date.now())) > 10 * RUN_MS) await rm(folder, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
 /** One page to a PDF: Chrome writes it, `pdftotext` (poppler) reads it back. The page holds customers' addresses, so it
  * lives in a private folder that is gone when this returns. */
 export const htmlToPdf: MakePdf = async html => {
-  const folder = await mkdtemp(join(tmpdir(), 'loupe-pdf-'))
+  await sweep()
+  const folder = await mkdtemp(join(tmpdir(), FOLDER))
   try {
     const page = join(folder, 'page.html'), out = join(folder, 'page.pdf')
     await writeFile(page, forPdf(html), { mode: 0o600 })

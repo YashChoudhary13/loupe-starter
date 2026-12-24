@@ -20,13 +20,13 @@ const line = (id: string, outcome: string, changes: Partial<PrinterLine> = {}): 
 /** One batch with its relay jobs; `later(seconds)` moves the clock, the watcher speaking all along. */
 function world(jobs: AgentJob[]) {
   const batch: PaperBatch = { id: BATCH, printed_by: 'Loupe auto print', printed_at: iso(T - 5), order_count: 4 * jobs.length, handed_at: iso(T), handed_count: 1, hands: [hand(1)], paper: null, pages: jobs.flatMap(job => job.orders).map(order_number => ({ order_number })) }
-  const w = { batch, now: T + 20, lines: [] as PrinterLine[], relay: new Map<string, RelayJob | null | undefined>(), watcher: null as number | null, down: false, confirmed: [] as string[], alerts: [] as AlertInput[] }
+  const w = { batch, now: T + 20, lines: [] as PrinterLine[], relay: new Map<string, RelayJob | null | undefined>(), watcher: null as number | null, down: false, confirmed: [] as string[], stopped: [] as string[], alerts: [] as AlertInput[] }
   const deps: PaperDeps = {
     pending: async () => (w.confirmed.length ? [] : [{ ...structuredClone(batch), agent: jobs.map((job): AgentWord => ({ ...job, relay: w.down ? undefined : w.relay.get(job.id) })) }]),
     read: async (since): Promise<WatchRead> => { if (w.down) throw new Error('down'); return { watch_seen: w.watcher ?? w.now, jobs: w.lines.filter(item => item.seen > since) } },
     save: async (_, paper) => { batch.paper = structuredClone(paper); return true },
     confirm: async id => { w.confirmed.push(id); return true },
-    alert: async input => { w.alerts.push(input) }, now: () => new Date(w.now * 1000),
+    stop: async id => { w.stopped.push(id) }, alert: async input => { w.alerts.push(input) }, now: () => new Date(w.now * 1000),
   }
   const settle = async (seconds = 0): Promise<Paper> => { w.now += seconds; return (await reconcilePaper(deps)).papers.get(BATCH)! }
   /** As `slip_hand` does it for a retry: the same jobs, a new hand-off. */
@@ -68,8 +68,11 @@ describe('a batch at the office print agent', () => {
     w.lines = [line(ONE, 'failed')]
     // the agent says nothing reached Windows, the printer saw a job: never by itself
     expect((await settle()).state).toBe('unchecked')
-    w.lines = []
-    expect(await settle(5)).toMatchObject({ state: 'failed', note: expect.stringContaining('by itself once the printer is ready') })
+    w.lines = [] // its line left the relay's half hour: Loupe still knows Windows had it
+    expect(await settle(5)).toMatchObject({ state: 'unchecked' })
+    const clean = world([job(ONE, [6101])])
+    clean.w.relay.set(ONE, relay(ONE, 'Failed', { message: 'Printer offline' }))
+    expect(await clean.settle(5)).toMatchObject({ state: 'failed', again: [ONE], note: expect.stringContaining('by itself once the printer is ready') })
     w.lines = [line(ONE, 'failed')]
     retry(); w.relay.set(ONE, relay(ONE, 'Failed', { retrying: true }))
     expect((await settle(5)).state).toBe('waiting')
@@ -120,6 +123,31 @@ describe('a batch at the office print agent', () => {
     const paper = await settle(60)
     expect(paper.state).toBe('waiting'); expect(mayReprint({ ...w.batch, paper }, false)).toBe(false)
   })
+  it('the office PC stops while preparing a job and says no more: after 15 minutes a person decides', async () => {
+    const { w, settle } = world([job(ONE, [6101])])
+    w.relay.set(ONE, relay(ONE, 'Preparing'))
+    expect((await settle()).state).toBe('printing'); expect((await settle(14 * 60)).state).toBe('printing')
+    expect(await settle(61)).toMatchObject({ state: 'unchecked', note: expect.stringContaining('went quiet') })
+  })
+  it('a browser\'s earlier print of the batch comes out late: on paper, and the agent\'s copy is stopped', async () => {
+    const { w, settle } = world([job(ONE, [6101])])
+    w.relay.set(ONE, relay(ONE, 'Queued')); w.lines = [line(ONE, 'printed', { document: `Qimati slips ${BATCH}` })]
+    expect((await settle()).state).toBe('printed'); expect(w.confirmed).toEqual([BATCH]); expect(w.stopped).toEqual([BATCH])
+  })
+  it('printed from a browser after the agent had it, and the agent\'s PDFs come out: on paper, never handed out again', async () => {
+    const { w, settle } = world([job(ONE, [6101]), job(TWO, [6102])])
+    w.batch.hands = [...w.batch.hands, { id: 'page', at: iso(T + 10), office: true, blind: false }]; w.batch.handed_count = 2
+    w.relay.set(ONE, relay(ONE, 'Sent to printer')); w.relay.set(TWO, relay(TWO, 'Sent to printer'))
+    w.lines = [line(ONE, 'printed')]; expect((await settle()).state).toBe('waiting')
+    w.lines = [line(ONE, 'printed'), line(TWO, 'printed')]; expect((await settle(5)).state).toBe('printed'); expect(w.confirmed).toEqual([BATCH])
+  })
+  it('what is on paper stays known after a browser prints the rest', async () => {
+    const { w, settle } = world([job(ONE, [6101]), job(TWO, [6102])])
+    w.relay.set(ONE, relay(ONE, 'Sent to printer')); w.relay.set(TWO, relay(TWO, 'Failed', { ambiguous: 1 })); w.lines = [line(ONE, 'printed')]
+    expect(await settle()).toMatchObject({ state: 'unchecked', done: [ONE], note: expect.stringContaining('Print now leaves them out') })
+    w.batch.hands = [...w.batch.hands, { id: 'page', at: iso(w.now), office: true, blind: false }]; w.batch.handed_count = 2
+    w.lines = []; expect(await settle(5)).toMatchObject({ state: 'waiting', done: [ONE] })
+  })
   it('stuck: the printer\'s own trouble is named', async () => {
     const { w, settle } = world([job(ONE, [6101])])
     w.relay.set(ONE, relay(ONE, 'Sent to printer')); w.lines = [line(ONE, 'stuck', { last: ['paper out'] })]
@@ -133,7 +161,7 @@ describe('taking a batch back from the office print agent', () => {
     const saved: AgentJob[][] = [], stopped: string[] = [], jobs = words([relay(ONE, 'Queued'), null])
     const cancel = async (id: string) => { if (id === TWO) throw new RelayError('Job not found.', 404); stopped.push(id) }
     expect(await takeBack(jobs, [], true, cancel, async next => { saved.push(next) })).toBeNull()
-    expect(stopped).toEqual([ONE]); expect(saved.at(-1)!.map(item => item.back)).toEqual([undefined, true])
+    expect(stopped).toEqual([ONE]); expect(saved.at(-1)!.map(item => item.back)).toEqual([true, true])
     const { w, settle } = world([{ ...jobs[1]!, back: true }])
     w.relay.set(TWO, null)
     const paper = await settle()
@@ -143,6 +171,16 @@ describe('taking a batch back from the office print agent', () => {
     const cancel = async () => { throw new RelayError('This job is at the printer already.', 409) }
     expect(await takeBack(words([relay(ONE, 'Preparing')]), [], true, cancel, async () => undefined)).toContain('at the printer')
     expect(await takeBack(words([relay(ONE, 'Failed', { ambiguous: 1 })]), [], false, cancel, async () => undefined)).toBeNull()
+  })
+  it('one part started, the other still waiting: refused before anything is stopped, so no part is left behind', async () => {
+    const stopped: string[] = []
+    expect(await takeBack(words([relay(ONE, 'Sent to printer'), relay(TWO, 'Queued')]), [], true, async id => { stopped.push(id) }, async () => undefined)).toContain('at the printer')
+    expect(stopped).toEqual([])
+  })
+  it('taken back, but the office PC had started: the printer is waited for, never "press Print now"', async () => {
+    const { w, settle } = world([{ ...job(ONE, [6101]), back: true }])
+    w.relay.set(ONE, relay(ONE, 'Sent to printer')); expect((await settle()).state).toBe('printing')
+    w.relay.set(ONE, relay(ONE, 'Failed')); expect(await settle(5)).toMatchObject({ state: 'cancelled' }) // nor tried again behind the person's back
   })
   it('the relay not answering refuses, or the copy waiting there would print too', async () => {
     await expect(takeBack(words([relay(ONE, 'Queued')]), [], true, async () => { throw new RelayError('The office print relay did not answer.', 502) }, async () => undefined)).rejects.toThrow('did not answer')

@@ -12,7 +12,7 @@ import { agentPrintOn, relayAutoPrint, relayCancel, relayRetry, relaySendPdf } f
 import { ShopifyClient } from '@/lib/shopify/client'
 import { listOpenOrders } from '@/lib/shopify/slip-orders'
 import { AGENT_ACTOR, type AgentPrintDeps, type DuePaper, type Notes } from './agent-print'
-import { askRelay, lockRun, readState, saveJobs, saveState, unlockRun } from './agent-store'
+import { askRelay, lockRun, paperJobs, readState, saveJobs, saveState, unlockRun } from './agent-store'
 import { firstSlips } from './auto'
 import { printLive } from './live-print'
 import { AGENT_HAND, agentHand, livePaperDeps, mayReprint, reconcilePaper, takeBack } from './paper-watch'
@@ -25,7 +25,7 @@ import { handBatch, loadBatch, paperBatches, printedOrderIds, record, unackedBat
 const NOTES = 'agent_print'
 
 /** The two papers that are no batch, made by the ?auto page's own functions. They mark the office PC's one copy as they are
- * made, so each is made twice: once with those marks held back, for the PDF; once for real, when the relay holds it. */
+ * made, so each is made twice: once with those marks held back, for the PDF; once for real, when Windows has it. */
 async function duePapers(): Promise<DuePaper[]> {
   const now = new Date(), day = istDay(now), yes = async () => true, quiet = async () => undefined
   if (await holdListDueToday()) return [{ label: 'hold list', finish: true, make: async () => {
@@ -60,7 +60,9 @@ export function liveAgentDeps(): AgentPrintDeps {
     unhanded: async alive => (await unackedBatches()).filter(batch => !agentHand(batch) && mayReprint(batch, alive)).map(batch => batch.id),
     again: async batchId => {
       const batch = await loadBatch(batchId)
-      return !batch || batch.acked_at ? { refused: '' } : reprintBatch(batch, AGENT_ACTOR, true)
+      if (!batch || batch.acked_at) return { refused: '' }
+      const kept = await paperJobs(batch), again = await reprintBatch(batch, AGENT_ACTOR, true)
+      return again.refused === undefined ? { ...again, kept } : again
     },
     waiting: async () => {
       const [selection, due] = await Promise.all([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), duePageCount()])

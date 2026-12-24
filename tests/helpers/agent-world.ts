@@ -1,7 +1,7 @@
 import { AGENT_ACTOR, runAgentPrint, type AgentPrintDeps, type DuePaper, type Notes } from '@/lib/slips/agent-print'
 import { RelayError, type AgentStatus, type PcWord, type PrinterLine, type RelayJob } from '@/lib/print-relay/client'
 import { firstSlips } from '@/lib/slips/auto'
-import { AGENT_HAND, agentHand, mayReprint, reconcilePaper, takeBack, type AgentWord, type PaperDeps } from '@/lib/slips/paper-watch'
+import { AGENT_HAND, agentHand, everAgent, mayReprint, reconcilePaper, takeBack, type AgentWord, type PaperDeps } from '@/lib/slips/paper-watch'
 import { slipPdfs, forPdf, type MakePdf } from '@/lib/slips/pdf'
 import { NothingToPrint, printSlips, select } from '@/lib/slips/print'
 import type { SlipDocument } from '@/lib/slips/render'
@@ -34,7 +34,7 @@ export function agentWorld(orders: SlipOrder[], options: { long?: Record<number,
   const paperBatch = (id: string): PaperBatch => { const b = s.batches.get(id)!, made = print.state.batches.find(item => item.id === id)!; return { id, printed_by: made.by, printed_at: now().toISOString(), order_count: made.count, handed_at: b.hands.at(-1)?.at ?? null, handed_count: b.hands.length, hands: b.hands, paper: b.paper, pages: [] } }
   const words = (id: string): AgentWord[] => (s.stored.get(id) ?? []).map(job => ({ ...job, relay: jobWord(job.id) }))
   const paperDeps: PaperDeps = {
-    pending: async () => [...s.batches].filter(([, b]) => !b.acked && b.hands.length).map(([id]) => { const batch = paperBatch(id); return agentHand(batch) ? { ...batch, agent: words(id) } : batch }),
+    pending: async () => [...s.batches].filter(([, b]) => !b.acked && b.hands.length).map(([id]) => { const batch = paperBatch(id); return everAgent(batch) ? { ...batch, agent: words(id) } : batch }),
     read: async since => { down(); return { watch_seen: now().getTime() / 1000, jobs: s.lines.filter(line => line.seen > since) } },
     save: async (batch, paper) => { s.batches.get(batch.id)!.paper = structuredClone(paper); return true },
     confirm: async id => { s.batches.get(id)!.acked = true; return true },

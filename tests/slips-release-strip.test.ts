@@ -234,7 +234,7 @@ describe('D215: the bare page itself', () => {
     expect(added).toContain('<div class=topline>Order edited, added items</div>'); expect(added).toContain('<div>Anklet</div><div>AK9</div>')
   })
   it('an order Shopify could not return still says which order and Hold -> In progress', () => {
-    expect(doc([row({})], [])).toContain(`<section class="slip PACK">${TOP}<div class=mark>`)
+    expect(doc([row({})], [])).toContain(`<section class="slip PACK" data-order="Qimati1">${TOP}<div class=mark>`)
   })
 })
 
