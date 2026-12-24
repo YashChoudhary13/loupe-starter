@@ -166,6 +166,14 @@ export const JOBS: readonly CronJob[] = [
     path: '/api/cron/last-check',
     timeoutMilliseconds: 295_000,
   },
+  {
+    // D239: every minute, day and night. The office PC's switch shows "Loupe is not answering" after 4 minutes without it.
+    // One run works at a time (its own lock); a minute that finds one at work only says so to the relay.
+    name: 'loupe-agent-print',
+    schedule: '* * * * *',
+    path: '/api/cron/agent-print',
+    timeoutMilliseconds: 285_000,
+  },
 ]
 
 /** The crontab block for server 3 (user ubuntu): one line per job, each calling scripts/cron-call.sh on this server's

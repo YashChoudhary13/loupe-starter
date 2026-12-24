@@ -2,7 +2,7 @@ import 'server-only'
 import { raiseAlert } from '@/lib/flow/alerts'
 import { istDay } from '@/lib/flow/day'
 import type { AlertInput } from '@/lib/flow/types'
-import { relayPrinter, type PrinterLine } from '@/lib/print-relay/client'
+import { RelayError, relayPrinter, type PrinterLine, type RelayJob } from '@/lib/print-relay/client'
 import { ShopifyClient } from '@/lib/shopify/client'
 import { readOrders, reportProgress } from '@/lib/shopify/slip-orders'
 import { FACES } from '@/lib/faces/faces'
@@ -10,8 +10,9 @@ import { istClock } from './auto'
 import { isHeld } from './plan'
 import { stoppedForProgress } from './progress'
 import { markRecovered, type PrintDeps, type PrintStore } from './print'
+import { withAgentJobs } from './agent-store'
 import { claimPaper, clearPending, loadBatch, paperBatches, record, rowsOf, savePaper, setProgress, type PaperBatch } from './store'
-import type { Hand, Paper, PaperState, SlipBatchRow } from './types'
+import type { AgentJob, Hand, Paper, PaperState, SlipBatchRow } from './types'
 
 /**
  * D212, the paper watch (owner, 14 Dec 2026: "printed" and In progress mean the printer confirmed the job, not Chrome's
@@ -45,10 +46,14 @@ const RELAY_DOWN = 'The office print relay cannot be read'
 export const jobName = (batchId: string) => `Qimati slips ${batchId}`
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+/** D239: a hand-off to the office PC's print agent (its id starts so), not to a browser's print. */
+export const AGENT_HAND = 'agent:'
+/** D239: a job with what the relay says of it: null when the relay does not know it, undefined when it could not be read. */
+export type AgentWord = AgentJob & { relay?: RelayJob | null }
 export interface WatchRead { watch_seen: number; jobs: PrinterLine[] }
 export interface PaperDeps {
-  /** Batches handed to the print and not on paper: one, or all of them. */
-  pending(batchId?: string): Promise<PaperBatch[]>
+  /** Batches handed to the print and not on paper: one, or all of them; `agent` (D239), the jobs of one the print agent has. */
+  pending(batchId?: string): Promise<(PaperBatch & { agent?: AgentWord[] })[]>
   /** The relay's lines seen after `since` (unix seconds); throws when it cannot be read. */
   read(since: number): Promise<WatchRead>
   /** Kept only while the batch is at the same hand-off and not on paper (`savePaper`). */
@@ -180,22 +185,103 @@ export function decide(batch: PaperBatch, read: WatchRead | null, now: Date): Pa
   return { state: 'missing', note: `${slips} never reached the printer. ${again}`, ...keep }
 }
 
+export const agentHand = (batch: { hands?: Hand[] }): boolean => handsOf(batch).at(-1)?.id.startsWith(AGENT_HAND) === true
+/** D239: Loupe may send it again: the agent says nothing of it reached Windows, and the PDF is still there and was good. */
+export const retryable = (job: AgentWord): boolean => job.relay?.status === 'Failed' && !job.relay.ambiguous && !job.relay.expired && !job.relay.retrying && !!job.relay.pages && job.relay.pages === job.pages
+export const takenBack = (job: AgentWord): boolean => job.back === true || (job.relay?.status === 'Cancelled' && !job.relay.ambiguous)
+/** The agent prints `…\documents\<relay job id>.pdf`, and Windows names the print job by that path. */
+const printsJob = (document: string, id: string): boolean => /[\\/]documents[\\/]([0-9a-f-]{36})\.pdf$/i.exec(document)?.[1]?.toLowerCase() === id
+
+/**
+ * D239: what is known of a batch the print agent has, one PDF or several. The agent's "Sent to printer" only means Windows
+ * took it: a job is on paper by the printer's own word on its file, the batch when every job is. Nothing here prints
+ * again unless the agent says for certain that nothing reached Windows; every doubt waits for a person, so an agent batch
+ * is never `missing`.
+ */
+export function decideAgent(batch: PaperBatch & { agent?: AgentWord[] }, read: WatchRead | null, now: Date): Paper {
+  const old = batch.paper, at = now.getTime() / 1000, alive = watcherAlive(read, now), jobs = batch.agent ?? []
+  const handed = Date.parse(handsOf(batch).at(-1)!.at) / 1000, slips = plural(batch.order_count, 'slip')
+  const first: Record<string, number> = { ...(old?.first ?? {}) }, done = new Set(old?.done ?? [])
+  const stop = batch.handed_count > AUTO_TRIES
+  const doubts: string[] = []
+  let printed: PrinterLine | undefined, pages = 0, stuck: PrinterLine | undefined, printing = false, waiting = false, dark = false, again = false, back = false
+  jobs.forEach((job, index) => {
+    const lines = (read?.jobs ?? []).filter(line => printsJob(line.document, job.id))
+    for (const line of lines) first[line.key] ??= at
+    if (job.relay?.status === 'Sent to printer') first[`sent:${job.id}`] ??= at
+    pages += job.pages
+    const paper = lines.find(line => line.outcome === 'printed') // paper exists, whichever try it was
+    if (paper) { done.add(job.id); printed = paper }
+    if (done.has(job.id)) return
+    const part = jobs.length > 1 ? `Part ${index + 1} of ${jobs.length} (Qimati${job.orders[0]} to Qimati${job.orders.at(-1)}): ` : ''
+    const doubt = (why: string) => { doubts.push(`${part}${why}`) }
+    // A retry keeps the job's id: a line Loupe saw before the last hand-off is the earlier try's.
+    const line = lines.filter(item => first[item.key]! >= handed).at(-1), relay = job.relay
+    if (line?.outcome === 'stuck') stuck = line
+    else if (line?.outcome === 'printing') printing = true
+    else if (line) doubt(line.outcome === 'failed' || line.outcome === 'cancelled' ? `the print ${line.outcome === 'failed' ? 'failed' : 'was cancelled'} at the printer with ${line.printed ?? 'some'} of ${line.pages} pages out` : 'Windows did not say whether it printed')
+    else if (job.refused) doubt(`the office print relay refused it (${job.refused})`)
+    else if (takenBack(job)) back = true
+    else if (relay === undefined) dark = true
+    else if (relay === null) { if (job.sent) doubt('the office print relay no longer knows this job'); else waiting = true }
+    else if (relay.retrying || relay.status === 'Validating' || relay.status === 'Ready' || relay.status === 'Queued') waiting = true
+    else if (relay.status === 'Preparing') printing = true
+    else if (relay.status === 'Sent to printer') {
+      if (at - first[`sent:${job.id}`]! < missingAfter(job.pages) + CLOCK_MARGIN_S) printing = true
+      else doubt(alive ? 'Windows took it, but the printer never said it came out' : 'Printer watch is off')
+    } else if (relay.ambiguous) doubt('the office PC stopped while printing it, so some of it may have come out')
+    else if (retryable(job)) again = true
+    else doubt(relay.message.replace(/\.$/, '') || 'the office PC did not print it')
+  })
+  const keep: Omit<Paper, 'state' | 'note'> = { first, blind: old?.blind === true || (read !== null && !alive), ...(done.size ? { done: [...done] } : {}), ...(old?.alerted ? { alerted: true } : {}), ...(old?.aged ? { aged: true } : {}) }
+  const say = (state: PaperState, note: string): Paper => ({ state, note, ...keep })
+  if (!jobs.length) return say('unchecked', `Loupe has no record of what it sent to the office PC: ${PERSON}`)
+  const left = jobs.filter(job => !done.has(job.id)).length
+  if (!left) return { ...say('printed', `${slips} came out of the printer.`), pages, ...(printed ? { job: printed.job, by: printed.by, key: printed.key } : {}) }
+  if (stuck) return say('stuck', `Printer needs attention: ${stuck.last.join(', ') || 'it stopped'}. ${slips} wait in its queue and print once it is fixed.`)
+  if (printing) return say('printing', `${slips} at the printer.`)
+  // The relay not read says nothing new: the last word stands, and until there is one the batch waits (nobody prints it twice).
+  if (dark) return old?.state ? { ...old, ...keep } : say('waiting', `${RELAY_DOWN}; ${slips} wait.`)
+  if (waiting) return say('waiting', `Waiting for the office PC to print ${slips}.`)
+  if (doubts.length) return say('unchecked', `${doubts.join('. ').replace(/^./, letter => letter.toUpperCase())}: ${PERSON}`)
+  if (again && !back && !stop) return say(done.size ? 'waiting' : 'failed', `The office PC could not print ${slips}; Loupe tries again by itself once the printer is ready.`)
+  if (done.size) return say('unchecked', `${jobs.flatMap((job, index) => (done.has(job.id) ? [] : [`Part ${index + 1} of ${jobs.length} (Qimati${job.orders[0]} to Qimati${job.orders.at(-1)})`])).join(', ')} did not print: ${PERSON}`)
+  return back ? say('cancelled', `${slips} were taken back from the office PC before they printed: press Print now.`)
+    : say('failed', `Sent to the office PC ${batch.handed_count} times, so Loupe stops: press Print now once the printer is ready, or "Paper came out" once you hold the slips.`)
+}
+
+/** D239, before a batch prints any other way: every job the desktop has not started is stopped, last part first. Null when none
+ * of it can print any more; else why not. `atPrinter`: the printer may still be at it, so one job already started refuses;
+ * when the word is a person's to give (`unchecked`), it does not. Throws when the relay does not answer: the copy waiting
+ * there would print too. */
+export async function takeBack(jobs: readonly AgentWord[], done: readonly string[], atPrinter: boolean, cancel: (id: string) => Promise<void>, save: (jobs: AgentJob[]) => Promise<void>): Promise<string | null> {
+  for (const job of [...jobs].reverse()) {
+    if (done.includes(job.id) || takenBack(job)) continue
+    try { await cancel(job.id) } catch (cause) {
+      if (!(cause instanceof RelayError) || (cause.status !== 404 && cause.status !== 409)) throw cause
+      if (cause.status === 404) { job.back = true; await save(jobs.map(({ id, pages, orders, sent, refused, back }) => ({ id, pages, orders, ...(sent ? { sent } : {}), ...(refused ? { refused } : {}), ...(back ? { back } : {}) }))) }
+      else if (atPrinter) return 'Not printed again: the slips are at the printer already.'
+    }
+  }
+  return null
+}
+
 /** jsonb keeps its own key order, so two words are compared key by key, at every depth (`first` is an object). */
 const canon = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v))
 const same = (a: Paper, b: Paper | null) => !!b && canon(a) === canon(b)
 
 /** Settles every batch handed and not on paper (or one), from one read of the relay. Running it twice changes nothing the
  * second time. Answers whether the watcher is alive, and each batch's word. */
-export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise<{ alive: boolean; papers: Map<string, Paper> }> {
+export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise<{ alive: boolean; papers: Map<string, Paper>; batches: (PaperBatch & { agent?: AgentWord[] })[] }> {
   const papers = new Map<string, Paper>(), batches = await deps.pending(batchId)
-  if (!batches.length) return { alive: false, papers }
+  if (!batches.length) return { alive: false, papers, batches }
   const now = deps.now()
   let read: WatchRead | null = null
   try { read = await deps.read(Math.floor(now.getTime() / 1000 - WINDOW_S)) } catch (cause) { console.error('paper watch: the relay could not be read', cause instanceof Error ? cause.message : String(cause)) }
   const alive = watcherAlive(read, now)
   let dark = 0
   for (const batch of batches) {
-    const word = decide(batch, read, now)
+    const word = agentHand(batch) ? decideAgent(batch, read, now) : decide(batch, read, now)
     if (!word) continue
     let paper = word
     const orders = (batch.pages ?? []).map(page => page.order_number)
@@ -228,7 +314,7 @@ export async function reconcilePaper(deps: PaperDeps, batchId?: string): Promise
   // One alert per outage of the watcher (its last post names it), or per hour the relay cannot be read; only when slips wait.
   if (dark) void deps.alert({ kind: 'not_on_paper', key: read ? `watch:w${Math.floor(read.watch_seen)}:${istDay(now)}` : `watch:relay:${istDay(now)}T${istHour(now)}`, headline: `The printer watch is off with ${plural(dark, 'slip')} not confirmed on paper.`,
     lines: [read ? (read.watch_seen ? `The office PC's watcher last spoke at ${istClock(new Date(read.watch_seen * 1000))} IST.` : 'The office PC\'s watcher has never spoken.') : 'The office print relay could not be read.', 'Nothing prints again by itself meanwhile; press "Paper came out" on Print slips for slips in hand.'] })
-  return { alive, papers }
+  return { alive, papers, batches }
 }
 
 /** GET /api/slips/<batch>/paper: the batch settled now; on paper already; or null when there is no such batch. */
@@ -305,6 +391,6 @@ const liveConfirm = (): ConfirmDeps => {
 }
 export const confirmLive = (batchId: string, by: string, event: string, detail: Record<string, unknown> = {}) => confirmPaper(batchId, by, event, detail, liveConfirm())
 export const livePaperDeps = (): PaperDeps => ({
-  pending: paperBatches, read: relayPrinter, save: savePaper, confirm: confirmLive,
+  pending: async batchId => withAgentJobs(await paperBatches(batchId)), read: relayPrinter, save: savePaper, confirm: confirmLive,
   alert: async input => { void raiseAlert(input) }, now: () => new Date(),
 })

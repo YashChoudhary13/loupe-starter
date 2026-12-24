@@ -52,6 +52,13 @@ describe('Print slips screen', () => {
     expect(html).toMatch(/<button type="button"[^>]*>Print now<\/button>/)
     expect(render(props())).not.toContain('Not on paper')
   })
+  it('D239: with the office print agent printing, the ?auto page says so; a batch waiting for the agent keeps Print now, one at the printer does not', () => {
+    const batch = (state: string) => ({ id: 'b2', count: 3, printedAt: '2026-12-07T05:00:00Z', first: 6201, last: 6203, agent: true, auto: false, paper: { state, note: 'x' } })
+    const html = render(props({ auto: { due: false, readAt: '10:30', agent: true }, unacked: [batch('waiting')] }))
+    expect(html).toContain('The office print agent prints new slips now'); expect(html).not.toContain('Auto print on'); expect(html).not.toMatch(/disabled=""[^>]*>Print now/)
+    expect(render(props({ unacked: [batch('printing')] }))).toMatch(/disabled=""[^>]*>Print now/)
+    expect(render(props({ unacked: [{ ...batch('waiting'), agent: undefined }] }))).toMatch(/disabled=""[^>]*>Print now/)
+  })
   it('keeps Print on when only waiting pages are due', () => {
     expect(render(props({ rows: [], leftOut: [], unprinted: 0, oldest: null, due: 1 }))).toMatch(/<button type="submit"[^>]*>Print 0 slips and 1 waiting page<\/button>/)
   })

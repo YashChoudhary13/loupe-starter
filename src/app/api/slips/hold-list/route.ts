@@ -4,6 +4,8 @@ import { holdListLate, HoldListRefused, printHoldList } from '@/lib/flow/hold-li
 import { renderHoldList } from '@/lib/flow/hold-list-render'
 import { holdListDeps } from '@/lib/flow/hold-list-store'
 import { slipShopifyError } from '@/lib/shopify/slip-orders'
+import { agentPrintOn } from '@/lib/print-relay/client'
+import { AGENT_PRINTS } from '@/lib/slips/auto'
 import { SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
 
 export const dynamic = 'force-dynamic'
@@ -21,6 +23,7 @@ export async function POST(request: Request) {
     const by = actorFor(await requireOperatorForAction())
     if (!isOwnOrigin(request.headers.get('origin'))) return text('Open Loupe before printing.', 403)
     const form = new URLSearchParams(await request.text()) // Dispatch: day= for an earlier day's list; the office PC: auto=1
+    if (form.get('auto') === '1' && agentPrintOn()) return text(AGENT_PRINTS, 409) // D239
     const now = new Date()
     const list = await printHoldList(now, by, holdListDeps(), { day: form.get('day') ?? undefined, auto: form.get('auto') === '1' })
     return new Response(renderHoldList(list, holdListLate(list.day, now)), { headers: SLIP_DOCUMENT_HEADERS })

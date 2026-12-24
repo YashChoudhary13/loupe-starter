@@ -3,6 +3,8 @@ import { serverEnv } from '@/lib/env'
 import { isOwnOrigin } from '@/lib/faces/server'
 import { HoldListRefused } from '@/lib/flow/hold-list'
 import { renderCourierCheck } from '@/lib/flow/hold-list-render'
+import { agentPrintOn } from '@/lib/print-relay/client'
+import { AGENT_PRINTS } from '@/lib/slips/auto'
 import { SLIP_DOCUMENT_HEADERS } from '@/lib/slips/render'
 
 export const dynamic = 'force-dynamic'
@@ -19,6 +21,7 @@ export async function POST(request: Request) {
     if (!isOwnOrigin(request.headers.get('origin'))) return text('Open Loupe before printing.', 403)
     if (serverEnv.autoFulfil !== 'on') return text('The check before the pickup is off.', 409)
     const form = new URLSearchParams(await request.text()), courier = form.get('courier')
+    if (form.get('auto') === '1' && agentPrintOn()) return text(AGENT_PRINTS, 409) // D239
     const { printCourierCheck } = await import('@/lib/flow/last-check')
     const { printCheckDeps } = await import('@/lib/flow/last-check-store')
     const paper = await printCourierCheck(new Date(), by, printCheckDeps, { auto: form.get('auto') === '1', ...(courier === 'DTDC' || courier === 'Delhivery' ? { courier } : {}) })

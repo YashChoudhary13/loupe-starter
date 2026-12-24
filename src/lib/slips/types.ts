@@ -104,8 +104,13 @@ export const AT_PRINTER: ReadonlySet<string> = new Set<PaperState>(['printing', 
 /** What the printer said of the latest hand-off. `first`: when Loupe first saw each Windows job of the batch (unix seconds,
  * Loupe's clock), so a job belongs to the hand-off before it; `blind`: a relay read since the hand-off showed the watcher not
  * alive (sticky for that hand-off); `alerted`: the three-tries alert went; `aged`: the 15-minute alert of this hand-off went.
- * `closed` (with acked_at): nothing of the batch could print again, so it was closed with no paper. */
-export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; first?: Record<string, number>; blind?: boolean; alerted?: true; aged?: true }
+ * `closed` (with acked_at): nothing of the batch could print again, so it was closed with no paper. `done` (D239): the relay
+ * jobs of the batch the printer said it printed, kept because the relay tells only the last half hour. */
+export interface Paper { state: PaperState; note: string; job?: number; pages?: number; by?: string; key?: string; first?: Record<string, number>; blind?: boolean; alerted?: true; aged?: true; done?: string[] }
+/** D239: one PDF of a batch for the office PC's print agent, stored before it is sent (`order_flow_state`). `id`: the relay
+ * job, chosen by Loupe; `sent`: the relay said it holds it; `refused`: it will never take it; `back`: taken back before the
+ * relay ever had it. */
+export interface AgentJob { id: string; pages: number; orders: number[]; sent?: true; refused?: string; back?: true }
 /** One hand-off, set once by its first landed acknowledgement: the page's id for it, its own moment (Loupe's clock), whether
  * the office PC's own page sent it, and whether a relay read then showed the watcher not alive. */
 export interface Hand { id: string; at: string; office: boolean; blind: boolean }

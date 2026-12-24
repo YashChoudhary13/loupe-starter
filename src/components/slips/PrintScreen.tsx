@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useHoldListPrint } from '@/components/hold-list/useHoldListPrint'
 import { answerStillHereAction, printWithRollStickerAction, retryPageAction, retryProgressAction } from '@/app/(shell)/dispatch/print/actions'
 import { TOP_LINE, type PageKind } from '@/lib/flow/types'
-import { AUTO_EVERY_MS } from '@/lib/slips/auto'
+import { AGENT_PRINTS, AUTO_EVERY_MS } from '@/lib/slips/auto'
 import { fmtWhen } from '@/lib/slips/plan'
 import { AT_PRINTER, type Mark } from '@/lib/slips/types'
 import { autoWork, CHECK_JOB, CHECK_PATH, HOLD_LIST_JOB, PRINTED_NOT_RECORDED, printer, reprintJob, type Stage } from './printer'
@@ -14,16 +14,18 @@ export interface PreviewRow { id: string; number: number; name: string; mark: Ma
 /** `paper` (D212, paper watch on only): on paper, only sent to the printer, or closed; `atPrinter`: a job of it may still be
  * on its way, so Reprint is off. */
 export interface PrintBatch { id: string; printedBy: string; printedAt: string; count: number; fromNumber: number | null; first: number | null; last: number | null; baseline: number; failed: { name: string; error: string }[]; paper?: string; atPrinter?: boolean }
-/** Auto print (?auto): whether the server's clock is before the dispatch cutoff, and when it read the orders. */
-export interface AutoPrint { due: boolean; readAt: string }
+/** Auto print (?auto): whether the server's clock is before the dispatch cutoff, and when it read the orders. `agent` (D239):
+ * the office print agent prints, this page nothing by itself. */
+export interface AutoPrint { due: boolean; readAt: string; agent?: boolean }
 /** A page that did not print (D192): red (its booking or courier check failed, tried again by itself), a question (R3.6),
  * or stuck in a print that stopped. `stopped`: red for 2 days, so it waits for Retry. */
 /** `code`: the page's red code; `PROOF_…` (D215) is a release waiting for the courier's status. */
 export interface WaitingPage { id: string; name: string; kind: PageKind; state: 'red' | 'question' | 'working'; red: 'account' | 'check' | 'answer_lost' | 'wait' | null; code?: string | null; reason: string; since: string | null; older: number | null; stopped: boolean }
 /** Point 37: a batch made more than two minutes ago that the page never acknowledged handing to the browser's print. */
 /** D212, paper watch on only: `paper`, what the printer said of a batch handed to the print (null: never handed); `auto`,
- * whether the office PC's page may print it again by itself. */
-export interface UnackedBatch { id: string; count: number; printedAt: string; first: number | null; last: number | null; paper?: { state: string; note: string } | null; auto?: boolean }
+ * whether the office PC's page may print it again by itself; `agent` (D239), the office print agent has it: Print now takes it
+ * back first, and the server refuses once it is at the printer. */
+export interface UnackedBatch { agent?: boolean; id: string; count: number; printedAt: string; first: number | null; last: number | null; paper?: { state: string; note: string } | null; auto?: boolean }
 export interface PrintScreenProps {
   buffer?: { minutes: number; numbers: number[] }
   rows: PreviewRow[]; leftOut: string[]; unprinted: number; truncated: boolean; oldest: number | null; batches: PrintBatch[]; error?: string; auto?: AutoPrint | null
@@ -157,7 +159,8 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
   return <section className="h-full overflow-auto px-3 py-4 md:px-8 md:py-6">
     <h1 className="text-[26px] font-medium tracking-[-0.025em]">Print slips</h1>
     <p className="mt-2 max-w-2xl text-[13px] text-ink-soft">Every open paid order without a slip yet, marked PACK, HOLD, CLUB or CLUB + HOLD by the packing-list rules. Print opens the browser&apos;s print dialog here with one slip per order, records them, and marks the PACK and CLUB orders In progress in Shopify. Click again later and only new orders print.</p>
-    {auto && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">Auto print on: this page re-reads the orders every {AUTO_EVERY_MS / 60_000} minutes and prints new slips here until 4:30 PM IST. Last read {auto.readAt} IST{auto.due ? '' : ', paused until tomorrow morning'}.</p>}
+    {auto?.agent && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{AGENT_PRINTS}</p>}
+    {auto && !auto.agent && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">Auto print on: this page re-reads the orders every {AUTO_EVERY_MS / 60_000} minutes and prints new slips here until 4:30 PM IST. Last read {auto.readAt} IST{auto.due ? '' : ', paused until tomorrow morning'}.</p>}
     {buffer && <p role="status" className="mt-2 text-[13px]">{plural(buffer.numbers.length, 'order')} {buffer.numbers.length === 1 ? 'is' : 'are'} waiting for auto print ({buffer.minutes}-minute delay) — {buffer.numbers.join(', ')}.</p>}
     {note && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{note}</p>}
     {left > 0 && <p role="status" className="mt-4 rounded-panel bg-white p-4 text-[13px]">{plural(left, 'page')} left; printing them now.</p>}
@@ -167,7 +170,7 @@ export function PrintScreen({ rows, leftOut, unprinted, truncated, oldest, batch
         <span>{plural(batch.count, 'slip')}{batch.first !== null && ` · Qimati${batch.first}${batch.last !== batch.first ? ` to Qimati${batch.last}` : ''}`} · made {fmtWhen(batch.printedAt)} IST, {unrecorded.includes(batch.id) ? <b>{PRINTED_NOT_RECORDED}</b> : batch.paper ? batch.paper.note : 'never handed to the printer'}</span>
         <span className="flex flex-wrap gap-2">
           {batch.paper && <button type="button" className={`${pill} bg-chip text-ink`} disabled={busy === batch.id} onClick={() => act(batch.id, () => paperCameOut(batch.id))}>Paper came out</button>}
-          <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle' || AT_PRINTER.has(batch.paper?.state ?? '')} onClick={() => printBatch(batch.id)}>Print now</button>
+          <button type="button" className={`${pill} bg-ink text-white`} disabled={stage !== 'idle' || (AT_PRINTER.has(batch.paper?.state ?? '') && !(batch.agent && batch.paper?.state === 'waiting'))} onClick={() => printBatch(batch.id)}>Print now</button>
         </span>
         {messages[batch.id] && <p role="status" className="w-full text-ink">{messages[batch.id]}</p>}
       </li>)}</ul>

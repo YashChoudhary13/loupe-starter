@@ -6,7 +6,7 @@ import type { SlipBatchRow } from '@/lib/slips/types'
 const m = vi.hoisted(() => ({
   loadBatch: vi.fn(), loadRowsByNumbers: vi.fn(), rowsOf: vi.fn(), loadRowByNumber: vi.fn(), waitingOrders: vi.fn(), slipPaper: vi.fn(),
   readOrders: vi.fn(), reportProgress: vi.fn(), setProgress: vi.fn(), record: vi.fn(), recordLeftOut: vi.fn(),
-  paperWatchOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
+  paperWatchOn: vi.fn(), agentPrintOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
 }))
 vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
