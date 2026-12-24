@@ -27,6 +27,36 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-24 — D239: new slips print through the office PC's print agent (branch claude/agent-print, NOT released)
+
+**Goal this session:** replace the office PC's `?auto` Chrome window: Loupe makes each batch a PDF, the print relay hands it to the office PC's print agent, the paper watch confirms.
+
+**Built:**
+- `AUTO_PRINT_VIA=chrome|agent` (`env.ts`, `agentPrintOn`), default `chrome`: nothing changes until the owner sets it.
+- `api/cron/agent-print` every minute → `slips/agent-print.ts` (the job), `agent-live.ts` (its wiring), `agent-store.ts` (job ids, the one-run lock, taking a batch back), `pdf.ts` (headless Chrome, split at about 40 pages).
+- `slips/live-print.ts`, `reprint-batch.ts` → the bodies of the two slip routes, now shared with the job.
+- `slips/paper-watch.ts` → an agent batch is on paper when the printer's word covers every one of its PDFs.
+- `scripts/print-sample-slips.ts` → one made-up batch through the whole way, for the ruler and the scanner gun.
+- Relay, its own repo, branch `claude/loupe-auto-print`: `POST /agent/auto-print`, `/system/auto-print`, Loupe's own job ids with a page check, `retry`, `cancel`, settings checked at the door, IPv6.
+
+**Verified:**
+- End to end on the Mac: Loupe's job, the real relay, real Chrome 159 and a pretend office PC. 45 made-up orders became PDFs of 40 and 16 pages, a first try that failed was retried under the same job, and the batch was marked only
+  after both PDFs were reported printed. Every page keeps at least 5.1 mm white at the top; no scripts, open actions or attachments; settings exactly as agreed.
+- A job taken back while the PC had already begun: the relay first said Cancelled, then the PC said Sent to printer; Loupe waits for the PC's answer.
+- The owner's list of cases, each a test (`tests/agent-*.test.ts`): PC silent, off, not ready, paused; late switch-on; hold list at 4:30; 70 pages; send timeout; relay down mid-batch; power cut; page mismatch; a person pressing Print; both switch values.
+- An independent review found 10 real faults (slips printed twice after a split batch or a late cancel, couriers booked while no PDF could be made); each is fixed, with a test wherever one could show it.
+- Whole suite: 3461 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean. The relay's three test files pass.
+
+**Not finished / known broken:**
+- Nothing is pushed, deployed or installed. Server 3 has no Chrome and no `pdftotext`; both are needed before `agent`.
+- Never on real paper: the sample batch, the ruler and the gun are the owner's next step.
+- The office PC's agent was not read, only its notes: that it answers every cancel, and says `ambiguous` 0 only when nothing reached Windows, is taken from them.
+- The relay does not log requests, so whether the office PC has begun to post its switch can only be seen after the relay deploy.
+
+**Surprises:** the `?auto` page also printed the 10:30 and 15:15 courier checks, so they moved too. A long slip's second page started at the paper's very edge; in the PDF it keeps 5 mm.
+
+**Next session should start with:** the going-live steps, one by one with the owner, relay first.
+
 ## 2026-12-24 — 131 drafts made live at 10:30 IST, and a publish bug found (no code change)
 
 **Goal this session:** every product Shopify showed as DRAFT goes live at 10:30 IST, on the owner's request.

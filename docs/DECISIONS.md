@@ -6117,3 +6117,26 @@ does not belong in the other three.
 - **What counts as adjustable among the kadas already in the shop:** open-ended cuffs and wire coils, 116 of 830, read from the photographs (`scripts/kada-adjustable.sql`; 57 of them are in Loupe). It is the meaning the
   word already has on open rings. Their "(Regular)" becomes "(Adjustable)", because Loupe writes the choice into the name. Elastic resin pieces and hinged bangles keep their size until the owner says otherwise.
 - Order: app, `scripts/kada-adjustable.sql`, the shop's data, then the theme. A rollback to D237 is safe with the row in place: that app treats it as any sub-category and only leaves the fit out.
+
+### D239 — New slips print through the office PC's print agent, not through a Chrome window (2026-12-24)
+
+**The owner, 24 Dec:** replace the office PC's `?auto` window. It stops when somebody closes it, needs a reload after every release and signs out after 12 hours. The way is Loupe, PDF, print relay, the
+office PC's print agent, the Brother, the paper watch (D212), and only then the marks. Built behind `AUTO_PRINT_VIA`, `chrome` until the owner says otherwise.
+- **One switch, read in one place** (`agentPrintOn`): `agent` counts only with the relay and `PAPER_WATCH` on, because without the watch nothing could say what printed. On `agent` the `?auto` page has no work and the
+  server refuses every door it prints through, so a window left open from before cannot print either. The buttons are unchanged.
+- **A job every minute** (`/api/cron/agent-print`, `lib/slips/agent-print.ts`) does the page's work with the page's code: `printLive` and `reprintBatch` are the two routes' bodies, moved out so both callers share them. It
+  looks for new work every 3 minutes as the page did, and reports to the relay every minute. The page's guard was in the browser, so the job has its own (`flow_lock`, key `agent_print:run`).
+- **Two gates.** New work and a courier's check: the PC's word is at most 30 s old, on, printer ready, not paused, asked again right before a courier is booked. The hold list, and slips already made: the same without `on`,
+  unless a person switched it off, because the switch goes off by itself at 4:30 pm, the moment the hold list is due. Loupe's own 4:30 pm stop is not asked: a click for late orders would do nothing.
+- **The courier checks of 10:30 and 15:15 (D215) move too.** The `?auto` page printed them, and nothing else would.
+- **PDF** (`lib/slips/pdf.ts`): headless Chrome on the server, then `pdftotext` reads it back. Each slip carries its order's name in white 6 px type, so the PDF itself says which orders it holds and where each begins: one
+  missing and nothing is sent. Over 40 pages it is split between orders. PDF only: 5 mm stay white at the top and bottom of every page (a long slip's second page used to start at the paper's edge).
+- **Never twice.** Loupe chooses each relay job's id and stores it (`order_flow_state`, `agent_print:<batch>`, no migration) before it is sent; the relay keeps one job per id. A send with no answer is looked up by that id.
+- **Printed is the printer's word on every PDF of the batch**, matched on the file name Windows gives the job (`documents\<job id>.pdf`). The agent's Failed with nothing at Windows is tried again by itself, three times,
+  as a new hand-off of the same job, unless the printer said a word about it. Everything else (a power cut, another page count, a refused or expired PDF, no word from the printer) waits for a person: an agent batch is never `missing`.
+- **Print now takes the batch back first** and waits, up to about 24 seconds, until the office PC itself has answered: the relay's "Cancelled" is only the relay's word, and the PC may have started. If it had, nothing prints. If it does not
+  answer, the first press says so and the second prints. Orders whose PDF the printer said came out are left out. The same happens to a waiting batch when the switch goes back to `chrome`.
+- **No new batch while slips already made cannot reach the office PC** (no PDF can be made, or the relay takes none): each new batch books couriers.
+- The hold list and a courier's check count as printed only once Windows has them.
+- Paper that comes out by the other way after all (a late browser print, or a late PDF) puts the batch on paper too.
+- Way back: `AUTO_PRINT_VIA=chrome`, restart, reload the office window.

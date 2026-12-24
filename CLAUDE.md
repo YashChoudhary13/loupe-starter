@@ -123,6 +123,8 @@ orders In progress in Shopify (`fulfillmentOrderReportProgress`). The second pla
 A slip with a booked number prints with its courier label or waits red (D225). Mizoram, Assam and Nagaland go by Delhivery only (D226).
 A parcel photographed in a TRACKING window on its booked number counts as taken: the 10-minute job fulfils it without the courier's scan (D229).
 A photograph whose order number cannot be read is matched by phone number, PIN code and name; at 23:55 the team is told what was not picked up (D230).
+**Who prints new slips by themselves (D239):** `AUTO_PRINT_VIA=chrome` = the office PC's `?auto` window; `agent` = the minute job `/api/cron/agent-print` makes each batch a PDF
+(Chrome and `poppler-utils` on the server) and the office PC's print agent prints it through the print relay. Never both: on `agent` every `?auto` door is refused. A new batch needs the PC's word (30 s old at most, on, ready, not paused).
 **Special customers** (`/dispatch/customers`, D227, D230) lists and edits the customers with special cases: their own courier (a `Courier:` tag on the
 Shopify profile), the saved address for an order that has none (`Address:Saved`), and a packing note printed on every slip (`loupe.packing_note`).
 
