@@ -27,6 +27,21 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-24 — 131 drafts made live at 10:30 IST, and a publish bug found (no code change)
+
+**Goal this session:** every product Shopify showed as DRAFT goes live at 10:30 IST, on the owner's request.
+
+**Built:** nothing in the app. One-off scripts on server 3 in `~/loupe/shared/publish-receipts-2026-12-24`, through `publishDraftForOperator`.
+
+**Verified:** 119 products live 10:30:08 to 10:31:56 and 12 kadas at 10:32:40; all 131 read back ACTIVE with stock, picture and store page; Shopify has 0 drafts left. Kada sizes were read from the photographs (BK843, BK844 Regular; BK845 to BK854 Adjustable).
+
+**Not finished / known broken:**
+- `mark_draft_published()` fails for every product with colours AND sizes (`variant_kind = 'colour_size'`): the `colour_usage` insert meets the same colour once per size, "ON CONFLICT DO UPDATE command cannot affect row a second time". The product goes live, Loupe does not mark it published. 20 products are in that state: RS595 (failed), RS407, RS408, RS490 to RS492, RS579 to RS583, RS630 to RS632, RS636, RS661, ER1039, ER1163, BK576, MJ001.
+
+**Surprises:** `scripts/publish-category-at.ts` goes by Loupe's status only, so it would also have sent archived and already live products. Check Shopify's status first.
+
+**Next session should start with:** a migration that inserts each colour once in `mark_draft_published()`, then marking the 20 products again.
+
 ## 2026-12-23 — D238: a kada can be Adjustable instead of a size (branch claude/kada-adjustable, released on the owner's yes)
 
 **Goal this session:** a fourth size choice, Adjustable, for kadas in Loupe, and the Adjustable / Non-adjustable filter on the shop's Kada Bracelets page.
