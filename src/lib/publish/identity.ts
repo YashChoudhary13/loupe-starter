@@ -64,6 +64,22 @@ export function renderTitle(
   return suffix ? `${base} ${suffix}` : base
 }
 
+/** D240: a matte piece says so last in its name, after a size or any other title ending. */
+export const MATTE_ENDING = '(Matte Finish)'
+
+export function isMatte(titleSuffix: string): boolean {
+  return titleSuffix.toLowerCase().includes(MATTE_ENDING.toLowerCase())
+}
+
+/** The title ending without the finish: the part a size or sub-category chip writes. */
+export function withoutFinish(titleSuffix: string): string {
+  return titleSuffix.replace(/\s*\(matte finish\)/gi, '').trim()
+}
+
+export function withFinish(titleSuffix: string, matte: boolean): string {
+  return `${withoutFinish(titleSuffix)} ${matte ? MATTE_ENDING : ''}`.trim()
+}
+
 /**
  * The Shopify handle, derived from the title.
  *

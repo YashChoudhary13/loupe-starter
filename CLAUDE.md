@@ -222,6 +222,7 @@ A custom material is not a store tag and is never written as one.
 title and description together — Shopify's `SEOInput` replaces the whole object.
 
 Titles take an **optional free-text suffix**: `(Adjustable)`, `(Huggies)`, `(Single Piece)`, `(Light Rose gold)`. Title is *not* purely category + number.
+**D240:** the optional chip **Finish: Matte** writes `(Matte Finish)` into that suffix, always last: `(Small) (Matte Finish)`. No column of its own: the words are the record.
 
 `product_type` is currently `jewelery` / `Jewelery` / blank. Write `Jewellery` consistently on new products.
 

@@ -21,6 +21,7 @@ import {
   defaultDescriptionText,
   DESCRIPTION_OVERRIDE_MAX_LENGTH,
 } from '@/lib/publish/description'
+import { isMatte, MATTE_ENDING, withFinish, withoutFinish } from '@/lib/publish/identity'
 import { KADA_SIZES, pickedSizes } from '@/lib/publish/kada-size'
 import { ascendingVariants } from '@/lib/publish/variant-order'
 import { variantSkus, type SkuScheme } from '@/lib/publish/variant-sku'
@@ -195,10 +196,12 @@ export function DraftEditor(props: DraftEditorProps) {
   /** D236: a kada's sub-category is its size; one chip stands for several sizes. */
   const sized = Boolean(category?.subcategories.some((option) => option.bySizes))
   const sizeSuggestions = sized ? KADA_SIZES : RING_SIZE_SUGGESTIONS
+  const matte = isMatte(form.titleSuffix)
+  const endingWithoutFinish = withoutFinish(form.titleSuffix)
   /** D183: the title ending is still the one a sub-category chip wrote (or empty), so a chip may rewrite it. */
   const suffixIsChips =
-    !form.titleSuffix.trim() ||
-    Boolean(category?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
+    !endingWithoutFinish ||
+    Boolean(category?.subcategories.some((option) => `(${option.titleLabel})` === endingWithoutFinish))
   const totalVariantStock = form.variants.reduce((sum, variant) => {
     const stock = Number.parseInt(variant.stock.trim() || '0', 10)
     return sum + (Number.isFinite(stock) && stock > 0 ? stock : 0)
@@ -322,7 +325,7 @@ export function DraftEditor(props: DraftEditorProps) {
     onChange({
       ...(s.pricePaise !== null && s.pricePaise > 0 ? { price: rupeesText(s.pricePaise) } : {}),
       ...(material ? { materialId: material.id, customMaterial: '' } : {}),
-      ...(s.titleSuffix !== null ? { titleSuffix: s.titleSuffix } : {}),
+      ...(s.titleSuffix !== null ? { titleSuffix: withFinish(s.titleSuffix, matte || isMatte(s.titleSuffix)) } : {}),
       // D236: "(Small)" on the old kada picks the Small chip.
       ...(suggestedSize ? { subcategoryId: suggestedSize.id } : {}),
       ...(colourKind
@@ -849,7 +852,7 @@ export function DraftEditor(props: DraftEditorProps) {
                   onClick={() => {
                     onChange({
                       subcategoryId: option.id,
-                      ...(suffixIsChips ? { titleSuffix: option.titleLabel ? `(${option.titleLabel})` : '' } : {}),
+                      ...(suffixIsChips ? { titleSuffix: withFinish(option.titleLabel ? `(${option.titleLabel})` : '', matte) } : {}),
                     })
                     // D236: several sizes need a stock method that holds them; one size does not. Colours stay.
                     if (option.bySizes) {
@@ -942,6 +945,20 @@ export function DraftEditor(props: DraftEditorProps) {
             </p>
           ) : null}
         </Disclosure>
+
+        {/* D240: optional, off unless somebody presses it. A category with its own choices (bags) has no finish. */}
+        {!choices || matte ? (
+          <Field label="Finish (optional)">
+            <Chip
+              selected={matte}
+              disabled={readOnly}
+              title={`Title ends ${MATTE_ENDING}`}
+              onClick={() => onChange({ titleSuffix: withFinish(form.titleSuffix, !matte) })}
+            >
+              Matte
+            </Chip>
+          </Field>
+        ) : null}
 
         <Disclosure
           label="Description"
@@ -1595,7 +1612,7 @@ export function categorySwitch(
   from: CategoryOption | null,
   to: CategoryOption,
 ): Partial<EditorForm> {
-  const chipSuffix = Boolean(from?.subcategories.some((option) => `(${option.titleLabel})` === form.titleSuffix.trim()))
+  const chipSuffix = Boolean(from?.subcategories.some((option) => `(${option.titleLabel})` === withoutFinish(form.titleSuffix)))
   const typed = form.customMaterial.trim()
   const oldCategorys = Boolean(typed) && (typed === from?.defaultMaterial || Boolean(from?.materialChoices?.includes(typed)))
   const fits = to.materialChoices
@@ -1605,7 +1622,8 @@ export function categorySwitch(
   const empty = !form.materialId && !typed
   return {
     subcategoryId: null,
-    ...(chipSuffix ? { titleSuffix: '' } : {}),
+    // D240: the finish belongs to the piece, not to the category.
+    ...(chipSuffix ? { titleSuffix: withFinish('', isMatte(form.titleSuffix)) } : {}),
     ...(!fits || (empty && fill) ? { materialId: null, customMaterial: fill } : {}),
   }
 }
