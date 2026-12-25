@@ -27,6 +27,21 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-25 — D240: an optional Matte chip on the listing screen (branch claude/matte-finish, released on the owner's yes)
+
+**Goal this session:** whoever lists a matte piece presses Matte and the name ends "(Matte Finish)"; nobody else is asked.
+
+**Built:**
+- `publish/identity.ts` → `isMatte`, `withoutFinish`, `withFinish`. `DraftEditor.tsx` → the chip; the size chips, the category switch and Claude's restock suggestion keep the finish.
+
+**Verified:**
+- `tests/matte-finish.test.ts` (10). `publish-identity` and `console-preview` against the local copy's database: 26 passed, 1 failed on the older wording of a hint (D101), not touched here.
+- The local copy (loupe-twin), clicked through: Small, Matte, then Regular gives "(Regular) (Matte Finish)"; Matte off gives "(Regular)"; saved and reopened as `Bracelet Kada 363 (Regular) (Matte Finish)`, handle `bracelet-kada-363-regular-matte-finish`; the next photograph starts with Matte off.
+- Whole suite: 3389 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as `main` (no database or credentials here); tsc, eslint and the production build clean.
+- NOT run: a push to Shopify. The local copy's pretend Shopify does not know `shop.metafield` (the GST switch, D211), so every push fails there.
+
+**Next session should start with:** after release, read the name of the first real matte piece back from Shopify. Undo: `scripts/rollback.sh 0c5390f`; no data to undo.
+
 ## 2026-12-23 — D238: a kada can be Adjustable instead of a size (branch claude/kada-adjustable, released on the owner's yes)
 
 **Goal this session:** a fourth size choice, Adjustable, for kadas in Loupe, and the Adjustable / Non-adjustable filter on the shop's Kada Bracelets page.

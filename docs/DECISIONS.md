@@ -6117,3 +6117,13 @@ does not belong in the other three.
 - **What counts as adjustable among the kadas already in the shop:** open-ended cuffs and wire coils, 116 of 830, read from the photographs (`scripts/kada-adjustable.sql`; 57 of them are in Loupe). It is the meaning the
   word already has on open rings. Their "(Regular)" becomes "(Adjustable)", because Loupe writes the choice into the name. Elastic resin pieces and hinged bangles keep their size until the owner says otherwise.
 - Order: app, `scripts/kada-adjustable.sql`, the shop's data, then the theme. A rollback to D237 is safe with the row in place: that app treats it as any sub-category and only leaves the fit out.
+
+### D240 — An optional Matte chip writes "(Matte Finish)" into the name (2026-12-25)
+
+**The owner, 25 Dec:** whoever lists a product can choose the finish; a matte piece gets the ending "(Matte Finish)". Not mandatory, because matte pieces are rare.
+- **One chip, off by default, never asked for.** "Finish (optional): Matte" under the material. It blocks nothing and is not carried to the next product.
+- **The title suffix is the record**, so there is no column and no migration: the chip is on when the suffix holds the words, also when somebody typed them. A finish the shop must filter on would need its own tag or metafield.
+- **The finish stands last and belongs to the piece.** The size and sub-category chips rewrite only the part before it, and a change of category drops the size but keeps the finish.
+- Not shown for a category with its own choices (Jaipur Bags). Two old earrings say "(Matte Polish)" and were left alone.
+- The standard description is unchanged: its last bullet still says "added protection and shine".
+- D239 is taken by the unreleased branch `claude/agent-print`.
