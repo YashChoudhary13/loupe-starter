@@ -10,6 +10,9 @@ export class RelayError extends Error { constructor(message: string, readonly st
 export const relayConfigured = (): boolean => Boolean(serverEnv.printRelayUrl && serverEnv.printRelayToken)
 /** D212: the paper watch counts only with the relay to read it from; either missing = off, every path as before. */
 export const paperWatchOn = (): boolean => serverEnv.paperWatch === true && relayConfigured()
+/** D239: new slips print through the office PC's print agent. One answer for the ?auto page, its routes and the timed job, so
+ * the two never both print. Without the paper watch nothing could say what printed, so the Chrome window stays in charge. */
+export const agentPrintOn = (): boolean => serverEnv.autoPrintVia === 'agent' && paperWatchOn()
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   if (!relayConfigured()) throw new RelayError('Office printing is not set up on this server.', 501)
@@ -33,8 +36,39 @@ export async function relaySend(input: { filename: string; body: string | Uint8A
   return (await response.json()) as { id: string }
 }
 
-export async function relayJob(id: string): Promise<{ id: string; status: string; message: string; pages: number | null }> {
-  return (await (await call(`/system/jobs/${encodeURIComponent(id)}`)).json()) as { id: string; status: string; message: string; pages: number | null }
+/** A job as the relay last heard of it. `ambiguous`: Windows may have it, so it may have printed; `expect_pages`: what Loupe
+ * said it has, `pages` what the desktop counted (0: it never opened it); `retrying`: a retry waits for the desktop;
+ * `cancelling`: it was taken back and the desktop has not answered yet, so it may have started on it. */
+export interface RelayJob { id: string; status: string; message: string; pages: number | null; expect_pages?: number; ambiguous?: number; expired?: number; retrying?: boolean; cancelling?: boolean }
+export async function relayJob(id: string): Promise<RelayJob> {
+  return (await (await call(`/system/jobs/${encodeURIComponent(id)}`)).json()) as RelayJob
+}
+
+/** D239: the settings the office PC accepts for a page of slips, and nothing else: one bad submission stops its whole loop. */
+const PAPER_SETTINGS = { printer: 'office', copies: '1', paper: 'A4', orientation: 'auto', fit: 'false', duplex: 'simplex' }
+/** D239: one PDF of slips under an id Loupe chose and stored first. The relay keeps one job per id, so the same id sent again
+ * is the same job, and prints it only if the desktop counts `pages` pages. */
+export async function relaySendPdf(input: { id: string; filename: string; body: Uint8Array; pages: number; uploader: string }): Promise<void> {
+  const query = new URLSearchParams({ filename: input.filename, uploader: input.uploader, ...PAPER_SETTINGS, id: input.id, expect_pages: String(input.pages) })
+  const response = await call(`/system/jobs?${query}`, { method: 'POST', body: new Blob([input.body as BlobPart]), headers: { 'content-type': 'application/octet-stream' }, signal: AbortSignal.timeout(60_000) })
+  const answer = (await response.json().catch(() => null)) as { id?: unknown } | null
+  if (answer?.id !== input.id) throw new RelayError('The office print relay answered for another job.', 409)
+}
+/** The desktop's own retry of a job that never reached Windows; refused (409) for any other. */
+export const relayRetry = async (id: string): Promise<void> => { await call(`/system/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }) }
+/** Takes back a job the desktop has not started; refused (409) once it has. */
+export const relayCancel = async (id: string): Promise<void> => { await call(`/system/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }) }
+
+/** What the office PC's switch last said (`by`: a person's click, or the clock's default), and how long ago by the relay's clock. */
+export interface PcWord { on: boolean; by: 'person' | 'clock'; ready: boolean; paused: boolean; age: number }
+/** What the office PC's switch shows of Loupe. `message`: at most 160 characters, no customer details. */
+export interface AgentStatus { active: boolean; state: 'idle' | 'printing' | 'problem'; message: string; waiting: number; last_batch: { slips: number; at: number } | null }
+/** Tells the relay how Loupe is doing and reads the PC's word in the same call; null while the PC has never spoken. */
+export async function relayAutoPrint(status: AgentStatus): Promise<PcWord | null> {
+  const answer = (await (await call('/system/auto-print', { method: 'POST', body: JSON.stringify(status), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8_000) })).json().catch(() => null)) as { word?: { on?: unknown; by?: unknown; paused?: unknown; printer?: { ready?: unknown } } | null; age_seconds?: unknown } | null
+  const word = answer?.word
+  if (!word || typeof answer?.age_seconds !== 'number') return null
+  return { on: word.on === true, by: word.by === 'person' ? 'person' : 'clock', ready: word.printer?.ready === true, paused: word.paused !== false, age: answer.age_seconds }
 }
 
 /** D212: one line per Windows print job the office PC's watcher reported (the relay keeps the latest line of each job). */

@@ -70,6 +70,16 @@ export const serverEnv = {
   get paperWatch(): boolean {
     return process.env.PAPER_WATCH === 'on'
   },
+  /** D239: who prints new slips by themselves. `agent` only for exactly that word: the timed job makes a PDF and the office
+   * PC's print agent prints it; anything else = the office PC's Chrome window (?auto), as before. Read it through
+   * `agentPrintOn`, which also asks for the relay and the paper watch. */
+  get autoPrintVia(): 'chrome' | 'agent' {
+    return (process.env.AUTO_PRINT_VIA ?? '').trim() === 'agent' ? 'agent' : 'chrome'
+  },
+  /** D239: the browser that turns a slip page into a PDF. */
+  get chromeBin(): string {
+    return (process.env.CHROME_BIN ?? '').trim() || 'google-chrome-stable'
+  },
   /** Additional active app_users account for the Change a parcel panel only. */
   get parcelOperatorId(): string | null {
     return process.env.PARCEL_OPERATOR_ID?.trim() || null

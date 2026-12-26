@@ -8,6 +8,9 @@ import type { SlipRow } from './types'
 export const AUTO_EVERY_MS = 3 * 60_000
 export const CUTOFF_IST = 16 * 60 + 30
 
+/** D239, AUTO_PRINT_VIA=agent: said by the ?auto page and by every door that page prints through. */
+export const AGENT_PRINTS = 'The office print agent prints new slips now, so this window prints nothing by itself. The buttons still work.'
+
 /** Minutes since midnight in Asia/Kolkata. */
 export function istMinutes(now = new Date()): number {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now)

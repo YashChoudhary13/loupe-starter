@@ -42,6 +42,52 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Next session should start with:** after release, read the name of the first real matte piece back from Shopify. Undo: `scripts/rollback.sh 0c5390f`; no data to undo.
 
+## 2026-12-24 — D239: new slips print through the office PC's print agent (branch claude/agent-print; merged with D240 on 26 Dec, released with the switch on `chrome`)
+
+**Goal this session:** replace the office PC's `?auto` Chrome window: Loupe makes each batch a PDF, the print relay hands it to the office PC's print agent, the paper watch confirms.
+
+**Built:**
+- `AUTO_PRINT_VIA=chrome|agent` (`env.ts`, `agentPrintOn`), default `chrome`: nothing changes until the owner sets it.
+- `api/cron/agent-print` every minute → `slips/agent-print.ts` (the job), `agent-live.ts` (its wiring), `agent-store.ts` (job ids, the one-run lock, taking a batch back), `pdf.ts` (headless Chrome, split at about 40 pages).
+- `slips/live-print.ts`, `reprint-batch.ts` → the bodies of the two slip routes, now shared with the job.
+- `slips/paper-watch.ts` → an agent batch is on paper when the printer's word covers every one of its PDFs.
+- `scripts/print-sample-slips.ts` → one made-up batch through the whole way, for the ruler and the scanner gun.
+- Relay, its own repo, branch `claude/loupe-auto-print`: `POST /agent/auto-print`, `/system/auto-print`, Loupe's own job ids with a page check, `retry`, `cancel`, settings checked at the door, IPv6.
+
+**Verified:**
+- End to end on the Mac: Loupe's job, the real relay, real Chrome 159 and a pretend office PC. 45 made-up orders became PDFs of 40 and 16 pages, a first try that failed was retried under the same job, and the batch was marked only
+  after both PDFs were reported printed. Every page keeps at least 5.1 mm white at the top; no scripts, open actions or attachments; settings exactly as agreed.
+- A job taken back while the PC had already begun: the relay first said Cancelled, then the PC said Sent to printer; Loupe waits for the PC's answer.
+- The owner's list of cases, each a test (`tests/agent-*.test.ts`): PC silent, off, not ready, paused; late switch-on; hold list at 4:30; 70 pages; send timeout; relay down mid-batch; power cut; page mismatch; a person pressing Print; both switch values.
+- An independent review found 10 real faults (slips printed twice after a split batch or a late cancel, couriers booked while no PDF could be made); each is fixed, with a test wherever one could show it.
+- Whole suite: 3461 passed, 2 failed (the webhook HMAC pair), the same 23 failing files (no database or credentials here); tsc, eslint and the production build clean. The relay's three test files pass.
+
+**Not finished / known broken:**
+- `AUTO_PRINT_VIA` is not set, so slips still print through the office window. The relay is live since 25 Dec; Chrome 159, `pdftotext` and the fonts are on server 3 since 26 Dec, tried there with this code's own flags.
+- No `AAAA` record for the relay: server 3 cannot reach it over IPv6 (25 Dec), and nothing here needs it.
+- Never on real paper: the sample batch, the ruler and the gun are the owner's next step.
+- The office PC's agent was not read, only its notes: that it answers every cancel, and says `ambiguous` 0 only when nothing reached Windows, is taken from them.
+- The office PC posts its switch since its restart on 25 Dec; `/system/auto-print` shows it.
+
+**Surprises:** the `?auto` page also printed the 10:30 and 15:15 courier checks, so they moved too. A long slip's second page started at the paper's very edge; in the PDF it keeps 5 mm.
+
+**Next session should start with:** `scripts/cron-install.sh` on server 3, then the paper sample, then `AUTO_PRINT_VIA=agent` on a quiet morning.
+
+## 2026-12-24 — 131 drafts made live at 10:30 IST, and a publish bug found (no code change)
+
+**Goal this session:** every product Shopify showed as DRAFT goes live at 10:30 IST, on the owner's request.
+
+**Built:** nothing in the app. One-off scripts on server 3 in `~/loupe/shared/publish-receipts-2026-12-24`, through `publishDraftForOperator`.
+
+**Verified:** 119 products live 10:30:08 to 10:31:56 and 12 kadas at 10:32:40; all 131 read back ACTIVE with stock, picture and store page; Shopify has 0 drafts left. Kada sizes were read from the photographs (BK843, BK844 Regular; BK845 to BK854 Adjustable).
+
+**Not finished / known broken:**
+- `mark_draft_published()` fails for every product with colours AND sizes (`variant_kind = 'colour_size'`): the `colour_usage` insert meets the same colour once per size, "ON CONFLICT DO UPDATE command cannot affect row a second time". The product goes live, Loupe does not mark it published. 20 products are in that state: RS595 (failed), RS407, RS408, RS490 to RS492, RS579 to RS583, RS630 to RS632, RS636, RS661, ER1039, ER1163, BK576, MJ001.
+
+**Surprises:** `scripts/publish-category-at.ts` goes by Loupe's status only, so it would also have sent archived and already live products. Check Shopify's status first.
+
+**Next session should start with:** a migration that inserts each colour once in `mark_draft_published()`, then marking the 20 products again.
+
 ## 2026-12-23 — D238: a kada can be Adjustable instead of a size (branch claude/kada-adjustable, released on the owner's yes)
 
 **Goal this session:** a fourth size choice, Adjustable, for kadas in Loupe, and the Adjustable / Non-adjustable filter on the shop's Kada Bracelets page.

@@ -13,8 +13,8 @@ import { city, name, num, showPhone, units } from '@/lib/slips/plan'
 import { select } from '@/lib/slips/print'
 import { autoDue, firstSlips, istClock, istMinutes } from '@/lib/slips/auto'
 import { listBatches, printedOrderIds, unackedBatches } from '@/lib/slips/store'
-import { paperWatchOn } from '@/lib/print-relay/client'
-import { livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
+import { agentPrintOn, paperWatchOn } from '@/lib/print-relay/client'
+import { agentHand, livePaperDeps, mayReprint, reconcilePaper } from '@/lib/slips/paper-watch'
 import { AT_PRINTER, type SlipBatchRow } from '@/lib/slips/types'
 import { PrintScreen, type PreviewRow, type PrintBatch, type UnackedBatch, type WaitingPage } from '@/components/slips/PrintScreen'
 import { ParcelActions } from '@/components/dispatch/ParcelActions'
@@ -25,8 +25,8 @@ const numbersOf = (batch: SlipBatchRow) => batch.pages?.length ? batch.pages.map
 export const dynamic = 'force-dynamic'
 
 export default async function PrintSlipsPage({ searchParams }: { searchParams: Promise<{ auto?: string | string[] }> }) {
-  const now = new Date(), minutes = serverEnv.printBufferMin
-  const auto = (await searchParams).auto !== undefined ? { due: autoDue(istMinutes(now)), readAt: istClock(now) } : null // ?auto: print new orders as they come, the server's clock decides (lib/slips/auto.ts)
+  const now = new Date(), minutes = serverEnv.printBufferMin, agent = agentPrintOn() // D239: the timed job prints, this page nothing by itself
+  const auto = (await searchParams).auto !== undefined ? { due: !agent && autoDue(istMinutes(now)), readAt: istClock(now), ...(agent ? { agent } : {}) } : null // ?auto: print new orders as they come, the server's clock decides (lib/slips/auto.ts)
   const problems: string[] = []
   let rows: PreviewRow[] = [], leftOut: string[] = [], unprinted = 0, truncated = false, oldest: number | null = null, batches: PrintBatch[] = [], waiting: WaitingPage[] = [], due = 0
   let needAddress: string[] = [], pairs: string[][] = [], unacked: UnackedBatch[] = [], unackedMore = 0
@@ -44,9 +44,9 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   const operator = await currentOperator()
   const admin = operator?.role === 'admin'
   // The office PC's page prints the day's hold list by itself after 4:30 pm (D197, R4.6): the server says when its copy is due.
-  const holdDue = auto ? await holdListDueToday() : false
+  const holdDue = auto && !agent ? await holdListDueToday() : false
   // D215, AUTO_FULFIL on: a courier's last check before its pickup, printed by the same page when it has a line.
-  const checkDue = auto && !holdDue ? await courierCheckDueNow() : false
+  const checkDue = auto && !agent && !holdDue ? await courierCheckDueNow() : false
   // R6.8 (D200): a failed read only hides the button. D216: with DELHIVERY_PICKUP on Loupe books the pickup, so no button.
   const pickup = auto || serverEnv.delhiveryPickup ? null : await pickupToday(serverEnv.delhiveryBooking).catch(() => null)
   if (picked.status === 'fulfilled') {
@@ -71,7 +71,7 @@ export default async function PrintSlipsPage({ searchParams }: { searchParams: P
   if (notOnPaper.status === 'fulfilled') {
     unacked = notOnPaper.value.map(batch => { const numbers = numbersOf(batch); return { id: batch.id, count: batch.order_count, printedAt: batch.printed_at, first: numbers[0] ?? null, last: numbers.at(-1) ?? null,
     // D212: a batch handed to the print carries what the printer said, and whether the office PC may print it again by itself.
-    ...(watched ? { auto: mayReprint(batch, alive), paper: batch.handed_count || batch.paper ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
+    ...(watched ? { auto: !agent && mayReprint(batch, alive), ...(agentHand(batch) ? { agent: true } : {}), paper: batch.handed_count || batch.paper ? { state: batch.paper?.state ?? 'waiting', note: batch.paper?.note ?? 'Sent to the printer; Loupe has not heard from the printer yet.' } : null } : {}) } })
     unackedMore = Math.max(0, (notOnPaper.value.total ?? 0) - unacked.length)
   } else problems.push('The batches not yet on paper could not be read.')
   const numbers = picked.status === 'fulfilled' ? firstSlips(picked.value.rows, minutes, now).waiting : []

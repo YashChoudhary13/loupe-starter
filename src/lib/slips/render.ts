@@ -131,7 +131,7 @@ export function slip(row: SlipDocumentRow, order: SlipOrder | undefined): string
   // Design 2.4 point 11: an edit that only took pieces out says so on top.
   const removedOnly = kind === 'added' && !row.page?.detail.added?.length && !!row.page?.detail.removed?.length
   const top = kind === 'slip' ? '' : `<div class=topline>${bare ? `Order ID: ${esc(row.order_name)}&nbsp;&nbsp;&nbsp;` : ''}${esc(removedOnly ? 'Order edited, removed items' : TOP_LINE[kind])}</div>`
-  if (!order) return `<section class="slip PACK">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
+  if (!order) return `<section class="slip PACK" data-order="${esc(row.order_name)}">${top}<div class=mark>${strip(row.mark, row.strip, roll)}</div><header><div class=shop>QIMATI</div><div class=right>${orderBarcode(row.order_name)}<div>Order ${esc(row.order_name)}</div></div></header><p>Shopify could not return this order, so its slip could not be rendered. Open it in Shopify.</p></section>`
   // The customer's own standing note first (D230), then what they wrote on this order.
   const notes = [order.customerNote, order.note].map(note => (note ?? '').split(/\s+/).filter(Boolean).join(' ')).filter(Boolean)
   const printed = roll ? null : printedNumber(row.strip, row.page)

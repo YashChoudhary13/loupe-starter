@@ -6,7 +6,8 @@ import type { SlipBatchRow } from '@/lib/slips/types'
 const m = vi.hoisted(() => ({
   loadBatch: vi.fn(), loadRowsByNumbers: vi.fn(), rowsOf: vi.fn(), loadRowByNumber: vi.fn(), waitingOrders: vi.fn(), slipPaper: vi.fn(),
   readOrders: vi.fn(), reportProgress: vi.fn(), setProgress: vi.fn(), record: vi.fn(), recordLeftOut: vi.fn(),
-  paperWatchOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
+  paperWatchOn: vi.fn(), agentPrintOn: vi.fn(), ackBatch: vi.fn(), closeUnprintable: vi.fn(),
+  paperJobs: vi.fn(), confirmLive: vi.fn(),
 }))
 vi.mock('@/lib/flow/desk-check', () => ({ deskBlock: vi.fn(async () => null) }))
 vi.mock('server-only', () => ({}))
@@ -16,8 +17,9 @@ vi.mock('@/lib/shopify/slip-orders', () => ({ ...m, slipShopifyError: (error: Er
 vi.mock('@/lib/slips/store', () => m)
 vi.mock('@/lib/couriers', () => ({ couriers: () => ({ DTDC: {} }), canBook: () => true }))
 vi.mock('@/lib/print-relay/client', () => m)
+vi.mock('@/lib/slips/agent-store', () => ({ paperJobs: m.paperJobs, clearForPrint: async () => null, stopJobs: async () => true, withAgentJobs: async <T>(batches: T) => batches }))
 vi.mock('@/lib/slips/paper-watch', async original => ({
-  ...await original<typeof import('@/lib/slips/paper-watch')>(), livePaperDeps: () => ({}), reconcilePaper: async () => ({ alive: true }),
+  ...await original<typeof import('@/lib/slips/paper-watch')>(), livePaperDeps: () => ({}), reconcilePaper: async () => ({ alive: true }), confirmLive: m.confirmLive,
 }))
 import { GET as single } from '@/app/api/slips/order/[number]/route'
 import { GET as batch } from '@/app/api/slips/[batch]/route'
@@ -32,7 +34,7 @@ const own = order(1)
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('OWNER_CANCEL', 'guard')
-  m.waitingOrders.mockResolvedValue(new Set())
+  m.waitingOrders.mockResolvedValue(new Set()); m.paperJobs.mockResolvedValue([])
   m.slipPaper.mockResolvedValue('on')
   m.readOrders.mockResolvedValue([own])
   m.reportProgress.mockResolvedValue(undefined)
@@ -163,4 +165,20 @@ it('checks again between Shopify fulfilment orders on the same retry', async () 
   expect(m.reportProgress).toHaveBeenCalledOnce()
   expect(result).toEqual({ fixed: 0, failed: [] })
   expect(m.setProgress).not.toHaveBeenCalled()
+})
+
+it('D239, a batch the office PC printed in part: Print now prints only the slips that did not come out', async () => {
+  m.paperWatchOn.mockReturnValue(true)
+  const two = order(2), w = printWorld({ open: [own, two] })
+  seedRow(w, own, {}); seedRow(w, two, {})
+  const rows = [w.row(1), w.row(2)], page = (n: number) => ({ id: `p${n}`, order_id: rows[n - 1]!.order_id, order_number: n, kind: 'slip', detail: {}, booked_number: null, printed_at: T0.toISOString(), printed_mark: 'PACK' })
+  m.loadBatch.mockResolvedValue({ id, printed_at: T0.toISOString(), printed_by: 'Loupe auto print', acked_at: null, from_number: null, order_count: 2, rows: [], pages: [page(1), page(2)], paper: { state: 'unchecked', note: '', done: ['j1'] } } as unknown as SlipBatchRow)
+  m.rowsOf.mockResolvedValue(rows); m.readOrders.mockResolvedValue([own, two]); m.paperJobs.mockResolvedValue([{ id: 'j1', pages: 1, orders: [1] }])
+  const html = await (await batch(request, { params: Promise.resolve({ batch: id }) })).text()
+  expect(html).toContain('data-order="Qimati2"'); expect(html).not.toContain('data-order="Qimati1"')
+  expect(m.recordLeftOut).not.toHaveBeenCalled() // its paper exists: the confirmation marks it
+  // The other slip has a newer page waiting: nothing is left to print, and what came out is on paper.
+  m.waitingOrders.mockResolvedValue(new Set([two.id]))
+  expect((await batch(request, { params: Promise.resolve({ batch: id }) })).status).toBe(409)
+  expect(m.recordLeftOut).toHaveBeenCalledWith(id, [two.id]); expect(m.confirmLive).toHaveBeenCalledWith(id, 'desk', 'slips.paper', expect.anything()); expect(m.closeUnprintable).not.toHaveBeenCalled()
 })
