@@ -5,7 +5,7 @@
 **Goal:** the owner puts an L-shaped ruler beside a piece when photographing it; its size reaches the listing with no further step in Loupe.
 
 **Agreed with the owner, 2026-12-28:** a design comes as two photographs (plain, and with the ruler) or as the ruler one alone. Loupe pairs them itself.
-A size that cannot be read is left blank, never guessed. **Customers see nothing until about 30 real pieces, measured once with a caliper, agree; then category by category.**
+A size that cannot be read is left blank, never guessed. **Later the same day he dropped the caliper check and ordered the release with a size picture on the product: see D241 in DECISIONS.md, which overrides what follows.**
 
 **Shape:** the size belongs to the phone photograph (`agent_job_photos`). Every render, re-render and restock already points back to that row
 (`intake_files.agent_source_photo_id`), so a draft finds its size through its pictures and neither Save nor Publish gets a new field.

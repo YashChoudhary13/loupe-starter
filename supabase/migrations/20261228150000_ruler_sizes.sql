@@ -1,8 +1,8 @@
 -- D241: sizes read from the ruler in a stock photograph.
 --
 -- A design comes as two photographs (plain, and with an L-shaped ruler) or as the ruler one alone. The runner pairs
--- the two on its first pass, measures the piece, and posts the size here. The console shows it. Nothing sends
--- it to Shopify: that comes after real pieces, measured with a caliper, agree.
+-- the two on its first pass, measures the piece, and posts the size and its picture here. The console shows them, and
+-- the picture goes to Shopify behind the product's own pictures.
 --
 -- Additive. The app and the runner of before keep working: no existing function or column changes.
 
@@ -25,11 +25,12 @@ create table public.photo_sizes (
   storage_key  text primary key,
   -- What was measured, numbers only; Loupe writes the words. Null when a ruler was there and could not be read.
   size         jsonb check (size is null or jsonb_typeof(size) = 'object'),
-  -- The straightened photograph with the lines on it.
-  image_key    text,
+  -- The size picture, and its file on the product once it was sent there (null again when the picture changes).
+  image_key         text,
+  shopify_media_id  text,
   -- Why there is no size, in the operator's words.
   problem      text check (length(problem) <= 300),
-  -- A person's own words instead of the measured ones; '' means show no size.
+  -- A person's own words instead of the measured ones; '' means show no size. Either way the size picture stays off the product.
   edited_text  text check (length(edited_text) <= 160),
   edited_by    text,
   edited_at    timestamptz,

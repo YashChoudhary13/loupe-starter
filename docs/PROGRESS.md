@@ -27,14 +27,15 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
-## 2026-12-28 — D241 stage 1: sizes from the ruler in the photograph (branch claude/ruler-sizes, NOT released)
+## 2026-12-28 — D241: sizes from the ruler in the photograph (branch claude/ruler-sizes)
 
-**Goal this session:** a stock photograph with the L-shaped ruler gives the draft its size, with no extra step; customers see nothing yet.
+**Goal this session:** a stock photograph with the L-shaped ruler, or of a necklace on the marked bust, gives the product a size picture, with no extra step.
 
 **Built:**
 - `deploy/agent-runner/ruler.py`, `ruler_measure.py`, `ruler_draw.py`, `ruler_job.py`, two prompts, `agent-runner.sh` → pair, cut the ruler out, measure, post (README there).
 - Migration `20261228150000_ruler_sizes.sql` → `photo_sizes`, `agent_job_photos.ruler_of`, `agent_jobs.rulers_checked_at`, `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
-- `src/lib/sizes/`, `POST /api/agent/rulers`, `POST /api/agent/sizes`, `kind=size` on the image route; `PhotoSizeLine.tsx` → the size under the photograph, with its picture, editable.
+- `src/lib/sizes/`, `POST /api/agent/rulers`, `POST /api/agent/sizes`, `kind=size` on the image route; `PhotoSizeLine.tsx` → the size under the photograph, with its picture and "Leave it off".
+- `ruler_bust.py` (the scale on the bust), `ruler_graph.py` + `ruler_graph.prompt.md` (the enhanced piece on millimetre paper), `src/lib/sizes/publish.ts` (that picture behind the product's own in Shopify).
 
 **Verified:**
 - The patched live runner against the local copy (loupe-twin), real Claude sessions for the size work, a stand-in for the enhancing. 13 photographs, 7 with a ruler (2 real, 5 raw photographs with a drawn one): the 3 true pairs found, a look-alike watch refused,
@@ -49,7 +50,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - One photograph for both pictures (the owner's cross, ruler cut out): a real enhanced picture came out right in design and proportions, without a trace of the ruler. Fewer stones than the real piece: the pendant is only 100 px wide when the whole chain is in the photograph. The ruler still reads on the lower third of that photograph (13 and 4 marks, within 2%), so a necklace can be taken from closer.
 
 **Not finished / known broken:**
-- No size was compared with a caliper yet. That is the gate for stage 2 (Shopify metafields, theme row, size picture on the product page).
+- No size was compared with a caliper yet. The owner released it without that and reports what is wrong. The bust's correction (`NEARER`) is an estimate; one necklace measured by hand settles it.
 - A chain lying across the ruler is cut off with it when the ruler photograph is the only one.
 
 **Surprises:** the runner live on server 3 is newer than the repo's; see the README before installing.

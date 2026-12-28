@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""The size work of one Enhance job (D241). agent-runner.sh calls the first four, a Claude session the last three.
+"""The size work of one Enhance job (D241). agent-runner.sh calls the first five, Claude sessions the others.
 
   ruler_job.py gather  <job folder>   the whole batch: which photographs have a ruler; "ask" when there may be pairs
   ruler_job.py pairs   <job folder>   send the pairs Claude found (pairs/pairs.json); Loupe takes the ruler photographs out of this pass
   ruler_job.py prepare <job folder>   this pass: straighten what has a ruler, cut the ruler out of the photograph that will be
                                       enhanced; prints how many pieces there are to measure
+  ruler_job.py enhanced <job folder>  after the enhancing: lay the finished pictures of the measured pieces ready; prints how many
   ruler_job.py send    <job folder>   post the sizes, and undo the pairs that were two different pieces
   ruler_job.py look    <sizes folder> <number> <x0> <y0> <x1> <y1>   a window of a sheet, enlarged, with a millimetre grid
   ruler_job.py measure <sizes folder>                                measure what parts.json names
   ruler_job.py approve <sizes folder>                                every picture was looked at: these sizes may go to Loupe
+  ruler_job.py zoom    <sizes folder> <number> <x0> <y0> <x1> <y1>   a window of an enhanced picture, enlarged, with a grid
+  ruler_job.py graph   <sizes folder>                                draw the size pictures from the enhanced pictures (boxes.json)
+  ruler_job.py keep    <sizes folder> <number> ...                   these were looked at and are right
 
 Nothing here can hold a photograph back: without a ruler, or on any doubt, a photograph is enhanced as always and has no size.
 A size counts only once the session approved it, and a pair only once the session said `"same": true`.
@@ -29,7 +33,9 @@ import numpy as np
 from PIL import Image
 
 import ruler
+import ruler_bust
 import ruler_draw as draw
+import ruler_graph as paper
 from ruler_measure import Sheet, follow, outline
 
 PICTURES = (".jpg", ".jpeg", ".png", ".webp")
@@ -104,8 +110,23 @@ def natural(name):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
+def read_scale(im):
+    """The scale of a photograph: the L-shaped ruler on the table, or the marks on the necklace bust."""
+    try:
+        return ruler.read(im)
+    except ruler.NoScale as e:
+        if not e.seen:
+            try:
+                return ruler_bust.read(im)
+            except ruler.NoScale:
+                pass
+        raise
+
+
 def inside(im, scale):
     """The photograph of the table inside the L, without the ruler, as sharp as it was taken and as far as it goes."""
+    if scale.bust:
+        return im
     s = Sheet(im, scale, reach=700)
     return s.crop(0.5 if s.lo[0] > 0 else 0, 0.5 if s.lo[1] > 0 else 0, s.size[0] - (0.5 if s.lo[0] < 0 else 0), s.size[1] - (0.5 if s.lo[1] < 0 else 0),
                   min(scale.px_per_mm, 1.25 * max(im.shape) / max(s.size)))
@@ -138,7 +159,7 @@ def gather(folder):
         except ValueError:
             return None
         try:
-            im, has = inside(im, ruler.read(im)), True
+            im, has = inside(im, read_scale(im)), True
         except ruler.NoScale as e:
             has = e.seen
         f = 460 / max(im.shape[:2])
@@ -199,12 +220,14 @@ def prepare(folder):
     d = os.path.join(folder, "sizes")
     for sub in ("from", "twin"):  # originals whose ruler was cut out; ruler photographs of a pair
         os.makedirs(os.path.join(d, sub), exist_ok=True)
-    todo, problems = {}, {}
+    todo, problems, known = {}, {}, {}
     for name in names:
         path, p = os.path.join(folder, name), told.get(name, {})
         twin, sized = p.get("ruler"), p.get("sized")
         source = os.path.join("twin", os.path.basename(twin["filename"])) if twin else os.path.join("from", name)
         kept = os.path.join(d, source)
+        if (p.get("size") or {}).get("parts"):  # measured before: only its picture is drawn anew, from the new enhanced one
+            known[f"k{len(known) + 1}"] = {"photo": name, "size": p["size"]}
         try:
             if twin and sized:
                 continue
@@ -213,19 +236,21 @@ def prepare(folder):
             im = load(kept if os.path.exists(kept) else path)  # there already: an earlier pass cut the ruler out
             scale, why = None, None
             try:
-                scale = ruler.read(im)
+                scale = read_scale(im)
             except ruler.NoScale as e:
                 why = f"The ruler could not be read: {e}."
                 if not twin:
                     if e.seen and not sized:
                         problems[name] = why
                     continue
-            if not twin:
+            if not twin and not scale.bust:
                 cut(path, kept, im, scale)
             if sized:
                 continue
+            if not os.path.exists(kept):  # on the bust nothing is cut
+                source = os.path.join("..", name)
             n = str(len(todo) + 1)
-            todo[n] = {"photo": name, "from": source, "twin": bool(twin), "unreadable": why}
+            todo[n] = {"photo": name, "from": source, "twin": bool(twin), "unreadable": why, "bust": bool(scale and scale.bust)}
             if scale:
                 sheet = Sheet(im, scale)
                 px = 1500 / max(sheet.size)
@@ -237,7 +262,8 @@ def prepare(folder):
             print(f"{name}: {e!r}", file=sys.stderr)
     write_json(os.path.join(d, "list.json"), todo)
     write_json(os.path.join(d, "problems.json"), problems)
-    for stale in ("parts.json", "sizes.json", "approved"):
+    write_json(os.path.join(d, "known.json"), known)
+    for stale in ("parts.json", "sizes.json", "approved", "enhanced.json", "boxes.json", "keep.json"):
         if os.path.exists(os.path.join(d, stale)):
             os.remove(os.path.join(d, stale))
     print(len(todo))
@@ -246,7 +272,7 @@ def prepare(folder):
 def opened(d, n):
     item = read_json(os.path.join(d, "list.json"), {})[n]
     im = load(os.path.join(d, item["from"]))
-    return item, Sheet(im, ruler.read(im))
+    return item, Sheet(im, read_scale(im))
 
 
 def look(d, n, *window):
@@ -330,10 +356,87 @@ def measure_one(d, n, want):
     if not got and not length:
         return {"problem": (want.get("problem") or "; ".join(why) or "Nothing on it could be measured.")[:300]}
     picture = f"{n}-size.jpg"
-    draw.size_picture(sheet, got[0][0] if got else None, turns[0] if got else 0, path, length and length["mm"]).save(os.path.join(d, picture), quality=90)
+    drawn = None
+    if got and not sheet.scale.bust and want.get("picture") != "lines":
+        try:
+            drawn = paper.from_photo(sheet, got[0][0], turns[0])
+        except ValueError as e:
+            print(f"{n}: lines on the photograph instead of the graph paper ({e})")
+    drawn = drawn or paper.size_picture(sheet, got[0][0] if got else None, turns[0] if got else 0, path, length and length["mm"])
+    drawn.save(os.path.join(d, picture), quality=90)
     return {"picture": picture, "size": {
         "v": 1, "parts": [{"name": name, "h": round(r[0], 1), "w": round(r[1], 1)} for r, name in got], "length": length,
         "error_mm": round(sheet.scale.error_mm, 2), "marks": sum(len(m) for m in sheet.scale.marks.values())}}
+
+
+# ------------------------------------------------------------------------------------------------ the enhanced picture
+
+def pushes(folder):
+    """What the enhancing sessions delivered: every record of every part's push."""
+    logs = [os.path.join(folder, p, "loupe-push.json") for p in ["", *sorted(os.listdir(folder))] if not p or p.startswith("part-")]
+    return [r for p in logs for r in read_json(p, []) if (r.get("result") or {}).get("ok")]
+
+
+def enhanced(folder):
+    d = os.path.join(folder, "sizes")
+    items, sizes = read_json(os.path.join(d, "list.json"), {}), read_json(os.path.join(d, "sizes.json"), {})
+    want = {k: (v["photo"], v["size"]) for k, v in read_json(os.path.join(d, "known.json"), {}).items()}
+    if os.path.exists(os.path.join(d, "approved")):
+        want |= {n: (items[n]["photo"], s["size"]) for n, s in sizes.items() if (s.get("size") or {}).get("parts")}
+    files = {}
+    for r in pushes(folder):
+        if r.get("file") and r.get("tag") in ("ready", "needs_review", "restock") and not r["file"].endswith("-worn.png"):
+            files.setdefault(r["photo"], r["file"])
+    out = {}
+    for n, (photo, size) in want.items():
+        try:
+            im = load(files[photo])
+        except (KeyError, ValueError, OSError):
+            continue
+        cv2.imwrite(os.path.join(d, f"{n}-enhanced.png"), im)
+        draw.grid(im, 0, 0, 1, 50, 100).save(os.path.join(d, f"{n}-enhanced.jpg"), quality=88)
+        main = size["parts"][0]
+        out[n] = {"photo": photo, "part": main["name"], "high_mm": main["h"], "wide_mm": main["w"]}
+    write_json(os.path.join(d, "enhanced.json"), out)
+    print(len(out))
+
+
+def zoom(d, n, *window):
+    im = load(os.path.join(d, f"{n}-enhanced.png"))
+    h, w = im.shape[:2]
+    x0, y0, x1, y1 = (int(float(v)) for v in window)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 20 or y1 - y0 < 20:
+        sys.exit("that window is not on the picture")
+    f = 1400 / max(x1 - x0, y1 - y0)
+    out = os.path.join(d, f"{n}-zoom-{x0}-{y0}-{x1}-{y1}.jpg")
+    step = 10 if max(x1 - x0, y1 - y0) <= 500 else 50
+    draw.grid(cv2.resize(im[y0:y1, x0:x1], None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC), x0, y0, f, step, 5 * step if step == 10 else 100).save(out, quality=90)
+    print(out)
+
+
+def graph(d):
+    boxes = read_json(os.path.join(d, "boxes.json"))
+    if not isinstance(boxes, dict):
+        sys.exit("boxes.json is missing or not valid JSON")
+    for n, item in read_json(os.path.join(d, "enhanced.json"), {}).items():
+        want, out = boxes.get(n), os.path.join(d, f"{n}-graph.jpg")
+        if os.path.exists(out):
+            os.remove(out)
+        if not isinstance(want, dict) or not want.get("box"):
+            print(f"{n}: " + (f"left out ({want['skip']})" if isinstance(want, dict) and want.get("skip") else "nothing in boxes.json"))
+            continue
+        try:
+            paper.from_enhanced(load(os.path.join(d, f"{n}-enhanced.png")), want["box"], item["high_mm"], item["wide_mm"]).save(out, quality=92)
+            print(f"{n}: drawn")
+        except (TypeError, ValueError, IndexError, cv2.error) as e:
+            print(f"{n}: REFUSED {e}")
+
+
+def keep(d, *numbers):
+    good = [n for n in numbers if os.path.exists(os.path.join(d, f"{n}-graph.jpg"))]
+    write_json(os.path.join(d, "keep.json"), good)
+    print("kept " + (", ".join(good) or "none"))
 
 
 def send(folder):
@@ -341,8 +444,8 @@ def send(folder):
     job, items = read_json(os.path.join(folder, "job.json"), {}), read_json(os.path.join(d, "list.json"), {})
     parts = read_json(os.path.join(d, "parts.json"), {})
     sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
-    pushed = [os.path.join(folder, p, "loupe-push.json") for p in ["", *os.listdir(folder)] if not p or p.startswith("part-")]
-    delivered = {r.get("photo") for p in pushed for r in read_json(p, []) if (r.get("result") or {}).get("ok")}
+    delivered = {r.get("photo") for r in pushes(folder)}
+    kept = set(read_json(os.path.join(d, "keep.json"), []))
     base = {"batch": job["label"]}
     sent = undone = blank = 0
 
@@ -357,8 +460,15 @@ def send(folder):
     def problem(name, why):
         return post(name, "/api/agent/sizes", form={**base, "source_filename": name, "problem": why[:300]})
 
+    def size(name, n, value, picture):
+        with open(os.path.join(d, f"{n}-graph.jpg" if n in kept else picture), "rb") as f:
+            return post(name, "/api/agent/sizes", form={**base, "source_filename": name, "size": json.dumps(value), "file": f.read()})
+
     for name, why in read_json(os.path.join(d, "problems.json"), {}).items():
         blank += problem(name, why)
+    for n, item in read_json(os.path.join(d, "known.json"), {}).items():
+        if n in kept:
+            sent += size(item["photo"], n, item["size"], "")
     for n, item in items.items():
         name, want = item["photo"], parts.get(n) if isinstance(parts, dict) else None
         same = want.get("same") if isinstance(want, dict) else None
@@ -370,8 +480,7 @@ def send(folder):
             continue
         r = sizes.get(n) or {"problem": "The measuring run ended before this piece. Re-enhance measures it again."}
         if r.get("size"):
-            with open(os.path.join(d, r["picture"]), "rb") as f:
-                ok = post(name, "/api/agent/sizes", form={**base, "source_filename": name, "size": json.dumps(r["size"]), "file": f.read()})
+            ok = size(name, n, r["size"], r["picture"])
             sent += ok
             if not ok:
                 blank += problem(name, "Loupe did not take the measured size: it is not a likely one for a piece of jewellery.")
@@ -382,7 +491,7 @@ def send(folder):
 
 
 if __name__ == "__main__":
-    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, approve, send)}
+    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, approve, enhanced, zoom, graph, keep, send)}
     if len(sys.argv) < 3 or sys.argv[1] not in todo:
         sys.exit(__doc__)
     todo[sys.argv[1]](*sys.argv[2:])

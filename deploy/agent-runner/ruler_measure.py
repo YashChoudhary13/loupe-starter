@@ -132,6 +132,8 @@ def outline(sheet, box, cut=(), without=(), turn=0.0):
     m = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8))  # so that single specks do not count
     n, lab, st, _ = cv2.connectedComponentsWithStats(m)
     m = cv2.erode(np.isin(lab, [i for i in range(1, n) if max(st[i, 2], st[i, 3]) > 0.8 * px]).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    if sheet.scale.bust:  # its felt and the shadows on it have edges of their own: there the box decides, and the piece must reach its sides
+        m &= inside
     if not m.any():
         return None, "no clear edge inside the box"
     cols, rows = np.where(m.any(0))[0], np.where(m.any(1))[0]

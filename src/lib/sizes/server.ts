@@ -6,6 +6,7 @@ import { AGENT_OPERATOR, findSourcePhoto } from '@/lib/agent-intake/server'
 import { AgentInputError } from '@/lib/agent-intake/suggest'
 import type { Operator } from '@/lib/auth/authorize'
 import { consoleObjectStore } from '@/lib/console/images'
+import { pushDraftToShopifyInBackground } from '@/lib/console/shopify-push'
 import { ConsoleError } from '@/lib/console/mutations'
 import type { PhotoSize } from '@/lib/console/types'
 import { supabaseServer } from '@/lib/supabase/server'
@@ -79,21 +80,21 @@ async function rowsOf(storageKeys: readonly string[]): Promise<Map<string, strin
 }
 
 /**
- * For the claim: each photograph's ruler twin, and which photographs already have a size (a redo, a restock's new
- * render). Never fails a claim: without it the photographs are rendered as always and only their size is missing.
+ * For the claim: each photograph's ruler twin, and the size of the photographs that have one already (a redo, a restock's new
+ * render: its size picture is drawn anew from the new enhanced one). Never fails a claim: without it the photographs are rendered as always and only their size is missing.
  */
 export async function rulersFor(photos: readonly { id: string; storage_key: string }[]): Promise<{
-  twins: ReadonlyMap<string, { filename: string; url: string }>; sized: ReadonlySet<string>
+  twins: ReadonlyMap<string, { filename: string; url: string }>; sizes: ReadonlyMap<string, unknown>
 }> {
   const twins = new Map<string, { filename: string; url: string }>()
-  const sized = new Set<string>()
-  if (photos.length === 0) return { twins, sized }
+  const known = new Map<string, unknown>()
+  if (photos.length === 0) return { twins, sizes: known }
   try {
     const db = supabaseServer()
     const rows = await rowsOf(photos.map((p) => p.storage_key))
     const [rulers, sizes] = await Promise.all([
       db.from('agent_job_photos').select('ruler_of, filename, storage_key').in('ruler_of', [...rows.keys()]),
-      db.from('photo_sizes').select('storage_key').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null),
+      db.from('photo_sizes').select('storage_key, size').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null),
     ])
     if (rulers.error || sizes.error) throw new Error((rulers.error ?? sizes.error)?.message)
     const store = consoleObjectStore()
@@ -101,11 +102,11 @@ export async function rulersFor(photos: readonly { id: string; storage_key: stri
       const twin = { filename: r.filename, url: await store.presignGet(r.storage_key, PHOTO_URL_TTL_SECONDS) }
       for (const p of photos) if (p.storage_key === rows.get(r.ruler_of)) twins.set(p.id, twin)
     }
-    for (const s of (sizes.data ?? []) as { storage_key: string }[]) sized.add(s.storage_key)
+    for (const s of (sizes.data ?? []) as { storage_key: string; size: unknown }[]) known.set(s.storage_key, s.size)
   } catch (cause) {
     console.error('ruler photographs not read for this claim:', cause instanceof Error ? cause.message : String(cause))
   }
-  return { twins, sized }
+  return { twins, sizes: known }
 }
 
 /** The runner's answer for one photograph: a size with its picture, or why there is none. Replaces an earlier answer; a person's words stay. */
@@ -126,14 +127,30 @@ export async function storeSize(input: {
   const text = input.size ? sizeText(input.size) : ''
   const { error } = await db.from('photo_sizes').upsert({
     storage_key: photo.storage_key, size: input.size ? sizeToJson(input.size) : null, image_key: imageKey,
-    problem: input.problem, measured_at: new Date().toISOString(),
+    problem: input.problem, measured_at: new Date().toISOString(), shopify_media_id: null,
   }, { onConflict: 'storage_key' })
   if (error) throw fail('The size could not be saved.', error)
   await db.from('events').insert({
     entity_type: 'agent_job', entity_id: photo.job_id, event: input.size ? 'photo.sized' : 'photo.size_unread',
     detail: { photo_id: photoId, filename: input.sourceFilename, ...(input.size ? { text } : { problem: input.problem }) }, actor: AGENT_OPERATOR.email,
   })
+  void pushSavedDrafts(photo.storage_key)
   return { text }
+}
+
+/** The drafts already saved to Shopify that show this photograph's piece, sent again so their last picture is right. A live product is left alone. */
+async function pushSavedDrafts(storageKey: string): Promise<void> {
+  try {
+    const db = supabaseServer()
+    const { data, error } = await db.from('product_draft_images')
+      .select('product_draft_id, product_drafts!inner(shopify_product_id, published_at), image_versions!inner(intake_files!inner(agent_source_photo_id))')
+      .in('image_versions.intake_files.agent_source_photo_id', [...(await rowsOf([storageKey])).keys()])
+      .not('product_drafts.shopify_product_id', 'is', null).is('product_drafts.published_at', null)
+    if (error) throw new Error(error.message)
+    for (const id of new Set(((data ?? []) as { product_draft_id: string }[]).map((r) => r.product_draft_id))) await pushDraftToShopifyInBackground(id, AGENT_OPERATOR, true, true)
+  } catch (cause) {
+    console.error('saved drafts not sent again with their size picture:', cause instanceof Error ? cause.message : String(cause))
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ the console's side
@@ -174,6 +191,7 @@ export async function editPhotoSize(operator: Operator, photoId: string, text: s
   if (error) throw fail('The size could not be saved.', error)
   if (!row) throw new ConsoleError('This photograph was never measured.', null, false)
   await db.from('events').insert({ entity_type: 'agent_job', entity_id: photo.job_id, event: 'photo.size_edited', detail: { photo_id: photoId, text }, actor: operator.email })
+  void pushSavedDrafts(photo.storage_key)
   return present(row)
 }
 

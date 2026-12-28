@@ -1,4 +1,5 @@
 import { comparableOptionValue } from '@/lib/shopify/colour-options'
+import { loadSizePictures, rememberSizeMedia } from '@/lib/sizes/publish'
 /**
  * publishProduct() — the Shopify write path.
  *
@@ -646,6 +647,8 @@ export async function publishProduct(
     // indistinguishable from a first attempt unless we look.
     let published: readonly PublishedImage[] = []
     let files: readonly ProductSetFile[] | undefined
+    // D241: behind the product's own pictures, so every index below still means the draft's picture.
+    const sizePictures = await loadSizePictures(db, input.images)
     if (input.images.length > 0) {
       const signImageUrl = options.signImageUrl
       if (!signImageUrl) {
@@ -658,7 +661,7 @@ export async function publishProduct(
       // D242: the product id is recorded after the media ids, so with one on record nothing was interrupted: missing ids mean the
       // operator or an agent changed the picture, and adopting Shopify's by position would republish the one just rejected.
       const picturesChanged = options.freshMedia === true || input.draft.shopify_product_id !== null
-      const built = await buildProductFiles(input.images, existingMedia, identity.title, signImageUrl, picturesChanged)
+      const built = await buildProductFiles([...input.images, ...sizePictures], existingMedia, identity.title, signImageUrl, picturesChanged)
       files = built.files
       published = built.published
     }
@@ -752,6 +755,8 @@ export async function publishProduct(
         ...image,
         shopifyMediaId: finalMedia[index]?.id ?? image.shopifyMediaId,
       }))
+      await rememberSizeMedia(db, sizePictures, published.slice(input.images.length).map((image) => image.shopifyMediaId))
+      published = published.slice(0, input.images.length)
 
       const { error: mediaError } = await db.rpc('record_shopify_media', {
         p_draft_id: draftId,

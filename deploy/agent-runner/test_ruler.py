@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import ruler
+import ruler_bust
 import ruler_measure as rm
 
 P = 14  # pixels to the millimetre of the drawing
@@ -100,15 +101,52 @@ def case(seed):
     return seed, table, "", size, None if ring is None else ring[0], why or why2
 
 
+def bust(tilt, turn=0.0):
+    """A necklace bust with the scale down its shoulder and the cross on its chest: (picture, drawing mm -> pixels)."""
+    im = np.full((160 * P, 130 * P, 3), (196, 200, 203), np.uint8)
+    im = np.clip(im + np.random.default_rng(5).normal(0, 4, im.shape), 0, 255).astype(np.uint8)
+    pt = lambda x, y: (int(x * P), int(y * P))
+    for k in range(19):
+        y = 30 + 5 * k
+        if k % 2 == 0:
+            cv2.line(im, pt(29.2, y), pt(30.8, y), (150, 70, 40), int(1.1 * P))
+            cv2.putText(im, str(k // 2), pt(33, y + 1.5), 0, P / 9, (150, 70, 40), P // 4)
+        else:
+            cv2.circle(im, pt(30.3, y), int(0.7 * P), (35, 33, 33), -1)
+    gold, dark = (70, 165, 205), (30, 80, 110)
+    for col, g in ((dark, 0), (gold, 0.35)):
+        for w, h in ((2.5, 15), (10.5, 2.5)):
+            cv2.rectangle(im, pt(80 - w + g, 85 - h + g), pt(80 + w - g, 85 + h - g), col, -1)
+    a, b, f, far = math.radians(tilt), math.radians(turn), 1700, 190
+    r = np.array([[math.cos(b), -math.sin(b), 0], [math.sin(b), math.cos(b), 0], [0, 0, 1]])
+    r = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]]) @ r
+    m = np.array([[f, 0, 600], [0, f, 800], [0, 0, 1.0]]) @ np.c_[r[:, 0], r[:, 1], [0, 0, far]] @ np.array([[1, 0, -65], [0, 1, -80], [0, 0, 1.0]])
+    return cv2.GaussianBlur(cv2.warpPerspective(im, m @ np.diag([1 / P, 1 / P, 1]), (1200, 1600), flags=cv2.INTER_AREA, borderValue=(60, 60, 60)), (0, 0), 0.8), m
+
+
+def on_bust(m, scale, lo=(0, 0)):
+    """The cross's corners in the sheet's millimetres."""
+    c = scale.mm(cv2.perspectiveTransform(np.array([[[80 + dx, 85 + dy] for dx in (-10.5, 10.5) for dy in (-15, 15)]], float), m)[0]) - lo
+    return np.r_[c.min(0), c.max(0)]
+
+
 def main(n):
+    for tilt in (-12, 0, 12):
+        im, m = bust(tilt)
+        s = ruler_bust.read(im)
+        b = on_bust(m, s)
+        h, w = (b[3] - b[1]) / ruler_bust.NEARER, (b[2] - b[0]) / ruler_bust.NEARER
+        print(f"on the bust, tilted {tilt}: {h:.1f} x {w:.1f} mm")
+        assert s.bust and abs(h / CROSS[0] - 1) < 0.03 and abs(w / CROSS[1] - 1) < 0.03
     rng = np.random.default_rng(0)
     for name, im in {"a bare table": photograph(np.full((H * P, W * P, 3), 210, np.uint8), rng, 5, 5)[0],
                      "an inch ruler": photograph(drawing(rng, inch=True), rng, 5, 5)[0]}.items():
-        try:
-            ruler.read(im)
-            raise AssertionError(f"{name} gave a scale")
-        except ruler.NoScale as why:
-            print(f"{name}: no scale ({why})")
+        for reader in (ruler.read, ruler_bust.read):
+            try:
+                reader(im)
+                raise AssertionError(f"{name} gave a scale")
+            except ruler.NoScale as why:
+                print(f"{name}: no scale ({why})")
     with ProcessPoolExecutor(6) as ex:
         rows = list(ex.map(case, range(n)))
     read = [r for r in rows if not r[2]]

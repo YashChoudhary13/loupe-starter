@@ -17,23 +17,28 @@ rng = np.random.default_rng(3)
 RULED, SEEN_AT = drawn.photograph(drawn.drawing(rng), rng, 4, 4)
 PLAIN = np.full((900, 700, 3), 190, np.uint8)
 BLURRED = cv2.GaussianBlur(RULED, (0, 0), 16)  # a ruler is there, nobody can read it
+BUST, BUST_AT = drawn.bust(6)
+FINISHED = np.full((1000, 1000, 3), (150, 170, 190), np.uint8)  # an enhanced picture: the cross again, 15 pixels to the millimetre
+for x0, y0, x1, y1 in ((463, 275, 537, 725), (343, 418, 657, 492)):
+    cv2.rectangle(FINISHED, (x0, y0), (x1, y1), (40, 150, 215), -1)
+CROSS_BOX = [343, 275, 657, 725]
 sent = []
 
 
 class Batch:
     """A job folder with its photographs: {name: picture}; twins: {plain: (ruler name, picture)}."""
 
-    def __init__(self, photos, twins=None, sized=()):
+    def __init__(self, photos, twins=None, sized=None):
         self.dir = tempfile.mkdtemp(prefix="ruler-job-")
         self.shop = {}
         for name, im in photos.items():
             cv2.imwrite(os.path.join(self.dir, name), im)
-        self.told(photos, twins or {}, sized)
+        self.told(photos, twins or {}, sized or {})
 
-    def told(self, photos, twins, sized=()):
+    def told(self, photos, twins, sized={}):
         self.shop.update({n: im for n, im in twins.values()})
         job.write_json(os.path.join(self.dir, "job.json"), {"id": "j", "label": "Desk", "photos": [
-            {"id": n, "filename": n, "sized": n in sized, "ruler": {"filename": twins[n][0], "url": twins[n][0]} if n in twins else None} for n in photos]})
+            {"id": n, "filename": n, "sized": n in sized, "size": sized.get(n), "ruler": {"filename": twins[n][0], "url": twins[n][0]} if n in twins else None} for n in photos]})
         with open(os.path.join(self.dir, ".pass-photos"), "w") as f:
             f.writelines(n + "\n" for n in photos)
 
@@ -51,7 +56,17 @@ class Batch:
 
     def delivered(self, *names):
         os.makedirs(os.path.join(self.dir, "part-1"), exist_ok=True)
-        job.write_json(os.path.join(self.dir, "part-1", "loupe-push.json"), [{"photo": n, "result": {"ok": True}} for n in names])
+        picture = os.path.join(self.dir, "part-1", "finished.png")
+        cv2.imwrite(picture, FINISHED)
+        job.write_json(os.path.join(self.dir, "part-1", "loupe-push.json"), [{"photo": n, "file": picture, "tag": "ready", "result": {"ok": True}} for n in names])
+
+    def on_paper(self, n, box):
+        """The third session: is number n's graph picture drawn?"""
+        job.enhanced(self.dir)
+        job.write_json(self.path("boxes.json"), {n: {"box": box}})
+        job.graph(self.path())
+        job.keep(self.path(), n)
+        return job.read_json(self.path("keep.json")) == [n]
 
     def send(self, refuse=()):
         sent.clear()
@@ -60,7 +75,7 @@ class Batch:
             what = "unpair" if form is None else "size" if "size" in form else "problem"
             if what in refuse:
                 raise RuntimeError("refused")
-            sent.append((what, (body or {}).get("filename") or form["source_filename"], (form or {}).get("problem")))
+            sent.append((what, (body or {}).get("filename") or form["source_filename"], (form or {}).get("problem"), (form or {}).get("file")))
         job.call, real = call, job.call
         try:
             job.send(self.dir)
@@ -116,6 +131,30 @@ def main():
     assert b.send(refuse=("size",)) == [("problem", "r.jpg")], "a refused size was not told"
     job.measure(b.path())
     assert b.send() == [("problem", "r.jpg")], "measuring again must need a new approval"
+
+    # On the bust nothing is cut out; the size picture is the finished picture's piece on millimetre paper, or the photograph.
+    b = Batch({"n.jpg": BUST})
+    before = open(os.path.join(b.dir, "n.jpg"), "rb").read()
+    n, item = b.prepare()["n.jpg"]
+    assert item["bust"] and open(os.path.join(b.dir, "n.jpg"), "rb").read() == before, "the bust photograph was changed"
+    sheet = job.opened(b.path(), n)[1]
+    b.say(**{f"_{n}": {"parts": [{"name": "pendant", "box": [float(v) for v in drawn.on_bust(BUST_AT, sheet.scale, sheet.lo)]}]}})
+    size = job.read_json(b.path("sizes.json"))[n]["size"]["parts"][0]
+    assert abs(size["h"] / 28.8 - 1) < 0.04 and abs(size["w"] / 20.2 - 1) < 0.04, size
+    b.delivered("n.jpg")
+    job.enhanced(b.dir)
+    assert job.read_json(b.path("enhanced.json")) == {}, "an unapproved size reached the third session"
+    job.approve(b.path())
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-size.jpg"), "rb").read()
+    assert b.on_paper(n, CROSS_BOX)
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-graph.jpg"), "rb").read()
+    assert not b.on_paper(n, [343, 275, 657, 500]), "half a piece was stretched to the measured size"
+
+    # Drawn again on a redo: Loupe knows the size, only the picture is new. Without a good one nothing is sent.
+    b = Batch({"n.jpg": BUST}, sized={"n.jpg": {"v": 1, "parts": [{"name": "pendant", "h": 30.0, "w": 21.0}], "length": None}})
+    assert b.prepare() == {}, "a known size was measured again"
+    b.delivered("n.jpg")
+    assert b.send() == [] and b.on_paper("k1", CROSS_BOX) and b.send() == [("size", "n.jpg")]
 
     # New numbers never meet an old answer.
     b = Batch({"p.jpg": PLAIN, "r.jpg": RULED})

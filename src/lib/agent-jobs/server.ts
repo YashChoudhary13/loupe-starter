@@ -151,8 +151,8 @@ export interface ClaimedJob {
   readonly redo_of: string | null
   /** D148: a `render` job of an approved restock names the old product; null when it is a new piece. */
   readonly restock: unknown
-  /** D241: `ruler` is the photograph of the same piece with the ruler; `sized` says its size is known already. */
-  readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null; ruler: { filename: string; url: string } | null; sized: boolean }[]
+  /** D241: `ruler` is the photograph of the same piece with the ruler; `sized` says its size is known already, `size` which. */
+  readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null; ruler: { filename: string; url: string } | null; sized: boolean; size: unknown }[]
   /** D242: a redo's wrong picture, as the operator saw it, and whether `photos` holds the real phone photograph or only that same picture. */
   readonly current: { readonly filename: string; readonly url: string; readonly raw_known: boolean } | null
   /** D170: which pass over the job this is; only the photographs still waiting come with it. */
@@ -168,10 +168,10 @@ export async function workingPhotos(jobId: string, redoOf: string | null): Promi
   if (photosError) throw new ConsoleError('The job photos could not be listed.', photosError.message, true)
   const store = consoleObjectStore()
   const taken = (photos ?? []) as { id: string; filename: string; storage_key: string }[]
-  const { twins, sized } = await rulersFor(taken)
+  const { twins, sizes } = await rulersFor(taken)
   return Promise.all(taken.map(async (p) => ({
     id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, GET_TTL_SECONDS), replaces: redoOf,
-    ruler: twins.get(p.id) ?? null, sized: sized.has(p.storage_key),
+    ruler: twins.get(p.id) ?? null, sized: sizes.has(p.storage_key), size: sizes.get(p.storage_key) ?? null,
   })))
 }
 

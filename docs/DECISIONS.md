@@ -6153,8 +6153,16 @@ office PC's print agent, the Brother, the paper watch (D212), and only then the 
 
 ### D241 — The size is read from a ruler in the stock photograph (2026-12-28)
 
-**The owner, 28 Dec:** customers do not know how big a piece is. A photograph may now show it beside an L-shaped ruler, as a second photograph or as the only one. No extra step in Loupe; customers see no size until about 30 real pieces, measured with a caliper, agree.
-- **Hidden by absence.** Nothing in this stage can send a size to Shopify. There is no switch to forget; the shop side is a second release, category by category.
+**The owner, 28 Dec:** customers do not know how big a piece is. A photograph may now show it beside an L-shaped ruler, as a second photograph or as the only one. No extra step in Loupe. First agreed: hidden until about 30 real pieces, measured with a caliper, agree. The same evening he
+dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will report it, but until then turn it on and let loupe generate any image with scale to show measurements."
+- **The size reaches the customer as a picture**, the product's last one: the measured part of the enhanced picture on millimetre paper, drawn to scale by a program beside a plain disc of 27 mm (a circle, not a coin: his choice), with height and width in mm and
+  "Sizes are approximate" small at the bottom. An image model never draws it, because it cannot keep a scale. When the enhanced piece has other proportions than the measured one (more than 8%), or stands at an angle, the photograph itself with two lines is used.
+- **Behind the product's own pictures** (`src/lib/sizes/publish.ts`), so the first picture, the colours' pictures and the recorded media ids stay as they were. One per kind of part: five colours of one pendant get one. Its Shopify id is kept on `photo_sizes`.
+  A product with one picture shows it on its card when a mouse hovers there, because the theme shows the second picture then.
+- **A draft already in Shopify is sent again when its size arrives** (never its stock, D242). A live product is not touched; older products get no size picture by themselves. No metafield and no theme change.
+- **Wrong size: "Leave it off" under the photograph.** One press, and "Put it back". A person cannot type another size: the picture would still say the old one. Redo measures nothing again; it only redraws the picture.
+- **The scale on the necklace bust** (he drew centimetres on its shoulder): one column of marks gives the size and the camera's tilt, good to about 3%. The pendant hangs nearer to the camera than the shoulder, so its size is taken times 0.96, estimated from the bust's shape and not
+  yet checked against a piece measured by hand (`NEARER` in `ruler_bust.py`).
 - **A person names nothing, Claude names the parts, a program measures.** Claude is good at seeing which thing is the pendant and poor at millimetres. The program is the other way round, and refuses when box and outline disagree. No size is fine, a wrong one is not.
 - **A necklace's size is its pendant's** (the owner, later on 28 Dec: "we do not need the length of chain but only mainly pendant"). One photograph with the ruler is enough for the enhanced picture and the size picture. A plain chain without a pendant, a bracelet and an anklet keep their length.
 - **The scale must prove itself:** centimetre marks on both arms, half-centimetre marks between them, and a red band that measures 1 cm. An inch ruler, a red bag or a cut-off arm gives nothing.

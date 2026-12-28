@@ -31,8 +31,8 @@ WORK_DIR="${WORK_DIR:-$HOME/agent-batches}"
 NOTE_FILE="${NOTE_FILE:-$WORK_DIR/next-batch-note.md}"  # 2026-10-16: the owner's instructions for the next batch only; moved into the job folder on claim. A first line `match: --category=anklets` goes to the matcher, the rest to every session.
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 PROMPT_FILE="${PROMPT_FILE:-/etc/qimati-agent/run-job.prompt.md}"
-# Sizes (D241): the ruler in a photograph is read by ruler_job.py; two short sessions of their own pair the photographs and
-# measure the piece. Without that file, or when any of it fails, every photograph is enhanced as before and has no size.
+# Sizes (D241): the ruler in a photograph is read by ruler_job.py; three short sessions of their own pair the photographs,
+# measure the piece, and lay it on millimetre paper for the product's last picture. Without that file, or when any of it fails, every photograph is enhanced as before and has no size.
 RULER_PY="${RULER_PY:-/opt/qimati-agent/ruler_job.py}"
 RULER_PROMPTS="${RULER_PROMPTS:-/etc/qimati-agent}"
 LEASE_SECONDS="${LEASE_SECONDS:-1800}"
@@ -217,6 +217,8 @@ else
 fi
 if [ -f "$RULER_PY" ] && [ "$local_run" = 0 ]; then
   [ -n "$size_pid" ] && wait "$size_pid"
+  # The measured piece as it stands in its finished picture, laid on millimetre paper. Without this the photograph's own is used.
+  [ "$(ruler enhanced "$folder")" -gt 0 ] 2>/dev/null && ruler_session "$folder/sizes" ruler_graph.prompt.md 12m
   sizes=$(ruler send "$folder"); [ -n "$sizes" ] && say "$label: $sizes"
 fi
 set -e

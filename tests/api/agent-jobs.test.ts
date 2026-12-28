@@ -73,8 +73,8 @@ describe('/api/agent/jobs', () => {
     expect(body.job.label).toBe('2026-10-10 14.05')
     expect(body.job).toMatchObject({ kind: 'batch', instructions: null, redo_of: null, current: null })
     expect(body.job.photos).toEqual([
-      { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null, ruler: null, sized: false },
-      { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null, ruler: null, sized: false },
+      { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null, ruler: null, sized: false, size: null },
+      { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null, ruler: null, sized: false, size: null },
     ])
     expect(body.job.rulers_checked).toBe(false)
     expect(mocks.presignGet).toHaveBeenCalledWith(`intake/${JOB_ID}/p1.jpg`, 1200)
@@ -99,7 +99,7 @@ describe('/api/agent/jobs', () => {
     const job = await claim()
     expect(job).toMatchObject({ kind: 'redo', instructions: 'isme 3 stone hai', redo_of: intake })
     expect(job.rulers_checked).toBe(true)
-    expect(job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg`, replaces: intake, ruler: null, sized: false }])
+    expect(job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg`, replaces: intake, ruler: null, sized: false, size: null }])
     expect(job.current).toEqual({ filename: 'current.jpg', url: 'https://r2.example/manual/x/original.jpg', raw_known: true })
     // A job from before D242 names no version, and this image has no phone photograph on record.
     redoTables(null, null)

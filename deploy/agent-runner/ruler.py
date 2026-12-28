@@ -239,6 +239,8 @@ def _solve(img, world, axis, weight):
 class Scale:
     """A photograph whose ruler was read. `h` turns picture points into centimetres on the table."""
 
+    bust = False  # read from the scale on the necklace bust (ruler_bust.py)
+
     def __init__(self, h, ea, eb, marks, error_mm, px_per_mm):
         self.h, self.ea, self.eb, self.marks, self.error_mm, self.px_per_mm = h, ea, eb, marks, error_mm, px_per_mm
 
