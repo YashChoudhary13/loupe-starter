@@ -41,10 +41,12 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Not finished / known broken:**
 - No size has been compared with a hand measurement yet, on either side of the ruler or on the bust.
 - No size picture has reached the real Shopify yet.
+- First batch "2026-12-28 18.50": 9 of 14 delivered, 5 failed after three passes (1000016892, 898, 922, 923, 924). Not from D241: `run-job.prompt.md` writes `~/Desktop/AI-Python/.venv/bin/python … restock.py verdict`, the runner's allowed tools name `$HOME/Desktop/AI-Python/.venv/bin/python`, and a session that does not retry with the full path stops there. Fix: write the full path in the prompt on server 3, then "Try again" on the batch. Waits for the owner's word.
+- Both bracelets are pieces the shop already sells (CB177, CB481), so they belong in Restock and give no new listing a size.
 
 **Surprises:** the desk uses the ruler with either side up.
 
-**Next session should start with:** the first batch's size pictures in Loupe, and one necklace from the bust measured by hand.
+**Next session should start with:** that path in the prompt, then the first new piece photographed with a ruler, checked in Loupe and by hand.
 
 ## 2026-12-28 — D241: sizes from the ruler in the photograph (branch claude/ruler-sizes)
 
