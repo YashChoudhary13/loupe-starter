@@ -27,6 +27,25 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-28 — D241 is live; the ruler's inch side is read too
+
+**Goal this session:** release D241 on the owner's word ("turn it on", without the 30-piece check first) and make the first batch's ruler photographs give sizes.
+
+**Built:**
+- Released: migration `20261228150000_ruler_sizes.sql`, the app at 1ed6227 and the size programs on server 3, all on 28 Dec.
+- `ruler.py` → reads both sides of the LS612: centimetres, and inches with a long mark every half inch and a short one every eighth. The band is 1 cm wide on both, which tells them apart.
+- `ruler_graph.py`, `ruler_job.py` → a chain or bracelet gets its length on the picture ("Bracelet 16 cm + 3 cm extender"), also when the picture shows its charm.
+
+**Verified:** the first batch had two bracelets on the inch side, both refused. Now read with every mark within 0.6 mm: 15.8 cm + 3.1 and 15.3 cm + 2.8. The two older ruler photographs read exactly as before. 500 old photographs without a ruler: no false scale. Drawn rulers, both sides: a 30 x 21 mm cross is off by 0.6 mm at most, a 302 mm chain by 1.3% at most.
+
+**Not finished / known broken:**
+- No size has been compared with a hand measurement yet, on either side of the ruler or on the bust.
+- No size picture has reached the real Shopify yet.
+
+**Surprises:** the desk uses the ruler with either side up.
+
+**Next session should start with:** the first batch's size pictures in Loupe, and one necklace from the bust measured by hand.
+
 ## 2026-12-28 — D241: sizes from the ruler in the photograph (branch claude/ruler-sizes)
 
 **Goal this session:** a stock photograph with the L-shaped ruler, or of a necklace on the marked bust, gives the product a size picture, with no extra step.
@@ -59,7 +78,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 
 **Surprises:** the runner live on server 3 is newer than the repo's; see the README before installing.
 
-**Next session should start with:** the owner's yes for the release: migration on server 3, then the app, then the runner files.
+**Next session should start with:** the entry above; this branch is released.
 
 ## 2026-12-28 — D242: Redo on every picture, and Claude corrects that picture (branch claude/redo-fix)
 

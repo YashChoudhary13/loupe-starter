@@ -2,21 +2,32 @@
 """Read the L-shaped ruler in a stock photograph and measure the piece beside it (D241).
 
 The ruler is the isomars LS612 that lies on the photo desk: white plastic, a red band 1 cm wide with white numbers,
-and outside the band a long mark every centimetre and a short one every half centimetre. Everything is found from the
+and outside the band a long mark every centimetre and a short one every half centimetre. Its other side is in inches: a
+long mark every half inch, a short one every eighth, and the same band, which tells the sides apart. Everything is found from the
 picture itself: the band's four edges give the corner, the directions and a first scale; the long marks, numbered from
 the corner outwards, give the exact one and take out the camera's tilt. A photograph whose ruler does not pass every
 check in `read` has no scale, and then there is no size: nothing here guesses.
 """
 import math
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 
-# The ruler itself, in centimetres from its outer edge (read off two photographs, then fitted).
-BAND = (1.54, 2.535)   # the red band's outer and inner edge
-INSIDE = 3.55           # the inner edge of the plastic: the piece lies beyond this
-LONG = (1.08, 1.24)     # across: only the whole-centimetre marks reach here
-ALL = (0.35, 0.95)      # across: both kinds of mark are here
+INSIDE = 3.55           # the inner edge of the plastic, in centimetres from its outer edge: the piece lies beyond this
+
+
+class Side(NamedTuple):
+    """One side of the ruler, in centimetres from its outer edge (read off two photographs of each, then fitted)."""
+    step: float      # from one long mark to the next
+    band: tuple      # the red band's outer and inner edge
+    long: tuple      # across: only the long marks reach here
+    all: tuple       # across: the short ones are here too
+    clear: float     # beside the short mark half way, this part of a step to either side, nothing is printed
+
+
+CM = Side(1.0, (1.54, 2.535), (1.08, 1.24), (0.35, 0.95), 0.26)
+INCH = Side(1.27, (1.54, 2.535), (0.98, 1.08), (0.35, 0.80), 0.125)
 MAX_ERROR_MM = 0.6      # a mark further than this from where the scale puts it does not belong to this scale
 
 
@@ -135,10 +146,10 @@ def _as_corner(a1, a2, b1, b2):
     return support, {"ua": ua, "ub": ub, "ao": ao, "ai": ai, "bo": bo, "bi": bi, "outer": outer, "inner": inner}
 
 
-def _at(line_o, line_i, p, v, cm):
+def _at(line_o, line_i, p, v, cm, band):
     """The picture point `cm` from the ruler's outer edge, on the line through p across the arm."""
     o, i = _cross(line_o, (p, v, None)), _cross(line_i, (p, v, None))
-    return o + (i - o) * (cm - BAND[0]) / (BAND[1] - BAND[0])
+    return o + (i - o) * (cm - band[0]) / (band[1] - band[0])
 
 
 def _dark(gray, pts):
@@ -149,23 +160,24 @@ def _dark(gray, pts):
     return v, inside
 
 
-def _marks(gray, c, arm):
-    """Number the whole-centimetre marks of one arm from the corner outwards: {k: picture point}."""
+def _marks(gray, c, arm, side):
+    """Number the long marks of one arm from the corner outwards: {k: picture point}."""
     o, i, u, v = (c["ao"], c["ai"], c["ua"], c["ub"]) if arm == "a" else (c["bo"], c["bi"], c["ub"], c["ua"])
     start, step = c["outer"], 0.5
+    at_cm = lambda t, cm: _at(o, i, start + u * t, v, cm, side.band)
     n = int(1.2 * max(gray.shape) / step)
     ts = np.arange(-int(150 / step), n) * step
     # Both lines are straight, so two points of each `cm` line are enough to have all of them.
-    base = {cm: np.array([_at(o, i, start + u * t, v, cm) for t in (0.0, 1000.0)]) for cm in np.linspace(*LONG, 5)}
+    base = {cm: np.array([at_cm(t, cm) for t in (0.0, 1000.0)]) for cm in np.linspace(*side.long, 5)}
     pts = np.stack([b[0] + np.outer(ts / 1000.0, b[1] - b[0]) for b in base.values()], 1)
     val, ok = _dark(gray, pts)
-    pitch = np.linalg.norm(_at(o, i, start, v, 1.0) - _at(o, i, start, v, 0.0))  # one centimetre across, at the corner
+    cm = np.linalg.norm(at_cm(0.0, 1.0) - at_cm(0.0, 0.0))  # one centimetre across, at the corner
+    pitch = side.step * cm
     win = int(1.1 * pitch / step) | 1
     bg = cv2.blur(cv2.dilate(val.astype(np.float32)[None], np.ones((1, win // 2 | 1))), (win, 1))[0]
     dark = np.where(ok, np.clip(1 - val / np.maximum(bg, 30), 0, 1), 0)
-    mid = np.linspace(*LONG, 5).mean()
-    line = np.array([_at(o, i, start + u * t, v, mid) for t in (0.0, 1000.0)])
-    found, k, t, misses = {}, 2, (2 - BAND[0]) * pitch, 0
+    line = np.array([at_cm(t, np.mean(side.long)) for t in (0.0, 1000.0)])
+    found, k, t, misses = {}, 2, (2 * side.step - side.band[0]) * cm, 0
     while misses < 6 and t < ts[-1]:
         lo, hi = np.searchsorted(ts, [t - 0.22 * pitch, t + 0.22 * pitch])
         if hi - lo < 5:
@@ -192,8 +204,6 @@ def _marks(gray, c, arm):
 def _apply(h, p):
     q = np.c_[p, np.ones(len(p))] @ h.T
     return q[:, :2] / q[:, 2:]
-
-
 
 
 def _solve(img, world, axis, weight):
@@ -255,15 +265,18 @@ def read(im):
     """Find the ruler in a BGR picture and return its Scale, or raise NoScale with the reason."""
     c = _corner(im)
     gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
-    marks = {arm: _marks(gray, c, arm) for arm in "ab"}
+    marks = {arm: _marks(gray, c, arm, CM) for arm in "ab"}
     try:
-        return _read(gray, c, marks)
+        return _read(gray, c, marks, CM)
     except NoScale as e:
-        e.seen = max(map(len, marks.values())) >= 10  # fewer are found on a red bag or a pattern too
-        raise
+        try:
+            return _read(gray, c, {arm: _marks(gray, c, arm, INCH) for arm in "ab"}, INCH)
+        except NoScale:
+            e.seen = max(map(len, marks.values())) >= 10  # fewer are found on a red bag or a pattern too
+            raise e from None
 
 
-def _read(gray, c, marks):
+def _read(gray, c, marks, side):
     near = lambda u: np.eye(2)[int(abs(u[1]) > abs(u[0]))] * (1 if u[int(abs(u[1]) > abs(u[0]))] > 0 else -1)
     ea, eb = near(c["ua"]), near(c["ub"])  # the straightened picture stands the way the photograph does
     if abs(ea @ eb) > 0.5:
@@ -272,10 +285,10 @@ def _read(gray, c, marks):
     for arm, (u, v, o, i) in {"a": (ea, eb, c["ao"], c["ai"]), "b": (eb, ea, c["bo"], c["bi"])}.items():
         m = marks[arm]
         if len(m) < 4:
-            raise NoScale(f"only {len(m)} centimetre marks could be read on one side of the ruler")
+            raise NoScale(f"only {len(m)} long marks could be read on one side of the ruler")
         for k, p in m.items():
-            img.append(p), world.append(k * u + np.mean(LONG) * v), axis.append(2), weight.append(1.0)
-        for (_, _, ins), cm in ((o, BAND[0]), (i, BAND[1])):
+            img.append(p), world.append(k * side.step * u + np.mean(side.long) * v), axis.append(2), weight.append(1.0)
+        for (_, _, ins), cm in zip((o, i), side.band):
             some = ins[np.linspace(0, len(ins) - 1, 40).astype(int)]
             for p in some:
                 img.append(p), world.append(cm * v), axis.append(int(np.argmax(np.abs(v)))), weight.append(0.25)
@@ -297,18 +310,18 @@ def _read(gray, c, marks):
     s = Scale(h, ea, eb, marks, float(e.max()), 0.0)
     at = (ea + eb) * 80.0  # a point on the table inside the L, in mm
     s.px_per_mm = float(np.sqrt(abs(np.linalg.det(np.diff(s.px([at, at + [1, 0], at, at + [0, 1]]), axis=0)[[0, 2]]))))
-    _half_marks(gray, s)
+    _half_marks(gray, s, side)
     return s
 
 
-def _half_marks(gray, s):
-    """The short marks must stand exactly half way, and must stop short of the band: that is what makes a step 1 cm."""
+def _half_marks(gray, s, side):
+    """The short marks must stand exactly half way, and must stop short of the band: that is what makes a step the right one."""
     seen = short = total = 0
     for arm, (u, v) in {"a": (s.ea, s.eb), "b": (s.eb, s.ea)}.items():
         ks = sorted(s.marks[arm])
         for k in range(ks[0], ks[-1]):
-            row = lambda at, zone: s.px([(at * u + x * v) * 10 for x in np.linspace(*zone, 9)])
-            val, ok = _dark(gray, np.stack([row(k + d, z) for z in (ALL, LONG) for d in (0.24, 0.47, 0.5, 0.53, 0.76)]))
+            row = lambda at, zone: s.px([(at * side.step * u + x * v) * 10 for x in np.linspace(*zone, 9)])
+            val, ok = _dark(gray, np.stack([row(k + d, z) for z in (side.all, side.long) for d in (0.5 - side.clear, 0.47, 0.5, 0.53, 0.5 + side.clear)]))
             if not ok.all():
                 continue
             total += 1
@@ -316,4 +329,4 @@ def _half_marks(gray, s):
             seen += a[1:4].min() < 0.88 * min(a[0], a[4])
             short += l[1:4].min() > 0.80 * min(l[0], l[4])
     if total < 6 or seen < 0.6 * total or short < 0.6 * total:
-        raise NoScale("the half-centimetre marks are not where they should be")
+        raise NoScale("the short marks are not where they should be")

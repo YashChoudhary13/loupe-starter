@@ -92,7 +92,7 @@ Install it only after Loupe has the D182 migration and release. Stop: `sudo syst
 
 **The runner live on server 3 is newer than the one here.** Never copy this one over it: apply the D241 part of the diff to the live file.
 
-A stock photograph may show the piece beside the L-shaped centimetre ruler, alone or as a second photograph of a piece, or a necklace on the bust with the centimetre scale drawn on its shoulder. `ruler_job.py` does the work around three short sessions of their own:
+A stock photograph may show the piece beside the L-shaped ruler (either side of it up), alone or as a second photograph of a piece, or a necklace on the bust with the centimetre scale drawn on its shoulder. `ruler_job.py` does the work around three short sessions of their own:
 
 1. On a batch's first pass: `gather` looks for the ruler in every photograph of the batch. With both kinds in it, a session reads numbered contact sheets (`ruler_pair.prompt.md`) and `pairs` tells Loupe. The ruler photograph of a pair leaves the pass.
 2. Every pass: `prepare` straightens what has a ruler. A photograph that shows the ruler itself is replaced by the table inside the L, so the render does not see the ruler; the original stays in `<label>/sizes/from/`. A ruler that cannot be read cannot be cut out either: such a photograph goes on as it is, and its draft says so. A bust photograph is never cut; `run-job.prompt.md` says that its marks are not part of the piece.

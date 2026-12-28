@@ -165,12 +165,13 @@ def main():
     assert job.read_json(b.path("keep.json")) == [], "a picture nobody drew in this pass was kept"
 
     # Drawn again on a redo: Loupe knows the size, only the picture is new. Without a good one the old one goes: it shows what was corrected.
-    b = Batch({"n.jpg": BUST}, sized={"n.jpg": {"v": 1, "parts": [{"name": "pendant", "h": 30.0, "w": 21.0}], "length": None}})
+    b = Batch({"n.jpg": BUST}, sized={"n.jpg": {"v": 1, "parts": [{"name": "pendant", "h": 30.0, "w": 21.0}], "length": {"name": "chain", "mm": 452.0, "extender_mm": 51.0}}})
     assert b.prepare() == {}, "a known size was measured again"
     assert b.send() == [], "nothing was drawn anew, so the picture in Loupe is still right"
     b.delivered("n.jpg")
     assert b.send() == [("size", "n.jpg")] and sent[0][3] is None
     assert b.on_paper("k1", CROSS_BOX) and b.send() == [("size", "n.jpg")] and sent[0][3]
+    assert job.read_json(b.path("enhanced.json"))["k1"]["long"] == "Chain 45 cm + 5 cm extender"
 
     # New numbers never meet an old answer.
     b = Batch({"p.jpg": PLAIN, "r.jpg": RULED})

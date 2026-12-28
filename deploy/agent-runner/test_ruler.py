@@ -18,7 +18,8 @@ CROSS = (30.0, 21.0)  # height, width
 CHAIN_R = 48.0
 
 
-def drawing(rng, table="white", inch=False):
+def drawing(rng, table="white", inch=False, unit=10.0):
+    """`inch`: the ruler's other side. `unit`: its millimetres to the centimetre; not 10 is a ruler that lies."""
     base = {"white": (226, 230, 232), "velvet": (74, 72, 72), "grey": (150, 152, 150)}[table]
     im = np.full((H * P, W * P, 3), base, np.uint8)
     rough = {"white": 1.2, "velvet": 5, "grey": 2}[table]
@@ -29,10 +30,9 @@ def drawing(rng, table="white", inch=False):
     long_, short = 300, 150
     for col, a, b in (((236, 240, 240), 0, 35.3), ((38, 30, 205), 15.4, 25.35)):
         box(a, a, b, long_, col), box(a, a, short, b, col)
-    unit = 25.4 if inch else 10.0
-    for k in np.arange(1, 60):
+    for k in np.arange(1, 95):
         for arm, end in ((0, long_), (1, short)):
-            at, tip = k * unit / 2, 12.8 if k % 2 == 0 else 10.2
+            at, tip = (k * 25.4 / 8, 13.4 if k % 8 == 0 else 11.4 if k % 4 == 0 else 8.7) if inch else (k * unit / 2, 12.8 if k % 2 == 0 else 10.2)
             if at < 13 or at > end - 2:
                 continue
             q = ((1.5, at), (tip, at)) if arm == 0 else ((at, 1.5), (at, tip))
@@ -84,7 +84,7 @@ def case(seed):
     rng = np.random.default_rng(seed)
     table = ("white", "velvet", "grey")[seed % 3]
     corner = seed % 4
-    im, m = photograph(drawing(rng, table), rng, tilt=14, turn=14, corner=corner, size=(1800, 2400) if corner % 2 == 0 else (3200, 2400))
+    im, m = photograph(drawing(rng, table, inch=seed % 5 in (1, 3)), rng, tilt=14, turn=14, corner=corner, size=(1800, 2400) if corner % 2 == 0 else (3200, 2400))
     try:
         s = ruler.read(im)
     except ruler.NoScale as why:
@@ -140,7 +140,7 @@ def main(n):
         assert s.bust and abs(h / CROSS[0] - 1) < 0.03 and abs(w / CROSS[1] - 1) < 0.03
     rng = np.random.default_rng(0)
     for name, im in {"a bare table": photograph(np.full((H * P, W * P, 3), 210, np.uint8), rng, 5, 5)[0],
-                     "an inch ruler": photograph(drawing(rng, inch=True), rng, 5, 5)[0]}.items():
+                     "a ruler with a wrong step": photograph(drawing(rng, unit=9.0), rng, 5, 5)[0]}.items():
         for reader in (ruler.read, ruler_bust.read):
             try:
                 reader(im)
@@ -154,6 +154,8 @@ def main(n):
     e = np.array([max(abs(r[3][0] - CROSS[0]), abs(r[3][1] - CROSS[1])) for r in sized])
     true = 2 * math.pi * CHAIN_R
     ch = np.array([r[4] / true - 1 for r in read if r[4]])
+    print("inch side:", *(f"{r[3][0]:.1f} x {r[3][1]:.1f}" for r in sized if r[0] % 5 in (1, 3)))
+    assert sum(r[0] % 5 in (1, 3) for r in sized) >= 0.25 * n
     print(f"{n} photographs: ruler read on {len(read)}, cross measured on {len(sized)}, chain on {len(ch)}")
     print(f"cross {CROSS[0]:.0f} x {CROSS[1]:.0f} mm: worst side off by {e.mean():.2f} mm on average, {e.max():.2f} at most")
     print(f"chain {true:.0f} mm: off by {100 * np.abs(ch).mean():.1f}% on average, {100 * np.abs(ch).max():.1f}% at most")

@@ -359,10 +359,10 @@ def measure_one(d, n, want):
     drawn = None
     if got and not sheet.scale.bust and want.get("picture") != "lines":
         try:
-            drawn = paper.from_photo(sheet, got[0][0], turns[0])
+            drawn = paper.from_photo(sheet, got[0][0], turns[0], paper.long_line(length))
         except ValueError as e:
             print(f"{n}: lines on the photograph instead of the graph paper ({e})")
-    drawn = drawn or paper.size_picture(sheet, got[0][0] if got else None, turns[0] if got else 0, path, length and length["mm"])
+    drawn = drawn or paper.size_picture(sheet, got[0][0] if got else None, turns[0] if got else 0, path, paper.long_line(length))
     drawn.save(os.path.join(d, picture), quality=90)
     return {"picture": picture, "size": {
         "v": 1, "parts": [{"name": name, "h": round(r[0], 1), "w": round(r[1], 1)} for r, name in got], "length": length,
@@ -396,7 +396,7 @@ def enhanced(folder):
         cv2.imwrite(os.path.join(d, f"{n}-enhanced.png"), im)
         draw.grid(im, 0, 0, 1, 50, 100).save(os.path.join(d, f"{n}-enhanced.jpg"), quality=88)
         main = size["parts"][0]
-        out[n] = {"photo": photo, "part": main["name"], "high_mm": main["h"], "wide_mm": main["w"]}
+        out[n] = {"photo": photo, "part": main["name"], "high_mm": main["h"], "wide_mm": main["w"], "long": paper.long_line(size.get("length"))}
     write_json(os.path.join(d, "enhanced.json"), out)
     print(len(out))
 
@@ -428,7 +428,7 @@ def graph(d):
             print(f"{n}: " + (f"left out ({want['skip']})" if isinstance(want, dict) and want.get("skip") else "nothing in boxes.json"))
             continue
         try:
-            paper.from_enhanced(load(os.path.join(d, f"{n}-enhanced.png")), want["box"], item["high_mm"], item["wide_mm"]).save(out, quality=92)
+            paper.from_enhanced(load(os.path.join(d, f"{n}-enhanced.png")), want["box"], item["high_mm"], item["wide_mm"], item.get("long", "")).save(out, quality=92)
             print(f"{n}: drawn")
         except (TypeError, ValueError, IndexError, cv2.error) as e:
             print(f"{n}: REFUSED {e}")

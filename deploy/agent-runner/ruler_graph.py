@@ -131,25 +131,33 @@ def _font(size, names=BOLD):
     return font
 
 
-def _place(gw, gh):
+def long_line(length):
+    """What the picture says about a chain or bracelet: "Bracelet 16 cm + 3 cm extender"."""
+    if not length:
+        return ""
+    more = f" + {length['extender_mm'] / 10:.0f} cm extender" if length.get("extender_mm") else ""
+    return f"{length['name'].capitalize()} {length['mm'] / 10:.0f} cm{more}"
+
+
+def _place(gw, gh, foot=7.4):
     """(millimetres of paper across, the drawing's scale, the piece's top left, the disc's middle): the smallest square both
     fit on, the piece's corner on a crossing of the centimetre lines so that it can be counted off."""
     r = COIN_MM / 2
     for win in range(60, 460, 10):
         u = max(1.0, win / 60 * 0.9)
         left, top = math.ceil(8.6 * u / 10) * 10, math.ceil((7 if gh < 40 else 5) * u / 10) * 10
-        below, foot, gap = 6.8 * u, win - 7.4 * u, 3.5 * u
-        beside = left + gw + gap + 2 * r + 2 * u <= win and top + max(gh + below, 2 * r) <= foot
-        under = gw > gh and left + gw + 4 * u <= win and top + gh + below + 2 * r + 1.5 * u <= foot
+        below, floor, gap = 6.8 * u, win - foot * u, 3.5 * u
+        beside = left + gw + gap + 2 * r + 2 * u <= win and top + max(gh + below, 2 * r) <= floor
+        under = gw > gh and left + gw + 4 * u <= win and top + gh + below + 2 * r + 1.5 * u <= floor
         if not (beside or under):
             continue
         wide, high = (gw + gap + 2 * r, max(gh + below, 2 * r)) if beside else (gw, gh + below + 1.5 * u + 2 * r)
         left += max(0, int((win - 2 * u - left - wide) / 2 / 10 + 0.4)) * 10
-        top += max(0, int((foot - top - high) / 2 / 10 + 0.4)) * 10
+        top += max(0, int((floor - top - high) / 2 / 10 + 0.4)) * 10
         if not beside:
             return win, u, (left, top), (left + gw / 2, top + gh + below + 1.5 * u + r)
         spare = win - 2 * u - left - wide
-        return win, u, (left, top), (left + gw + gap + r + min(spare / 2, 6 * u), min(max(top + gh * 0.55, top + r), foot - r - u))
+        return win, u, (left, top), (left + gw + gap + r + min(spare / 2, 6 * u), min(max(top + gh * 0.55, top + r), floor - r - u))
     raise ValueError("the piece is too large for a size picture")
 
 
@@ -165,11 +173,12 @@ def _disc(n):
     return Image.fromarray(np.dstack([q.clip(0, 255), np.clip((1 - r) * n / 2, 0, 1) * 255]).astype(np.uint8), "RGBA")
 
 
-def graph(cut, box, gh, gw):
-    """The size picture. `cut` is cutout()'s answer, `box` the measured part in its pixels, gh and gw its real millimetres."""
+def graph(cut, box, gh, gw, long=""):
+    """The size picture. `cut` is cutout()'s answer, `box` the measured part in its pixels, gh and gw its real millimetres,
+    `long` the line about the length of what it hangs on."""
     colours, alpha, shade = cut
     x0, y0, x1, y1 = map(float, box)
-    win, u, (px, py), (cx, cy) = _place(gw, gh)
+    win, u, (px, py), (cx, cy) = _place(gw, gh, 10.6 if long else 7.4)
     n = 2 * SIDE  # drawn at twice the size, for smooth lines
     k = n / win
     noise = np.random.default_rng(1).normal(0, 1, (n, n)).astype(np.float32)
@@ -234,12 +243,14 @@ def graph(cut, box, gh, gw):
     d, scale = ImageDraw.Draw(p), min(u, 1.25)
     d.text((cx * k, (cy - 1.6 * scale) * k), "₹10 coin", font=_font(2.8 * scale * k), fill=INK, anchor="mm")
     d.text((cx * k, (cy + 2.2 * scale) * k), "27 mm", font=_font(2.1 * scale * k, PLAIN), fill=INK, anchor="mm")
+    if long:
+        text(win / 2, win - 8.2 * u, long, 2.4, "mm")
     text(win / 2, win - 5.0 * u, "1 big square = 1 cm", 1.75, "mm", PLAIN)
     text(win / 2, win - 2.1 * u, "Sizes are approximate", 1.45, "mm", PLAIN, FAINT)
     return p.resize((SIDE, SIDE), Image.LANCZOS)
 
 
-def from_enhanced(im, box, gh, gw):
+def from_enhanced(im, box, gh, gw, long=""):
     """The size picture with the piece as it stands in the enhanced picture."""
     cut, (x0, y0, x1, y1) = cutout(im, box), map(float, box)
     # The box was drawn by eye: its left, right and lower side go to where the piece really ends. The top is where the part begins.
@@ -254,10 +265,10 @@ def from_enhanced(im, box, gh, gw):
     most = SLIM if max(gh / gw, gw / gh) > 4 else STRETCH
     if not 1 / most < stretch < most:
         raise ValueError(f"in the enhanced picture it is {(y1 - y0) / (x1 - x0):.2f} times as high as wide, measured {gh / gw:.2f} times")
-    return graph(cut, (x0, y0, x1, y1), gh, gw)
+    return graph(cut, (x0, y0, x1, y1), gh, gw, long)
 
 
-def from_photo(sheet, part, turn=0.0):
+def from_photo(sheet, part, turn=0.0, long=""):
     """The size picture with the piece as it lies in the photograph; `part` is outline()'s answer."""
     gh, gw, _, (mx, my) = part
     px, m = float(np.clip(1.3 * sheet.scale.px_per_mm, 8, 26)), max(12.0, 0.3 * max(gh, gw))
@@ -265,7 +276,7 @@ def from_photo(sheet, part, turn=0.0):
     r = np.array([gw / 2 + m, gh / 2 + up])
     a = sheet.crop(mx - r[0], my - r[1], mx + r[0], my + r[1], px, turn)[:round((2 * r[1] - up + m) * px)]
     box = (m * px, up * px, (m + gw) * px, (up + gh) * px)
-    return graph(cutout(a, box), box, gh, gw)
+    return graph(cutout(a, box), box, gh, gw, long)
 
 
 def _layout(sheet, gw, gh, centre, turn, labelled):
@@ -316,7 +327,7 @@ def _layout(sheet, gw, gh, centre, turn, labelled):
     raise ValueError("the piece is too large for a size picture")
 
 
-def size_picture(sheet, part, turn=0.0, path=None, length_mm=None):
+def size_picture(sheet, part, turn=0.0, path=None, long=""):
     """The photograph itself, straightened, with the measurements and the disc on it: for a length, which is drawn along `path`,
     and for a part that cannot be cut out cleanly. `part` is outline()'s answer."""
     if part:
@@ -358,8 +369,8 @@ def size_picture(sheet, part, turn=0.0, path=None, length_mm=None):
         text(px_, y + (2.6 * u if below else -2.6 * u), f"{_mm(gw)} mm")
     else:
         line([tuple(q - [x0, y0]) for q in path])
-        a = path[len(path) // 2] - [x0, y0]
-        text(float(np.clip(a[0], 8 * u, win - 8 * u)), float(np.clip(a[1] + 3.5 * u, 3 * u, win - 3 * u)), f"{length_mm / 10:.0f} cm")
+    if long:
+        text(win / 2, win - 5.2 * u, long)
     text(win / 2, win - 2.1 * u, "Sizes are approximate", 44)
     shade = shade.resize((SIDE // 2, SIDE // 2)).resize(p.size, Image.BICUBIC)
     p.paste(Image.new("RGB", p.size, halo), mask=shade)
