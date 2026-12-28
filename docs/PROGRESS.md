@@ -27,6 +27,31 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-28 — D241 stage 1: sizes from the ruler in the photograph (branch claude/ruler-sizes, NOT released)
+
+**Goal this session:** a stock photograph with the L-shaped ruler gives the draft its size, with no extra step; customers see nothing yet.
+
+**Built:**
+- `deploy/agent-runner/ruler.py`, `ruler_measure.py`, `ruler_draw.py`, `ruler_job.py`, two prompts, `agent-runner.sh` → pair, cut the ruler out, measure, post (README there).
+- Migration `20261228150000_ruler_sizes.sql` → `photo_sizes`, `agent_job_photos.ruler_of`, `agent_jobs.rulers_checked_at`, `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
+- `src/lib/sizes/`, `POST /api/agent/rulers`, `POST /api/agent/sizes`, `kind=size` on the image route; `PhotoSizeLine.tsx` → the size under the photograph, with its picture, editable.
+
+**Verified:**
+- The patched live runner against the local copy (loupe-twin), real Claude sessions for the size work, a stand-in for the enhancing. 13 photographs, 7 with a ruler (2 real, 5 raw photographs with a drawn one): the 3 true pairs found, a look-alike watch refused,
+  4 sizes read, 3 left blank with a reason (in a hand, white pearl on white, chain folded). 291 s for both sessions.
+- The two real photographs: cross 20.2 x 12.9 mm, chain 38.7 cm with clasp, extender 4.7 cm; earring front 7.9 x 5.9 mm. Read by hand earlier: 20.2 x 13.0 and 8.0 x 5.7.
+- Both size sessions killed: all 13 photographs delivered, 7 say why they have no size. A pass of ruler photographs only: sorted, back to the queue, next pass delivers.
+- No scale on any of 1,500 ordinary pictures; 1 in 500 counts as "a ruler that cannot be read". Same results on server 3's Python, run from memory.
+- `tests/api`, `tests/size-text.test.ts`; tsc, eslint, build clean. Whole suite: the failing files are those that also fail on `main` here (no database or credentials).
+
+**Not finished / known broken:**
+- No size was compared with a caliper yet. That is the gate for stage 2 (Shopify metafields, theme row, size picture on the product page).
+- A chain lying across the ruler is cut off with it when the ruler photograph is the only one.
+
+**Surprises:** the runner live on server 3 is newer than the repo's; see the README before installing.
+
+**Next session should start with:** the owner's yes for the release: migration on server 3, then the app, then the runner files.
+
 ## 2026-12-25 — D240: an optional Matte chip on the listing screen (branch claude/matte-finish, released on the owner's yes)
 
 **Goal this session:** whoever lists a matte piece presses Matte and the name ends "(Matte Finish)"; nobody else is asked.

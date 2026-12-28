@@ -6150,3 +6150,15 @@ office PC's print agent, the Brother, the paper watch (D212), and only then the 
 - Not shown for a category with its own choices (Jaipur Bags). Two old earrings say "(Matte Polish)" and were left alone.
 - The standard description is unchanged: its last bullet still says "added protection and shine".
 - D239 is taken by the unreleased branch `claude/agent-print`.
+
+### D241 — The size is read from a ruler in the stock photograph (2026-12-28)
+
+**The owner, 28 Dec:** customers do not know how big a piece is. A photograph may now show it beside an L-shaped ruler, as a second photograph or as the only one. No extra step in Loupe; customers see no size until about 30 real pieces, measured with a caliper, agree.
+- **Hidden by absence.** Nothing in this stage can send a size to Shopify. There is no switch to forget; the shop side is a second release, category by category.
+- **A person names nothing, Claude names the parts, a program measures.** Claude is good at seeing which thing is the pendant and poor at millimetres. The program is the other way round, and refuses when box and outline disagree. No size is fine, a wrong one is not.
+- **The scale must prove itself:** centimetre marks on both arms, half-centimetre marks between them, and a red band that measures 1 cm. An inch ruler, a red bag or a cut-off arm gives nothing.
+- **Pairs are found by looking, over the whole batch, and only when sure.** Filename order alone would pair neighbours wrongly. Not sure leaves two products in Pending, which a person sees. The measuring session looks at each pair again and undoes a wrong one.
+- **The size belongs to the photograph** (`photo_sizes`, keyed by the stored object), not to the draft: a redo and a restock render make their own rows for the same object, and a write to the draft would break the editor's save token.
+- **The ruler never reaches a render.** It is cut out of the photograph before anything else sees it.
+- **Sessions of their own.** The enhance runbook, skill and push tool are untouched, and a failure in the size work costs only the size.
+- Never from a photograph: ring size, kada size (chosen from lists), and how deep an earring is. A piece held in a hand is nearer to the camera than the ruler and is refused.

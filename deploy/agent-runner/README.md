@@ -88,3 +88,19 @@ tail -f ~/parcel-windows/runner.log          # one line per photo: id, matched o
 Install it only after Loupe has the D182 migration and release. Stop: `sudo systemctl disable --now qimati-parcel-runner.timer`
 (photos then wait under To check on /find/parcels).
 
+## D241: sizes from the ruler in the photograph (2026-12-28)
+
+**The runner live on server 3 is newer than the one here.** Never copy this one over it: apply the D241 part of the diff to the live file.
+
+A stock photograph may show the piece beside the L-shaped centimetre ruler, alone or as a second photograph of a piece. `ruler_job.py` does the work around two short sessions of their own:
+
+1. On a batch's first pass: `gather` looks for the ruler in every photograph of the batch. With both kinds in it, a session reads numbered contact sheets (`ruler_pair.prompt.md`) and `pairs` tells Loupe. The ruler photograph of a pair leaves the pass.
+2. Every pass: `prepare` straightens what has a ruler. A photograph that shows the ruler itself is replaced by the table inside the L, so no render ever sees the ruler; the original stays in `<label>/sizes/from/`.
+3. Beside the enhancing sessions one more (`ruler_measure.prompt.md`) names the parts and boxes in `sizes/parts.json`; `measure` finds the outline and refuses when it does not agree. `send` posts size and picture, or why there is none.
+
+- A failure anywhere here only costs the size: the photographs are enhanced and delivered as before. `sizes.log`, `sizes/claude.log` and `pairs/claude.log` tell why.
+- Needs `python3` with OpenCV, numpy and Pillow for the runner's user (there since 2026-10). Off: move `/opt/qimati-agent/ruler_job.py` away.
+- Files: `ruler.py`, `ruler_measure.py`, `ruler_draw.py`, `ruler_job.py` in `/opt/qimati-agent/`; the two prompts in `/etc/qimati-agent/`.
+- Check: `python3 test_ruler.py 12` (a drawn ruler and pieces of known size, seconds).
+
+Install only after Loupe has the D241 migration and release.

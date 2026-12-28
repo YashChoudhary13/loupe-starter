@@ -22,15 +22,15 @@ A size that cannot be read is left blank, never guessed. **Customers see nothing
 
 ## Tasks
 - [x] 1. `deploy/agent-runner/ruler.py`, `ruler_measure.py`, `test_ruler.py`: read the ruler, straighten, measure.
-- [ ] 2. Migration `20261228150000_ruler_sizes.sql`: table `photo_sizes` (keyed by the phone photograph's stored object, because a redo and a restock's new
+- [x] 2. Migration `20261228150000_ruler_sizes.sql`: table `photo_sizes` (keyed by the phone photograph's stored object, because a redo and a restock's new
       render each get their own row for the same object), `agent_job_photos.ruler_of`, `agent_jobs.rulers_checked_at`; functions
       `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
-- [ ] 3. `src/lib/sizes/text.ts` (numbers to words, pure) and `server.ts` (store, read, edit); tests `tests/size-text.test.ts`.
-- [ ] 4. Routes `POST /api/agent/rulers` (photos, pairs, unpair) and `POST /api/agent/sizes`; the claim names each photograph's ruler twin.
-- [ ] 5. Console: a Size line in the editor with the size picture beside it, editable, marked "not shown to customers yet".
-- [ ] 6. Runner: `ruler_job.py` (gather, pairs, prepare, look, measure, send), `ruler_pair.prompt.md`, `ruler_measure.prompt.md`, `agent-runner.sh`. The size work is a session of its own beside
+- [x] 3. `src/lib/sizes/text.ts` (numbers to words, pure) and `server.ts` (store, read, edit); tests `tests/size-text.test.ts`.
+- [x] 4. Routes `POST /api/agent/rulers` (photos, pairs, unpair) and `POST /api/agent/sizes`; the claim names each photograph's ruler twin.
+- [x] 5. Console: a Size line in the editor with the size picture beside it, editable, marked "not shown to customers yet".
+- [x] 6. Runner: `ruler_job.py` (gather, pairs, prepare, look, measure, send), `ruler_pair.prompt.md`, `ruler_measure.prompt.md`, `agent-runner.sh`. The size work is a session of its own beside
       the enhancing ones, so the runbook, the enhance skill and the push tool stay as they are. Built on the runner live on server 3, which is newer than the repo's.
-- [ ] 7. End to end on the local copy (loupe-twin) with the owner's two photographs; whole suite, tsc, eslint, build; review.
+- [x] 7. End to end on the local copy (loupe-twin) with the owner's two photographs; whole suite, tsc, eslint, build; review.
 - [ ] 8. Ask the owner before anything goes live. Then the caliper sheet for 30 pieces, then stage 2.
 
 ## Interfaces
