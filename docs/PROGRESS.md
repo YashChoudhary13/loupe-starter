@@ -46,6 +46,8 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - The full run again after the fixes: the same 3 pairs, cross 20.2 x 13.0, chain 38.6, heart 11.6 x 10.9 (11.5 x 11 before), 4 left blank with advice.
 - `tests/api`, `tests/size-text.test.ts`; tsc, eslint, build clean. Whole suite: the failing files are those that also fail on `main` here (no database or credentials).
 
+- One photograph for both pictures (the owner's cross, ruler cut out): a real enhanced picture came out right in design and proportions, without a trace of the ruler. Fewer stones than the real piece: the pendant is only 100 px wide when the whole chain is in the photograph. The ruler still reads on the lower third of that photograph (13 and 4 marks, within 2%), so a necklace can be taken from closer.
+
 **Not finished / known broken:**
 - No size was compared with a caliper yet. That is the gate for stage 2 (Shopify metafields, theme row, size picture on the product page).
 - A chain lying across the ruler is cut off with it when the ruler photograph is the only one.
