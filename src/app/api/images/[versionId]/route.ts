@@ -5,6 +5,7 @@ import { consoleObjectStore } from '@/lib/console/images'
 import { cached } from '@/lib/images/cache'
 import { contentTypeFor, renderSize, type VersionKeys } from '@/lib/images/preview'
 import { isImageSize } from '@/lib/images/url'
+import { sizePictureKey } from '@/lib/sizes/server'
 import { supabaseServer } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
@@ -34,7 +35,21 @@ export async function GET(request: Request, context: Context) {
   const params = new URL(request.url).searchParams
   const size = params.get('size') ?? 'preview'
   const kind = params.get('kind') ?? 'version'
-  if (!UUID.test(versionId) || !isImageSize(size) || (kind !== 'version' && kind !== 'phone')) return text('No such image.', 404)
+  if (!UUID.test(versionId) || !isImageSize(size) || (kind !== 'version' && kind !== 'phone' && kind !== 'size')) return text('No such image.', 404)
+
+  // D241: `kind=size` is the measured picture of a phone photograph. One size of it, and not in the disk cache: a new
+  // measurement replaces it, and the page's address carries its version (`v`), so the browser keeps each one for good.
+  if (kind === 'size') {
+    try {
+      const key = await sizePictureKey(versionId)
+      if (!key) return text('No such image.', 404)
+      const picture = await consoleObjectStore().get(key)
+      return new Response(new Uint8Array(picture), { headers: { 'Cache-Control': 'private, max-age=31536000, immutable', 'Content-Type': 'image/jpeg', 'Content-Length': String(picture.byteLength), 'X-Content-Type-Options': 'nosniff' } })
+    } catch (cause) {
+      console.error(`size picture ${versionId} failed:`, cause instanceof Error ? cause.message : String(cause))
+      return text('The image could not be read.', 502)
+    }
+  }
 
   // D175: `kind=phone` names a phone photograph by its own row (`orig` in the editor, a photo's detail in Enhance).
   // It has no purge: the row and its object leave together when the batch is deleted.

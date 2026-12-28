@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { Operator } from '@/lib/auth/authorize'
 import { consoleObjectStore } from '@/lib/console/images'
 import { ConsoleError } from '@/lib/console/mutations'
+import { rulersFor } from '@/lib/sizes/server'
 import { supabaseServer } from '@/lib/supabase/server'
 
 import { parseJobKind, parseJobLabel, redoJobLabel, type JobKind, type JobStatus } from './label'
@@ -150,7 +151,8 @@ export interface ClaimedJob {
   readonly redo_of: string | null
   /** D148: a `render` job of an approved restock names the old product; null when it is a new piece. */
   readonly restock: unknown
-  readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null }[]
+  /** D241: `ruler` is the photograph of the same piece with the ruler; `sized` says its size is known already. */
+  readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null; ruler: { filename: string; url: string } | null; sized: boolean }[]
   /** D170: which pass over the job this is; only the photographs still waiting come with it. */
   readonly pass: number
 }
@@ -169,8 +171,11 @@ export async function claimJob(runner: string, leaseSeconds: number, maxPhotos: 
     .select('id, filename, storage_key').eq('job_id', job.id).eq('status', 'uploaded').eq('work_state', 'working').order('created_at', { ascending: true })
   if (photosError) throw new ConsoleError('The job photos could not be listed.', photosError.message, true)
   const store = consoleObjectStore()
-  const signed = await Promise.all(((photos ?? []) as { id: string; filename: string; storage_key: string }[]).map(async (p) => ({
+  const taken = (photos ?? []) as { id: string; filename: string; storage_key: string }[]
+  const { twins, sized } = await rulersFor(taken)
+  const signed = await Promise.all(taken.map(async (p) => ({
     id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, GET_TTL_SECONDS), replaces: redoOf,
+    ruler: twins.get(p.id) ?? null, sized: sized.has(p.storage_key),
   })))
   return { id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf, restock: extra?.restock ?? null, photos: signed, pass: job.pass ?? 1 }
 }

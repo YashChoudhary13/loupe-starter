@@ -51,6 +51,19 @@ export interface AgentSuggest {
   readonly alsoArchive: readonly string[]
 }
 
+/** D241: the size of a piece, read from the ruler in its phone photograph. */
+export interface PhotoSize {
+  /** What a customer would read. Empty: no size (never measured, or a person took it away). */
+  readonly text: string
+  /** The measured size in words; null when the ruler could not be read. */
+  readonly measured: string | null
+  readonly edited: boolean
+  /** Why it could not be read. */
+  readonly problem: string | null
+  /** Version of the picture with the lines on it, for its address; null without one. */
+  readonly picture: string | null
+}
+
 /** D142: the agent's annotations on an intake row; all null for a Drive or operator upload. */
 export interface AgentMarks {
   readonly agentTag: AgentTag | null
@@ -82,6 +95,8 @@ export interface PhotoSummary extends AgentMarks {
     readonly distance: number
   } | null
   readonly versions: readonly VersionSummary[]
+  /** D241: only for a photograph that had a ruler beside the piece. */
+  readonly size?: PhotoSize | null
 }
 
 export type QueueTileKind = 'photo' | 'draft'

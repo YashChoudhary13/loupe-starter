@@ -73,8 +73,8 @@ describe('/api/agent/jobs', () => {
     expect(body.job.label).toBe('2026-10-10 14.05')
     expect(body.job).toMatchObject({ kind: 'batch', instructions: null, redo_of: null })
     expect(body.job.photos).toEqual([
-      { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null },
-      { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null },
+      { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null, ruler: null, sized: false },
+      { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null, ruler: null, sized: false },
     ])
     expect(mocks.presignGet).toHaveBeenCalledWith(`intake/${JOB_ID}/p1.jpg`, 1200)
   })
@@ -88,7 +88,7 @@ describe('/api/agent/jobs', () => {
     mocks.presignGet.mockResolvedValue('https://r2.example/signed')
     const body = await (await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1' }))).json()
     expect(body.job).toMatchObject({ kind: 'redo', instructions: 'stones look dull', redo_of: intake })
-    expect(body.job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: 'https://r2.example/signed', replaces: intake }])
+    expect(body.job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: 'https://r2.example/signed', replaces: intake, ruler: null, sized: false }])
   })
 
   it('D170: a claim may cap the photographs, and a pass report reaches the RPC', async () => {

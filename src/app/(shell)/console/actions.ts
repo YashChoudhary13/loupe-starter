@@ -28,6 +28,7 @@ import type {
   ColourSuggestion,
   CategoryOption,
   DraftDetail,
+  PhotoSize,
   PhotoSummary,
   QueueSnapshot,
 } from '@/lib/console/types'
@@ -43,6 +44,8 @@ import { deleteProduct, readProductByHandle } from '@/lib/shopify/product-set'
 import { supabaseServer } from '@/lib/supabase/server'
 import { setAgentSupersession } from '@/lib/agent-intake/server'
 import { requestReenhance } from '@/lib/agent-jobs/server'
+import { editPhotoSize } from '@/lib/sizes/server'
+import { parseSizeEdit } from '@/lib/sizes/text'
 
 /**
  * Every mutation the console can make, and the only way the browser reaches the
@@ -464,6 +467,17 @@ export async function requestReenhanceAction(
     if (!photo) throw new ConsoleError('That photograph is not part of this product.', null, false)
     await requestReenhance(operator, intakeFileId, note, photo.filename)
     return bundle(draftId, false)
+  })
+}
+
+/** D241: the size read from a photograph's ruler, in a person's words; null takes the measured one back. */
+export async function editPhotoSizeAction(phonePhotoId: string, text: string | null): Promise<ActionResult<PhotoSize>> {
+  return withOperator((operator) => {
+    try {
+      return editPhotoSize(operator, phonePhotoId, parseSizeEdit(text))
+    } catch (cause) {
+      throw new ConsoleError(cause instanceof Error ? cause.message : 'That size cannot be used.', null, false)
+    }
   })
 }
 

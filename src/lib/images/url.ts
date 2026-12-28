@@ -12,8 +12,9 @@ export function isImageSize(value: unknown): value is ImageSize {
 }
 
 /** `phone` (D175): the phone photograph a render was made from, an `agent_job_photos` row. */
-export type ImageKind = 'version' | 'phone'
+/** `size` (D241): that photograph's size picture, the piece with its measurements drawn on. */
+export type ImageKind = 'version' | 'phone' | 'size'
 
 export function imageUrl(id: string, size: ImageSize = 'preview', kind: ImageKind = 'version'): string {
-  return `/api/images/${encodeURIComponent(id)}?size=${size}${kind === 'phone' ? '&kind=phone' : ''}`
+  return `/api/images/${encodeURIComponent(id)}?size=${size}${kind === 'version' ? '' : `&kind=${kind}`}`
 }

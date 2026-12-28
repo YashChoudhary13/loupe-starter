@@ -31,6 +31,7 @@ import { cn } from '@/lib/utils'
 import { ImageLightbox, type LightboxImage } from './ImageLightbox'
 import { Chip, FeatureCard, SectionLabel } from './primitives'
 import { CombinationChoices } from './CombinationChoices'
+import { PhotoSizeLine } from './PhotoSizeLine'
 
 /** Quick ring-size choices; custom labels remain available beside them. */
 const RING_SIZE_SUGGESTIONS = Array.from({ length: 27 }, (_, index) => String(index + 4))
@@ -612,6 +613,16 @@ export function DraftEditor(props: DraftEditorProps) {
                       </span>
                     ) : null}
                   </div>
+                  {row.photo.size && row.photo.phonePhotoId ? (
+                    <PhotoSizeLine
+                      key={`${row.photo.phonePhotoId}:${row.photo.size.picture}:${row.photo.size.text}`}
+                      photoId={row.photo.phonePhotoId}
+                      filename={row.photo.filename}
+                      size={row.photo.size}
+                      readOnly={readOnly}
+                      onOpen={setPhonePhoto}
+                    />
+                  ) : null}
                   {reenhance?.id === row.image.intakeFileId && onReenhance ? (
                     <div className="mt-2 flex flex-col gap-1">
                       <textarea

@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { sizesForPhotos } from '@/lib/sizes/server'
 import { supabaseServer } from '@/lib/supabase/server'
 import { loadDuplicateCandidates } from '@/lib/duplicates/read-model'
 
@@ -447,6 +448,8 @@ export async function loadPhotos(intakeFileIds: readonly string[]): Promise<read
     byIntake.set(version.intake_file_id, list)
   }
 
+  const sizes = await sizesForPhotos(files.flatMap((file) => file.agent_source_photo_id ?? []))
+
   // Preserve the caller's order — it is the order the operator selected in.
   const order = new Map(intakeFileIds.map((id, index) => [id, index]))
   return files
@@ -470,6 +473,7 @@ export async function loadPhotos(intakeFileIds: readonly string[]): Promise<read
       versions: (byIntake.get(file.id) ?? [])
         .sort((a, b) => a.version_no - b.version_no)
         .map((v) => toVersionSummary(v)),
+      size: sizes.get(file.agent_source_photo_id ?? '') ?? null,
       ...agentMarks(file),
     }))
 }
@@ -555,6 +559,7 @@ export async function loadDraft(draftId: string): Promise<DraftDetail | null> {
   }
   const intakeByVersion = new Map(versions.map((v) => [v.id, v.intake_file_id]))
 
+  const sizes = await sizesForPhotos(photos.flatMap((photo) => photo.agent_source_photo_id ?? []))
   const photoSummaries: PhotoSummary[] = photos.map((photo) => ({
     intakeFileId: photo.id,
     filename: photo.filename,
@@ -574,6 +579,7 @@ export async function loadDraft(draftId: string): Promise<DraftDetail | null> {
     versions: (versionsByIntake.get(photo.id) ?? [])
       .sort((a, b) => a.version_no - b.version_no)
       .map((v) => toVersionSummary(v)),
+    size: sizes.get(photo.agent_source_photo_id ?? '') ?? null,
     ...agentMarks(photo),
   }))
 
