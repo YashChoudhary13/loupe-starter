@@ -171,7 +171,10 @@ export async function replaceAgentImage(input: AgentReplaceInput): Promise<Agent
   if (input.bytes.byteLength > AGENT_IMAGE_MAX_BYTES) throw new ConsoleError('The file is larger than 25 MB.', null, false)
   const sha256 = createHash('sha256').update(input.bytes).digest('hex')
   const db = supabaseServer()
-  const existing = await findDuplicate(sha256)
+  // D242: while a redo waits, the same file is an answer too ("nothing came out better"); only a repeated upload is a duplicate.
+  const { data: waiting, error: waitingError } = await db.from('intake_files').select('reenhance_job_id').eq('id', input.intakeId).maybeSingle<{ reenhance_job_id: string | null }>()
+  if (waitingError) throw new ConsoleError('The image could not be read.', waitingError.message, true)
+  const existing = waiting?.reenhance_job_id ? null : await findDuplicate(sha256)
   if (existing) return { ...existing, replaced: false, versionNo: null, draftsSynced: 0 }
 
   const { data: versions, error: versionsError } = await db
@@ -180,8 +183,10 @@ export async function replaceAgentImage(input: AgentReplaceInput): Promise<Agent
   const rows = (versions ?? []) as { version_no: number }[]
   if (rows.length === 0) throw new ConsoleError('That image has no versions to replace.', input.intakeId, false)
   const versionNo = rows[0].version_no + 1  // ponytail: the RPC recomputes max+1; a concurrent replace of one image is not a real case
-  const storageKey = `versions/${input.intakeId}/v${versionNo}.${EXT[input.mimeType] ?? 'png'}`
-  const thumbKey = `versions/${input.intakeId}/v${versionNo}_thumb.webp`
+  // The hash keeps a second try apart from a file stored by a first one whose database call failed: storage never overwrites.
+  const stem = `versions/${input.intakeId}/v${versionNo}-${sha256.slice(0, 8)}`
+  const storageKey = `${stem}.${EXT[input.mimeType] ?? 'png'}`
+  const thumbKey = `${stem}_thumb.webp`
 
   const [{ width, height }, thumbnail, phash] = await Promise.all([readImageDimensions(input.bytes), makeThumbnail(input.bytes), perceptualHash(input.bytes)])
   const store = objectStore()

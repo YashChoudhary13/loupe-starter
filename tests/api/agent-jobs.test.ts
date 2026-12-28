@@ -71,7 +71,7 @@ describe('/api/agent/jobs', () => {
     const body = await response.json()
     expect(response.status).toBe(200)
     expect(body.job.label).toBe('2026-10-10 14.05')
-    expect(body.job).toMatchObject({ kind: 'batch', instructions: null, redo_of: null })
+    expect(body.job).toMatchObject({ kind: 'batch', instructions: null, redo_of: null, current: null })
     expect(body.job.photos).toEqual([
       { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null, ruler: null, sized: false },
       { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null, ruler: null, sized: false },
@@ -80,17 +80,30 @@ describe('/api/agent/jobs', () => {
     expect(mocks.presignGet).toHaveBeenCalledWith(`intake/${JOB_ID}/p1.jpg`, 1200)
   })
 
-  it('D145: a redo claim carries the note and names the image every photo replaces', async () => {
+  /** A redo reads the job's version, the row's phone photograph and the row's versions beside the photographs. */
+  function redoTables(versionId: string | null, sourcePhoto: string | null) {
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'agent_job_photos') return { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ order: async () => ({ data: [{ id: 'p1', filename: 'IMG_0012.jpg', storage_key: `intake/${JOB_ID}/p1.jpg` }], error: null }) }) }) }) }) }
+      if (table === 'image_versions') return { select: () => ({ eq: () => ({ order: async () => ({ data: [{ id: 'v1', storage_key: 'manual/x/v1.png', is_selected: true }, { id: 'v0', storage_key: 'manual/x/original.jpg', is_selected: false }], error: null }) }) }) }
+      const row = table === 'agent_jobs' ? { redo_version_id: versionId } : { agent_source_photo_id: sourcePhoto }
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }
+    })
+    mocks.presignGet.mockImplementation(async (key: string) => `https://r2.example/${key}`)
+  }
+
+  it('D145, D242: a redo claim carries the words, the phone photograph and the picture that was on screen', async () => {
     const intake = '0f9a2b3c-4d5e-4f60-8a71-82b394c5d6e7'
-    mocks.rpc.mockResolvedValue({ data: { id: JOB_ID, label: 'redo 2026-10-10 14.05 tulip', photo_count: 1, kind: 'redo', instructions: 'stones look dull', redo_of: intake }, error: null })
-    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { restock: null, rulers_checked_at: null }, error: null }), eq: () => ({ eq: () => ({ order: async () => ({
-      data: [{ id: 'p1', filename: 'IMG_0012.jpg', storage_key: `intake/${JOB_ID}/p1.jpg` }], error: null,
-    }) }) }) }) }) })
-    mocks.presignGet.mockResolvedValue('https://r2.example/signed')
-    const body = await (await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1' }))).json()
-    expect(body.job.rulers_checked).toBe(true)
-    expect(body.job).toMatchObject({ kind: 'redo', instructions: 'stones look dull', redo_of: intake })
-    expect(body.job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: 'https://r2.example/signed', replaces: intake, ruler: null, sized: false }])
+    const claim = async () => (await (await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1' }))).json()).job
+    mocks.rpc.mockResolvedValue({ data: { id: JOB_ID, label: 'redo 2026-10-10 14.05 tulip', photo_count: 1, kind: 'redo', instructions: 'isme 3 stone hai', redo_of: intake }, error: null })
+    redoTables('v0', 'p0')
+    const job = await claim()
+    expect(job).toMatchObject({ kind: 'redo', instructions: 'isme 3 stone hai', redo_of: intake })
+    expect(job.rulers_checked).toBe(true)
+    expect(job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg`, replaces: intake, ruler: null, sized: false }])
+    expect(job.current).toEqual({ filename: 'current.jpg', url: 'https://r2.example/manual/x/original.jpg', raw_known: true })
+    // A job from before D242 names no version, and this image has no phone photograph on record.
+    redoTables(null, null)
+    expect((await claim()).current).toEqual({ filename: 'current.png', url: 'https://r2.example/manual/x/v1.png', raw_known: false })
   })
 
   it('D241: an approved restock is never handed out without its restock details', async () => {

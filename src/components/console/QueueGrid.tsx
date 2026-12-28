@@ -153,7 +153,14 @@ export function QueueGrid({
               {tile.kind === 'draft' ? (tile.reservedSku ?? tile.categoryName ?? 'Product') : tile.label}
             </span>
 
-            {tile.agentTag ? (
+            {tile.reenhanceJobId ? (
+              <span
+                className="absolute left-2 top-2 max-w-[calc(100%-16px)] truncate rounded-pill bg-[#efe8fb] px-2 py-0.5 text-[9.5px] font-semibold text-[#5b3fa6]"
+                title={tile.reenhanceNote ?? 'Claude is fixing a picture'}
+              >
+                Fixing…
+              </span>
+            ) : tile.agentTag ? (
               <span
                 className={cn('absolute left-2 top-2 max-w-[calc(100%-16px)] truncate rounded-pill px-2 py-0.5 text-[9.5px] font-semibold', AGENT_CHIP[tile.agentTag].className)}
                 title={tile.agentNote ?? AGENT_CHIP[tile.agentTag].label}

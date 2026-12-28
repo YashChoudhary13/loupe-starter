@@ -6164,3 +6164,27 @@ office PC's print agent, the Brother, the paper watch (D212), and only then the 
 - **No size without a second look.** The session must look at what was measured and approve it; a session that is cut off leaves no size.
 - **Sessions of their own.** The enhance runbook, skill and push tool are untouched, and a failure in the size work costs only the size.
 - Never from a photograph: ring size, kada size (chosen from lists), and how deep an earring is. A piece held in a hand is nearer to the camera than the ruler and is refused.
+
+### D242 — Redo on every picture: he says what is wrong in his own words, and Claude corrects that picture (2026-12-28)
+
+**The owner, 28 Dec:** when a picture comes out wrong, whoever lists it copies it to ChatGPT and edits it badly. Each picture gets a Redo button that asks what the issue is; he explains in broken wording, and the enhancer works out what he
+meant, looks at the raw and the enhanced picture, and makes the correction.
+- **D145 had this and it was used once in eleven weeks, because it could not work.** The chip appeared only once the product was saved, and `request_reenhance` refused every picture of a saved product: it wanted status `enhanced`, saving makes
+  it `grouped`. Found on 28 Dec by pressing it in the local copy; no test had. A redo that did get through drew a completely new picture without ever seeing the wrong one, so what had been right changed as well.
+- **On every picture, from the first click on a Pending tile.** Solid button. One question, one box, any language. Until the answer comes the tile and the row say Fixing; the new picture then takes its place in the open form by itself, with what
+  Claude understood and changed written under it.
+- **The job carries the picture he was looking at** (`agent_jobs.redo_version_id`, `current` in the claim), not merely the newest, beside the phone photograph. `raw_known: false` tells Claude there is no phone photograph to compare with.
+- **An edit, not a new render.** His words say where to look, the phone photograph says what is right; on light, size and background his words win. A new picture only when the design or the scene as a whole is wrong, or two edits did not do it.
+  Other clear mistakes in the design are corrected in the same go. The rules live in the runbook ("Redo jobs"), the tool in the enhance skill (`redo.py`).
+- **Before the batches.** `agent_job_claim` takes a redo first: one person is waiting for it. A batch that is already running is not interrupted, so it can take about 20 minutes.
+- **It always ends with words.** After three failed tries the picture itself says "Not fixed", is marked needs review, and Redo is free again.
+- **A picture swap no longer sends stock** for a size Shopify already has. The draft's re-push used to send Loupe's number over one corrected in Shopify (BK789 went from 12 to 24 on 13 Dec). Price and choices are still sent. Save draft is unchanged.
+- Not for a published product: Loupe never re-pushes those. If somebody launches while the correction runs, the shop keeps the old picture.
+- **An independent review found six faults before release, all fixed:**
+  - Save draft or Publish could put the rejected picture back in the shop. With one picture and no recorded media id the push adopted whatever Shopify held. Once a product id is on record, a missing media id now means the picture was changed, so it is uploaded.
+  - A corrected picture whose push met another push gave up silently. It now waits its turn (six tries, five seconds apart).
+  - A DRAFT push is refused for a product that is already listed in Loupe or live in Shopify. It would have taken the product off the shop.
+  - A save refused only because that push had moved the draft's `updated_at` is sent once more with the new time, so typing is not lost. Another person's edit, or a picture the form has not seen, still refuses it.
+  - While a redo waits, the same file delivered again counts as an answer ("nothing came out better"). It used to be thrown away as a duplicate, and the job ran three times.
+  - The stored name carries eight characters of the file's hash, so a second try never collides with a file left by a failed first one.
+- D241 is taken by the unreleased branch `claude/ruler-sizes`.

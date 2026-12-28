@@ -381,7 +381,7 @@ skill: per-piece prompt, restock match, live stock read, review against the owne
 delivered through D142/D143. Nothing in Loupe uses OpenRouter any more: the Home assistant's chat
 model is called on the Claude API with `HOME_CLAUDE_API_KEY` (D149).
 
-**Re-enhance (D145):** on a draft's photograph row, **Re-enhance** takes a note ("stones look dull") and queues a `redo` Enhance job carrying the supplier photograph the delivery came from (or the image as it is) and the note; the runner renders once and delivers with `replaces=<intake id>`, and `replace_intake_image_from_agent` appends the new version, selects it and repoints every draft that showed the old one. The row shows "re-enhancing…" until then.
+**Redo (D242, was Re-enhance D145):** every picture in the editor has **Redo**, before and after the product is saved. It asks what is wrong, in any words, and queues a `redo` Enhance job that is taken before waiting batches. The job carries his words, the phone photograph and `current`, the version on his screen (`agent_jobs.redo_version_id`). Claude compares the two and corrects the picture by an edit (`~/.claude/skills/enhance/redo.py`, runbook "Redo jobs"), delivers with `replaces=<intake id>`, and `replace_intake_image_from_agent` appends the new version, selects it and repoints every draft that showed the old one. His answer under the picture starts "Understood:". The re-push after a swap leaves Shopify's stock alone. A published product is refused.
 
 What stays true:
 
