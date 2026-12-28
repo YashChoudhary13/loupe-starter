@@ -151,6 +151,8 @@ export interface ClaimedJob {
   /** D148: a `render` job of an approved restock names the old product; null when it is a new piece. */
   readonly restock: unknown
   readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null }[]
+  /** D242: a redo's wrong picture, as the operator saw it, and whether `photos` holds the real phone photograph or only that same picture. */
+  readonly current: { readonly filename: string; readonly url: string; readonly raw_known: boolean } | null
   /** D170: which pass over the job this is; only the photographs still waiting come with it. */
   readonly pass: number
 }
@@ -172,17 +174,37 @@ export async function claimJob(runner: string, leaseSeconds: number, maxPhotos: 
   const signed = await Promise.all(((photos ?? []) as { id: string; filename: string; storage_key: string }[]).map(async (p) => ({
     id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, GET_TTL_SECONDS), replaces: redoOf,
   })))
-  return { id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf, restock: extra?.restock ?? null, photos: signed, pass: job.pass ?? 1 }
+  const current = redoOf ? await redoPicture(db, store, job.id, redoOf) : null
+  return { id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf, restock: extra?.restock ?? null, photos: signed, current, pass: job.pass ?? 1 }
 }
 
-/** D145: "Re-enhance" — one redo job, queued at once, with the supplier photograph (or the image as it is) and the note. */
-export async function requestReenhance(operator: Operator, intakeFileId: string, note: string, filename: string): Promise<{ jobId: string; label: string }> {
+/** D242: the picture a redo is about. A job of before this column, or a version deleted since, falls back to the one in use. */
+async function redoPicture(db: ReturnType<typeof supabaseServer>, store: ReturnType<typeof consoleObjectStore>, jobId: string, intakeFileId: string): Promise<ClaimedJob['current']> {
+  const [job, file, versions] = await Promise.all([
+    db.from('agent_jobs').select('redo_version_id').eq('id', jobId).maybeSingle<{ redo_version_id: string | null }>(),
+    db.from('intake_files').select('agent_source_photo_id').eq('id', intakeFileId).maybeSingle<{ agent_source_photo_id: string | null }>(),
+    db.from('image_versions').select('id, storage_key, is_selected').eq('intake_file_id', intakeFileId).order('version_no', { ascending: false }),
+  ])
+  const failed = job.error ?? file.error ?? versions.error
+  if (failed) throw new ConsoleError('The picture to correct could not be read.', failed.message, true)
+  const rows = (versions.data ?? []) as { id: string; storage_key: string; is_selected: boolean }[]
+  const seen = rows.find((v) => v.id === job.data?.redo_version_id) ?? rows.find((v) => v.is_selected) ?? rows[0]
+  if (!seen) return null
+  return {
+    filename: `current.${seen.storage_key.split('.').pop() ?? 'png'}`,
+    url: await store.presignGet(seen.storage_key, GET_TTL_SECONDS),
+    raw_known: Boolean(file.data?.agent_source_photo_id),
+  }
+}
+
+/** D145, D242: "Redo" — one redo job, queued at once, with the phone photograph, the version that was on screen and the operator's words. */
+export async function requestReenhance(operator: Operator, intakeFileId: string, versionId: string, note: string, filename: string): Promise<{ jobId: string; label: string }> {
   const trimmed = note.trim()
-  if (!trimmed || trimmed.length > 500) throw new ConsoleError('Say what should change, in up to 500 characters.', null, false)
+  if (!trimmed || trimmed.length > 500) throw new ConsoleError('Say what is wrong with the picture, in up to 500 characters.', null, false)
   const { data, error } = await supabaseServer().rpc('request_reenhance', {
-    p_intake_file_id: intakeFileId, p_note: trimmed, p_actor: operator.email, p_label: redoJobLabel(filename, new Date()),
+    p_intake_file_id: intakeFileId, p_note: trimmed, p_actor: operator.email, p_label: redoJobLabel(filename, new Date()), p_version_id: versionId,
   })
-  if (error) throw rpcError('The image could not be sent back.', error)
+  if (error) throw rpcError('The picture could not be sent to Claude.', error)
   const row = data as { job_id?: unknown; label?: unknown } | null
   if (!row || typeof row.job_id !== 'string') throw new ConsoleError('The database returned no job id.', null, true)
   return { jobId: row.job_id, label: typeof row.label === 'string' ? row.label : '' }

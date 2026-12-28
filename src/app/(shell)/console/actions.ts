@@ -450,20 +450,19 @@ export async function setDraftSupersessionAction(
 }
 
 /**
- * D145: "Re-enhance" — one photograph of this draft goes back to Claude with the operator's note.
- * The redo job is queued at once; the bundle returns with the photograph marked "re-enhancing".
+ * D242: "Redo" — one picture goes back to Claude with what the operator says is wrong with it, before or after its
+ * product is saved. The photograph returns with its "Claude is fixing this" mark; the database refuses a listed one.
  */
-export async function requestReenhanceAction(
-  draftId: string,
+export async function requestRedoAction(
   intakeFileId: string,
+  versionId: string,
   note: string,
-): Promise<ActionResult<DraftBundle>> {
+): Promise<ActionResult<PhotoSummary>> {
   return withOperator(async (operator) => {
-    const current = await bundle(draftId, false)
-    const photo = current.draft.photos.find((p) => p.intakeFileId === intakeFileId)
-    if (!photo) throw new ConsoleError('That photograph is not part of this product.', null, false)
-    await requestReenhance(operator, intakeFileId, note, photo.filename)
-    return bundle(draftId, false)
+    const [photo] = await loadPhotos([intakeFileId])
+    if (!photo) throw new ConsoleError('That photograph is no longer in Loupe.', null, false)
+    await requestReenhance(operator, intakeFileId, versionId, note, photo.filename)
+    return (await loadPhotos([intakeFileId]))[0] ?? photo
   })
 }
 

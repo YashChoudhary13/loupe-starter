@@ -20,7 +20,7 @@ import {
   confirmDraftLabelsPrintedAction,
   finalizeManualUploadAction,
   setDraftSupersessionAction,
-  requestReenhanceAction,
+  requestRedoAction,
   type ActionError,
   type ActionResult,
   type DraftBundle,
@@ -57,6 +57,7 @@ import { DraftLabelPrintDialog, printLabelSheet } from './DraftLabelPrintDialog'
 import { NewCategoryDialog } from './NewCategoryDialog'
 import { Card, Notice, StatPill } from './primitives'
 import { QueueGrid } from './QueueGrid'
+import { landedRedos, mergePhotos } from './redo'
 
 /**
  * The console.
@@ -85,6 +86,8 @@ const STICKY_KEY = 'loupe.sticky.v1'
  * rotation; image URLs are stable since D165, so a refresh downloads no pictures.
  */
 const QUEUE_REFRESH_MS = 10 * 60 * 1000
+/** D242: how often an open product asks whether Claude's correction has landed; only while one is being made. */
+const REDO_POLL_MS = 8_000
 
 export interface UploadItem {
   readonly key: string
@@ -905,17 +908,49 @@ export function ConsoleScreen({
     [bundle, handleResult],
   )
 
-  /** D145: "Re-enhance" — a redo job for one photograph; the bundle comes back with the mark set. */
-  const handleReenhance = useCallback(
-    async (intakeFileId: string, note: string) => {
-      if (!bundle) return
-      setBusy('reenhance')
-      const data = handleResult(await requestReenhanceAction(bundle.draft.id, intakeFileId, note))
-      if (data) setBundle(data)
-      setBusy(null)
+  /** D242: fresh photographs for whatever is open, a saved product or only a selection. */
+  const adoptPhotos = useCallback((fresh: readonly PhotoSummary[]) => {
+    setPreview((current) => ({ ...current, photos: mergePhotos(current.photos, fresh) }))
+    setBundle((current) =>
+      current ? { ...current, draft: { ...current.draft, photos: mergePhotos(current.draft.photos, fresh) } } : current,
+    )
+  }, [])
+
+  /** D242: "Redo" — the picture goes to Claude with what the operator says is wrong; the rest of the product stays editable. */
+  const handleRedo = useCallback(
+    async (intakeFileId: string, versionId: string, note: string) => {
+      const photo = handleResult(await settled(requestRedoAction(intakeFileId, versionId, note)))
+      if (photo) adoptPhotos([photo])
+      refreshQueueSoon()
+      return photo !== null
     },
-    [bundle, handleResult],
+    [adoptPhotos, handleResult, refreshQueueSoon],
   )
+
+  const fixingKey = photos.filter((photo) => photo.reenhanceJobId).map((photo) => photo.intakeFileId).join(',')
+  useEffect(() => {
+    if (!fixingKey) return
+    const timer = window.setInterval(async () => {
+      const result = await settled(previewPhotosAction(fixingKey.split(',')))
+      if (result.ok && result.data.some((photo) => !photo.reenhanceJobId)) adoptPhotos(result.data)
+    }, REDO_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [adoptPhotos, fixingKey])
+
+  /**
+   * D242: the corrected picture landed, so the form shows it. Without this the form keeps the wrong version's id and the
+   * next save puts the wrong picture back. `savedForm` is left alone on purpose: the form then counts as changed and
+   * autosave writes the new id, also over an autosave that went out with the old one a moment before.
+   */
+  const waitingRedosRef = useRef(new Map<string, number>())
+  useEffect(() => {
+    const landed = landedRedos(waitingRedosRef.current, photos)
+    if (landed.size === 0) return
+    setForm((current) => ({
+      ...current,
+      images: current.images.map((image) => ({ ...image, imageVersionId: landed.get(image.intakeFileId) ?? image.imageVersionId })),
+    }))
+  }, [photos])
 
   const handleDetach = useCallback(
     async (intakeFileId: string) => {
@@ -1294,7 +1329,7 @@ export function ConsoleScreen({
               onDetach={bundle && !listedReadOnly ? (id) => void handleDetach(id) : null}
               supersedesSku={bundle?.draft.supersedesSku ?? null}
               onSupersede={bundle && !listedReadOnly ? (sku, enable) => void handleSupersede(sku, enable) : null}
-              onReenhance={bundle && !listedReadOnly ? (intakeFileId, note) => void handleReenhance(intakeFileId, note) : null}
+              onRedo={listedReadOnly ? null : handleRedo}
               onMoveImage={moveImage}
               onChooseVersion={chooseVersion}
               onAddCategory={() => setAddingCategory(true)}

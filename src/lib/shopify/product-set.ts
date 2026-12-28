@@ -68,7 +68,8 @@ export interface ProductSetVariant {
   readonly sku: string
   readonly price: string
   readonly weightG: number
-  readonly stock: number
+  /** Null leaves the quantity Shopify already holds alone (D242: an agent's picture swap). */
+  readonly stock: number | null
   readonly locationId: string
   readonly optionValue?: string
   /** Native saved-colour metaobject ID; present only for Color variants. */
@@ -457,9 +458,9 @@ export function buildInput(args: ProductSetArgs): Record<string, unknown> {
       // than repeating it (src/lib/publish/validate.ts).
       measurement: { weight: { value: variant.weightG, unit: 'GRAMS' } },
     },
-    inventoryQuantities: [
-      { locationId: variant.locationId, name: 'available', quantity: variant.stock },
-    ],
+    ...(variant.stock === null
+      ? {}
+      : { inventoryQuantities: [{ locationId: variant.locationId, name: 'available', quantity: variant.stock }] }),
   }))
 
   return {

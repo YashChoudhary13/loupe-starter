@@ -379,7 +379,7 @@ export async function loadQueue(): Promise<QueueSnapshot> {
                 : null,
       reservedSku: draft.reserved_sku,
       labelsPrinted: Boolean(draft.labels_printed),
-      ...agentMarks(members.find((photo) => photo.agent_tag) ?? first ?? {}),
+      ...agentMarks(members.find((photo) => photo.reenhance_job_id) ?? members.find((photo) => photo.agent_tag) ?? first ?? {}),
     }
   }
 

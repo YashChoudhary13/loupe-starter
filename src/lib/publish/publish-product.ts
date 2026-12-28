@@ -618,12 +618,14 @@ export async function publishProduct(
     )
 
     // Retain Shopify variant IDs for the exact option combination across retries/reordering.
+    // D242: a picture swap is not a stock count. Loupe's number may be older than one corrected in Shopify.
+    const keepStock = options.freshMedia === true
     variants = variants.map(variant => {
       const options = optionName && variant.optionValue
         ? [{ name: optionName, value: variant.optionValue }, ...(variant.sizeValue ? [{ name: SIZE_OPTION_NAME, value: variant.sizeValue }] : [])]
         : [{ name: DEFAULT_OPTION_NAME, value: DEFAULT_OPTION_VALUE }]
       const previous = occupant?.variants.nodes.find(node => node.selectedOptions.length === options.length && options.every(option => node.selectedOptions.some(saved => saved.name === option.name && comparableOptionValue(saved.value) === comparableOptionValue(option.value))))
-      return previous ? { ...variant, id: previous.id } : variant
+      return previous ? { ...variant, id: previous.id, stock: keepStock ? null : variant.stock } : variant
     })
 
     if (writesBarcode) {
