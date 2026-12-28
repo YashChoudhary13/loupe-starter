@@ -31,6 +31,10 @@ WORK_DIR="${WORK_DIR:-$HOME/agent-batches}"
 NOTE_FILE="${NOTE_FILE:-$WORK_DIR/next-batch-note.md}"  # 2026-10-16: the owner's instructions for the next batch only; moved into the job folder on claim. A first line `match: --category=anklets` goes to the matcher, the rest to every session.
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 PROMPT_FILE="${PROMPT_FILE:-/etc/qimati-agent/run-job.prompt.md}"
+# Sizes (D241): the ruler in a photograph is read by ruler_job.py; two short sessions of their own pair the photographs and
+# measure the piece. Without that file, or when any of it fails, every photograph is enhanced as before and has no size.
+RULER_PY="${RULER_PY:-/opt/qimati-agent/ruler_job.py}"
+RULER_PROMPTS="${RULER_PROMPTS:-/etc/qimati-agent}"
 LEASE_SECONDS="${LEASE_SECONDS:-1800}"
 CLAUDE_TIMEOUT="${CLAUDE_TIMEOUT:-45m}"
 PART_SIZE="${PART_SIZE:-5}"     # photos one session handles
@@ -134,9 +138,10 @@ if [ "$local_run" = 0 ]; then
 fi
 trap '[ -n "$hb" ] && kill $hb 2>/dev/null || true; [ "$local_run" = 1 ] || rm -f "$STATE_DIR/current"' EXIT
 
-run_claude() {  # run_claude <work folder> : one Claude Code session on that folder, its temp files kept apart from the other parts'
+run_claude() {  # run_claude <work folder> [prompt] : one Claude Code session on that folder, its temp files kept apart from the other parts'
   local work="$1" prompt
   mkdir -p "$work/tmp"
+  if [ -n "${2:-}" ]; then prompt="$2"; else  # the size work brings its own words
   prompt="$(cat "$PROMPT_FILE")
 
 Folder: $work
@@ -147,10 +152,36 @@ Push command: python3 -I ~/.claude/skills/enhance/loupe_push.py \"$work\" --batc
 
 Owner's note for this batch. It wins over SKILL.md and the steps above where they differ:
 $(grep -v '^match:' "$folder/owner-note.md")"; fi
+  fi
   ( cd "$HOME" && printf '%s' "$prompt" | TMPDIR="$work/tmp" timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p --output-format text --allowedTools "$ALLOWED_TOOLS" ) > "$work/claude.log" 2>&1  # prompt on stdin: `-p` with flags after it reads no positional prompt
 }
 
+ruler() { AGENT_SECRET="$AGENT_SECRET" LOUPE_BASE_URL="$LOUPE_BASE_URL" RUNNER_NAME="$RUNNER_NAME" python3 "$RULER_PY" "$@" 2>> "$folder/sizes.log"; }
+ruler_session() {  # ruler_session <work folder> <prompt file> <time limit>
+  CLAUDE_TIMEOUT="$3" run_claude "$1" "$(cat "$RULER_PROMPTS/$2")
+
+R = \`python3 $RULER_PY\`
+Folder: $1"
+}
+
 set +e
+size_pid=""
+if [ -f "$RULER_PY" ]; then
+  if [ "$local_run" = 0 ] && [ "$(json 'd.get("rulers_checked", True)' < "$folder/job.json")" = False ]; then
+    # Once per batch, before anything is rendered: the photograph with the ruler leaves the pass when its plain twin is in the batch.
+    if [ "$(ruler gather "$folder")" = ask ]; then
+      ruler_session "$folder/pairs" ruler_pair.prompt.md 10m
+      ruler pairs "$folder" >> "$folder/sizes.log"
+    fi
+    taken=$(grep -c . "$folder/.pass-photos")
+    if [ "$taken" = 0 ]; then  # only ruler photographs came with this pass
+      say "sorted the ruler photos of $label; its other photos come next"
+      report ok "" "" 0; exit 0
+    fi
+  fi
+  to_measure=$(ruler prepare "$folder")
+  if [ "${to_measure:-0}" -gt 0 ]; then ruler_session "$folder/sizes" ruler_measure.prompt.md 15m & size_pid=$!; fi
+fi
 parts=()
 if [ "$kind" = "redo" ] || [ "$kind" = "render" ]; then
   # A second try of the same folder must not count the first try's push record.
@@ -179,6 +210,10 @@ else
   pids=()
   for d in "${parts[@]}"; do run_claude "$d" & pids+=($!); done
   status=0; for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+fi
+if [ -f "$RULER_PY" ] && [ "$local_run" = 0 ]; then
+  [ -n "$size_pid" ] && wait "$size_pid"
+  sizes=$(ruler send "$folder"); [ -n "$sizes" ] && say "$label: $sizes"
 fi
 set -e
 [ -n "$hb" ] && kill $hb 2>/dev/null || true

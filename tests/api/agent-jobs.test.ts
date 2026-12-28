@@ -63,7 +63,7 @@ describe('/api/agent/jobs', () => {
 
   it('claims a job and signs every uploaded photo', async () => {
     mocks.rpc.mockResolvedValue({ data: { id: JOB_ID, label: '2026-10-10 14.05', photo_count: 2 }, error: null })
-    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ order: async () => ({
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { restock: null, rulers_checked_at: null }, error: null }), eq: () => ({ eq: () => ({ order: async () => ({
       data: [{ id: 'p1', filename: 'a.jpg', storage_key: `intake/${JOB_ID}/p1.jpg` }, { id: 'p2', filename: 'b.jpg', storage_key: `intake/${JOB_ID}/p2.jpg` }], error: null,
     }) }) }) }) }) })
     mocks.presignGet.mockImplementation(async (key: string) => `https://r2.example/${key}?sig`)
@@ -76,17 +76,19 @@ describe('/api/agent/jobs', () => {
       { id: 'p1', filename: 'a.jpg', url: `https://r2.example/intake/${JOB_ID}/p1.jpg?sig`, replaces: null, ruler: null, sized: false },
       { id: 'p2', filename: 'b.jpg', url: `https://r2.example/intake/${JOB_ID}/p2.jpg?sig`, replaces: null, ruler: null, sized: false },
     ])
+    expect(body.job.rulers_checked).toBe(false)
     expect(mocks.presignGet).toHaveBeenCalledWith(`intake/${JOB_ID}/p1.jpg`, 1200)
   })
 
   it('D145: a redo claim carries the note and names the image every photo replaces', async () => {
     const intake = '0f9a2b3c-4d5e-4f60-8a71-82b394c5d6e7'
     mocks.rpc.mockResolvedValue({ data: { id: JOB_ID, label: 'redo 2026-10-10 14.05 tulip', photo_count: 1, kind: 'redo', instructions: 'stones look dull', redo_of: intake }, error: null })
-    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ order: async () => ({
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { restock: null, rulers_checked_at: null }, error: null }), eq: () => ({ eq: () => ({ order: async () => ({
       data: [{ id: 'p1', filename: 'IMG_0012.jpg', storage_key: `intake/${JOB_ID}/p1.jpg` }], error: null,
     }) }) }) }) }) })
     mocks.presignGet.mockResolvedValue('https://r2.example/signed')
     const body = await (await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1' }))).json()
+    expect(body.job.rulers_checked).toBe(true)
     expect(body.job).toMatchObject({ kind: 'redo', instructions: 'stones look dull', redo_of: intake })
     expect(body.job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: 'https://r2.example/signed', replaces: intake, ruler: null, sized: false }])
   })

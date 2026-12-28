@@ -10,6 +10,10 @@ describe('sizes read from the ruler (D241)', () => {
     expect(text({ parts: [{ name: 'earring', h: 52.4, w: 9.96 }] })).toBe('52 × 10 mm (height × width)')
   })
 
+  it('names a pendant whose chain was not measured', () => {
+    expect(text({ parts: [{ name: 'pendant', h: 19.8, w: 12.8 }] })).toBe('Pendant 20 × 13 mm (height × width)')
+  })
+
   it('writes a necklace with its pendant, its length in cm and inches, and the extender', () => {
     const necklace = { v: 1, parts: [{ name: 'pendant', h: 19.8, w: 12.8 }], length: { name: 'chain', mm: 387, extender_mm: 47 }, error_mm: 0.17, marks: 42 }
     expect(text(necklace)).toBe('Pendant 20 × 13 mm, chain 39 cm (15 in) + 5 cm extender')

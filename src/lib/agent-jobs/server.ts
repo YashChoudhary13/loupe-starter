@@ -155,6 +155,22 @@ export interface ClaimedJob {
   readonly photos: readonly { id: string; filename: string; url: string; replaces: string | null; ruler: { filename: string; url: string } | null; sized: boolean }[]
   /** D170: which pass over the job this is; only the photographs still waiting come with it. */
   readonly pass: number
+  /** D241: false when nobody has looked through this batch for ruler pairs yet. */
+  readonly rulers_checked: boolean
+}
+
+/** The photographs of the running pass, as the runner needs them. Read again once ruler photographs have left it (D241). */
+export async function workingPhotos(jobId: string, redoOf: string | null): Promise<ClaimedJob['photos']> {
+  const { data: photos, error: photosError } = await supabaseServer().from('agent_job_photos')
+    .select('id, filename, storage_key').eq('job_id', jobId).eq('status', 'uploaded').eq('work_state', 'working').order('created_at', { ascending: true })
+  if (photosError) throw new ConsoleError('The job photos could not be listed.', photosError.message, true)
+  const store = consoleObjectStore()
+  const taken = (photos ?? []) as { id: string; filename: string; storage_key: string }[]
+  const { twins, sized } = await rulersFor(taken)
+  return Promise.all(taken.map(async (p) => ({
+    id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, GET_TTL_SECONDS), replaces: redoOf,
+    ruler: twins.get(p.id) ?? null, sized: sized.has(p.storage_key),
+  })))
 }
 
 export async function claimJob(runner: string, leaseSeconds: number, maxPhotos: number | null = null): Promise<ClaimedJob | null> {
@@ -165,19 +181,14 @@ export async function claimJob(runner: string, leaseSeconds: number, maxPhotos: 
   if (!job) return null
   const kind = parseJobKind(job.kind)
   const redoOf = kind === 'redo' ? job.redo_of ?? null : null
-  // ponytail: one extra read for a render job instead of a third version of agent_job_claim.
-  const { data: extra } = kind === 'render' ? await db.from('agent_jobs').select('restock').eq('id', job.id).maybeSingle<{ restock: unknown }>() : { data: null }
-  const { data: photos, error: photosError } = await db.from('agent_job_photos')
-    .select('id, filename, storage_key').eq('job_id', job.id).eq('status', 'uploaded').eq('work_state', 'working').order('created_at', { ascending: true })
-  if (photosError) throw new ConsoleError('The job photos could not be listed.', photosError.message, true)
-  const store = consoleObjectStore()
-  const taken = (photos ?? []) as { id: string; filename: string; storage_key: string }[]
-  const { twins, sized } = await rulersFor(taken)
-  const signed = await Promise.all(taken.map(async (p) => ({
-    id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, GET_TTL_SECONDS), replaces: redoOf,
-    ruler: twins.get(p.id) ?? null, sized: sized.has(p.storage_key),
-  })))
-  return { id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf, restock: extra?.restock ?? null, photos: signed, pass: job.pass ?? 1 }
+  // ponytail: one extra read instead of another version of agent_job_claim.
+  const { data: extra } = await db.from('agent_jobs').select('restock, rulers_checked_at').eq('id', job.id).maybeSingle<{ restock: unknown; rulers_checked_at: string | null }>()
+  const photos = await workingPhotos(job.id, redoOf)
+  return {
+    id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf,
+    restock: kind === 'render' ? extra?.restock ?? null : null, photos, pass: job.pass ?? 1,
+    rulers_checked: kind !== 'batch' || extra?.rulers_checked_at != null,
+  }
 }
 
 /** D145: "Re-enhance" — one redo job, queued at once, with the supplier photograph (or the image as it is) and the note. */

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ store: vi.fn(), next: vi.fn(), pair: vi.fn(), unpair: vi.fn() }))
+const mocks = vi.hoisted(() => ({ store: vi.fn(), photos: vi.fn(), working: vi.fn(), pair: vi.fn(), unpair: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/env', () => ({ serverEnv: { agentSecret: 'a'.repeat(64) } }))
-vi.mock('@/lib/sizes/server', () => ({ storeSize: mocks.store, nextRulerCheck: mocks.next, pairRulers: mocks.pair, unpairRuler: mocks.unpair }))
+vi.mock('@/lib/sizes/server', () => ({ storeSize: mocks.store, batchPhotos: mocks.photos, pairRulers: mocks.pair, unpairRuler: mocks.unpair }))
+vi.mock('@/lib/agent-jobs/server', () => ({ workingPhotos: mocks.working }))
 vi.mock('@/lib/supabase/server', () => ({ supabaseServer: vi.fn() }))
 
 import { POST as postRulers } from '@/app/api/agent/rulers/route'
@@ -25,20 +26,23 @@ beforeEach(() => vi.clearAllMocks())
 
 describe('ruler pairs (D241)', () => {
   it('needs the agent secret', async () => {
-    expect((await rulers({ action: 'next', runner: 'r1' }, {})).status).toBe(401)
+    expect((await rulers({ action: 'photos', runner: 'r1' }, {})).status).toBe(401)
     expect((await size({}, {})).status).toBe(401)
   })
 
-  it('hands out a batch, or nothing', async () => {
-    mocks.next.mockResolvedValue(null)
-    expect(await (await rulers({ action: 'next', runner: 'server-3' })).json()).toEqual({ ok: true, job: null })
+  it('lists the whole batch', async () => {
+    mocks.photos.mockResolvedValue([{ id: PHOTO, filename: 'a.jpg', url: 'https://r2.example/a' }])
+    expect(await (await rulers({ action: 'photos', runner: 'server-3', job_id: JOB })).json()).toEqual({ ok: true, photos: [{ id: PHOTO, filename: 'a.jpg', url: 'https://r2.example/a' }] })
+    expect((await rulers({ action: 'photos', runner: 'server-3', job_id: 'x' })).status).toBe(400)
   })
 
   it('records pairs and refuses ids that are not UUIDs', async () => {
     mocks.pair.mockResolvedValue(1)
-    expect(await (await rulers({ action: 'pairs', runner: 'server-3', job_id: JOB, pairs: [{ ruler: RULER, photo: PHOTO }] })).json()).toEqual({ ok: true, paired: 1 })
+    mocks.working.mockResolvedValue([])
+    expect(await (await rulers({ action: 'pairs', runner: 'server-3', job_id: JOB, pairs: [{ ruler: RULER, photo: PHOTO }] })).json()).toEqual({ ok: true, paired: 1, photos: [] })
+    expect((await rulers({ action: 'pairs', runner: 'server-3', job_id: JOB, pairs: [] })).status).toBe(200)
     expect(mocks.pair).toHaveBeenCalledWith(JOB, [{ ruler: RULER, photo: PHOTO }], 'server-3')
-    for (const pairs of [[], [{ ruler: 'x', photo: PHOTO }], [null], 'x']) expect((await rulers({ action: 'pairs', runner: 'server-3', job_id: JOB, pairs })).status).toBe(400)
+    for (const pairs of [[{ ruler: 'x', photo: PHOTO }], [null], 'x']) expect((await rulers({ action: 'pairs', runner: 'server-3', job_id: JOB, pairs })).status).toBe(400)
   })
 
   it('undoes a pair by the plain photograph’s name', async () => {

@@ -1,7 +1,7 @@
 -- D241: sizes read from the ruler in a stock photograph.
 --
 -- A design comes as two photographs (plain, and with an L-shaped ruler) or as the ruler one alone. The runner pairs
--- the two before it claims the batch, measures the piece, and posts the size here. The console shows it. Nothing sends
+-- the two on its first pass, measures the piece, and posts the size here. The console shows it. Nothing sends
 -- it to Shopify: that comes after real pieces, measured with a caliper, agree.
 --
 -- Additive. The app and the runner of before keep working: no existing function or column changes.
@@ -17,7 +17,7 @@ comment on column public.agent_job_photos.ruler_of is
 
 alter table public.agent_jobs add column rulers_checked_at timestamptz;
 comment on column public.agent_jobs.rulers_checked_at is
-  'D241: when the runner was given this batch to look for ruler pairs. Once only, so a crash there never holds a batch back.';
+  'D241: when the runner had looked through this batch for ruler pairs. Null: its next pass does that first.';
 
 -- Keyed by the phone photograph's stored object, not by its row: a redo and a restock's new render each get a row
 -- of their own for the same object, and all of them must find the same size.
@@ -41,29 +41,8 @@ revoke all on public.photo_sizes from public, anon, authenticated;
 grant select, insert, update, delete on public.photo_sizes to service_role;
 comment on table public.photo_sizes is 'D241: the size of the piece in a phone photograph, read from the ruler beside it.';
 
--- The next batch nobody has looked through for ruler pairs, stamped as it is handed out. A redo or a render job
--- carries one photograph and has nothing to pair. A batch with work already done is left as it is.
-create function public.agent_job_next_ruler_check(p_runner text)
-returns uuid
-language plpgsql volatile security invoker set search_path = public, pg_temp
-as $$
-declare
-  v_id uuid;
-begin
-  select j.id into v_id from public.agent_jobs j
-   where j.status = 'queued' and j.kind = 'batch' and j.rulers_checked_at is null and j.passes = 0
-     and (select count(*) from public.agent_job_photos p where p.job_id = j.id and p.status = 'uploaded') > 1
-   order by j.queued_at nulls last
-   limit 1
-   for update skip locked;
-  if v_id is not null then
-    update public.agent_jobs set rulers_checked_at = now() where id = v_id;
-  end if;
-  return v_id;
-end;
-$$;
-
--- p_pairs: [{"ruler": uuid, "photo": uuid}]. Both must be waiting in this batch. A photograph is in one pair at most.
+-- The runner has looked through its batch, on the first pass over it: p_pairs is [{"ruler": uuid, "photo": uuid}], or
+-- empty. Both photographs must still be undone; a photograph is in one pair at most.
 create function public.agent_job_pair_rulers(p_job_id uuid, p_pairs jsonb, p_runner text)
 returns integer
 language plpgsql volatile security invoker set search_path = public, pg_temp
@@ -77,22 +56,23 @@ begin
   if not found then
     raise exception 'agent_job_pair_rulers: no job %', p_job_id using errcode = 'P0002';
   end if;
-  if v_job.status <> 'queued' then
-    raise exception 'agent_job_pair_rulers: the batch is %', v_job.status using errcode = '55000';
+  if v_job.status <> 'running' or v_job.runner is distinct from btrim(p_runner) then
+    raise exception 'agent_job_pair_rulers: job % is not running under %', p_job_id, p_runner using errcode = '55000';
   end if;
   for v_pair in select * from jsonb_to_recordset(p_pairs) as x(ruler uuid, photo uuid) loop
     update public.agent_job_photos r
        set ruler_of = v_pair.photo, work_state = 'done', worked_at = now(), last_error = null
-     where r.id = v_pair.ruler and r.job_id = p_job_id and r.status = 'uploaded' and r.work_state = 'waiting'
+     where r.id = v_pair.ruler and r.job_id = p_job_id and r.status = 'uploaded' and r.work_state in ('waiting', 'working')
        and r.id <> v_pair.photo and r.ruler_of is null
        and not exists (select 1 from public.agent_job_photos o where o.ruler_of in (v_pair.photo, r.id))
        and exists (select 1 from public.agent_job_photos p
                     where p.id = v_pair.photo and p.job_id = p_job_id and p.status = 'uploaded'
-                      and p.work_state = 'waiting' and p.ruler_of is null);
+                      and p.work_state in ('waiting', 'working') and p.ruler_of is null);
     if found then
       v_n := v_n + 1;
     end if;
   end loop;
+  update public.agent_jobs set rulers_checked_at = now() where id = p_job_id;
   if v_n > 0 then
     insert into public.events (entity_type, entity_id, event, detail, actor)
     values ('agent_job', p_job_id, 'agent_job.rulers_paired', jsonb_build_object('label', v_job.label, 'pairs', v_n), btrim(p_runner));
@@ -132,7 +112,7 @@ begin
 end;
 $$;
 
-revoke all on function public.agent_job_next_ruler_check(text), public.agent_job_pair_rulers(uuid, jsonb, text),
+revoke all on function public.agent_job_pair_rulers(uuid, jsonb, text),
   public.agent_job_unpair_ruler(uuid, text) from public, anon, authenticated;
-grant execute on function public.agent_job_next_ruler_check(text), public.agent_job_pair_rulers(uuid, jsonb, text),
+grant execute on function public.agent_job_pair_rulers(uuid, jsonb, text),
   public.agent_job_unpair_ruler(uuid, text) to service_role;

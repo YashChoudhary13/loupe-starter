@@ -74,7 +74,8 @@ function inches(value: number): string {
 }
 
 export function sizeText(size: MeasuredSize): string {
-  const only = size.parts.length === 1 && !size.length
+  // "Pendant" stays: beside a chain nobody measured, a bare size would read as the whole necklace's.
+  const only = size.parts.length === 1 && !size.length && ['earring', 'brooch', 'piece'].includes(size.parts[0].name)
   const words = size.parts.map((part) => (only ? '' : `${part.name} `) + `${mm(part.h)} × ${mm(part.w)} mm`)
   if (size.length) {
     const { name, extenderMm } = size.length

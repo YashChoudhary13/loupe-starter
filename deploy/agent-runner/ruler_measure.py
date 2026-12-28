@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure a piece on a photograph whose ruler was read (ruler.py), and draw the size picture (D241).
+"""Measure a piece on a photograph whose ruler was read (ruler.py) (D241).
 
 Claude names the parts, this file measures them. On the straightened sheet Claude draws a tight box round each part;
 the outline is then found here, and a number counts only when the outline and the box agree. Lengths of chains are
@@ -38,10 +38,13 @@ class Sheet:
                 hi[i] = -INSIDE * 10
         self.lo, self.size = lo, hi - lo
 
-    def crop(self, x0, y0, x1, y1, px=None):
-        """The straightened picture of a window given in sheet millimetres."""
+    def crop(self, x0, y0, x1, y1, px=None, turn=0.0):
+        """The straightened picture of a window given in sheet millimetres; `turn` stands a turned piece upright, about the window's middle."""
         px = px or self.px
-        m = np.linalg.inv(self.scale.h) @ np.array([[0.1 / px, 0, (self.lo[0] + x0) / 10], [0, 0.1 / px, (self.lo[1] + y0) / 10], [0, 0, 1.0]])
+        c, s, mx, my = math.cos(math.radians(turn)), math.sin(math.radians(turn)), (x0 + x1) / 2, (y0 + y1) / 2
+        dx, dy = x0 - mx, y0 - my
+        to_sheet = np.array([[c / px, -s / px, mx + c * dx - s * dy], [s / px, c / px, my + s * dx + c * dy]])
+        m = np.linalg.inv(self.scale.h) @ np.vstack([(to_sheet + [[0, 0, self.lo[0]], [0, 0, self.lo[1]]]) / 10, [0, 0, 1.0]])
         size = (max(1, round((x1 - x0) * px)), max(1, round((y1 - y0) * px)))
         shrink = px < 0.7 * self.scale.px_per_mm
         out = cv2.warpPerspective(self.im, m, size, flags=(cv2.INTER_AREA if shrink else cv2.INTER_CUBIC) | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
@@ -81,7 +84,7 @@ def _edges(im, px, near):
 
 
 def outline(sheet, box, cut=(), without=(), turn=0.0):
-    """Height and width in mm of what is inside `box`, with its tight extent: ((h, w, extent), "") or (None, why).
+    """Height and width in mm of what is inside `box`, its tight extent and its middle: ((h, w, extent, middle), "") or (None, why).
 
     cut      the sides where the part goes on (a pendant's top, where the chain runs through): there the box decides
     without  boxes of neighbours that touch it or lie beside it, left out
@@ -141,13 +144,15 @@ def outline(sheet, box, cut=(), without=(), turn=0.0):
     if any(o > a for o, a in zip(off, allow)):
         side = ("left", "top", "right", "bottom")[int(np.argmax([o / a for o, a in zip(off, allow)]))]
         return None, f"the outline ends {max(off):.1f} mm away from the box on the {side}"
-    gh, gw = got[3] - got[1], got[2] - got[0]
+    gh, gw, mid = got[3] - got[1], got[2] - got[0], ((got[0] + got[2]) / 2, (got[1] + got[3]) / 2)
     if turn:
         a = math.radians(turn)
         ys, xs = np.nonzero(m)
         up, across = (xs * math.sin(a) - ys * math.cos(a)) / px, (xs * math.cos(a) + ys * math.sin(a)) / px
         gh, gw = float(np.ptp(up)), float(np.ptp(across))
-    return (float(gh), float(gw), tuple(float(g) for g in got)), ""
+        u, v = (up.min() + up.max()) / 2, (across.min() + across.max()) / 2
+        mid = (X0 + v * math.cos(a) + u * math.sin(a), Y0 + v * math.sin(a) - u * math.cos(a))
+    return (float(gh), float(gw), tuple(float(g) for g in got), tuple(float(c) for c in mid)), ""
 
 
 def follow(sheet, points):

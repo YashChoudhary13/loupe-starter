@@ -14,7 +14,8 @@ A size that cannot be read is left blank, never guessed. **Customers see nothing
 - The scale counts only when the red band (1 cm), the whole-centimetre marks and the half marks all agree (`ruler.py`). Doubled numbers cannot pass.
 - Claude names the parts and draws a box; the outline is found by code; a number counts only when both agree (`ruler_measure.py`).
 - No ring or kada diameter from a photograph, no earring depth. Rings and kadas keep their size choices.
-- Pairing happens over the whole batch before the first pass is claimed. Not sure means not paired: two products in Pending, which a person joins or discards.
+- Pairing happens over the whole batch at the start of its first pass, by Claude looking at numbered contact sheets; the measuring session looks at each pair again. Not sure means not paired:
+  two products in Pending, which a person joins or discards.
 - A failure anywhere in this feature never holds a photograph, a render or a publish back.
 - **Hidden by absence:** this stage contains no code that sends a size to Shopify. The product page (metafields, size picture, theme row, backfill) is stage 2, after the caliper check.
 - The repository is public: no stock photographs in it. Tests draw their own ruler.
@@ -23,17 +24,17 @@ A size that cannot be read is left blank, never guessed. **Customers see nothing
 - [x] 1. `deploy/agent-runner/ruler.py`, `ruler_measure.py`, `test_ruler.py`: read the ruler, straighten, measure.
 - [ ] 2. Migration `20261228150000_ruler_sizes.sql`: table `photo_sizes` (keyed by the phone photograph's stored object, because a redo and a restock's new
       render each get their own row for the same object), `agent_job_photos.ruler_of`, `agent_jobs.rulers_checked_at`; functions
-      `agent_job_next_ruler_check`, `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
+      `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
 - [ ] 3. `src/lib/sizes/text.ts` (numbers to words, pure) and `server.ts` (store, read, edit); tests `tests/size-text.test.ts`.
-- [ ] 4. Routes `POST /api/agent/rulers` (next, pairs, unpair) and `POST /api/agent/sizes`; the claim names each photograph's ruler twin.
+- [ ] 4. Routes `POST /api/agent/rulers` (photos, pairs, unpair) and `POST /api/agent/sizes`; the claim names each photograph's ruler twin.
 - [ ] 5. Console: a Size line in the editor with the size picture beside it, editable, marked "not shown to customers yet".
-- [ ] 6. Runner: `ruler_job.py` (pair before the claim, prepare each part, zoom, measure), `ruler_likeness.py` (are two photographs the same piece),
-      `agent-runner.sh`, `run-job.prompt.md`, and in the enhance skill `loupe_push.py` and `SKILL.md`. Built on the copies live on server 3, which are newer than the repo's.
+- [ ] 6. Runner: `ruler_job.py` (gather, pairs, prepare, look, measure, send), `ruler_pair.prompt.md`, `ruler_measure.prompt.md`, `agent-runner.sh`. The size work is a session of its own beside
+      the enhancing ones, so the runbook, the enhance skill and the push tool stay as they are. Built on the runner live on server 3, which is newer than the repo's.
 - [ ] 7. End to end on the local copy (loupe-twin) with the owner's two photographs; whole suite, tsc, eslint, build; review.
 - [ ] 8. Ask the owner before anything goes live. Then the caliper sheet for 30 pieces, then stage 2.
 
 ## Interfaces
 - Size JSON (runner to Loupe): `{"v":1,"parts":[{"name":"pendant","h":19.8,"w":12.8}],"length":{"name":"chain|bracelet|anklet","mm":387,"extender_mm":47},"error_mm":0.17,"marks":42}`
-- `POST /api/agent/rulers` `{"action":"next"}` → `{"job":{"id","label","photos":[{"id","filename","url"}]}|null}`; `{"action":"pairs","job_id","pairs":[{"ruler","photo"}]}`; `{"action":"unpair","batch","filename"}`.
+- `POST /api/agent/rulers` `{"action":"photos","job_id"}` → every undone photograph `{"id","filename","url"}`; `{"action":"pairs","job_id","pairs":[{"ruler","photo"}]}`; `{"action":"unpair","batch","filename"}`.
 - `POST /api/agent/sizes` multipart: `batch`, `source_filename`, then `size` (JSON above) with `file` (the size picture), or `problem`.
-- Claimed photographs gain `ruler: {"filename","url"} | null` and `sized: boolean`.
+- Claimed photographs gain `ruler: {"filename","url"} | null` and `sized: boolean`; the job gains `rulers_checked: boolean`.

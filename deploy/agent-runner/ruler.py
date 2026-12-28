@@ -21,7 +21,9 @@ MAX_ERROR_MM = 0.6      # a mark further than this from where the scale puts it 
 
 
 class NoScale(Exception):
-    """Why this photograph gives no scale; the text is shown to people."""
+    """Why this photograph gives no scale; the text is shown to people. `seen`: a ruler is there, it just cannot be read."""
+
+    seen = False
 
 
 def _red(im):
@@ -249,8 +251,15 @@ class Scale:
 
 def read(im):
     """Find the ruler in a BGR picture and return its Scale, or raise NoScale with the reason."""
-    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
     c = _corner(im)
+    try:
+        return _read(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), c)
+    except NoScale as e:
+        e.seen = True
+        raise
+
+
+def _read(gray, c):
     near = lambda u: np.eye(2)[int(abs(u[1]) > abs(u[0]))] * (1 if u[int(abs(u[1]) > abs(u[0]))] > 0 else -1)
     ea, eb = near(c["ua"]), near(c["ub"])  # the straightened picture stands the way the photograph does
     if abs(ea @ eb) > 0.5:

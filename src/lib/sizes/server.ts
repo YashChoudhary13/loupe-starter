@@ -38,26 +38,17 @@ const pictureVersion = (imageKey: string) => imageKey.slice('sizes/'.length, 'si
 
 // ------------------------------------------------------------------------------------------------ the runner's side
 
-/** The next batch to look through for ruler pairs, once ever per batch; null when there is none. */
-export async function nextRulerCheck(runner: string): Promise<{ id: string; label: string; photos: readonly { id: string; filename: string; url: string }[] } | null> {
-  const db = supabaseServer()
-  const { data: id, error } = await db.rpc('agent_job_next_ruler_check', { p_runner: runner })
-  if (error) throw fail('No batch could be handed out.', error)
-  if (typeof id !== 'string') return null
-  const [{ data: job, error: jobError }, { data: photos, error: photosError }] = await Promise.all([
-    db.from('agent_jobs').select('label').eq('id', id).single<{ label: string }>(),
-    db.from('agent_job_photos').select('id, filename, storage_key').eq('job_id', id).eq('status', 'uploaded').eq('work_state', 'waiting')
-      .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(1000),
-  ])
-  if (jobError || photosError || !job) throw new ConsoleError('The batch could not be read.', (jobError ?? photosError)?.message ?? null, true)
+/** Every photograph of a claimed batch, so its ruler pairs can be found before anything is rendered. */
+export async function batchPhotos(jobId: string): Promise<readonly { id: string; filename: string; url: string }[]> {
+  const { data, error } = await supabaseServer().from('agent_job_photos').select('id, filename, storage_key').eq('job_id', jobId).eq('status', 'uploaded')
+    .in('work_state', ['waiting', 'working']).is('ruler_of', null).order('created_at', { ascending: true }).order('id', { ascending: true }).limit(1000)
+  if (error) throw fail('The batch could not be read.', error)
   const store = consoleObjectStore()
-  return {
-    id, label: job.label,
-    photos: await Promise.all(((photos ?? []) as { id: string; filename: string; storage_key: string }[])
-      .map(async (p) => ({ id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, PHOTO_URL_TTL_SECONDS) }))),
-  }
+  return Promise.all(((data ?? []) as { id: string; filename: string; storage_key: string }[])
+    .map(async (p) => ({ id: p.id, filename: p.filename, url: await store.presignGet(p.storage_key, PHOTO_URL_TTL_SECONDS) })))
 }
 
+/** The runner has looked through the batch. An empty list says so too. */
 export async function pairRulers(jobId: string, pairs: readonly { ruler: string; photo: string }[], runner: string): Promise<number> {
   const { data, error } = await supabaseServer().rpc('agent_job_pair_rulers', { p_job_id: jobId, p_pairs: pairs, p_runner: runner })
   if (error) throw fail('The pairs were refused.', error)
@@ -91,7 +82,7 @@ export async function rulersFor(photos: readonly { id: string; storage_key: stri
     const db = supabaseServer()
     const [rulers, sizes] = await Promise.all([
       db.from('agent_job_photos').select('ruler_of, filename, storage_key').in('ruler_of', photos.map((p) => p.id)),
-      db.from('photo_sizes').select('storage_key').in('storage_key', photos.map((p) => p.storage_key)),
+      db.from('photo_sizes').select('storage_key').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null),
     ])
     if (rulers.error || sizes.error) throw new Error((rulers.error ?? sizes.error)?.message)
     const store = consoleObjectStore()
