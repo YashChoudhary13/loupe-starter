@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProductSetArgs } from '@/lib/shopify/product-set'
 
 const productSet = vi.fn<(client: unknown, args: ProductSetArgs) => Promise<{ id: string }>>(async () => ({ id: 'gid://shopify/Product/10' }))
-let media: { id: string; status: string }[] = []
+let media: { id: string; status: string; alt?: string }[] = []
 let unreachable: string | null = null
 vi.mock('@/lib/shopify/product-set', async (actual) => ({
   ...(await actual<typeof import('@/lib/shopify/product-set')>()),
@@ -109,6 +109,18 @@ describe('D241: the size picture on the product', () => {
     vi.spyOn(console, 'error').mockImplementationOnce(() => {})
     broken = 'photo_sizes'
     expect(await files()).toHaveLength(2)
+  })
+
+  it('is not mixed up with another picture when the first push was cut off before Loupe wrote anything down', async () => {
+    media = [{ id: 'm0', status: 'READY' }, { id: 'm1', status: 'READY' }, { id: 'm2', status: 'READY' }]
+    expect((await files()).map((f) => f.mediaId)).toEqual([null, null, null])
+    // Left off in between: its file must not become the second product picture.
+    tables.photo_sizes = []
+    media = [{ id: 'm0', status: 'READY' }, { id: 'm2', status: 'READY', alt: 'Size guide: Pendant 20 × 13 mm, approximate' }]
+    expect((await files()).map((f) => f.mediaId)).toEqual([null, null])
+    // Without any size picture the repair works as before.
+    media = [{ id: 'm0', status: 'READY' }, { id: 'm1', status: 'READY' }]
+    expect((await files()).map((f) => f.mediaId)).toEqual(['m0', 'm1'])
   })
 
   it('never takes the place of a picture Shopify could not fetch', async () => {

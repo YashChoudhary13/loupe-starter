@@ -156,7 +156,7 @@ $(grep -v '^match:' "$folder/owner-note.md")"; fi
   ( cd "$HOME" && printf '%s' "$prompt" | TMPDIR="$work/tmp" timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p --output-format text --allowedTools "$ALLOWED_TOOLS" ) > "$work/claude.log" 2>&1  # prompt on stdin: `-p` with flags after it reads no positional prompt
 }
 
-ruler() { AGENT_SECRET="$AGENT_SECRET" LOUPE_BASE_URL="$LOUPE_BASE_URL" RUNNER_NAME="$RUNNER_NAME" python3 "$RULER_PY" "$@" 2>> "$folder/sizes.log"; }
+ruler() { AGENT_SECRET="$AGENT_SECRET" LOUPE_BASE_URL="$LOUPE_BASE_URL" RUNNER_NAME="$RUNNER_NAME" timeout 10m python3 "$RULER_PY" "$@" 2>> "$folder/sizes.log"; }
 ruler_session() {  # ruler_session <work folder> <prompt file> <time limit>
   CLAUDE_TIMEOUT="$3" run_claude "$1" "$(cat "$RULER_PROMPTS/$2")
 

@@ -443,13 +443,11 @@ def keep(d, *numbers):
 
 def send(folder):
     d = os.path.join(folder, "sizes")
-    job, items = read_json(os.path.join(folder, "job.json"), {}), read_json(os.path.join(d, "list.json"), {})
-    parts = read_json(os.path.join(d, "parts.json"), {})
+    job, items, parts = read_json(os.path.join(folder, "job.json"), {}), *(read_json(os.path.join(d, f), {}) for f in ("list.json", "parts.json"))
     sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
     delivered = {r.get("photo") for r in pushes(folder)}
     kept = {n for n in read_json(os.path.join(d, "keep.json"), []) if os.path.exists(os.path.join(d, f"{n}-graph.jpg"))}
-    base = {"batch": job["label"]}
-    sent = undone = blank = 0
+    base, sent, undone, blank = {"batch": job["label"]}, 0, 0, 0
 
     def post(what, *a, **k):
         try:
@@ -463,14 +461,17 @@ def send(folder):
         return post(name, "/api/agent/sizes", form={**base, "source_filename": name, "problem": why[:300]})
 
     def size(name, n, value, picture):
-        with open(os.path.join(d, f"{n}-graph.jpg" if n in kept else picture), "rb") as f:
-            return post(name, "/api/agent/sizes", form={**base, "source_filename": name, "size": json.dumps(value), "file": f.read()})
+        form = {**base, "source_filename": name, "size": json.dumps(value)}
+        if n in kept or picture:
+            with open(os.path.join(d, f"{n}-graph.jpg" if n in kept else picture), "rb") as f:
+                form["file"] = f.read()
+        return post(name, "/api/agent/sizes", form=form)
 
     for name, why in read_json(os.path.join(d, "problems.json"), {}).items():
         blank += problem(name, why)
     for n, item in read_json(os.path.join(d, "known.json"), {}).items():
-        if n in kept:
-            sent += size(item["photo"], n, item["size"], "")
+        if n in kept or item["photo"] in delivered:  # not kept: the old picture shows the piece as it was before the redo, so it goes
+            sent += size(item["photo"], n, item["size"], None)
     for n, item in items.items():
         name, want = item["photo"], parts.get(n) if isinstance(parts, dict) else None
         same = want.get("same") if isinstance(want, dict) else None

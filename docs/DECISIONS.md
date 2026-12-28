@@ -6172,11 +6172,14 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
 - **The ruler is cut out before the photograph is enhanced.** Only when it cannot be read does the photograph go on as it is.
 - **No size without a second look.** The session must look at what was measured and approve it; a session that is cut off leaves no size.
 - **Sessions of their own.** The enhance runbook, skill and push tool are untouched, and a failure in the size work costs only the size.
-- **The same review found four more faults, all fixed before release:**
+- **The same review found six more faults, all fixed before release:**
   - When Shopify could not fetch a product's own picture, the size picture's id was recorded in its place and the real one was never uploaded again. Ids are now matched by position with nothing taken out first.
   - The numbers of the size work start at 1 in every pass, and an earlier pass's drawing could be kept for another piece. `prepare` clears them, and `keep` takes only what this pass has.
   - Save draft pressed while another send of the same draft was running was lost without a word (older than D241). It now waits its turn, and says so on the draft when it gives up.
   - One missing file stopped every size and every undone pair of a pass.
+  - After a redo whose new size picture was not good enough, the old one stayed and could show the very stone that was corrected. It is taken off now; the size stays in Loupe.
+  - After a first send that was cut off, a retry gave files to pictures by position, size pictures included. With a size picture in play everything is uploaded again.
+- "Leave it off" is for the photograph under which it is pressed. With several colours measured, the next colour's size picture then takes the place.
 - Never from a photograph: ring size, kada size (chosen from lists), and how deep an earring is. A piece held in a hand is nearer to the camera than the ruler and is refused.
 
 ### D242 — Redo on every picture: he says what is wrong in his own words, and Claude corrects that picture (2026-12-28)

@@ -1,5 +1,5 @@
 import { comparableOptionValue } from '@/lib/shopify/colour-options'
-import { loadSizePictures, rememberSizeMedia } from '@/lib/sizes/publish'
+import { loadSizePictures, rememberSizeMedia, SIZE_ALT } from '@/lib/sizes/publish'
 /**
  * publishProduct() — the Shopify write path.
  *
@@ -660,7 +660,9 @@ export async function publishProduct(
       const existingMedia = await readProductMedia(shopify, identity.handle)
       // D242: the product id is recorded after the media ids, so with one on record nothing was interrupted: missing ids mean the
       // operator or an agent changed the picture, and adopting Shopify's by position would republish the one just rejected.
-      const picturesChanged = options.freshMedia === true || input.draft.shopify_product_id !== null
+      // D241: nor by position when a size picture is or was among them: it can have come, gone or been redrawn in between.
+      const picturesChanged = options.freshMedia === true || input.draft.shopify_product_id !== null ||
+        sizePictures.length > 0 || (existingMedia ?? []).some((media) => media.alt?.startsWith(SIZE_ALT))
       const built = await buildProductFiles([...input.images, ...sizePictures], existingMedia, identity.title, signImageUrl, picturesChanged)
       files = built.files
       published = built.published
