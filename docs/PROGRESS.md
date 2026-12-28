@@ -46,6 +46,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - An independent review found 11 faults, three of them serious (a wrong pair's size on another product, a ruler photograph lost behind a wrong pair, an unchecked size sent). All fixed; `test_ruler_job.py` replays them and fails on the code before.
 - The full run again after the fixes: the same 3 pairs, cross 20.2 x 13.0, chain 38.6, heart 11.6 x 10.9 (11.5 x 11 before), 4 left blank with advice.
 - `tests/api`, `tests/size-text.test.ts`; tsc, eslint, build clean. Whole suite: the failing files are those that also fail on `main` here (no database or credentials).
+- With the bust and the graph paper, evening: 8 photographs through real sessions on the local copy in 356 s, 6 sizes (drops 89.9, 87.6, 87.8 and 71.7 mm; earring 8.0 x 6.0; cross 20.1 x 14.5). False alarms of the bust reader: 0 of 500 old photographs. Both Python tests also passed in the runner's sandbox on server 3.
+- A second independent review found five faults that had to be fixed first (D241 lists them). Fixed, with a check for each in `tests/size-picture-publish.test.ts` and `test_ruler_job.py`.
+- Pressed on the local copy after the fixes, against its pretend Shopify: Draft and "Leave it off" half a second later leaves no size picture; a draft given a new title, price and picture in admin keeps all three, and its stock, through "Put it back", a new measurement and "Leave it off".
+- Build clean; whole suite 3,505 passed, the same 23 files failing as on `main` here.
 
 - One photograph for both pictures (the owner's cross, ruler cut out): a real enhanced picture came out right in design and proportions, without a trace of the ruler. Fewer stones than the real piece: the pendant is only 100 px wide when the whole chain is in the photograph. The ruler still reads on the lower third of that photograph (13 and 4 marks, within 2%), so a necklace can be taken from closer.
 

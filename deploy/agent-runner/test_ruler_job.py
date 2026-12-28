@@ -148,7 +148,21 @@ def main():
     assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-size.jpg"), "rb").read()
     assert b.on_paper(n, CROSS_BOX)
     assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-graph.jpg"), "rb").read()
+    job.graph(b.path())
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-size.jpg"), "rb").read(), "drawn again, but not looked at again"
+    job.keep(b.path(), n)
+    os.remove(b.path(f"{n}-graph.jpg"))
+    assert b.send() == [("size", "n.jpg")], "a missing picture stopped everything that was still to be sent"
     assert not b.on_paper(n, [343, 275, 657, 500]), "half a piece was stretched to the measured size"
+
+    # The next pass counts from 1 again: the last pass's picture 1 is another piece and must be gone.
+    assert b.on_paper(n, CROSS_BOX)
+    b.told({"n.jpg": BUST}, {})
+    b.prepare()
+    assert not [f for f in os.listdir(b.path()) if f.startswith(f"{n}-") and f != f"{n}-sheet.jpg"]
+    cv2.imwrite(b.path(f"{n}-graph.jpg"), FINISHED)
+    job.keep(b.path(), n)
+    assert job.read_json(b.path("keep.json")) == [], "a picture nobody drew in this pass was kept"
 
     # Drawn again on a redo: Loupe knows the size, only the picture is new. Without a good one nothing is sent.
     b = Batch({"n.jpg": BUST}, sized={"n.jpg": {"v": 1, "parts": [{"name": "pendant", "h": 30.0, "w": 21.0}], "length": None}})

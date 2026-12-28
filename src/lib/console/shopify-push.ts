@@ -8,6 +8,16 @@ import { publishDraftForOperator, PublishInProgressError } from './publish'
 
 const RETRY_MS = 5_000
 
+/** A push takes about 9 s and carries what it read at its start, so whoever comes second waits for it and then sends its own. */
+export async function whenFree<T>(work: () => Promise<T>): Promise<T> {
+  for (let tries = 6; ; tries -= 1) {
+    try { return await work() } catch (cause) {
+      if (!(cause instanceof PublishInProgressError) || tries <= 1) throw cause
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+    }
+  }
+}
+
 /**
  * The Shopify half of "Save draft", run after the response has been sent.
  *
@@ -24,8 +34,9 @@ const RETRY_MS = 5_000
  * shows the amber notice without holding the operator's hands still.
  *
  * Idempotency and races lean on the existing machinery: `begin_draft_publish`
- * serialises concurrent pushes (a second push while one is in flight simply
- * yields), and a retry publishes by the same reserved handle (hard rule 2).
+ * serialises concurrent pushes (a second push waits for the one in flight:
+ * D241, it used to yield and its save was lost without a word), and a retry
+ * publishes by the same reserved handle (hard rule 2).
  */
 export async function pushDraftToShopifyInBackground(
   draftId: string,
@@ -35,15 +46,8 @@ export async function pushDraftToShopifyInBackground(
   freshMedia = false,
 ): Promise<void> {
   const db = supabaseServer()
-  const push = () => publishDraftForOperator(draftId, operator, { allowZeroStock, shopifyStatus: 'DRAFT', freshMedia })
   try {
-    // D242: a push already running carries the old picture, so a corrected one waits its turn (a push takes about 9 s).
-    for (let tries = freshMedia ? 6 : 1; ; tries -= 1) {
-      try { await push(); break } catch (cause) {
-        if (!(cause instanceof PublishInProgressError) || tries <= 1) throw cause
-        await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
-      }
-    }
+    await whenFree(() => publishDraftForOperator(draftId, operator, { allowZeroStock, shopifyStatus: 'DRAFT', freshMedia }))
     await db
       .from('product_drafts')
       .update({ error: null })
@@ -60,29 +64,36 @@ export async function pushDraftToShopifyInBackground(
     // never waits for Claude, and labelDraftDesign never rejects.
     void labelDraftDesign(draftId)
   } catch (cause) {
-    // Another push already owns the publish lease; it will report its own
-    // outcome. Recording this as a failure would be a false alarm.
-    if (cause instanceof PublishInProgressError) return
-
-    const message =
-      cause instanceof Error ? cause.message : 'The draft could not be sent to Shopify.'
-    // Best-effort, never throwing: this runs post-response with nobody to
-    // report to except the tables themselves.
-    await db
-      .from('product_drafts')
-      .update({ error: message.slice(0, 2_000) })
-      .eq('id', draftId)
-      .eq('status', 'assembling')
-      .then(() => undefined, () => undefined)
-    await db
-      .from('events')
-      .insert({
-        entity_type: 'product_draft',
-        entity_id: draftId,
-        event: 'draft.shopify_push_failed',
-        detail: { message: message.slice(0, 500) },
-        actor: operator.email,
-      })
-      .then(() => undefined, () => undefined)
+    await recordPushFailure(
+      draftId,
+      operator,
+      cause instanceof PublishInProgressError
+        ? 'An earlier send of this product to Shopify has not finished, so this one was not sent. Press Draft again in a few minutes.'
+        : cause instanceof Error ? cause.message : 'The draft could not be sent to Shopify.',
+    )
   }
+}
+
+/**
+ * Best-effort, never throwing: this runs post-response with nobody to report to
+ * except the tables themselves.
+ */
+export async function recordPushFailure(draftId: string, operator: Operator, message: string): Promise<void> {
+  const db = supabaseServer()
+  await db
+    .from('product_drafts')
+    .update({ error: message.slice(0, 2_000) })
+    .eq('id', draftId)
+    .eq('status', 'assembling')
+    .then(() => undefined, () => undefined)
+  await db
+    .from('events')
+    .insert({
+      entity_type: 'product_draft',
+      entity_id: draftId,
+      event: 'draft.shopify_push_failed',
+      detail: { message: message.slice(0, 500) },
+      actor: operator.email,
+    })
+    .then(() => undefined, () => undefined)
 }

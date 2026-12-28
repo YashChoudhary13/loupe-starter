@@ -748,13 +748,15 @@ export async function publishProduct(
     // the mutation did what it was told is exactly how duplicate media survives
     // a green test run.
     if (input.images.length > 0) {
-      const finalMedia = ((await readProductMedia(shopify, identity.handle)) ?? []).filter(
-        (media) => media.status !== 'FAILED',
-      )
-      published = published.map((image, index) => ({
-        ...image,
-        shopifyMediaId: finalMedia[index]?.id ?? image.shopifyMediaId,
-      }))
+      // D241: matched by position, so nothing is taken out first. With a FAILED picture filtered away, the one behind it (the
+      // size picture, at the end) took its place in the record and the real picture was never uploaded again.
+      const finalMedia = (await readProductMedia(shopify, identity.handle)) ?? []
+      if (finalMedia.length === published.length) {
+        published = published.map((image, index) => ({
+          ...image,
+          shopifyMediaId: finalMedia[index].status === 'FAILED' ? null : finalMedia[index].id,
+        }))
+      }
       await rememberSizeMedia(db, sizePictures, published.slice(input.images.length).map((image) => image.shopifyMediaId))
       published = published.slice(0, input.images.length)
 

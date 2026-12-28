@@ -2,15 +2,20 @@ import 'server-only'
 
 import { createHash } from 'node:crypto'
 
+import { after } from 'next/server'
+
 import { AGENT_OPERATOR, findSourcePhoto } from '@/lib/agent-intake/server'
 import { AgentInputError } from '@/lib/agent-intake/suggest'
 import type { Operator } from '@/lib/auth/authorize'
 import { consoleObjectStore } from '@/lib/console/images'
-import { pushDraftToShopifyInBackground } from '@/lib/console/shopify-push'
+import { signForShopify } from '@/lib/console/publish'
+import { recordPushFailure, whenFree } from '@/lib/console/shopify-push'
 import { ConsoleError } from '@/lib/console/mutations'
 import type { PhotoSize } from '@/lib/console/types'
+import { ShopifyClient } from '@/lib/shopify/client'
 import { supabaseServer } from '@/lib/supabase/server'
 
+import { syncSizePictures } from './shopify'
 import { parseSize, sizeText, sizeToJson, type MeasuredSize } from './text'
 
 /**
@@ -134,22 +139,31 @@ export async function storeSize(input: {
     entity_type: 'agent_job', entity_id: photo.job_id, event: input.size ? 'photo.sized' : 'photo.size_unread',
     detail: { photo_id: photoId, filename: input.sourceFilename, ...(input.size ? { text } : { problem: input.problem }) }, actor: AGENT_OPERATOR.email,
   })
-  void pushSavedDrafts(photo.storage_key)
+  after(() => updateSavedDrafts(photo.storage_key, AGENT_OPERATOR))
   return { text }
 }
 
-/** The drafts already saved to Shopify that show this photograph's piece, sent again so their last picture is right. A live product is left alone. */
-async function pushSavedDrafts(storageKey: string): Promise<void> {
+/** The drafts sent to Shopify, or on their way there, that show this photograph's piece: their size picture is set right. */
+async function updateSavedDrafts(storageKey: string, operator: Operator): Promise<void> {
+  const db = supabaseServer()
+  let drafts: string[] = []
   try {
-    const db = supabaseServer()
     const { data, error } = await db.from('product_draft_images')
-      .select('product_draft_id, product_drafts!inner(shopify_product_id, published_at), image_versions!inner(intake_files!inner(agent_source_photo_id))')
+      .select('product_draft_id, product_drafts!inner(reserved_sku, published_at), image_versions!inner(intake_files!inner(agent_source_photo_id))')
       .in('image_versions.intake_files.agent_source_photo_id', [...(await rowsOf([storageKey])).keys()])
-      .not('product_drafts.shopify_product_id', 'is', null).is('product_drafts.published_at', null)
+      .not('product_drafts.reserved_sku', 'is', null).is('product_drafts.published_at', null)
     if (error) throw new Error(error.message)
-    for (const id of new Set(((data ?? []) as { product_draft_id: string }[]).map((r) => r.product_draft_id))) await pushDraftToShopifyInBackground(id, AGENT_OPERATOR, true, true)
+    drafts = [...new Set(((data ?? []) as { product_draft_id: string }[]).map((r) => r.product_draft_id))]
   } catch (cause) {
-    console.error('saved drafts not sent again with their size picture:', cause instanceof Error ? cause.message : String(cause))
+    console.error('drafts not looked up for their size picture:', cause instanceof Error ? cause.message : String(cause))
+  }
+  for (const id of drafts) {
+    try {
+      const done = await whenFree(() => syncSizePictures(db, new ShopifyClient(), id, signForShopify, operator.email))
+      if (done) await db.from('events').insert({ entity_type: 'product_draft', entity_id: id, event: 'draft.size_picture_sent', detail: done, actor: operator.email })
+    } catch (cause) {
+      await recordPushFailure(id, operator, `The size picture on the Shopify draft could not be changed: ${cause instanceof Error ? cause.message : String(cause)}`)
+    }
   }
 }
 
@@ -191,7 +205,7 @@ export async function editPhotoSize(operator: Operator, photoId: string, text: s
   if (error) throw fail('The size could not be saved.', error)
   if (!row) throw new ConsoleError('This photograph was never measured.', null, false)
   await db.from('events').insert({ entity_type: 'agent_job', entity_id: photo.job_id, event: 'photo.size_edited', detail: { photo_id: photoId, text }, actor: operator.email })
-  void pushSavedDrafts(photo.storage_key)
+  after(() => updateSavedDrafts(photo.storage_key, operator))
   return present(row)
 }
 

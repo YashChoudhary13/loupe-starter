@@ -220,6 +220,9 @@ def prepare(folder):
     d = os.path.join(folder, "sizes")
     for sub in ("from", "twin"):  # originals whose ruler was cut out; ruler photographs of a pair
         os.makedirs(os.path.join(d, sub), exist_ok=True)
+    for old in os.listdir(d):  # the numbers start at 1 again: an earlier pass's picture 1 is another piece
+        if re.match(r"k?\d+-", old) or old in ("parts.json", "sizes.json", "approved", "enhanced.json", "boxes.json", "keep.json"):
+            os.remove(os.path.join(d, old))
     todo, problems, known = {}, {}, {}
     for name in names:
         path, p = os.path.join(folder, name), told.get(name, {})
@@ -263,9 +266,6 @@ def prepare(folder):
     write_json(os.path.join(d, "list.json"), todo)
     write_json(os.path.join(d, "problems.json"), problems)
     write_json(os.path.join(d, "known.json"), known)
-    for stale in ("parts.json", "sizes.json", "approved", "enhanced.json", "boxes.json", "keep.json"):
-        if os.path.exists(os.path.join(d, stale)):
-            os.remove(os.path.join(d, stale))
     print(len(todo))
 
 
@@ -419,6 +419,7 @@ def graph(d):
     boxes = read_json(os.path.join(d, "boxes.json"))
     if not isinstance(boxes, dict):
         sys.exit("boxes.json is missing or not valid JSON")
+    write_json(os.path.join(d, "keep.json"), [])  # what is drawn now has not been looked at yet
     for n, item in read_json(os.path.join(d, "enhanced.json"), {}).items():
         want, out = boxes.get(n), os.path.join(d, f"{n}-graph.jpg")
         if os.path.exists(out):
@@ -434,7 +435,8 @@ def graph(d):
 
 
 def keep(d, *numbers):
-    good = [n for n in numbers if os.path.exists(os.path.join(d, f"{n}-graph.jpg"))]
+    known = read_json(os.path.join(d, "enhanced.json"), {})
+    good = [n for n in numbers if n in known and os.path.exists(os.path.join(d, f"{n}-graph.jpg"))]
     write_json(os.path.join(d, "keep.json"), good)
     print("kept " + (", ".join(good) or "none"))
 
@@ -445,7 +447,7 @@ def send(folder):
     parts = read_json(os.path.join(d, "parts.json"), {})
     sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
     delivered = {r.get("photo") for r in pushes(folder)}
-    kept = set(read_json(os.path.join(d, "keep.json"), []))
+    kept = {n for n in read_json(os.path.join(d, "keep.json"), []) if os.path.exists(os.path.join(d, f"{n}-graph.jpg"))}
     base = {"batch": job["label"]}
     sent = undone = blank = 0
 

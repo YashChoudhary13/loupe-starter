@@ -6159,7 +6159,8 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
   "Sizes are approximate" small at the bottom. An image model never draws it, because it cannot keep a scale. When the enhanced piece has other proportions than the measured one (more than 8%, or 15% on a long thin drop), or stands at an angle, the photograph itself with two lines is used.
 - **Behind the product's own pictures** (`src/lib/sizes/publish.ts`), so the first picture, the colours' pictures and the recorded media ids stay as they were. One per kind of part: five colours of one pendant get one. Its Shopify id is kept on `photo_sizes`.
   A product with one picture shows it on its card when a mouse hovers there, because the theme shows the second picture then.
-- **A draft already in Shopify is sent again when its size arrives** (never its stock, D242). A live product is not touched; older products get no size picture by themselves. No metafield and no theme change.
+- **A size that comes or goes later changes one picture, nothing else** (`src/lib/sizes/shopify.ts`). The first version sent the whole draft again, and an independent review showed what that does to a draft finished in Shopify admin (D90): Loupe's old price and title
+  and its old pictures went over the new ones. Now the size picture alone is added to, or taken off, a product that is a DRAFT in Shopify. A live product is not touched; older products get no size picture by themselves. No metafield and no theme change.
 - **Wrong size: "Leave it off" under the photograph.** One press, and "Put it back". A person cannot type another size: the picture would still say the old one. Redo measures nothing again; it only redraws the picture.
 - **The scale on the necklace bust** (he drew centimetres on its shoulder): one column of marks gives the size and the camera's tilt, good to about 3%. The pendant hangs nearer to the camera than the shoulder, so its size is taken times 0.96, estimated from the bust's shape and not
   yet checked against a piece measured by hand (`NEARER` in `ruler_bust.py`).
@@ -6171,6 +6172,11 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
 - **The ruler is cut out before the photograph is enhanced.** Only when it cannot be read does the photograph go on as it is.
 - **No size without a second look.** The session must look at what was measured and approve it; a session that is cut off leaves no size.
 - **Sessions of their own.** The enhance runbook, skill and push tool are untouched, and a failure in the size work costs only the size.
+- **The same review found four more faults, all fixed before release:**
+  - When Shopify could not fetch a product's own picture, the size picture's id was recorded in its place and the real one was never uploaded again. Ids are now matched by position with nothing taken out first.
+  - The numbers of the size work start at 1 in every pass, and an earlier pass's drawing could be kept for another piece. `prepare` clears them, and `keep` takes only what this pass has.
+  - Save draft pressed while another send of the same draft was running was lost without a word (older than D241). It now waits its turn, and says so on the draft when it gives up.
+  - One missing file stopped every size and every undone pair of a pass.
 - Never from a photograph: ring size, kada size (chosen from lists), and how deep an earring is. A piece held in a hand is nearer to the camera than the ruler and is refused.
 
 ### D242 — Redo on every picture: he says what is wrong in his own words, and Claude corrects that picture (2026-12-28)

@@ -28,7 +28,7 @@ import {
 /** Shopify fetches image URLs itself; they only need to survive that fetch. */
 export const SHOPIFY_FETCH_TTL_SECONDS = 15 * 60
 
-async function signForShopify(storageKey: string): Promise<string> {
+export async function signForShopify(storageKey: string): Promise<string> {
   const signed = await signKey(storageKey, SHOPIFY_FETCH_TTL_SECONDS)
   if (!signed) throw new Error(`No R2 object for ${storageKey}`)
   return signed.url
