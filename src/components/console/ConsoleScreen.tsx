@@ -21,6 +21,7 @@ import {
   finalizeManualUploadAction,
   setDraftSupersessionAction,
   requestReenhanceAction,
+  editPhotoSizeAction,
   type ActionError,
   type ActionResult,
   type DraftBundle,
@@ -1294,6 +1295,7 @@ export function ConsoleScreen({
               onDetach={bundle && !listedReadOnly ? (id) => void handleDetach(id) : null}
               supersedesSku={bundle?.draft.supersedesSku ?? null}
               onSupersede={bundle && !listedReadOnly ? (sku, enable) => void handleSupersede(sku, enable) : null}
+              onEditSize={editPhotoSizeAction}
               onReenhance={bundle && !listedReadOnly ? (intakeFileId, note) => void handleReenhance(intakeFileId, note) : null}
               onMoveImage={moveImage}
               onChooseVersion={chooseVersion}

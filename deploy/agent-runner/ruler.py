@@ -252,21 +252,23 @@ class Scale:
 def read(im):
     """Find the ruler in a BGR picture and return its Scale, or raise NoScale with the reason."""
     c = _corner(im)
+    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    marks = {arm: _marks(gray, c, arm) for arm in "ab"}
     try:
-        return _read(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), c)
+        return _read(gray, c, marks)
     except NoScale as e:
-        e.seen = True
+        e.seen = max(map(len, marks.values())) >= 10  # fewer are found on a red bag or a pattern too
         raise
 
 
-def _read(gray, c):
+def _read(gray, c, marks):
     near = lambda u: np.eye(2)[int(abs(u[1]) > abs(u[0]))] * (1 if u[int(abs(u[1]) > abs(u[0]))] > 0 else -1)
     ea, eb = near(c["ua"]), near(c["ub"])  # the straightened picture stands the way the photograph does
     if abs(ea @ eb) > 0.5:
         raise NoScale("the ruler lies at too steep an angle")
-    img, world, axis, weight, marks = [], [], [], [], {}
+    img, world, axis, weight = [], [], [], []
     for arm, (u, v, o, i) in {"a": (ea, eb, c["ao"], c["ai"]), "b": (eb, ea, c["bo"], c["bi"])}.items():
-        m = marks[arm] = _marks(gray, c, arm)
+        m = marks[arm]
         if len(m) < 4:
             raise NoScale(f"only {len(m)} centimetre marks could be read on one side of the ruler")
         for k, p in m.items():

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 
-import { editPhotoSizeAction } from '@/app/(shell)/console/actions'
+import type { ActionResult } from '@/app/(shell)/console/actions'
 import type { PhotoSize } from '@/lib/console/types'
 import { imageUrl } from '@/lib/images/url'
 import { SIZE_TEXT_MAX } from '@/lib/sizes/text'
@@ -15,11 +15,12 @@ import { Chip } from './primitives'
  * to touch it. A change is saved at once, on its own: it belongs to the photograph, not to the product's form.
  * The parent gives it a key made of the size, so a new measurement from the server starts it afresh.
  */
-export function PhotoSizeLine({ photoId, filename, size: given, readOnly, onOpen }: {
+export function PhotoSizeLine({ photoId, filename, size: given, onSave, onOpen }: {
   photoId: string
   filename: string
   size: PhotoSize
-  readOnly: boolean
+  /** Null: only to look at. */
+  onSave: ((photoId: string, text: string | null) => Promise<ActionResult<PhotoSize>>) | null
   onOpen: (image: LightboxImage) => void
 }) {
   const [size, setSize] = useState(given)
@@ -29,10 +30,11 @@ export function PhotoSizeLine({ photoId, filename, size: given, readOnly, onOpen
   const url = size.picture ? `${imageUrl(photoId, 'full', 'size')}&v=${size.picture}` : null
 
   async function save(text: string | null) {
+    if (!onSave) return
     setBusy(true)
     setError(null)
     try {
-      const result = await editPhotoSizeAction(photoId, text)
+      const result = await onSave(photoId, text)
       if (result.ok) {
         setSize(result.data)
         setDraft(null)
@@ -64,7 +66,7 @@ export function PhotoSizeLine({ photoId, filename, size: given, readOnly, onOpen
               <span className="text-muted-foreground">Size </span>
               {size.text || 'none'}
             </span>
-            {!readOnly ? (
+            {onSave ? (
               <button type="button" onClick={() => setDraft(size.text)} className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-ink">
                 Edit
               </button>

@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useState, type RefObject } from 'react'
 
+import type { ActionResult } from '@/app/(shell)/console/actions'
 import {
   colourPaletteNames,
   colourSwatchBackground,
@@ -14,6 +15,7 @@ import type {
   CategoryOption,
   ColourSuggestion,
   MaterialOption,
+  PhotoSize,
   PhotoSummary,
   VariantKind,
 } from '@/lib/console/types'
@@ -118,6 +120,8 @@ export interface DraftEditorProps {
   readonly onSupersede?: ((sku: string, enable: boolean) => void) | null
   /** D145: send this photograph back to Claude with a note; null when read-only or not yet created. */
   readonly onReenhance?: ((intakeFileId: string, note: string) => void) | null
+  /** D241: a person's own words for the size read from a photograph's ruler. */
+  readonly onEditSize?: ((photoId: string, text: string | null) => Promise<ActionResult<PhotoSize>>) | null
   readonly onMoveImage: (imageVersionId: string, delta: number) => void
   readonly onChooseVersion: (intakeFileId: string, imageVersionId: string) => void
   /** Opens the complete category + SKU-sequence creation flow. */
@@ -156,6 +160,7 @@ export function DraftEditor(props: DraftEditorProps) {
     supersedesSku = null,
     onSupersede = null,
     onReenhance = null,
+    onEditSize = null,
     onPublish,
     onSaveDraft,
     onDetach,
@@ -619,7 +624,7 @@ export function DraftEditor(props: DraftEditorProps) {
                       photoId={row.photo.phonePhotoId}
                       filename={row.photo.filename}
                       size={row.photo.size}
-                      readOnly={readOnly}
+                      onSave={readOnly ? null : onEditSize}
                       onOpen={setPhonePhoto}
                     />
                   ) : null}
