@@ -27,6 +27,29 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-28 — D242: Redo on every picture, and Claude corrects that picture (branch claude/redo-fix)
+
+**Goal this session:** whoever lists a product says in his own words what is wrong with a picture, and gets that picture back corrected, instead of editing it in ChatGPT.
+
+**Built:**
+- `20261228190000_redo_fix.sql` → `agent_jobs.redo_version_id`; `request_reenhance` takes the version on his screen and accepts pictures of saved products; redo before batches in `agent_job_claim`; a redo that gives up writes "Not fixed" on the picture.
+- `lib/agent-jobs/server.ts` → the claim carries `current` (filename, url, raw_known). `actions.ts` → `requestRedoAction`.
+- `RedoPicture.tsx`, `redo.ts`, `ConsoleScreen.tsx`, `DraftEditor.tsx`, `QueueGrid.tsx` → the button, the question, Fixing on row and tile, the swap in the open form, Claude's answer.
+- `publish-product.ts`, `product-set.ts` → an agent's picture swap sends no stock for a variant Shopify already has.
+- Outside the repo: enhance skill `redo.py` (look, zoom, edit, deliver; `--selftest`) and the runbook paragraph "Redo jobs".
+
+**Verified:**
+- `scripts/verify-redo-fix-local-db.ts` on a temporary PostgreSQL 17: 14 checks. `tests/console-redo` (4), `picture-swap-stock` (2), `api/agent-jobs` (11).
+- Two real wrong pictures, each given to a fresh Claude that knew only the job file. "isme stone ka kaanta galat h aur stone bhi bada dikh ra real me chota hai": seven claws became the photograph's four, the stone a fifth smaller.
+  "number wala galat likha, sahi se nahi likha h dekho": three kadas now read I to VIII. Two edits and about 5 minutes each; scene unchanged. Both rightly came back needs-review with the small fault that was left.
+- The local copy, clicked through as the listing operator: on a Pending tile, and on a saved draft with Draft pressed in the moment the correction arrived. The draft kept the new picture and the typed price.
+- Whole suite: 3477 passed, 2 failed (the webhook HMAC pair), the same 23 failing files as `main` (no database or credentials here); tsc and eslint clean.
+- NOT run: a redo by the runner on server 3, and a picture swap against real Shopify.
+
+**Surprises:** D145's button had never been able to work on a saved product (see D242).
+
+**Next session should start with:** migration on server 3, then push, then `redo.py`, SKILL.md and the runbook text on server 3; then watch the first real redo from press to swap. Undo: `scripts/rollback.sh 07983f6`; the migration may stay.
+
 ## 2026-12-25 — D240: an optional Matte chip on the listing screen (branch claude/matte-finish, released on the owner's yes)
 
 **Goal this session:** whoever lists a matte piece presses Matte and the name ends "(Matte Finish)"; nobody else is asked.

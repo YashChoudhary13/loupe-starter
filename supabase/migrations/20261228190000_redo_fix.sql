@@ -38,7 +38,8 @@ begin
   if not found then
     raise exception 'request_reenhance: no intake_file %', p_intake_file_id using errcode = 'P0002';
   end if;
-  if v_file.status <> 'enhanced' then
+  -- D145 allowed 'enhanced' alone, so every picture of a saved product ('grouped') was refused.
+  if v_file.status not in ('enhanced', 'grouped') then
     raise exception 'request_reenhance: % is %, not in the console', v_file.filename, v_file.status using errcode = '55000';
   end if;
   if v_file.reenhance_job_id is not null then

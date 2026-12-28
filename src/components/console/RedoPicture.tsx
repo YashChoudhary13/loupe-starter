@@ -42,7 +42,7 @@ export function RedoPanel({
 
   if (photo.reenhanceJobId) {
     return (
-      <div role="status" className="mt-2 rounded-lg bg-[#efe8fb] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#5b3fa6]">
+      <div role="status" className="mt-2 rounded-[10px] bg-[#efe8fb] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#5b3fa6]">
         <span className="font-medium">Claude is fixing this picture.</span> Usually about 5 minutes, up to 20 when a batch is running. You can
         go on with other products.
         {photo.reenhanceNote ? <span className="mt-0.5 block text-[#5b3fa6]/80">You wrote: {photo.reenhanceNote}</span> : null}
@@ -77,7 +77,7 @@ export function RedoPanel({
           disabled={sending}
           placeholder="Write it your way, Hindi or English. e.g. isme 3 stone hai, 4 bana diya"
           onChange={(event) => setText(event.target.value)}
-          className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-[13px] font-normal"
+          className="w-full rounded-[10px] border border-border bg-background px-2.5 py-2 text-[13px] font-normal"
         />
       </label>
       <div className="flex gap-1">
