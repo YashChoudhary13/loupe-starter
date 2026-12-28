@@ -17,10 +17,12 @@ BOLD = ("/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf", "/usr/share/font
 PLAIN = ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/SFNS.ttf")
 INK, FAINT, PAPER = (92, 28, 38), (150, 128, 112), (250, 247, 240)
 STRETCH = 1.08  # the drawn piece may differ this much from the measured proportions; then the photograph is used
+SLIM = 1.15     # the same for a long thin drop, over four times as long as wide: there one millimetre of width is a tenth already
 
 
 def _mm(v):
-    """As Loupe writes it (src/lib/sizes/text.ts)."""
+    """As Loupe writes it (src/lib/sizes/text.ts), from the tenth of a millimetre it is sent."""
+    v = round(float(v), 1)
     return f"{np.floor(v * 2 + 0.5) / 2:g}" if v < 10 else f"{np.floor(v + 0.5):.0f}"
 
 
@@ -249,7 +251,8 @@ def from_enhanced(im, box, gh, gw):
         x0, x1 = (e if abs(e - o) <= dx else o for e, o in zip(ends, (x0, x1)))
         y1 = ends[2] if abs(ends[2] - y1) <= dy else y1
     stretch = (gh / gw) / ((y1 - y0) / (x1 - x0))
-    if not 1 / STRETCH < stretch < STRETCH:
+    most = SLIM if max(gh / gw, gw / gh) > 4 else STRETCH
+    if not 1 / most < stretch < most:
         raise ValueError(f"in the enhanced picture it is {(y1 - y0) / (x1 - x0):.2f} times as high as wide, measured {gh / gw:.2f} times")
     return graph(cut, (x0, y0, x1, y1), gh, gw)
 
