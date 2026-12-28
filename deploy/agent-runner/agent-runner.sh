@@ -166,8 +166,8 @@ Folder: $1"
 
 set +e
 size_pid=""
-if [ -f "$RULER_PY" ]; then
-  if [ "$local_run" = 0 ] && [ "$(json 'd.get("rulers_checked", True)' < "$folder/job.json")" = False ]; then
+if [ -f "$RULER_PY" ] && [ "$local_run" = 0 ]; then  # a local folder is somebody's own: nothing in it is cut
+  if [ "$(json 'd.get("rulers_checked", True)' < "$folder/job.json")" = False ]; then
     # Once per batch, before anything is rendered: the photograph with the ruler leaves the pass when its plain twin is in the batch.
     if [ "$(ruler gather "$folder")" = ask ]; then
       ruler_session "$folder/pairs" ruler_pair.prompt.md 10m
@@ -180,7 +180,11 @@ if [ -f "$RULER_PY" ]; then
     fi
   fi
   to_measure=$(ruler prepare "$folder")
-  if [ "${to_measure:-0}" -gt 0 ]; then ruler_session "$folder/sizes" ruler_measure.prompt.md 15m & size_pid=$!; fi
+  if [ "${to_measure:-0}" -gt 0 ]; then
+    ( ruler_session "$folder/sizes" ruler_measure.prompt.md 15m
+      [ -f "$folder/sizes/approved" ] || ruler_session "$folder/sizes" ruler_measure.prompt.md 8m ) &  # once more when it was cut off
+    size_pid=$!
+  fi
 fi
 parts=()
 if [ "$kind" = "redo" ] || [ "$kind" = "render" ]; then

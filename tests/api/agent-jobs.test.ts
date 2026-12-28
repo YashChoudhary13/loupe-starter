@@ -93,6 +93,14 @@ describe('/api/agent/jobs', () => {
     expect(body.job.photos).toEqual([{ id: 'p1', filename: 'IMG_0012.jpg', url: 'https://r2.example/signed', replaces: intake, ruler: null, sized: false }])
   })
 
+  it('D241: an approved restock is never handed out without its restock details', async () => {
+    mocks.rpc.mockResolvedValue({ data: { id: JOB_ID, label: 'image for tulip', photo_count: 1, kind: 'render' }, error: null })
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'column does not exist' } }) }) }) })
+    const response = await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1' }))
+    expect(response.status).toBeGreaterThanOrEqual(400)
+    expect((await response.json()).job).toBeUndefined()
+  })
+
   it('D170: a claim may cap the photographs, and a pass report reaches the RPC', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: null })
     await POST(post('/api/agent/jobs', { action: 'claim', runner: 'canada-1', max_photos: 15 }))

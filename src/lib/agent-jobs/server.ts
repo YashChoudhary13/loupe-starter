@@ -182,7 +182,9 @@ export async function claimJob(runner: string, leaseSeconds: number, maxPhotos: 
   const kind = parseJobKind(job.kind)
   const redoOf = kind === 'redo' ? job.redo_of ?? null : null
   // ponytail: one extra read instead of another version of agent_job_claim.
-  const { data: extra } = await db.from('agent_jobs').select('restock, rulers_checked_at').eq('id', job.id).maybeSingle<{ restock: unknown; rulers_checked_at: string | null }>()
+  const { data: extra, error: extraError } = await db.from('agent_jobs').select('restock, rulers_checked_at').eq('id', job.id).maybeSingle<{ restock: unknown; rulers_checked_at: string | null }>()
+  // Without it an approved restock would be rendered as a new piece. The job comes back when its lease ends.
+  if (extraError && kind === 'render') throw new ConsoleError('The job could not be read.', extraError.message, true)
   const photos = await workingPhotos(job.id, redoOf)
   return {
     id: job.id, label: job.label, photo_count: job.photo_count, kind, instructions: job.instructions ?? null, redo_of: redoOf,

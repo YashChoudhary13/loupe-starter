@@ -95,12 +95,12 @@ Install it only after Loupe has the D182 migration and release. Stop: `sudo syst
 A stock photograph may show the piece beside the L-shaped centimetre ruler, alone or as a second photograph of a piece. `ruler_job.py` does the work around two short sessions of their own:
 
 1. On a batch's first pass: `gather` looks for the ruler in every photograph of the batch. With both kinds in it, a session reads numbered contact sheets (`ruler_pair.prompt.md`) and `pairs` tells Loupe. The ruler photograph of a pair leaves the pass.
-2. Every pass: `prepare` straightens what has a ruler. A photograph that shows the ruler itself is replaced by the table inside the L, so no render ever sees the ruler; the original stays in `<label>/sizes/from/`.
-3. Beside the enhancing sessions one more (`ruler_measure.prompt.md`) names the parts and boxes in `sizes/parts.json`; `measure` finds the outline and refuses when it does not agree. `send` posts size and picture, or why there is none.
+2. Every pass: `prepare` straightens what has a ruler. A photograph that shows the ruler itself is replaced by the table inside the L, so the render does not see the ruler; the original stays in `<label>/sizes/from/`. A ruler that cannot be read cannot be cut out either: such a photograph goes on as it is, and its draft says so.
+3. Beside the enhancing sessions one more (`ruler_measure.prompt.md`) names the parts and boxes in `sizes/parts.json`; `measure` finds the outline and refuses when it does not agree. `approve` says the session has looked at its pictures: without that no size is used. `send` posts size and picture, or why there is none, and undoes a pair the session did not confirm.
 
 - A failure anywhere here only costs the size: the photographs are enhanced and delivered as before. `sizes.log`, `sizes/claude.log` and `pairs/claude.log` tell why.
 - Needs `python3` with OpenCV, numpy and Pillow for the runner's user (there since 2026-10). Off: move `/opt/qimati-agent/ruler_job.py` away.
 - Files: `ruler.py`, `ruler_measure.py`, `ruler_draw.py`, `ruler_job.py` in `/opt/qimati-agent/`; the two prompts in `/etc/qimati-agent/`.
-- Check: `python3 test_ruler.py 12` (a drawn ruler and pieces of known size, seconds).
+- Check, also on the server before the runner is changed: `python3 test_ruler.py 12` (drawn pieces of known size) and `python3 test_ruler_job.py` (what Loupe is told when a session dies, a pair is wrong or Loupe restarts). Seconds each, nothing is sent.
 
 Install only after Loupe has the D241 migration and release.

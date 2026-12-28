@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The size work of one Enhance job (D241). agent-runner.sh calls the first four, a Claude session the last two.
+"""The size work of one Enhance job (D241). agent-runner.sh calls the first four, a Claude session the last three.
 
   ruler_job.py gather  <job folder>   the whole batch: which photographs have a ruler; "ask" when there may be pairs
   ruler_job.py pairs   <job folder>   send the pairs Claude found (pairs/pairs.json); Loupe takes the ruler photographs out of this pass
@@ -8,13 +8,17 @@
   ruler_job.py send    <job folder>   post the sizes, and undo the pairs that were two different pieces
   ruler_job.py look    <sizes folder> <number> <x0> <y0> <x1> <y1>   a window of a sheet, enlarged, with a millimetre grid
   ruler_job.py measure <sizes folder>                                measure what parts.json names
+  ruler_job.py approve <sizes folder>                                every picture was looked at: these sizes may go to Loupe
 
 Nothing here can hold a photograph back: without a ruler, or on any doubt, a photograph is enhanced as always and has no size.
+A size counts only once the session approved it, and a pair only once the session said `"same": true`.
 """
 import json
 import os
 import re
+import shutil
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -66,11 +70,17 @@ def call(path, body=None, form=None):
         data += f"--{mark}--\r\n".encode()
     req = urllib.request.Request(os.environ["LOUPE_BASE_URL"] + path, data=data, headers={
         "Authorization": f"Bearer {os.environ['AGENT_SECRET']}", "Content-Type": kind, "User-Agent": "qimati-agent-runner"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{path}: HTTP {e.code} {e.read().decode(errors='replace')[:300]}") from None
+    for wait in (3, 15, None):  # Loupe restarts for a few seconds when it is released; every call here may be repeated
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or wait is None:
+                raise RuntimeError(f"{path}: HTTP {e.code} {e.read().decode(errors='replace')[:300]}") from None
+        except (OSError, ValueError):
+            if wait is None:
+                raise
+        time.sleep(wait)
 
 
 def fetch(url, dest):
@@ -95,9 +105,21 @@ def natural(name):
 
 
 def inside(im, scale):
-    """The photograph of the table inside the L, without the ruler, as sharp as it was taken."""
-    s = Sheet(im, scale)
-    return s.crop(0.5 if s.lo[0] > 0 else 0, 0.5 if s.lo[1] > 0 else 0, s.size[0] - (0.5 if s.lo[0] < 0 else 0), s.size[1] - (0.5 if s.lo[1] < 0 else 0), scale.px_per_mm)
+    """The photograph of the table inside the L, without the ruler, as sharp as it was taken and as far as it goes."""
+    s = Sheet(im, scale, reach=700)
+    return s.crop(0.5 if s.lo[0] > 0 else 0, 0.5 if s.lo[1] > 0 else 0, s.size[0] - (0.5 if s.lo[0] < 0 else 0), s.size[1] - (0.5 if s.lo[1] < 0 else 0),
+                  min(scale.px_per_mm, 1.25 * max(im.shape) / max(s.size)))
+
+
+def cut(path, kept, im, scale):
+    """Replace the photograph that will be enhanced by the table inside the L; the original stays at `kept`."""
+    if not os.path.exists(kept):
+        shutil.copyfile(path, kept + ".part")
+        os.replace(kept + ".part", kept)
+    with Image.open(kept) as o:
+        kind, colours = "JPEG" if o.format == "MPO" else o.format, o.info.get("icc_profile")
+    draw._pil(inside(im, scale)).save(path + ".part", kind, quality=96, icc_profile=colours)
+    os.replace(path + ".part", path)
 
 
 # ------------------------------------------------------------------------------------------------ pairs
@@ -129,6 +151,9 @@ def gather(folder):
         return post_pairs(folder, job, [])
     d = os.path.join(folder, "pairs")
     os.makedirs(d, exist_ok=True)
+    for old in os.listdir(d):  # the numbers are given anew: an earlier try's answer must not be read with them
+        if old == "pairs.json" or old.startswith("sheet-"):
+            os.remove(os.path.join(d, old))
     write_json(os.path.join(d, "index.json"), {str(i + 1): {k: f[k] for k in ("id", "filename", "ruler")} for i, f in enumerate(found)})
     tiles = [(i + 1, f["tile"], f["ruler"]) for i, f in enumerate(found)]
     for i in range(0, len(tiles), 12):
@@ -172,41 +197,47 @@ def prepare(folder):
     except OSError:
         names = sorted(n for n in os.listdir(folder) if n.lower().endswith(PICTURES))
     d = os.path.join(folder, "sizes")
-    os.makedirs(os.path.join(d, "from"), exist_ok=True)
+    for sub in ("from", "twin"):  # originals whose ruler was cut out; ruler photographs of a pair
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
     todo, problems = {}, {}
     for name in names:
-        path, kept, p = os.path.join(folder, name), os.path.join(d, "from", name), told.get(name, {})
+        path, p = os.path.join(folder, name), told.get(name, {})
+        twin, sized = p.get("ruler"), p.get("sized")
+        source = os.path.join("twin", os.path.basename(twin["filename"])) if twin else os.path.join("from", name)
+        kept = os.path.join(d, source)
         try:
-            twin = p.get("ruler")
+            if twin and sized:
+                continue
             if twin:
                 fetch(twin["url"], kept)
-            im = load(kept if os.path.exists(kept) else path)  # kept already: an earlier pass cut the ruler out
+            im = load(kept if os.path.exists(kept) else path)  # there already: an earlier pass cut the ruler out
+            scale, why = None, None
             try:
                 scale = ruler.read(im)
             except ruler.NoScale as e:
-                if (twin or e.seen) and not p.get("sized"):
-                    problems[name] = f"The ruler could not be read: {e}."
-                continue
-            if not twin and not os.path.exists(kept):
-                kind = os.path.splitext(name)[1].lower()
-                ok, data = cv2.imencode(kind, inside(im, scale), [cv2.IMWRITE_JPEG_QUALITY, 96] if kind in (".jpg", ".jpeg") else [])
-                if ok:
-                    os.replace(path, kept)
-                    data.tofile(path)
-            if p.get("sized"):
+                why = f"The ruler could not be read: {e}."
+                if not twin:
+                    if e.seen and not sized:
+                        problems[name] = why
+                    continue
+            if not twin:
+                cut(path, kept, im, scale)
+            if sized:
                 continue
             n = str(len(todo) + 1)
-            sheet = Sheet(im, scale)
-            px = 1500 / max(sheet.size)
-            draw.grid(sheet.crop(0, 0, *sheet.size, px), 0, 0, px, 10, 20).save(os.path.join(d, f"{n}-sheet.jpg"), quality=90)
+            todo[n] = {"photo": name, "from": source, "twin": bool(twin), "unreadable": why}
+            if scale:
+                sheet = Sheet(im, scale)
+                px = 1500 / max(sheet.size)
+                draw.grid(sheet.crop(0, 0, *sheet.size, px), 0, 0, px, 10, 20).save(os.path.join(d, f"{n}-sheet.jpg"), quality=90)
+                todo[n]["sheet_mm"] = [round(float(v)) for v in sheet.size]
             if twin:
-                draw.side_by_side(load(path), inside(im, scale)).save(os.path.join(d, f"{n}-pair.jpg"), quality=88)
-            todo[n] = {"photo": name, "from": os.path.join("from", name), "twin": bool(twin), "sheet_mm": [round(float(v)) for v in sheet.size]}
+                draw.side_by_side(load(path), inside(im, scale) if scale else im).save(os.path.join(d, f"{n}-pair.jpg"), quality=88)
         except Exception as e:  # one odd picture must not cost the others their size
             print(f"{name}: {e!r}", file=sys.stderr)
     write_json(os.path.join(d, "list.json"), todo)
     write_json(os.path.join(d, "problems.json"), problems)
-    for stale in ("parts.json", "sizes.json"):
+    for stale in ("parts.json", "sizes.json", "approved"):
         if os.path.exists(os.path.join(d, stale)):
             os.remove(os.path.join(d, stale))
     print(len(todo))
@@ -232,26 +263,35 @@ def look(d, n, *window):
 
 
 def measure(d):
+    if os.path.exists(os.path.join(d, "approved")):
+        os.remove(os.path.join(d, "approved"))
     parts = read_json(os.path.join(d, "parts.json"))
     if not isinstance(parts, dict):
         sys.exit("parts.json is missing or not valid JSON")
     out = {}
-    for n in read_json(os.path.join(d, "list.json"), {}):
+    for n, item in read_json(os.path.join(d, "list.json"), {}).items():
         want = parts.get(n)
         if not isinstance(want, dict):
             print(f"{n}: nothing in parts.json")
             continue
+        if item["twin"] and want.get("same") is not True:
+            print(f"{n}: two different pieces; the pair will be undone" if want.get("same") is False else f'{n}: say "same": true or false first')
+            continue
         try:
-            out[n] = measure_one(d, n, want)
+            out[n] = {"problem": item["unreadable"]} if item["unreadable"] else measure_one(d, n, want)
         except (KeyError, TypeError, ValueError, IndexError) as e:
             print(f"{n}: this entry cannot be used ({e!r})")
     write_json(os.path.join(d, "sizes.json"), out)
 
 
+def approve(d):
+    if read_json(os.path.join(d, "sizes.json")) is None:
+        sys.exit("measure first")
+    open(os.path.join(d, "approved"), "w").close()
+    print("approved")
+
+
 def measure_one(d, n, want):
-    if want.get("same") is False:
-        print(f"{n}: two different pieces; the pair will be undone")
-        return {"unpair": True}
     if want.get("skip"):
         print(f"{n}: not measured ({want['skip']})")
         return {"skip": True}
@@ -299,7 +339,10 @@ def measure_one(d, n, want):
 def send(folder):
     d = os.path.join(folder, "sizes")
     job, items = read_json(os.path.join(folder, "job.json"), {}), read_json(os.path.join(d, "list.json"), {})
-    sizes = read_json(os.path.join(d, "sizes.json"), {})
+    parts = read_json(os.path.join(d, "parts.json"), {})
+    sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
+    pushed = [os.path.join(folder, p, "loupe-push.json") for p in ["", *os.listdir(folder)] if not p or p.startswith("part-")]
+    delivered = {r.get("photo") for p in pushed for r in read_json(p, []) if (r.get("result") or {}).get("ok")}
     base = {"batch": job["label"]}
     sent = undone = blank = 0
 
@@ -311,23 +354,35 @@ def send(folder):
             print(f"{what}: {e}", file=sys.stderr)
             return 0
 
+    def problem(name, why):
+        return post(name, "/api/agent/sizes", form={**base, "source_filename": name, "problem": why[:300]})
+
     for name, why in read_json(os.path.join(d, "problems.json"), {}).items():
-        blank += post(name, "/api/agent/sizes", form={**base, "source_filename": name, "problem": why})
+        blank += problem(name, why)
     for n, item in items.items():
-        r, name = sizes.get(n) or {"problem": "The measuring run ended before this piece. Re-enhance measures it again."}, item["photo"]
-        if r.get("unpair") and item["twin"]:
-            undone += post(name, "/api/agent/rulers", {**base, "action": "unpair", "runner": RUNNER, "filename": name})
-        elif r.get("size"):
+        name, want = item["photo"], parts.get(n) if isinstance(parts, dict) else None
+        same = want.get("same") if isinstance(want, dict) else None
+        if item["twin"] and same is not True:
+            # Two products in Pending are seen and joined; a product that vanished behind a wrong pair is not. A photograph
+            # that was not delivered comes again with its ruler photograph, and the next pass looks at the two.
+            if same is False or name in delivered:
+                undone += post(name, "/api/agent/rulers", {**base, "action": "unpair", "runner": RUNNER, "filename": name})
+            continue
+        r = sizes.get(n) or {"problem": "The measuring run ended before this piece. Re-enhance measures it again."}
+        if r.get("size"):
             with open(os.path.join(d, r["picture"]), "rb") as f:
-                sent += post(name, "/api/agent/sizes", form={**base, "source_filename": name, "size": json.dumps(r["size"]), "file": f.read()})
+                ok = post(name, "/api/agent/sizes", form={**base, "source_filename": name, "size": json.dumps(r["size"]), "file": f.read()})
+            sent += ok
+            if not ok:
+                blank += problem(name, "Loupe did not take the measured size: it is not a likely one for a piece of jewellery.")
         elif r.get("problem"):
-            blank += post(name, "/api/agent/sizes", form={**base, "source_filename": name, "problem": r["problem"]})
+            blank += problem(name, r["problem"])
     if sent or blank or undone:
         print(f"{sent} sizes read, {blank} not readable" + (f", {undone} pairs undone" if undone else ""))
 
 
 if __name__ == "__main__":
-    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, send)}
+    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, approve, send)}
     if len(sys.argv) < 3 or sys.argv[1] not in todo:
         sys.exit(__doc__)
     todo[sys.argv[1]](*sys.argv[2:])

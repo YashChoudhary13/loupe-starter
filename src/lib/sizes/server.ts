@@ -60,12 +60,22 @@ export async function unpairRuler(batch: string, filename: string, runner: strin
   const photoId = await findSourcePhoto(batch, filename)
   if (!photoId) throw new ConsoleError(`Loupe holds no photograph called ${filename} in batch ${batch}.`, null, false)
   const db = supabaseServer()
-  const { data: twin, error } = await db.from('agent_job_photos').select('id').eq('ruler_of', photoId).limit(1).maybeSingle<{ id: string }>()
+  const { data: photo } = await db.from('agent_job_photos').select('storage_key').eq('id', photoId).maybeSingle<{ storage_key: string }>()
+  const rows = await rowsOf(photo ? [photo.storage_key] : [])
+  const { data: twin, error } = await db.from('agent_job_photos').select('id').in('ruler_of', [...rows.keys()]).limit(1).maybeSingle<{ id: string }>()
   if (error) throw fail('The ruler photograph could not be looked up.', error)
   if (!twin) return false
   const { data, error: rpcError } = await db.rpc('agent_job_unpair_ruler', { p_photo_id: twin.id, p_actor: runner })
   if (rpcError) throw fail('The pair could not be undone.', rpcError)
   return data === true
+}
+
+/** Every row of these stored photographs, id to storage key: a redo and a restock's render have rows of their own, and the pair hangs on the first. */
+async function rowsOf(storageKeys: readonly string[]): Promise<Map<string, string>> {
+  if (storageKeys.length === 0) return new Map()
+  const { data, error } = await supabaseServer().from('agent_job_photos').select('id, storage_key').in('storage_key', [...storageKeys])
+  if (error) throw fail('The photographs could not be looked up.', error)
+  return new Map(((data ?? []) as { id: string; storage_key: string }[]).map((r) => [r.id, r.storage_key]))
 }
 
 /**
@@ -80,14 +90,16 @@ export async function rulersFor(photos: readonly { id: string; storage_key: stri
   if (photos.length === 0) return { twins, sized }
   try {
     const db = supabaseServer()
+    const rows = await rowsOf(photos.map((p) => p.storage_key))
     const [rulers, sizes] = await Promise.all([
-      db.from('agent_job_photos').select('ruler_of, filename, storage_key').in('ruler_of', photos.map((p) => p.id)),
+      db.from('agent_job_photos').select('ruler_of, filename, storage_key').in('ruler_of', [...rows.keys()]),
       db.from('photo_sizes').select('storage_key').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null),
     ])
     if (rulers.error || sizes.error) throw new Error((rulers.error ?? sizes.error)?.message)
     const store = consoleObjectStore()
     for (const r of (rulers.data ?? []) as { ruler_of: string; filename: string; storage_key: string }[]) {
-      twins.set(r.ruler_of, { filename: r.filename, url: await store.presignGet(r.storage_key, PHOTO_URL_TTL_SECONDS) })
+      const twin = { filename: r.filename, url: await store.presignGet(r.storage_key, PHOTO_URL_TTL_SECONDS) }
+      for (const p of photos) if (p.storage_key === rows.get(r.ruler_of)) twins.set(p.id, twin)
     }
     for (const s of (sizes.data ?? []) as { storage_key: string }[]) sized.add(s.storage_key)
   } catch (cause) {

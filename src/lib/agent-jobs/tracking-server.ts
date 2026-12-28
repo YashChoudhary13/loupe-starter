@@ -38,7 +38,7 @@ export async function photoCountsFor(jobIds: readonly string[]): Promise<Readonl
   return out
 }
 
-interface PhotoRow { id: string; job_id: string; filename: string; work_state: string; attempts: number; last_error: string | null; thumb_key: string | null }
+interface PhotoRow { id: string; job_id: string; filename: string; work_state: string; attempts: number; last_error: string | null; thumb_key: string | null; ruler_of: string | null }
 
 /** Every photograph of the named jobs with its state. No image URLs: this is what the page polls. */
 export async function listJobPhotos(jobIds: readonly string[]): Promise<Readonly<Record<string, readonly JobPhoto[]>>> {
@@ -46,12 +46,15 @@ export async function listJobPhotos(jobIds: readonly string[]): Promise<Readonly
   const ids = jobIds.slice(0, 12)
   if (ids.length === 0) return out
   const { data, error } = await supabaseServer()
-    .from('agent_job_photos').select('id, job_id, filename, work_state, attempts, last_error, thumb_key')
+    .from('agent_job_photos').select('id, job_id, filename, work_state, attempts, last_error, thumb_key, ruler_of')
     .in('job_id', ids).eq('status', 'uploaded').order('created_at', { ascending: true }).order('id', { ascending: true }).limit(5000)
   if (error) throw new ConsoleError('The photographs could not be listed.', error.message, true)
   for (const id of ids) out[id] = []
-  for (const r of (data ?? []) as PhotoRow[]) {
-    out[r.job_id]?.push({ id: r.id, filename: r.filename, state: parsePhotoState(r.work_state), attempts: r.attempts, lastError: r.last_error, hasThumb: Boolean(r.thumb_key) })
+  const rows = (data ?? []) as PhotoRow[]
+  const names = new Map(rows.map((r) => [r.id, r.filename]))
+  for (const r of rows) {
+    out[r.job_id]?.push({ id: r.id, filename: r.filename, state: parsePhotoState(r.work_state), attempts: r.attempts, lastError: r.last_error, hasThumb: Boolean(r.thumb_key),
+      rulerOf: r.ruler_of ? names.get(r.ruler_of) ?? 'another photo' : null })
   }
   return out
 }

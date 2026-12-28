@@ -40,8 +40,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 - The patched live runner against the local copy (loupe-twin), real Claude sessions for the size work, a stand-in for the enhancing. 13 photographs, 7 with a ruler (2 real, 5 raw photographs with a drawn one): the 3 true pairs found, a look-alike watch refused,
   4 sizes read, 3 left blank with a reason (in a hand, white pearl on white, chain folded). 291 s for both sessions.
 - The two real photographs: cross 20.2 x 12.9 mm, chain 38.7 cm with clasp, extender 4.7 cm; earring front 7.9 x 5.9 mm. Read by hand earlier: 20.2 x 13.0 and 8.0 x 5.7.
-- Both size sessions killed: all 13 photographs delivered, 7 say why they have no size. A pass of ruler photographs only: sorted, back to the queue, next pass delivers.
-- No scale on any of 1,500 ordinary pictures; 1 in 500 counts as "a ruler that cannot be read". Same results on server 3's Python, run from memory.
+- Both size sessions killed: all 10 products delivered without a size, the 3 pairs nobody confirmed undone, their ruler photographs delivered as products in the next pass. A pass of ruler photographs only: sorted, back to the queue, next pass delivers.
+- No scale on any of 1,500 ordinary pictures; between 1 in 170 and 1 in 500 counts as "a ruler that cannot be read" (a note on the draft, nothing else). Same results on server 3's Python, run from memory.
+- An independent review found 11 faults, three of them serious (a wrong pair's size on another product, a ruler photograph lost behind a wrong pair, an unchecked size sent). All fixed; `test_ruler_job.py` replays them and fails on the code before.
+- The full run again after the fixes: the same 3 pairs, cross 20.2 x 13.0, chain 38.6, heart 11.6 x 10.9 (11.5 x 11 before), 4 left blank with advice.
 - `tests/api`, `tests/size-text.test.ts`; tsc, eslint, build clean. Whole suite: the failing files are those that also fail on `main` here (no database or credentials).
 
 **Not finished / known broken:**

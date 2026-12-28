@@ -30,10 +30,13 @@ export interface JobPhoto {
   readonly attempts: number
   readonly lastError: string | null
   readonly hasThumb: boolean
+  /** D241: this photograph only shows the ruler beside the piece in that one. */
+  readonly rulerOf?: string | null
 }
 
 /** What the owner reads under a photograph. */
 export function photoReason(photo: JobPhoto, jobStatus: string): string {
+  if (photo.rulerOf) return `The ruler photo of ${photo.rulerOf}: used for its size, not rendered.`
   switch (photo.state) {
     case 'done': return 'Rendered and delivered. It is in Pending in the Console.'
     case 'restock': return 'Looks like a piece the shop already has. It went to the Restock section for your choice.'

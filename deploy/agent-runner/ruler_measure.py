@@ -12,21 +12,21 @@ import numpy as np
 
 from ruler import INSIDE
 
-MAX_SHEET_MM = 330  # the long arm of the ruler
+MAX_SHEET_MM = 330  # the long arm of the ruler: nothing is measured beyond it
 MIN_PX = 5          # pixels to the millimetre: below this an edge is wider than what we want to know
 
 
 class Sheet:
     """The table inside the L, seen straight from above: `px` pixels to the millimetre."""
 
-    def __init__(self, im, scale, px=None):
+    def __init__(self, im, scale, px=None, reach=MAX_SHEET_MM):
         self.scale, self.im = scale, im
         self.px = px or float(np.clip(scale.px_per_mm, 5, 14))
         h, w = im.shape[:2]
         gx, gy = np.meshgrid(np.linspace(2, w - 3, 90), np.linspace(2, h - 3, 90))
         table = scale.mm(np.c_[gx.ravel(), gy.ravel()])
         a, b = table @ scale.ea, table @ scale.eb  # how far along each arm, from the outer corner
-        seen = (a > INSIDE * 10) & (b > INSIDE * 10) & (a < MAX_SHEET_MM) & (b < MAX_SHEET_MM)
+        seen = (a > INSIDE * 10) & (b > INSIDE * 10) & (a < reach) & (b < reach)
         if seen.sum() < 20:
             raise ValueError("nothing of the table inside the ruler is in the picture")
         lo, hi = table[seen].min(0), table[seen].max(0)

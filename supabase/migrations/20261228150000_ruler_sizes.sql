@@ -89,6 +89,7 @@ as $$
 declare
   v_photo  public.agent_job_photos%rowtype;
   v_status text;
+  v_state  text;
 begin
   select * into v_photo from public.agent_job_photos where id = p_photo_id;
   if not found then
@@ -97,13 +98,17 @@ begin
   -- The job first, then its photographs: the order every other function takes them in.
   select status into v_status from public.agent_jobs where id = v_photo.job_id for update;
   update public.agent_job_photos
-     set ruler_of = null, work_state = 'waiting', attempts = 0, worked_at = null, last_error = null
-   where id = p_photo_id and ruler_of is not null;
+     set ruler_of = null, attempts = 0, worked_at = null, last_error = null,
+         -- The owner cancelled the batch meanwhile: this one stays out of the queue with the others.
+         work_state = case when exists (select 1 from public.agent_job_photos o where o.job_id = v_photo.job_id and o.work_state = 'cancelled')
+                           then 'cancelled' else 'waiting' end
+   where id = p_photo_id and ruler_of is not null
+  returning work_state into v_state;
   if not found then
     return false;
   end if;
   -- During a run the pass that ends puts the batch back by itself. A finished one has nobody left to do it.
-  if v_status in ('done', 'failed') then
+  if v_state = 'waiting' and v_status in ('done', 'failed') then
     update public.agent_jobs set status = 'queued', queued_at = now(), finished_at = null, not_before = null where id = v_photo.job_id;
   end if;
   insert into public.events (entity_type, entity_id, event, detail, actor)

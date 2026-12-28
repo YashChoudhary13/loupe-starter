@@ -19,6 +19,8 @@ describe('D170 photo counts', () => {
     expect(photoReason({ ...base, state: 'failed', attempts: 3, lastError: 'Codex refused it.' }, 'done')).toBe('Tried 3 times and stopped. Codex refused it.')
     expect(photoReason({ ...base, state: 'waiting', attempts: 1, lastError: 'Out of credits.' }, 'queued')).toBe('Back in the queue after try 1 of 3. Out of credits.')
     expect(photoReason({ ...base, state: 'waiting', attempts: 0, lastError: null }, 'queued')).toBe('Waiting for its turn.')
+    // D241: a ruler photograph is finished without a render, and must not claim one.
+    expect(photoReason({ ...base, state: 'done', attempts: 1, lastError: null, rulerOf: 'b.jpg' }, 'done')).toBe('The ruler photo of b.jpg: used for its size, not rendered.')
   })
 })
 
