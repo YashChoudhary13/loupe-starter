@@ -1,0 +1,39 @@
+# Sizes from ruler photographs (D241): design and plan
+
+> For agentic workers: executed inline with superpowers:executing-plans. Steps are ticked here as they are done.
+
+**Goal:** the owner puts an L-shaped ruler beside a piece when photographing it; its size reaches the listing with no further step in Loupe.
+
+**Agreed with the owner, 2026-12-28:** a design comes as two photographs (plain, and with the ruler) or as the ruler one alone. Loupe pairs them itself.
+A size that cannot be read is left blank, never guessed. **Customers see nothing until about 30 real pieces, measured once with a caliper, agree; then category by category.**
+
+**Shape:** the size belongs to the phone photograph (`agent_job_photos`). Every render, re-render and restock already points back to that row
+(`intake_files.agent_source_photo_id`), so a draft finds its size through its pictures and neither Save nor Publish gets a new field.
+
+## Rules
+- The scale counts only when the red band (1 cm), the whole-centimetre marks and the half marks all agree (`ruler.py`). Doubled numbers cannot pass.
+- Claude names the parts and draws a box; the outline is found by code; a number counts only when both agree (`ruler_measure.py`).
+- No ring or kada diameter from a photograph, no earring depth. Rings and kadas keep their size choices.
+- Pairing happens over the whole batch before the first pass is claimed. Not sure means not paired: two products in Pending, which a person joins or discards.
+- A failure anywhere in this feature never holds a photograph, a render or a publish back.
+- `categories.sizes_live` is false everywhere. While it is false nothing about sizes is sent to Shopify.
+- The repository is public: no stock photographs in it. Tests draw their own ruler.
+
+## Tasks
+- [x] 1. `deploy/agent-runner/ruler.py`, `ruler_measure.py`, `test_ruler.py`: read the ruler, straighten, measure.
+- [ ] 2. Migration `20261228150000_ruler_sizes.sql`: `agent_job_photos.ruler_of / size / size_text / size_image_key`, `agent_jobs.rulers_checked_at`,
+      `categories.sizes_live`; functions `agent_job_next_ruler_check`, `agent_job_pair_rulers`, `agent_job_unpair_ruler`.
+- [ ] 3. `src/lib/sizes/text.ts` (numbers to words, pure) and `server.ts` (store, read, edit); tests `tests/size-text.test.ts`.
+- [ ] 4. Routes `POST /api/agent/rulers` (next, pairs, unpair) and `POST /api/agent/sizes`; the claim names each photograph's ruler twin.
+- [ ] 5. Console: a Size line in the editor with the size picture beside it, editable, marked "not shown to customers yet".
+- [ ] 6. Publish: with `sizes_live`, metafield `custom.size` and the size picture as the last picture. Off by default. Tests.
+- [ ] 7. Runner: `ruler_job.py` (pair before the claim, prepare each part, zoom, measure), `ruler_likeness.py` (are two photographs the same piece),
+      `agent-runner.sh`, `run-job.prompt.md`, and in the enhance skill `loupe_push.py` and `SKILL.md`. Built on the copies live on server 3, which are newer than the repo's.
+- [ ] 8. End to end on the local copy (loupe-twin) with the owner's two photographs; whole suite, tsc, eslint, build; review.
+- [ ] 9. Ask the owner before anything goes live. Then: the caliper sheet for 30 pieces, the theme row, and `sizes_live` per category.
+
+## Interfaces
+- Size JSON (runner to Loupe): `{"v":1,"kind":"necklace|earrings|bracelet|anklet|piece","parts":[{"name":"pendant","h":19.8,"w":12.8}],"length_mm":387,"extender_mm":47,"error_mm":0.17,"marks":42}`
+- `POST /api/agent/rulers` `{"action":"next"}` → `{"job":{"id","label","photos":[{"id","filename","url"}]}|null}`; `{"action":"pairs","job_id","pairs":[{"ruler_id","photo_id"}]}`; `{"action":"unpair","batch","filename"}`.
+- `POST /api/agent/sizes` multipart: `batch`, `source_filename`, `size` (JSON above), `file` (the size picture).
+- Claimed photographs gain `ruler: {"filename","url"} | null`.
