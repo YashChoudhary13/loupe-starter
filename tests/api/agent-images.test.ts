@@ -216,10 +216,12 @@ describe('Agent images endpoint', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true, intake_id: INTAKE, status: 'enhanced', duplicate: false, replaced: true, version_no: 1, drafts_synced: 0 })
     expect(mocks.begin).not.toHaveBeenCalled()
-    expect(mocks.put).toHaveBeenCalledWith(`versions/${INTAKE}/v1.png`, expect.any(Buffer), 'image/png', expect.objectContaining({ source: 'agent-redo' }))
-    expect(mocks.put).toHaveBeenCalledWith(`versions/${INTAKE}/v1_thumb.webp`, expect.any(Buffer), 'image/webp', expect.anything())
+    const stored = expect.stringMatching(new RegExp(`^versions/${INTAKE}/v1-[0-9a-f]{8}\\.png$`)) // D242: a second try never meets a first one's file
+    const thumb = expect.stringMatching(new RegExp(`^versions/${INTAKE}/v1-[0-9a-f]{8}_thumb\\.webp$`))
+    expect(mocks.put).toHaveBeenCalledWith(stored, expect.any(Buffer), 'image/png', expect.objectContaining({ source: 'agent-redo' }))
+    expect(mocks.put).toHaveBeenCalledWith(thumb, expect.any(Buffer), 'image/webp', expect.anything())
     expect(mocks.rpc).toHaveBeenCalledWith('replace_intake_image_from_agent', expect.objectContaining({
-      p_intake_file_id: INTAKE, p_storage_key: `versions/${INTAKE}/v1.png`, p_thumb_key: `versions/${INTAKE}/v1_thumb.webp`,
+      p_intake_file_id: INTAKE, p_storage_key: stored, p_thumb_key: thumb,
       p_width: 1254, p_height: 1254, p_phash: 'fedcba9876543210', p_tag: 'ready', p_note: 'brighter stones', p_job_id: 'job7',
       p_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     }))
@@ -235,6 +237,14 @@ describe('Agent images endpoint', () => {
     expect(mocks.push).toHaveBeenCalledTimes(2)
     expect(mocks.push).toHaveBeenNthCalledWith(1, 'd1', expect.objectContaining({ email: 'agent@claude.local' }), true, true)
     expect(mocks.push).toHaveBeenNthCalledWith(2, 'd2', expect.objectContaining({ email: 'agent@claude.local' }), true, true)
+  })
+
+  it('D242: while a redo waits, the same file is Claude’s answer and closes it', async () => {
+    chainDatabase({ intake_files: { id: INTAKE, status: 'enhanced', reenhance_job_id: 'job7' }, image_versions: [{ version_no: 1 }], agent_jobs: { id: 'job7' } })
+    mocks.rpc.mockResolvedValue({ data: { intake_id: INTAKE, version_no: 2 }, error: null })
+    const response = await POST(request({ file: file(), tag: 'needs_review', note: 'Understood: dull. A new phone photo would help.', batch: 'redo x', replaces: INTAKE }))
+    expect(await response.json()).toMatchObject({ duplicate: false, replaced: true, version_no: 2 })
+    expect(mocks.jobDelivered).toHaveBeenCalledWith('job7')
   })
 
   it('D145: a repeated file never replaces anything', async () => {

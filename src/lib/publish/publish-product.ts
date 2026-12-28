@@ -504,6 +504,10 @@ export async function publishProduct(
    * every block in hard rule 8.
    */
   const asDraft = options.shopifyStatus === 'DRAFT'
+  // D242: launched while a picture was being corrected. A DRAFT push would take the product off the shop. Nothing is reserved or marked yet.
+  if (asDraft && input.draft.status === 'published') {
+    throw new Error(`Draft ${draftId} is already listed, so it is not sent to Shopify as a draft.`)
+  }
 
   // Before anything is reserved. A blocked publish must not burn a SKU number,
   // and must say every reason at once (hard rule 8). A Shopify DRAFT still needs
@@ -617,6 +621,11 @@ export async function publishProduct(
       ownership,
     )
 
+    // D242: made live in Shopify admin before Loupe heard of it. The draft goes to `failed`, which promote.ts still turns into published.
+    if (asDraft && occupant?.status === 'ACTIVE') {
+      throw new Error('This product is already live in the shop, so it was not changed back into a draft.')
+    }
+
     // Retain Shopify variant IDs for the exact option combination across retries/reordering.
     // D242: a picture swap is not a stock count. Loupe's number may be older than one corrected in Shopify.
     const keepStock = options.freshMedia === true
@@ -646,7 +655,10 @@ export async function publishProduct(
         )
       }
       const existingMedia = await readProductMedia(shopify, identity.handle)
-      const built = await buildProductFiles(input.images, existingMedia, identity.title, signImageUrl, options.freshMedia === true)
+      // D242: the product id is recorded after the media ids, so with one on record nothing was interrupted: missing ids mean the
+      // operator or an agent changed the picture, and adopting Shopify's by position would republish the one just rejected.
+      const picturesChanged = options.freshMedia === true || input.draft.shopify_product_id !== null
+      const built = await buildProductFiles(input.images, existingMedia, identity.title, signImageUrl, picturesChanged)
       files = built.files
       published = built.published
     }

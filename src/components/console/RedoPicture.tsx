@@ -43,8 +43,8 @@ export function RedoPanel({
   if (photo.reenhanceJobId) {
     return (
       <div role="status" className="mt-2 rounded-[10px] bg-[#efe8fb] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#5b3fa6]">
-        <span className="font-medium">Claude is fixing this picture.</span> Usually about 5 minutes, up to 20 when a batch is running. You can
-        go on with other products.
+        <span className="font-medium">Claude is fixing this picture.</span> Usually about 5 minutes, up to 20 when a batch is running. Go on
+        with other products, and publish this one when it is done.
         {photo.reenhanceNote ? <span className="mt-0.5 block text-[#5b3fa6]/80">You wrote: {photo.reenhanceNote}</span> : null}
       </div>
     )

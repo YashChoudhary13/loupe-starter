@@ -1,5 +1,7 @@
 import type { PhotoSummary } from '@/lib/console/types'
 
+import type { EditorForm } from './DraftEditor'
+
 /**
  * D242: which photographs just got their corrected picture. `waiting` remembers the newest version each one had while
  * Claude worked on it, and is kept by the caller between calls. The mark can clear through any read of the product (the
@@ -29,4 +31,18 @@ export function mergePhotos(photos: readonly PhotoSummary[], fresh: readonly Pho
 export function redoAnswer(photo: PhotoSummary): string | null {
   if (photo.reenhanceJobId || !photo.agentNote) return null
   return photo.versions.length > 1 || photo.agentNote.startsWith('Not fixed') ? photo.agentNote : null
+}
+
+/**
+ * A corrected picture is pushed to Shopify behind the open form's back, which moves the draft's `updated_at`, and the next save is
+ * refused as if somebody else had edited it. True when nothing else happened: the record equals what this form last saved, and any
+ * picture that changed there is already the one in this form. A picture the form has not seen yet keeps the refusal, or the save would
+ * put the wrong one back.
+ */
+export function onlyOwnPicturesMoved(record: EditorForm, saved: EditorForm, form: EditorForm): boolean {
+  const rest = (f: EditorForm) => JSON.stringify({ ...f, allowZeroStock: false, images: f.images.map((image) => ({ ...image, imageVersionId: '' })) })
+  if (rest(record) !== rest(saved)) return false
+  const version = (f: EditorForm, intakeFileId: string) => f.images.find((image) => image.intakeFileId === intakeFileId)?.imageVersionId
+  return record.images.every((image) =>
+    image.imageVersionId === version(saved, image.intakeFileId) || image.imageVersionId === version(form, image.intakeFileId))
 }

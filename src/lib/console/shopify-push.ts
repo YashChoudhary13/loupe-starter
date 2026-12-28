@@ -6,6 +6,8 @@ import { supabaseServer } from '@/lib/supabase/server'
 
 import { publishDraftForOperator, PublishInProgressError } from './publish'
 
+const RETRY_MS = 5_000
+
 /**
  * The Shopify half of "Save draft", run after the response has been sent.
  *
@@ -33,12 +35,15 @@ export async function pushDraftToShopifyInBackground(
   freshMedia = false,
 ): Promise<void> {
   const db = supabaseServer()
+  const push = () => publishDraftForOperator(draftId, operator, { allowZeroStock, shopifyStatus: 'DRAFT', freshMedia })
   try {
-    await publishDraftForOperator(draftId, operator, {
-      allowZeroStock,
-      shopifyStatus: 'DRAFT',
-      freshMedia,
-    })
+    // D242: a push already running carries the old picture, so a corrected one waits its turn (a push takes about 9 s).
+    for (let tries = freshMedia ? 6 : 1; ; tries -= 1) {
+      try { await push(); break } catch (cause) {
+        if (!(cause instanceof PublishInProgressError) || tries <= 1) throw cause
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+      }
+    }
     await db
       .from('product_drafts')
       .update({ error: null })

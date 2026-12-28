@@ -57,7 +57,7 @@ import { DraftLabelPrintDialog, printLabelSheet } from './DraftLabelPrintDialog'
 import { NewCategoryDialog } from './NewCategoryDialog'
 import { Card, Notice, StatPill } from './primitives'
 import { QueueGrid } from './QueueGrid'
-import { landedRedos, mergePhotos } from './redo'
+import { landedRedos, mergePhotos, onlyOwnPicturesMoved } from './redo'
 
 /**
  * The console.
@@ -617,6 +617,19 @@ export function ConsoleScreen({
     [form, selectedPhotoIds],
   )
 
+  /** D242: sends a save, once more with the draft's new `updated_at` when only a corrected picture had moved it. */
+  const sendSave = useCallback(
+    async <T,>(send: (request: ReturnType<typeof saveRequest>) => Promise<ActionResult<T>>): Promise<ActionResult<T>> => {
+      const request = saveRequest(bundle)
+      const first = await settled(send(request))
+      if (first.ok || !bundle || !savedForm || !first.error.detail?.includes('changed since it was loaded')) return first
+      const now = await settled(openDraftAction(bundle.draft.id))
+      if (!now.ok || !onlyOwnPicturesMoved(formFromBundle(now.data), savedForm, form)) return first
+      return settled(send({ ...request, expectedUpdatedAt: now.data.draft.updatedAt }))
+    },
+    [bundle, form, saveRequest, savedForm],
+  )
+
   /**
    * Autosave: typing is never lost because somebody navigated away.
    *
@@ -635,7 +648,7 @@ export function ConsoleScreen({
     if (savingDraftIds.has(bundle.draft.id)) return
     const draftId = bundle.draft.id
     const timer = window.setTimeout(async () => {
-      const result = await settled(autosaveDraftAction(saveRequest(bundle)))
+      const result = await sendSave(autosaveDraftAction)
       if (!result.ok) return // The operator keeps typing; Save draft reports properly.
       setSavedForm(formFromBundle(result.data.bundle))
       setBundle((current) =>
@@ -645,7 +658,7 @@ export function ConsoleScreen({
       )
     }, 1_500)
     return () => window.clearTimeout(timer)
-  }, [bundle, busy, dirty, listedReadOnly, saveRequest, savingDraftIds])
+  }, [bundle, busy, dirty, listedReadOnly, sendSave, savingDraftIds])
 
   /**
    * D151: ask before the page is left while a save or publish is in flight.
@@ -694,12 +707,11 @@ export function ConsoleScreen({
     const requestedSelection = selectionKey
     const savingKey = bundle?.draft.id ?? `new:${requestedSelection}`
     const requestedForm = formRef.current
-    const request = saveRequest(bundle)
     setSavingDraftIds((current) => new Set(current).add(savingKey))
     if (creating) creatingKeyRef.current = requestedSelection
     rememberSticky()
 
-    const result = await settled(saveDraftAction(request))
+    const result = await sendSave(saveDraftAction)
     setSavingDraftIds((current) => {
       const next = new Set(current)
       next.delete(savingKey)
@@ -763,7 +775,7 @@ export function ConsoleScreen({
         await new Promise(resolve => window.setTimeout(resolve, 500))
       }
     })()
-  }, [bundle, categoryChosen, handleResult, keepCreatedDraft, refreshQueueSoon, rememberSticky, saveRequest, selectionKey])
+  }, [bundle, categoryChosen, handleResult, keepCreatedDraft, refreshQueueSoon, rememberSticky, selectionKey, sendSave])
 
   const focusNextUngrouped = useCallback((snapshot: QueueSnapshot) => {
     const nextPhoto = snapshot.tiles.find((tile) => tile.kind === 'photo')
@@ -868,7 +880,7 @@ export function ConsoleScreen({
     const creating = bundle === null
     const requestedSelection = selectionKey
     if (creating) creatingKeyRef.current = requestedSelection
-    const result = await settled(publishDraftAction(saveRequest(bundle)))
+    const result = await sendSave(publishDraftAction)
     if (creating && creatingKeyRef.current === requestedSelection) creatingKeyRef.current = null
     const data = handleResult(result)
     if (data) {
@@ -894,7 +906,7 @@ export function ConsoleScreen({
       await keepCreatedDraft(result.error.createdDraftId, requestedSelection)
     }
     setBusy(null)
-  }, [bundle, categoryChosen, focusNextUngrouped, handleResult, keepCreatedDraft, rememberSticky, saveRequest, seededForm, selectionKey])
+  }, [bundle, categoryChosen, focusNextUngrouped, handleResult, keepCreatedDraft, rememberSticky, seededForm, selectionKey, sendSave])
 
   /** D142: "Use suggestion" with archive_old, or "Keep old listing". The form is left alone; only the draft's mark changes. */
   const handleSupersede = useCallback(

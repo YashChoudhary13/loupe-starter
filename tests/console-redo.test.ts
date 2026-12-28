@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { landedRedos, mergePhotos, redoAnswer } from '@/components/console/redo'
+import type { EditorForm } from '@/components/console/DraftEditor'
+import { landedRedos, mergePhotos, onlyOwnPicturesMoved, redoAnswer } from '@/components/console/redo'
 import type { PhotoSummary } from '@/lib/console/types'
 
 const photo = (id: string, versions: number, job: string | null, note: string | null = null): PhotoSummary =>
@@ -30,5 +31,17 @@ describe('D242: the corrected picture replaces the wrong one in an open form', (
     expect(redoAnswer(photo('a', 2, null, 'Understood: 3 stones.'))).toBe('Understood: 3 stones.')
     expect(redoAnswer(photo('a', 1, null, 'Not fixed: Claude tried.'))).toBe('Not fixed: Claude tried.')
     expect(redoAnswer(photo('a', 2, 'job', 'Understood: old answer.'))).toBeNull()
+  })
+})
+
+describe('D242: a save refused because the record moved', () => {
+  const form = (version: string, price = '499') => ({ price, allowZeroStock: false, images: [{ intakeFileId: 'a', imageVersionId: version, colourValue: null }] }) as unknown as EditorForm
+  it('goes again when only this form’s own picture moved it', () => {
+    expect(onlyOwnPicturesMoved(form('v2'), form('v1'), form('v2', '520'))).toBe(true) // the correction is in the form already
+    expect(onlyOwnPicturesMoved(form('v1'), form('v1'), form('v2', '520'))).toBe(true) // only the push moved it
+  })
+  it('stays refused when the record holds a picture this form has not seen, or somebody else’s edit', () => {
+    expect(onlyOwnPicturesMoved(form('v2'), form('v1'), form('v1', '520'))).toBe(false)
+    expect(onlyOwnPicturesMoved(form('v1', '600'), form('v1'), form('v1', '520'))).toBe(false)
   })
 })

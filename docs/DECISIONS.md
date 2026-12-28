@@ -6166,4 +6166,11 @@ meant, looks at the raw and the enhanced picture, and makes the correction.
 - **It always ends with words.** After three failed tries the picture itself says "Not fixed", is marked needs review, and Redo is free again.
 - **A picture swap no longer sends stock** for a size Shopify already has. The draft's re-push used to send Loupe's number over one corrected in Shopify (BK789 went from 12 to 24 on 13 Dec). Price and choices are still sent. Save draft is unchanged.
 - Not for a published product: Loupe never re-pushes those. If somebody launches while the correction runs, the shop keeps the old picture.
+- **An independent review found six faults before release, all fixed:**
+  - Save draft or Publish could put the rejected picture back in the shop. With one picture and no recorded media id the push adopted whatever Shopify held. Once a product id is on record, a missing media id now means the picture was changed, so it is uploaded.
+  - A corrected picture whose push met another push gave up silently. It now waits its turn (six tries, five seconds apart).
+  - A DRAFT push is refused for a product that is already listed in Loupe or live in Shopify. It would have taken the product off the shop.
+  - A save refused only because that push had moved the draft's `updated_at` is sent once more with the new time, so typing is not lost. Another person's edit, or a picture the form has not seen, still refuses it.
+  - While a redo waits, the same file delivered again counts as an answer ("nothing came out better"). It used to be thrown away as a duplicate, and the job ran three times.
+  - The stored name carries eight characters of the file's hash, so a second try never collides with a file left by a failed first one.
 - D241 is taken by the unreleased branch `claude/ruler-sizes`.
