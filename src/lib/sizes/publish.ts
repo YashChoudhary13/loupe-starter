@@ -5,8 +5,8 @@ import type { PublishImage } from '@/lib/publish/types'
 import { parseSize, sizeText } from './text'
 
 /**
- * D241: the size pictures of a product. They follow its own pictures, so the first picture, the colours' pictures and the
- * recorded ids of `product_draft_images` stay as they are. Injected db, no `server-only`: the publish path is run by scripts too.
+ * D241: the size pictures of a product. In this list they follow its own pictures, so the first picture, the colours' pictures
+ * and the recorded ids of `product_draft_images` stay as they are; in Shopify they stand right behind the first picture. Injected db, no `server-only`: the publish path is run by scripts too.
  */
 export interface SizePicture extends PublishImage {
   /** `photo_sizes.storage_key`: where Shopify's id for it is remembered. */

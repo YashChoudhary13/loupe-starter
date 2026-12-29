@@ -6159,6 +6159,15 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
   "Sizes are approximate" small at the bottom. An image model never draws it, because it cannot keep a scale. When the enhanced piece has other proportions than the measured one (more than 8%, or 15% on a long thin drop), or stands at an angle, the photograph itself with two lines is used.
 - **Behind the product's own pictures** (`src/lib/sizes/publish.ts`), so the first picture, the colours' pictures and the recorded media ids stay as they were. One per kind of part: five colours of one pendant get one. Its Shopify id is kept on `photo_sizes`.
   A product with one picture shows it on its card when a mouse hovers there, because the theme shows the second picture then.
+- **Changed on 29 Dec, after he saw the first ones ("I want a proper second image like the one I am attaching"; "Go ahead and make it live"):** a grey ground, a centimetre scale on the left and below, the piece alone in the corner at true size, a faint ₹10 coin,
+  "Dimensions : 0.95 cm x 1.2 cm". It is the product's **second** picture. Millimetre paper, the disc and the cut-out from the enhanced picture are gone.
+  - The piece is drawn by the image model on pure white from the phone photograph alone; given the listing picture as well it added two rings. The scale, the size and the words stay the program's, because an image model cannot keep a scale. Drawn on white it needs no cutting out.
+  - A drawing is used only when its proportions are the measured ones (8%, 15% on a long thin piece) and a session has compared it with the phone photograph. Otherwise the product has no size picture: the plain photograph with two lines showed the plastic and the pen marks.
+  - It costs one picture a piece on the ChatGPT seats, three at most.
+  - His example says "S925 Silver". Left out: the stock is 316L steel and brass.
+  - In Shopify it stands behind the first picture, also when it is added to a draft later (`productReorderMedia`); one that is there already stays where somebody put it. In the code the list still has it last, so no index moves.
+  - A chain or bracelet with only a length keeps the photograph with its line.
+  - A redo leaves it alone, because it is not made from the enhanced picture. A size without a picture is measured and drawn again with the next job on that photograph.
 - **A size that comes or goes later changes one picture, nothing else** (`src/lib/sizes/shopify.ts`). The first version sent the whole draft again, and an independent review showed what that does to a draft finished in Shopify admin (D90): Loupe's old price and title
   and its old pictures went over the new ones. Now the size picture alone is added to, or taken off, a product that is a DRAFT in Shopify. A live product is not touched; older products get no size picture by themselves. No metafield and no theme change.
 - **Wrong size: "Leave it off" under the photograph.** One press, and "Put it back". A person cannot type another size: the picture would still say the old one. Redo measures nothing again; it only redraws the picture.
@@ -6178,7 +6187,7 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
   - The numbers of the size work start at 1 in every pass, and an earlier pass's drawing could be kept for another piece. `prepare` clears them, and `keep` takes only what this pass has.
   - Save draft pressed while another send of the same draft was running was lost without a word (older than D241). It now waits its turn, and says so on the draft when it gives up.
   - One missing file stopped every size and every undone pair of a pass.
-  - After a redo whose new size picture was not good enough, the old one stayed and could show the very stone that was corrected. It is taken off now; the size stays in Loupe.
+  - After a redo whose new size picture was not good enough, the old one stayed and could show the very stone that was corrected. It was taken off then; since 29 Dec the picture does not come from the enhanced one, so a redo leaves it.
   - After a first send that was cut off, a retry gave files to pictures by position, size pictures included. With a size picture in play everything is uploaded again.
 - "Leave it off" is for the photograph under which it is pressed. With several colours measured, the next colour's size picture then takes the place.
 - Never from a photograph: ring size, kada size (chosen from lists), and how deep an earring is. A piece held in a hand is nearer to the camera than the ruler and is refused.

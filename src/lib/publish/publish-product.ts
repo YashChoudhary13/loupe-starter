@@ -647,8 +647,9 @@ export async function publishProduct(
     // indistinguishable from a first attempt unless we look.
     let published: readonly PublishedImage[] = []
     let files: readonly ProductSetFile[] | undefined
-    // D241: behind the product's own pictures, so every index below still means the draft's picture.
+    // D241: behind the product's own pictures here, so every index below still means the draft's picture; second in Shopify.
     const sizePictures = await loadSizePictures(db, input.images)
+    const asShown = <T,>(rows: readonly T[]) => [...rows.slice(0, 1), ...rows.slice(input.images.length), ...rows.slice(1, input.images.length)]
     if (input.images.length > 0) {
       const signImageUrl = options.signImageUrl
       if (!signImageUrl) {
@@ -720,7 +721,7 @@ export async function publishProduct(
       secondaryOptionName: hasOptionRows && input.draft.variant_kind === 'colour_size' ? SIZE_OPTION_NAME : null,
       variants,
       ...(asDraft ? { status: 'DRAFT' as const } : {}),
-      ...(files ? { files } : {}),
+      ...(files ? { files: asShown(files) } : {}),
     })
 
     /**
@@ -750,14 +751,15 @@ export async function publishProduct(
     // the mutation did what it was told is exactly how duplicate media survives
     // a green test run.
     if (input.images.length > 0) {
-      // D241: matched by position, so nothing is taken out first. With a FAILED picture filtered away, the one behind it (the
-      // size picture, at the end) took its place in the record and the real picture was never uploaded again.
+      // D241: matched by position, so nothing is taken out first. With a FAILED picture filtered away, the one behind it
+      // took its place in the record and the real picture was never uploaded again.
       const finalMedia = (await readProductMedia(shopify, identity.handle)) ?? []
       if (finalMedia.length === published.length) {
-        published = published.map((image, index) => ({
-          ...image,
-          shopifyMediaId: finalMedia[index].status === 'FAILED' ? null : finalMedia[index].id,
-        }))
+        const places = asShown(published.map((_, index) => index))
+        published = published.map((image, index) => {
+          const media = finalMedia[places.indexOf(index)]
+          return { ...image, shopifyMediaId: media.status === 'FAILED' ? null : media.id }
+        })
       }
       await rememberSizeMedia(db, sizePictures, published.slice(input.images.length).map((image) => image.shopifyMediaId))
       published = published.slice(0, input.images.length)

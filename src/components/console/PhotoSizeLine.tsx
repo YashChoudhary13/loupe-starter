@@ -75,8 +75,10 @@ export function PhotoSizeLine({ photoId, filename, size: given, onSave, onOpen }
         {size.problem && !size.edited ? <p className="text-amber">Not measured: {size.problem}</p> : null}
         {size.picture ? (
           <p className="text-[10.5px] text-muted-foreground">
-            {size.edited ? 'The size picture is left off the product.' : 'The size picture goes on the product as its last picture.'}
+            {size.edited ? 'The size picture is left off the product.' : 'The size picture goes on the product as its second picture.'}
           </p>
+        ) : size.text && !size.edited ? (
+          <p className="text-[10.5px] text-muted-foreground">No size picture came out for this one, so the product has none.</p>
         ) : null}
         {error ? <p role="alert" className="text-amber">{error}</p> : null}
       </div>

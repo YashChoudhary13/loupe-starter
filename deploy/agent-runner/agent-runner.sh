@@ -32,7 +32,7 @@ NOTE_FILE="${NOTE_FILE:-$WORK_DIR/next-batch-note.md}"  # 2026-10-16: the owner'
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 PROMPT_FILE="${PROMPT_FILE:-/etc/qimati-agent/run-job.prompt.md}"
 # Sizes (D241): the ruler in a photograph is read by ruler_job.py; three short sessions of their own pair the photographs,
-# measure the piece, and lay it on millimetre paper for the product's last picture. Without that file, or when any of it fails, every photograph is enhanced as before and has no size.
+# measure the piece, and check the size picture drawn from it, the product's second picture. Without that file, or when any of it fails, every photograph is enhanced as before and has no size.
 RULER_PY="${RULER_PY:-/opt/qimati-agent/ruler_job.py}"
 RULER_PROMPTS="${RULER_PROMPTS:-/etc/qimati-agent}"
 LEASE_SECONDS="${LEASE_SECONDS:-1800}"
@@ -156,7 +156,7 @@ $(grep -v '^match:' "$folder/owner-note.md")"; fi
   ( cd "$HOME" && printf '%s' "$prompt" | TMPDIR="$work/tmp" timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p --output-format text --allowedTools "$ALLOWED_TOOLS" ) > "$work/claude.log" 2>&1  # prompt on stdin: `-p` with flags after it reads no positional prompt
 }
 
-ruler() { AGENT_SECRET="$AGENT_SECRET" LOUPE_BASE_URL="$LOUPE_BASE_URL" RUNNER_NAME="$RUNNER_NAME" timeout 10m python3 "$RULER_PY" "$@" 2>> "$folder/sizes.log"; }
+ruler() { AGENT_SECRET="$AGENT_SECRET" LOUPE_BASE_URL="$LOUPE_BASE_URL" RUNNER_NAME="$RUNNER_NAME" timeout 20m python3 "$RULER_PY" "$@" 2>> "$folder/sizes.log"; }
 ruler_session() {  # ruler_session <work folder> <prompt file> <time limit>
   CLAUDE_TIMEOUT="$3" run_claude "$1" "$(cat "$RULER_PROMPTS/$2")
 
@@ -182,7 +182,10 @@ if [ -f "$RULER_PY" ] && [ "$local_run" = 0 ]; then  # a local folder is somebod
   to_measure=$(ruler prepare "$folder")
   if [ "${to_measure:-0}" -gt 0 ]; then
     ( ruler_session "$folder/sizes" ruler_measure.prompt.md 15m
-      [ -f "$folder/sizes/approved" ] || ruler_session "$folder/sizes" ruler_measure.prompt.md 8m ) &  # once more when it was cut off
+      [ -f "$folder/sizes/approved" ] || ruler_session "$folder/sizes" ruler_measure.prompt.md 8m  # once more when it was cut off
+      # The size picture: each piece drawn alone from its phone photo and set on the scale, then looked at.
+      ruler draw "$folder" > /dev/null
+      ls "$folder"/sizes/*-both.jpg > /dev/null 2>&1 && ruler_session "$folder/sizes" ruler_graph.prompt.md 15m ) &
     size_pid=$!
   fi
 fi
@@ -209,6 +212,7 @@ else
   done
   # The catalogue matcher for every part: one model load, started before any session, each part's sheets written as soon as it is done.
   match_args=$(sed -n 's/^match: *//p' "$folder/owner-note.md" 2>/dev/null)  # e.g. --category=anklets
+  rm -f "$folder/matcher.done"  # an earlier pass left its own: a session would think this matcher had finished
   # shellcheck disable=SC2086
   ( "$MATCH_PY" "$HOME/Desktop/AI-Python/restock.py" match "${parts[@]}" $match_args > "$folder/matcher.log" 2>&1; echo $? > "$folder/matcher.done" ) &
   pids=()
@@ -217,8 +221,6 @@ else
 fi
 if [ -f "$RULER_PY" ] && [ "$local_run" = 0 ]; then
   [ -n "$size_pid" ] && wait "$size_pid"
-  # The measured piece as it stands in its finished picture, laid on millimetre paper. Without this the photograph's own is used.
-  [ "$(ruler enhanced "$folder")" -gt 0 ] 2>/dev/null && ruler_session "$folder/sizes" ruler_graph.prompt.md 12m
   sizes=$(ruler send "$folder"); [ -n "$sizes" ] && say "$label: $sizes"
 fi
 set -e

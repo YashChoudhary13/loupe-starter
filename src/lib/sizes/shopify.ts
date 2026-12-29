@@ -27,6 +27,11 @@ const REMOVE = /* GraphQL */ `
     productDeleteMedia(productId: $productId, mediaIds: $mediaIds) { deletedMediaIds mediaUserErrors { field message } }
   }
 `
+const SECOND = /* GraphQL */ `
+  mutation LoupePlaceSizePicture($id: ID!, $moves: [MoveInput!]!) {
+    productReorderMedia(id: $id, moves: $moves) { mediaUserErrors { field message } }
+  }
+`
 interface Product { readonly id: string; readonly status: string; readonly media: { readonly nodes: readonly Media[] } }
 
 function refuse(errors: readonly { message: string }[]): void {
@@ -55,17 +60,24 @@ export async function syncSizePictures(
     const missing = wanted.filter((p) => !p.shopifyMediaId || !kept.has(p.shopifyMediaId))
     const stale = product.media.nodes.filter((m) => m.alt?.startsWith(SIZE_ALT) && !kept.has(m.id)).map((m) => m.id)
 
+    let fresh: readonly Media[] = []
     if (missing.length) {
       const media = await Promise.all(missing.map(async (p) => ({ mediaContentType: 'IMAGE', alt: p.description, originalSource: await signImageUrl(p.storageKey) })))
       const { productUpdate } = await shopify.graphql<{ productUpdate: { product: Product | null; userErrors: { message: string }[] } }>(ADD, { product: { id: product.id }, media })
       refuse(productUpdate.userErrors)
       const before = new Set(product.media.nodes.map((m) => m.id))
-      const fresh = (productUpdate.product?.media.nodes ?? []).filter((m) => !before.has(m.id))
+      fresh = (productUpdate.product?.media.nodes ?? []).filter((m) => !before.has(m.id))
       await rememberSizeMedia(db, missing, fresh.length === missing.length ? fresh.map((m) => m.id) : [])
     }
     if (stale.length) {
       const { productDeleteMedia } = await shopify.graphql<{ productDeleteMedia: { mediaUserErrors: { message: string }[] } }>(REMOVE, { productId: product.id, mediaIds: stale })
       refuse(productDeleteMedia.mediaUserErrors)
+    }
+    // Shopify adds at the end. A picture that was there already stays where the business put it.
+    if (fresh.length) {
+      const moves = fresh.map((m, i) => ({ id: m.id, newPosition: String(i + 1) }))
+      const { productReorderMedia } = await shopify.graphql<{ productReorderMedia: { mediaUserErrors: { message: string }[] } }>(SECOND, { id: product.id, moves })
+      refuse(productReorderMedia.mediaUserErrors)
     }
     return { added: missing.length, removed: stale.length }
   } finally {

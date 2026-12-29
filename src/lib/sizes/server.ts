@@ -85,8 +85,8 @@ async function rowsOf(storageKeys: readonly string[]): Promise<Map<string, strin
 }
 
 /**
- * For the claim: each photograph's ruler twin, and the size of the photographs that have one already (a redo, a restock's new
- * render: its size picture is drawn anew from the new enhanced one). Never fails a claim: without it the photographs are rendered as always and only their size is missing.
+ * For the claim: each photograph's ruler twin, and the size of the photographs that have one and its picture already (a redo, a
+ * restock's new render): those are left as they are. A size whose picture did not come out is measured and drawn again. Never fails a claim: without it the photographs are rendered as always and only their size is missing.
  */
 export async function rulersFor(photos: readonly { id: string; storage_key: string }[]): Promise<{
   twins: ReadonlyMap<string, { filename: string; url: string }>; sizes: ReadonlyMap<string, unknown>
@@ -99,7 +99,7 @@ export async function rulersFor(photos: readonly { id: string; storage_key: stri
     const rows = await rowsOf(photos.map((p) => p.storage_key))
     const [rulers, sizes] = await Promise.all([
       db.from('agent_job_photos').select('ruler_of, filename, storage_key').in('ruler_of', [...rows.keys()]),
-      db.from('photo_sizes').select('storage_key, size').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null),
+      db.from('photo_sizes').select('storage_key, size').in('storage_key', photos.map((p) => p.storage_key)).not('size', 'is', null).not('image_key', 'is', null),
     ])
     if (rulers.error || sizes.error) throw new Error((rulers.error ?? sizes.error)?.message)
     const store = consoleObjectStore()

@@ -1,4 +1,4 @@
-/** D241: the size picture goes to Shopify behind the product's own pictures and never disturbs them. */
+/** D241: the size picture stands second in Shopify and never disturbs the product's own pictures. */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -83,19 +83,21 @@ beforeEach(() => {
 })
 
 describe('D241: the size picture on the product', () => {
-  it('comes last, says what it shows, and its Shopify id is remembered apart from the product’s pictures', async () => {
+  it('comes second, says what it shows, and its Shopify id is remembered apart from the product’s pictures', async () => {
     const sent = await files()
-    expect(sent.map((f) => f.originalSource)).toEqual(['https://img.test/k/v0.png', 'https://img.test/k/v1.png', 'https://img.test/sizes/0.jpg'])
-    expect(sent[2].alt).toMatch(/^Size guide: .*20 × 13 mm.*approximate$/)
-    expect(recorded[0].p_media).toEqual([{ image_version_id: 'v0', media_id: 'new-0' }, { image_version_id: 'v1', media_id: 'new-1' }])
-    expect(remembered).toEqual([{ shopify_media_id: 'new-2' }])
+    expect(sent.map((f) => f.originalSource)).toEqual(['https://img.test/k/v0.png', 'https://img.test/sizes/0.jpg', 'https://img.test/k/v1.png'])
+    expect(sent[1].alt).toMatch(/^Size guide: .*20 × 13 mm.*approximate$/)
+    expect(recorded[0].p_media).toEqual([{ image_version_id: 'v0', media_id: 'new-0' }, { image_version_id: 'v1', media_id: 'new-2' }])
+    expect(remembered).toEqual([{ shopify_media_id: 'new-1' }])
   })
 
   it('is kept, not uploaded again, on the next save', async () => {
     tables.product_draft_images = [picture(0, 'm0'), picture(1, 'm1')]
     tables.photo_sizes = [measured(0, 'pendant', 'm2')]
     media = ['m0', 'm1', 'm2'].map((id) => ({ id, status: 'READY' }))
-    expect((await files()).map((f) => f.mediaId)).toEqual(['m0', 'm1', 'm2'])
+    expect((await files()).map((f) => f.mediaId)).toEqual(['m0', 'm2', 'm1'])
+    expect(recorded[0].p_media.map((m) => m.media_id)).toEqual(['m0', 'm1'])
+    expect(remembered).toEqual([{ shopify_media_id: 'm2' }])
   })
 
   it('is one for five colours of a pendant, and one each for a pendant and an earring', async () => {
@@ -127,7 +129,7 @@ describe('D241: the size picture on the product', () => {
     unreachable = 'https://img.test/k/v1.png'
     await files()
     expect(recorded[0].p_media).toEqual([{ image_version_id: 'v0', media_id: 'new-0' }, { image_version_id: 'v1', media_id: null }])
-    expect(remembered).toEqual([{ shopify_media_id: 'new-2' }])
+    expect(remembered).toEqual([{ shopify_media_id: 'new-1' }])
   })
 })
 
@@ -136,7 +138,7 @@ describe('D241: a size that changes after the draft was saved', () => {
   let product: { id: string; status: string; media: { nodes: { id: string; alt: string | null; status: string }[] } } | null
   const asked: string[] = []
   const shop = {
-    graphql: async (query: string, v: { product?: { id: string }; media?: { alt: string; originalSource: string }[]; mediaIds?: string[] }) => {
+    graphql: async (query: string, v: { product?: { id: string }; media?: { alt: string; originalSource: string }[]; mediaIds?: string[]; moves?: { id: string; newPosition: string }[] }) => {
       const name = /(query|mutation) (\w+)/.exec(query)![2]
       asked.push(name)
       if (name === 'LoupeSizeMedia') return { product: structuredClone(product) }
@@ -144,6 +146,13 @@ describe('D241: a size that changes after the draft was saved', () => {
         expect(v.product).toEqual({ id: 'gid://shopify/Product/10' })
         product!.media.nodes.push(...v.media!.map((m, i) => ({ id: `added-${i}`, alt: m.alt, status: 'UPLOADED' })))
         return { productUpdate: { product: structuredClone(product), userErrors: [] } }
+      }
+      if (name === 'LoupePlaceSizePicture') {
+        for (const { id, newPosition } of v.moves!) {
+          const [moved] = product!.media.nodes.splice(product!.media.nodes.findIndex((m) => m.id === id), 1)
+          product!.media.nodes.splice(Number(newPosition), 0, moved)
+        }
+        return { productReorderMedia: { mediaUserErrors: [] } }
       }
       product!.media.nodes = product!.media.nodes.filter((m) => !v.mediaIds!.includes(m.id))
       return { productDeleteMedia: { mediaUserErrors: [] } }
@@ -162,7 +171,7 @@ describe('D241: a size that changes after the draft was saved', () => {
 
   it('swaps only the size picture: price, title and the pictures set in admin are not sent', async () => {
     expect(await sync()).toEqual({ added: 1, removed: 1 })
-    expect(ids()).toEqual(['admin-1', 'admin-2', 'added-0'])
+    expect(ids()).toEqual(['admin-1', 'added-0', 'admin-2'])
     expect(remembered).toEqual([{ shopify_media_id: 'added-0' }])
     expect(productSet).not.toHaveBeenCalled()
     expect(released).toBe(1)
@@ -171,6 +180,7 @@ describe('D241: a size that changes after the draft was saved', () => {
   it('takes it off, and leaves the right one where it is', async () => {
     tables.photo_sizes = [measured(0, 'pendant', 'old')]
     expect(await sync()).toEqual({ added: 0, removed: 0 })
+    expect(ids()).toEqual(['admin-1', 'admin-2', 'old'])
     tables.photo_sizes = []
     expect(await sync()).toEqual({ added: 0, removed: 1 })
     expect(ids()).toEqual(['admin-1', 'admin-2'])

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """What ruler_job.py tells Loupe when things go wrong: a pretend Loupe, drawn photographs, no session. python3 test_ruler_job.py"""
 import http.server
-import json
 import os
 import shutil
 import tempfile
@@ -18,11 +17,30 @@ RULED, SEEN_AT = drawn.photograph(drawn.drawing(rng), rng, 4, 4)
 PLAIN = np.full((900, 700, 3), 190, np.uint8)
 BLURRED = cv2.GaussianBlur(RULED, (0, 0), 16)  # a ruler is there, nobody can read it
 BUST, BUST_AT = drawn.bust(6)
-FINISHED = np.full((1000, 1000, 3), (150, 170, 190), np.uint8)  # an enhanced picture: the cross again, 15 pixels to the millimetre
-for x0, y0, x1, y1 in ((463, 275, 537, 725), (343, 418, 657, 492)):
-    cv2.rectangle(FINISHED, (x0, y0), (x1, y1), (40, 150, 215), -1)
-CROSS_BOX = [343, 275, 657, 725]
 sent = []
+
+
+def cross(high, wide=314):
+    """What the image model answers: the cross alone on white."""
+    im = np.full((1000, 1000, 3), 254, np.uint8)
+    x, y, a = 500 - wide // 2, 500 - high // 2, 37
+    cv2.rectangle(im, (500 - a, y), (500 + a, y + high - 1), (40, 150, 215), -1)
+    cv2.rectangle(im, (x, y + high // 3), (x + wide - 1, y + high // 3 + 2 * a), (40, 150, 215), -1)
+    return im
+
+
+class Model:
+    """The image model: gives these pictures one after the other (None: it fails), and remembers what it was asked."""
+
+    def __init__(self, *pictures):
+        self.pictures, self.asked = list(pictures), []
+
+    def __call__(self, d, n, prompt, images, out):
+        self.asked.append((prompt, len(images)))
+        im = self.pictures.pop(0)
+        if im is None:
+            raise ValueError("no picture came: usage limit")
+        cv2.imwrite(out, im)
 
 
 class Batch:
@@ -33,12 +51,12 @@ class Batch:
         self.shop = {}
         for name, im in photos.items():
             cv2.imwrite(os.path.join(self.dir, name), im)
-        self.told(photos, twins or {}, sized or {})
+        self.told(photos, twins or {}, sized or ())
 
-    def told(self, photos, twins, sized={}):
+    def told(self, photos, twins, sized=()):
         self.shop.update({n: im for n, im in twins.values()})
         job.write_json(os.path.join(self.dir, "job.json"), {"id": "j", "label": "Desk", "photos": [
-            {"id": n, "filename": n, "sized": n in sized, "size": sized.get(n), "ruler": {"filename": twins[n][0], "url": twins[n][0]} if n in twins else None} for n in photos]})
+            {"id": n, "filename": n, "sized": n in sized, "ruler": {"filename": twins[n][0], "url": twins[n][0]} if n in twins else None} for n in photos]})
         with open(os.path.join(self.dir, ".pass-photos"), "w") as f:
             f.writelines(n + "\n" for n in photos)
 
@@ -56,17 +74,14 @@ class Batch:
 
     def delivered(self, *names):
         os.makedirs(os.path.join(self.dir, "part-1"), exist_ok=True)
-        picture = os.path.join(self.dir, "part-1", "finished.png")
-        cv2.imwrite(picture, FINISHED)
-        job.write_json(os.path.join(self.dir, "part-1", "loupe-push.json"), [{"photo": n, "file": picture, "tag": "ready", "result": {"ok": True}} for n in names])
+        job.write_json(os.path.join(self.dir, "part-1", "loupe-push.json"), [{"photo": n, "tag": "ready", "result": {"ok": True}} for n in names])
 
-    def on_paper(self, n, box):
-        """The third session: is number n's graph picture drawn?"""
-        job.enhanced(self.dir)
-        job.write_json(self.path("boxes.json"), {n: {"box": box}})
-        job.graph(self.path())
-        job.keep(self.path(), n)
-        return job.read_json(self.path("keep.json")) == [n]
+    def draw(self, *pictures):
+        """The image model gives these; True for number 1 when it stands on the scale."""
+        job.ruler_chart.imagine = Model(*pictures)
+        job.draw(self.dir)
+        assert not job.ruler_chart.imagine.pictures, "the model was asked less often than expected"
+        return os.path.exists(self.path("1-chart.jpg"))
 
     def send(self, refuse=()):
         sent.clear()
@@ -132,46 +147,60 @@ def main():
     job.measure(b.path())
     assert b.send() == [("problem", "r.jpg")], "measuring again must need a new approval"
 
-    # On the bust nothing is cut out; the size picture is the finished picture's piece on millimetre paper, or the photograph.
+    # On the bust nothing is cut out of the photograph. The size picture is the piece drawn alone, on the scale at the measured size.
     b = Batch({"n.jpg": BUST})
     before = open(os.path.join(b.dir, "n.jpg"), "rb").read()
     n, item = b.prepare()["n.jpg"]
     assert item["bust"] and open(os.path.join(b.dir, "n.jpg"), "rb").read() == before, "the bust photograph was changed"
     sheet = job.opened(b.path(), n)[1]
-    b.say(**{f"_{n}": {"parts": [{"name": "pendant", "box": [float(v) for v in drawn.on_bust(BUST_AT, sheet.scale, sheet.lo)]}]}})
+    entry = {"parts": [{"name": "pendant", "what": "the gold cross", "box": [float(v) for v in drawn.on_bust(BUST_AT, sheet.scale, sheet.lo)]}]}
+    b.say(**{f"_{n}": entry})
     size = job.read_json(b.path("sizes.json"))[n]["size"]["parts"][0]
     assert abs(size["h"] / 28.8 - 1) < 0.04 and abs(size["w"] / 20.2 - 1) < 0.04, size
-    b.delivered("n.jpg")
-    job.enhanced(b.dir)
-    assert job.read_json(b.path("enhanced.json")) == {}, "an unapproved size reached the third session"
+    assert not b.draw(), "an unapproved size was drawn"
     job.approve(b.path())
-    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-size.jpg"), "rb").read()
-    assert b.on_paper(n, CROSS_BOX)
-    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-graph.jpg"), "rb").read()
-    job.graph(b.path())
-    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-size.jpg"), "rb").read(), "drawn again, but not looked at again"
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] is None, "a size without its drawing goes out alone"
+    assert b.draw(cross(450)) and "the gold cross" in job.ruler_chart.imagine.asked[0][0] and job.ruler_chart.imagine.asked[0][1] == 1
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] is None, "nobody has looked at the drawing yet"
     job.keep(b.path(), n)
-    os.remove(b.path(f"{n}-graph.jpg"))
-    assert b.send() == [("size", "n.jpg")], "a missing picture stopped everything that was still to be sent"
-    assert not b.on_paper(n, [343, 275, 657, 500]), "half a piece was stretched to the measured size"
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] == open(b.path(f"{n}-chart.jpg"), "rb").read()
+    # Its dotted lines and the piece end where the measured size ends on the scale: 5 cm are 770 pixels of the picture.
+    chart = cv2.imread(b.path(f"{n}-chart.jpg")).astype(int)
+    gold = np.argwhere((chart[..., 2] - chart[..., 0]) > 90)
+    k = 770 / next(s for s in job.ruler_chart.STEPS if s * 10 >= size["h"] + 29.5)
+    assert np.allclose(np.ptp(gold, 0) / k * 10, (size["h"], size["w"]), atol=0.3), (np.ptp(gold, 0) / k * 10, size)
+    # Corrected: the old drawing is what the model starts from, and the new one has to be looked at again.
+    job.ruler_chart.imagine = Model(cross(452))
+    job.redraw(b.path(), n, "the arms are too short")
+    assert "the arms are too short" in job.ruler_chart.imagine.asked[0][0] and job.ruler_chart.imagine.asked[0][1] == 2
+    assert b.send() == [("size", "n.jpg")] and sent[0][3] is None, "drawn again, but not looked at again"
+    # Three drawings are all a piece gets.
+    job.ruler_chart.imagine = Model(cross(450))
+    job.redraw(b.path(), n, "once more")
+    job.redraw(b.path(), n, "and again")
+    assert not os.path.exists(b.path(f"{n}-white-4.png"))
 
     # The next pass counts from 1 again: the last pass's picture 1 is another piece and must be gone.
-    assert b.on_paper(n, CROSS_BOX)
-    b.told({"n.jpg": BUST}, {})
     b.prepare()
     assert not [f for f in os.listdir(b.path()) if f.startswith(f"{n}-") and f != f"{n}-sheet.jpg"]
-    cv2.imwrite(b.path(f"{n}-graph.jpg"), FINISHED)
     job.keep(b.path(), n)
     assert job.read_json(b.path("keep.json")) == [], "a picture nobody drew in this pass was kept"
 
-    # Drawn again on a redo: Loupe knows the size, only the picture is new. Without a good one the old one goes: it shows what was corrected.
-    b = Batch({"n.jpg": BUST}, sized={"n.jpg": {"v": 1, "parts": [{"name": "pendant", "h": 30.0, "w": 21.0}], "length": {"name": "chain", "mm": 452.0, "extender_mm": 51.0}}})
-    assert b.prepare() == {}, "a known size was measured again"
-    assert b.send() == [], "nothing was drawn anew, so the picture in Loupe is still right"
-    b.delivered("n.jpg")
+    # Out of proportion: said back to the model once, then the piece has no picture. The same when the model fails.
+    b.say(**{f"_{n}": entry})
+    job.approve(b.path())
+    assert b.draw(cross(380), cross(450)) and "must be 1.4" in job.ruler_chart.imagine.asked[1][0]
+    b.prepare(), b.say(**{f"_{n}": entry}), job.approve(b.path())
+    assert not b.draw(cross(380), cross(380))
+    b.prepare(), b.say(**{f"_{n}": entry}), job.approve(b.path())
+    assert not b.draw(None)
     assert b.send() == [("size", "n.jpg")] and sent[0][3] is None
-    assert b.on_paper("k1", CROSS_BOX) and b.send() == [("size", "n.jpg")] and sent[0][3]
-    assert job.read_json(b.path("enhanced.json"))["k1"]["long"] == "Chain 45 cm + 5 cm extender"
+
+    # Loupe knows the size and has its picture (a redo, a restock's new render): nothing is measured, drawn or sent again.
+    b = Batch({"n.jpg": BUST}, sized={"n.jpg"})
+    assert b.prepare() == {}, "a known size was measured again"
+    b.delivered("n.jpg")
+    assert b.send() == [], "the size picture shows the piece as the phone saw it, so the one in Loupe is still right"
 
     # New numbers never meet an old answer.
     b = Batch({"p.jpg": PLAIN, "r.jpg": RULED})

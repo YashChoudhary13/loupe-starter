@@ -27,6 +27,28 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-29 — D241: the size picture he asked for, second on the product
+
+**Goal this session:** the owner sent an example of a size picture and, after a draft on six pieces, said "Go ahead and make it live".
+
+**Built:**
+- `ruler_chart.py` (new) → the piece alone on a centimetre scale at its measured size, a faint ₹10 coin, "Dimensions : 0.95 cm x 1.2 cm"; also the request to the image model that draws the piece on white from the phone photograph.
+- `ruler_job.py` → `draw`, `redraw`, `keep` in place of `enhanced`, `zoom`, `graph`; `ruler_graph.py` keeps only the picture of a length. `ruler_graph.prompt.md` rewritten, `ruler_measure.prompt.md` asks for a line that says what the part is.
+- `agent-runner.sh` → drawing and its check run beside the renders, right after the measuring.
+- `publish-product.ts`, `sizes/shopify.ts` → the size picture is the second one, on a new product and on a saved draft. `sizes/server.ts` → a size without a picture is measured and drawn again.
+- Two faults of the runner, fixed live this morning and now here too: the restock verdict's full path in `run-job.prompt.md` (typed with `~` it was refused, 5 + 4 photographs failed), and `matcher.done` of an earlier pass is removed before the matcher starts.
+
+**Verified:** nine real photographs of 28 and 29 Dec (eight necklaces on the bust, one bracelet by the ruler) in a separate folder on server 3, through the same sandbox and sessions as a batch. Measured again they agree with the first time within 0.4 mm. All nine drawings had the measured proportions at the first try, in under a minute each. Both Python test files pass on the Mac and on server 3; type check, lint and build are clean; 3,506 app tests pass, the 23 files that need a database or the webhook secret were not run.
+
+**Not finished / known broken:**
+- No size has been compared with a hand measurement yet.
+- No size picture has reached the real Shopify yet, so the move to second place (`productReorderMedia`) is checked against the shop's schema only.
+- Batch "2026-12-26 17.37": 1000016688, 689 and 690 are cut-off files. They need a fresh upload; "Try again" cannot help.
+
+**Surprises:** `test_ruler_job.py` hangs in the runner's sandbox unless started with `as-runner.sh --offline`.
+
+**Next session should start with:** the first Shopify draft with a size picture: is it the second one there?
+
 ## 2026-12-28 — D241 is live; the ruler's inch side is read too
 
 **Goal this session:** release D241 on the owner's word ("turn it on", without the 30-piece check first) and make the first batch's ruler photographs give sizes.

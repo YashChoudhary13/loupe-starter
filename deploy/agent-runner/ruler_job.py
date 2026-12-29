@@ -5,13 +5,13 @@
   ruler_job.py pairs   <job folder>   send the pairs Claude found (pairs/pairs.json); Loupe takes the ruler photographs out of this pass
   ruler_job.py prepare <job folder>   this pass: straighten what has a ruler, cut the ruler out of the photograph that will be
                                       enhanced; prints how many pieces there are to measure
-  ruler_job.py enhanced <job folder>  after the enhancing: lay the finished pictures of the measured pieces ready; prints how many
   ruler_job.py send    <job folder>   post the sizes, and undo the pairs that were two different pieces
   ruler_job.py look    <sizes folder> <number> <x0> <y0> <x1> <y1>   a window of a sheet, enlarged, with a millimetre grid
   ruler_job.py measure <sizes folder>                                measure what parts.json names
   ruler_job.py approve <sizes folder>                                every picture was looked at: these sizes may go to Loupe
-  ruler_job.py zoom    <sizes folder> <number> <x0> <y0> <x1> <y1>   a window of an enhanced picture, enlarged, with a grid
-  ruler_job.py graph   <sizes folder>                                draw the size pictures from the enhanced pictures (boxes.json)
+  ruler_job.py draw    <job folder>                                  the approved pieces: each drawn alone on white by the image
+                                                                     model, then set on the scale; prints how many to look at
+  ruler_job.py redraw  <sizes folder> <number> "<what is wrong>"     correct one drawing, twice at most
   ruler_job.py keep    <sizes folder> <number> ...                   these were looked at and are right
 
 Nothing here can hold a photograph back: without a ruler, or on any doubt, a photograph is enhanced as always and has no size.
@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -34,7 +35,8 @@ from PIL import Image
 
 import ruler
 import ruler_bust
-import ruler_draw as draw
+import ruler_chart
+import ruler_draw as sheets
 import ruler_graph as paper
 from ruler_measure import Sheet, follow, outline
 
@@ -139,7 +141,7 @@ def cut(path, kept, im, scale):
         os.replace(kept + ".part", kept)
     with Image.open(kept) as o:
         kind, colours = "JPEG" if o.format == "MPO" else o.format, o.info.get("icc_profile")
-    draw._pil(inside(im, scale)).save(path + ".part", kind, quality=96, icc_profile=colours)
+    sheets._pil(inside(im, scale)).save(path + ".part", kind, quality=96, icc_profile=colours)
     os.replace(path + ".part", path)
 
 
@@ -178,7 +180,7 @@ def gather(folder):
     write_json(os.path.join(d, "index.json"), {str(i + 1): {k: f[k] for k in ("id", "filename", "ruler")} for i, f in enumerate(found)})
     tiles = [(i + 1, f["tile"], f["ruler"]) for i, f in enumerate(found)]
     for i in range(0, len(tiles), 12):
-        draw.contact(tiles[i:i + 12]).save(os.path.join(d, f"sheet-{i // 12 + 1}.jpg"), quality=88)
+        sheets.contact(tiles[i:i + 12]).save(os.path.join(d, f"sheet-{i // 12 + 1}.jpg"), quality=88)
     print("ask")
 
 
@@ -221,16 +223,14 @@ def prepare(folder):
     for sub in ("from", "twin"):  # originals whose ruler was cut out; ruler photographs of a pair
         os.makedirs(os.path.join(d, sub), exist_ok=True)
     for old in os.listdir(d):  # the numbers start at 1 again: an earlier pass's picture 1 is another piece
-        if re.match(r"k?\d+-", old) or old in ("parts.json", "sizes.json", "approved", "enhanced.json", "boxes.json", "keep.json"):
+        if re.match(r"k?\d+-", old) or old in ("parts.json", "sizes.json", "approved", "keep.json"):
             os.remove(os.path.join(d, old))
-    todo, problems, known = {}, {}, {}
+    todo, problems = {}, {}
     for name in names:
         path, p = os.path.join(folder, name), told.get(name, {})
         twin, sized = p.get("ruler"), p.get("sized")
         source = os.path.join("twin", os.path.basename(twin["filename"])) if twin else os.path.join("from", name)
         kept = os.path.join(d, source)
-        if (p.get("size") or {}).get("parts"):  # measured before: only its picture is drawn anew, from the new enhanced one
-            known[f"k{len(known) + 1}"] = {"photo": name, "size": p["size"]}
         try:
             if twin and sized:
                 continue
@@ -257,15 +257,14 @@ def prepare(folder):
             if scale:
                 sheet = Sheet(im, scale)
                 px = 1500 / max(sheet.size)
-                draw.grid(sheet.crop(0, 0, *sheet.size, px), 0, 0, px, 10, 20).save(os.path.join(d, f"{n}-sheet.jpg"), quality=90)
+                sheets.grid(sheet.crop(0, 0, *sheet.size, px), 0, 0, px, 10, 20).save(os.path.join(d, f"{n}-sheet.jpg"), quality=90)
                 todo[n]["sheet_mm"] = [round(float(v)) for v in sheet.size]
             if twin:
-                draw.side_by_side(load(path), inside(im, scale) if scale else im).save(os.path.join(d, f"{n}-pair.jpg"), quality=88)
+                sheets.side_by_side(load(path), inside(im, scale) if scale else im).save(os.path.join(d, f"{n}-pair.jpg"), quality=88)
         except Exception as e:  # one odd picture must not cost the others their size
             print(f"{name}: {e!r}", file=sys.stderr)
     write_json(os.path.join(d, "list.json"), todo)
     write_json(os.path.join(d, "problems.json"), problems)
-    write_json(os.path.join(d, "known.json"), known)
     print(len(todo))
 
 
@@ -284,7 +283,7 @@ def look(d, n, *window):
     span = max(x1 - x0, y1 - y0)
     px, step = 1400 / span, 1 if span <= 45 else 5 if span <= 150 else 10
     out = os.path.join(d, f"{n}-look-{x0:.0f}-{y0:.0f}-{x1:.0f}-{y1:.0f}.jpg")
-    draw.grid(sheet.crop(x0, y0, x1, y1, px), x0, y0, px, step, 5 * step if step == 1 else 2 * step).save(out, quality=90)
+    sheets.grid(sheet.crop(x0, y0, x1, y1, px), x0, y0, px, step, 5 * step if step == 1 else 2 * step).save(out, quality=90)
     print(out)
 
 
@@ -352,24 +351,79 @@ def measure_one(d, n, want):
             why.append(f"{chain['name']}: {reason}")
     for w in why:
         print(f"{n}: REFUSED {w}")
-    draw.check(sheet, got, path).save(os.path.join(d, f"{n}-check.jpg"), quality=88)
+    sheets.check(sheet, got, path).save(os.path.join(d, f"{n}-check.jpg"), quality=88)
     if not got and not length:
         return {"problem": (want.get("problem") or "; ".join(why) or "Nothing on it could be measured.")[:300]}
-    picture = f"{n}-size.jpg"
-    drawn = None
-    if got and not sheet.scale.bust and want.get("picture") != "lines":
-        try:
-            drawn = paper.from_photo(sheet, got[0][0], turns[0], paper.long_line(length))
-        except ValueError as e:
-            print(f"{n}: lines on the photograph instead of the graph paper ({e})")
-    drawn = drawn or paper.size_picture(sheet, got[0][0] if got else None, turns[0] if got else 0, path, paper.long_line(length))
-    drawn.save(os.path.join(d, picture), quality=90)
-    return {"picture": picture, "size": {
+    if length:  # what goes out when there is no part to draw, or its drawing fails
+        paper.size_picture(sheet, path, paper.long_line(length)).save(os.path.join(d, f"{n}-size.jpg"), quality=90)
+    if got:
+        (gh, gw, _, at), m = got[0][0], max(2.5, 0.22 * max(got[0][0][:2]))
+        r = np.array([gw / 2 + m, gh / 2 + m])
+        cv2.imwrite(os.path.join(d, f"{n}-close.jpg"), sheet.crop(*(at - r), *(at + r), 700 / max(r), turns[0]), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    return {"picture": f"{n}-size.jpg" if length else None, "what": str((want.get("parts") or [{}])[0].get("what") or "")[:300], "size": {
         "v": 1, "parts": [{"name": name, "h": round(r[0], 1), "w": round(r[1], 1)} for r, name in got], "length": length,
         "error_mm": round(sheet.scale.error_mm, 2), "marks": sum(len(m) for m in sheet.scale.marks.values())}}
 
 
-# ------------------------------------------------------------------------------------------------ the enhanced picture
+# ------------------------------------------------------------------------------------------------ the size picture
+
+def drawn(d, n, wrong=""):
+    """Draw number n, or correct its last drawing. True when it stands on the scale now, else what is wrong with it."""
+    item = read_json(os.path.join(d, "sizes.json"))[n]
+    part, close, out = item["size"]["parts"][0], os.path.join(d, f"{n}-close.jpg"), os.path.join(d, f"{n}-chart.jpg")
+    tries = [os.path.join(d, f"{n}-white-{i}.png") for i in (1, 2, 3)]
+    new = next((t for t in tries if not os.path.exists(t)), None)
+    if not new:
+        return "it was corrected twice already; leave it out"
+    last = tries[tries.index(new) - 1] if wrong and new != tries[0] else None
+    for old in (out, os.path.join(d, f"{n}-both.jpg")):
+        if os.path.exists(old):
+            os.remove(old)
+    prompt = ruler_chart.SHOW.format(what=item["what"] or f"the {part['name']}", ratio=part["h"] / part["w"]) + (ruler_chart.AGAIN.format(wrong=wrong) if last else "")
+    ruler_chart.imagine(d, n, prompt, [close, last] if last else [close], new)
+    with Image.open(new) as im:
+        p = ruler_chart.piece(im)
+        sheets.side_by_side(load(close), load(new)).save(os.path.join(d, f"{n}-both.jpg"), quality=90)
+    off = ruler_chart.fits(p, part["h"], part["w"])
+    if off:
+        return off
+    ruler_chart.chart(p, part["h"], part["w"], paper.long_line(item["size"]["length"])).save(out, quality=92)
+    return True
+
+
+def draw(folder):
+    d = os.path.join(folder, "sizes")
+    sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
+
+    def one(n):
+        try:
+            done = drawn(d, n)
+            if done is not True:  # out of proportion: said back to the model once
+                done = drawn(d, n, done)
+        except Exception as e:  # one piece without a picture must not cost the others theirs
+            done = repr(e)
+        if done is not True:
+            print(f"{n}: no size picture yet: {done}", file=sys.stderr)
+        return done is True
+
+    with ThreadPoolExecutor(4) as ex:
+        print(sum(ex.map(one, [n for n, s in sizes.items() if (s.get("size") or {}).get("parts")])))
+
+
+def redraw(d, n, wrong):
+    write_json(os.path.join(d, "keep.json"), [k for k in read_json(os.path.join(d, "keep.json"), []) if k != n])
+    try:
+        done = drawn(d, n, wrong)
+    except (KeyError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+        done = str(e)
+    print(f"{n}: drawn, read {n}-both.jpg and {n}-chart.jpg" if done is True else f"{n}: REFUSED {done}")
+
+
+def keep(d, *numbers):
+    good = [n for n in numbers if os.path.exists(os.path.join(d, f"{n}-chart.jpg"))]
+    write_json(os.path.join(d, "keep.json"), good)
+    print("kept " + (", ".join(good) or "none"))
+
 
 def pushes(folder):
     """What the enhancing sessions delivered: every record of every part's push."""
@@ -377,76 +431,12 @@ def pushes(folder):
     return [r for p in logs for r in read_json(p, []) if (r.get("result") or {}).get("ok")]
 
 
-def enhanced(folder):
-    d = os.path.join(folder, "sizes")
-    items, sizes = read_json(os.path.join(d, "list.json"), {}), read_json(os.path.join(d, "sizes.json"), {})
-    want = {k: (v["photo"], v["size"]) for k, v in read_json(os.path.join(d, "known.json"), {}).items()}
-    if os.path.exists(os.path.join(d, "approved")):
-        want |= {n: (items[n]["photo"], s["size"]) for n, s in sizes.items() if (s.get("size") or {}).get("parts")}
-    files = {}
-    for r in pushes(folder):
-        if r.get("file") and r.get("tag") in ("ready", "needs_review", "restock") and not r["file"].endswith("-worn.png"):
-            files.setdefault(r["photo"], r["file"])
-    out = {}
-    for n, (photo, size) in want.items():
-        try:
-            im = load(files[photo])
-        except (KeyError, ValueError, OSError):
-            continue
-        cv2.imwrite(os.path.join(d, f"{n}-enhanced.png"), im)
-        draw.grid(im, 0, 0, 1, 50, 100).save(os.path.join(d, f"{n}-enhanced.jpg"), quality=88)
-        main = size["parts"][0]
-        out[n] = {"photo": photo, "part": main["name"], "high_mm": main["h"], "wide_mm": main["w"], "long": paper.long_line(size.get("length"))}
-    write_json(os.path.join(d, "enhanced.json"), out)
-    print(len(out))
-
-
-def zoom(d, n, *window):
-    im = load(os.path.join(d, f"{n}-enhanced.png"))
-    h, w = im.shape[:2]
-    x0, y0, x1, y1 = (int(float(v)) for v in window)
-    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
-    if x1 - x0 < 20 or y1 - y0 < 20:
-        sys.exit("that window is not on the picture")
-    f = 1400 / max(x1 - x0, y1 - y0)
-    out = os.path.join(d, f"{n}-zoom-{x0}-{y0}-{x1}-{y1}.jpg")
-    step = 10 if max(x1 - x0, y1 - y0) <= 500 else 50
-    draw.grid(cv2.resize(im[y0:y1, x0:x1], None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC), x0, y0, f, step, 5 * step if step == 10 else 100).save(out, quality=90)
-    print(out)
-
-
-def graph(d):
-    boxes = read_json(os.path.join(d, "boxes.json"))
-    if not isinstance(boxes, dict):
-        sys.exit("boxes.json is missing or not valid JSON")
-    write_json(os.path.join(d, "keep.json"), [])  # what is drawn now has not been looked at yet
-    for n, item in read_json(os.path.join(d, "enhanced.json"), {}).items():
-        want, out = boxes.get(n), os.path.join(d, f"{n}-graph.jpg")
-        if os.path.exists(out):
-            os.remove(out)
-        if not isinstance(want, dict) or not want.get("box"):
-            print(f"{n}: " + (f"left out ({want['skip']})" if isinstance(want, dict) and want.get("skip") else "nothing in boxes.json"))
-            continue
-        try:
-            paper.from_enhanced(load(os.path.join(d, f"{n}-enhanced.png")), want["box"], item["high_mm"], item["wide_mm"], item.get("long", "")).save(out, quality=92)
-            print(f"{n}: drawn")
-        except (TypeError, ValueError, IndexError, cv2.error) as e:
-            print(f"{n}: REFUSED {e}")
-
-
-def keep(d, *numbers):
-    known = read_json(os.path.join(d, "enhanced.json"), {})
-    good = [n for n in numbers if n in known and os.path.exists(os.path.join(d, f"{n}-graph.jpg"))]
-    write_json(os.path.join(d, "keep.json"), good)
-    print("kept " + (", ".join(good) or "none"))
-
-
 def send(folder):
     d = os.path.join(folder, "sizes")
     job, items, parts = read_json(os.path.join(folder, "job.json"), {}), *(read_json(os.path.join(d, f), {}) for f in ("list.json", "parts.json"))
     sizes = read_json(os.path.join(d, "sizes.json"), {}) if os.path.exists(os.path.join(d, "approved")) else {}
     delivered = {r.get("photo") for r in pushes(folder)}
-    kept = {n for n in read_json(os.path.join(d, "keep.json"), []) if os.path.exists(os.path.join(d, f"{n}-graph.jpg"))}
+    kept = {n for n in read_json(os.path.join(d, "keep.json"), []) if os.path.exists(os.path.join(d, f"{n}-chart.jpg"))}
     base, sent, undone, blank = {"batch": job["label"]}, 0, 0, 0
 
     def post(what, *a, **k):
@@ -463,15 +453,12 @@ def send(folder):
     def size(name, n, value, picture):
         form = {**base, "source_filename": name, "size": json.dumps(value)}
         if n in kept or picture:
-            with open(os.path.join(d, f"{n}-graph.jpg" if n in kept else picture), "rb") as f:
+            with open(os.path.join(d, f"{n}-chart.jpg" if n in kept else picture), "rb") as f:
                 form["file"] = f.read()
         return post(name, "/api/agent/sizes", form=form)
 
     for name, why in read_json(os.path.join(d, "problems.json"), {}).items():
         blank += problem(name, why)
-    for n, item in read_json(os.path.join(d, "known.json"), {}).items():
-        if n in kept or item["photo"] in delivered:  # not kept: the old picture shows the piece as it was before the redo, so it goes
-            sent += size(item["photo"], n, item["size"], None)
     for n, item in items.items():
         name, want = item["photo"], parts.get(n) if isinstance(parts, dict) else None
         same = want.get("same") if isinstance(want, dict) else None
@@ -494,7 +481,7 @@ def send(folder):
 
 
 if __name__ == "__main__":
-    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, approve, enhanced, zoom, graph, keep, send)}
+    todo = {f.__name__: f for f in (gather, pairs, prepare, look, measure, approve, draw, redraw, keep, send)}
     if len(sys.argv) < 3 or sys.argv[1] not in todo:
         sys.exit(__doc__)
     todo[sys.argv[1]](*sys.argv[2:])
