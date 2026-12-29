@@ -6162,7 +6162,7 @@ dropped that: "Ignore the 30 images rule, if we find any inaccuracies we will re
 - **Changed on 29 Dec, after he saw the first ones ("I want a proper second image like the one I am attaching"; "Go ahead and make it live"):** a grey ground, a centimetre scale on the left and below, the piece alone in the corner at true size, a faint ₹10 coin,
   "Dimensions : 0.95 cm x 1.2 cm". It is the product's **second** picture. Millimetre paper, the disc and the cut-out from the enhanced picture are gone.
   - The piece is drawn by the image model on pure white from the phone photograph alone; given the listing picture as well it added two rings. The scale, the size and the words stay the program's, because an image model cannot keep a scale. Drawn on white it needs no cutting out.
-  - A drawing is used only when its proportions are the measured ones (8%, 15% on a long thin piece) and a session has compared it with the phone photograph. Otherwise the product has no size picture: the plain photograph with two lines showed the plastic and the pen marks.
+  - A drawing is used only when its proportions are the measured ones (10%, 15% on a long thin piece; at 8% two right drawings were refused for 8.3% and 9.2%) and a session has compared it with the phone photograph. Otherwise the product has no size picture: the plain photograph with two lines showed the plastic and the pen marks.
   - It costs one picture a piece on the ChatGPT seats, three at most.
   - His example says "S925 Silver". Left out: the stock is 316L steel and brass.
   - In Shopify it stands behind the first picture, also when it is added to a draft later (`productReorderMedia`); one that is there already stays where somebody put it. In the code the list still has it last, so no index moves.

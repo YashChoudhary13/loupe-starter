@@ -19,7 +19,7 @@ SIDE, Z = 1200, 2  # pixels of the picture; it is drawn at twice the size, for s
 COIN = 2.7         # centimetres across the ₹10 coin
 STEPS = (4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35)  # how long the scale may be
 GROUND, INK, GUIDE, FADED = (246, 246, 246), (38, 38, 38), (90, 90, 90), (219, 219, 215)
-STRETCH = 1.08  # the drawn piece may differ this much from the measured proportions
+STRETCH = 1.10  # the drawn piece may differ this much from the measured proportions, which are a few percent off themselves
 SLIM = 1.15     # the same for a piece over four times as long as wide: there one millimetre of width is a tenth already
 
 
