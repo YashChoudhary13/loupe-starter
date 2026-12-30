@@ -27,6 +27,26 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-30 — D241: necklaces the scale reader passed over
+
+**Goal this session:** "My staff has sent a lot of such images and is drafting now, make sure what we decided applies."
+
+**Built:**
+- `ruler_bust.py`: a chain over or beside the marks no longer hides the scale (`_bare` judges ninths of the column by their median; `_column` begins with two marks of one colour); a photograph under 2000 px is enlarged first.
+- `ruler_measure.py`: a photograph of the bust is used whole (`BUST_SHEET_MM`), not cut at the ruler's 330 mm.
+- `ruler_measure.prompt.md`: how a long drop that hangs a few degrees off straight is measured (`turn` with `without` boxes).
+- `test_ruler.py`: a chain over the marks, and a tall photograph. Both fail on the code of before.
+- Installed on server 3 by hand (backups `.bak-2026-12-30-*`). No app change.
+
+**Verified:** old and new reader on 246 photographs of seven batches: 71 read by both, sizes within 1.2%, 27 read only by the new one (all of them the bust), none lost, no false scale on rings, kadas or bracelets. `test_ruler.py 12` and `test_ruler_job.py`: ok.
+15 passed-over pieces measured again, 13 have a size and a picture. On Shopify 51 of 51 drafts with a size picture have it second; replacing one on a saved draft works (`{"added": 1, "removed": 1}`: CB933, CB934, NK2804).
+
+**Not finished / known broken:**
+- Curved bead rows and plain rhombuses are drawn out of proportion by the image model; three tries were not enough for NK2769 and NK2808 until `what` described the shape in words. A size without a picture is only drawn again by the next job on that photograph.
+- No size compared with a piece measured by hand yet (`NEARER`).
+
+**Next session should start with:** ask for one pendant measured by hand.
+
 ## 2026-12-29 — D241: the size picture he asked for, second on the product
 
 **Goal this session:** the owner sent an example of a size picture and, after a draft on six pieces, said "Go ahead and make it live".

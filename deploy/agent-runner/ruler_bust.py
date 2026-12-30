@@ -51,8 +51,13 @@ def _column(blobs):
     p, blue, best = np.array([b[:2] for b in blobs]), np.array([b[2] for b in blobs]), []
     for i in range(len(p)):
         d = p - p[i]
-        for j in np.where((blue != blue[i]) & (d[:, 1] > 12) & (d[:, 1] < 110) & (np.abs(d[:, 0]) < 0.5 * d[:, 1]))[0]:
-            run, step, last, miss = [(0, i), (1, j)], d[j], 1, 0
+        # Begun with the next mark of its own colour: the other colour stands a little to the side, and a step to it leads astray.
+        for j in np.where((blue == blue[i]) & (d[:, 1] > 24) & (d[:, 1] < 220) & (np.abs(d[:, 0]) < 0.5 * d[:, 1]))[0]:
+            step = d[j] / 2
+            off = np.hypot(*(d - step).T) + 1e6 * (blue == blue[i])
+            if off.min() > 0.5 * np.hypot(*step):
+                continue
+            run, last, miss = [(0, i), (1, int(off.argmin())), (2, j)], 2, 0
             while miss < 2:
                 k = last + miss + 1
                 same = [q for q in run if (q[0] - k) % 2 == 0][-1]  # the marks of one colour stand under each other
@@ -73,18 +78,21 @@ def _column(blobs):
 
 
 def _bare(dark, x, y, cm):
-    """The felt beside and between the marks carries nothing else (the numbers stand on their right): a printed cloth does."""
+    """The felt beside and between the marks carries nothing else (the numbers stand on their right): a printed cloth does.
+    Along most of the scale, not all of it: a necklace's chain may run past the marks on its way to the neck."""
     h, w = dark.shape
     yy, xx = np.mgrid[max(0, int(y.min())):min(h, int(y.max())), max(0, int(x.min() - cm)):min(w, int(x.max() + 0.15 * cm))]
     side = xx - np.interp(yy, y, x)
     strip = (side > -0.8 * cm) & (side < 0.12 * cm) & (np.abs(yy[..., None] - y).min(2) > 0.12 * cm)
-    return strip.sum() > 100 and (dark[yy, xx][strip] > 38).mean() < 0.02
+    part = ((yy - y.min()) * 9 / (y.max() - y.min())).astype(int)[strip]
+    dirt = [(dark[yy, xx][strip][part == i] > 38).mean() for i in range(9) if (part == i).any()]
+    return strip.sum() > 100 and np.median(dirt) < 0.02
 
 
 def read(im):
     """The Scale of a picture of the bust, or NoScale. `h` stands upright the way the photograph does, like the ruler's."""
-    f = min(1.0, SEEN_AT / max(im.shape[:2]))
-    small = cv2.resize(im, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else im
+    f = min(1.5, SEEN_AT / max(im.shape[:2]))  # a small photograph is enlarged: its marks are under the size `_blobs` looks for
+    small = cv2.resize(im, None, fx=f, fy=f, interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_CUBIC) if f != 1 else im
     dark, bg = _dark(small)
     run = _column(_blobs(small, dark, bg))
     if len(run) < MIN_MARKS:

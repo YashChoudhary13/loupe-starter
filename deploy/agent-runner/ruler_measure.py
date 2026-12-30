@@ -13,13 +13,15 @@ import numpy as np
 from ruler import INSIDE
 
 MAX_SHEET_MM = 330  # the long arm of the ruler: nothing is measured beyond it
+BUST_SHEET_MM = 700  # a photograph of the bust counts from its top edge and is used whole: a long drop hangs low in it
 MIN_PX = 5          # pixels to the millimetre: below this an edge is wider than what we want to know
 
 
 class Sheet:
     """The table inside the L, seen straight from above: `px` pixels to the millimetre."""
 
-    def __init__(self, im, scale, px=None, reach=MAX_SHEET_MM):
+    def __init__(self, im, scale, px=None, reach=None):
+        reach = reach or (BUST_SHEET_MM if scale.bust else MAX_SHEET_MM)
         self.scale, self.im = scale, im
         self.px = px or float(np.clip(scale.px_per_mm, 5, 14))
         h, w = im.shape[:2]

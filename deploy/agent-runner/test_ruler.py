@@ -101,8 +101,8 @@ def case(seed):
     return seed, table, "", size, None if ring is None else ring[0], why or why2
 
 
-def bust(tilt, turn=0.0):
-    """A necklace bust with the scale down its shoulder and the cross on its chest: (picture, drawing mm -> pixels)."""
+def bust(tilt, turn=0.0, chain=False):
+    """A necklace bust with the scale down its shoulder and the cross on its chest: (picture, drawing mm -> pixels). `chain`: one that runs over the marks."""
     im = np.full((160 * P, 130 * P, 3), (196, 200, 203), np.uint8)
     im = np.clip(im + np.random.default_rng(5).normal(0, 4, im.shape), 0, 255).astype(np.uint8)
     pt = lambda x, y: (int(x * P), int(y * P))
@@ -114,6 +114,8 @@ def bust(tilt, turn=0.0):
         else:
             cv2.circle(im, pt(30.3, y), int(0.7 * P), (35, 33, 33), -1)
     gold, dark = (70, 165, 205), (30, 80, 110)
+    for i in range(60 if chain else 0):
+        cv2.ellipse(im, pt(18 + i / 2, 72 - 1.1 * i), (int(1.4 * P), int(0.9 * P)), 45 * (i % 2), 0, 360, dark if i % 2 else gold, -1)
     for col, g in ((dark, 0), (gold, 0.35)):
         for w, h in ((2.5, 15), (10.5, 2.5)):
             cv2.rectangle(im, pt(80 - w + g, 85 - h + g), pt(80 + w - g, 85 + h - g), col, -1)
@@ -131,13 +133,15 @@ def on_bust(m, scale, lo=(0, 0)):
 
 
 def main(n):
-    for tilt in (-12, 0, 12):
-        im, m = bust(tilt)
+    for tilt, chain in ((-12, False), (0, False), (12, False), (0, True), (12, True)):
+        im, m = bust(tilt, chain=chain)
         s = ruler_bust.read(im)
         b = on_bust(m, s)
         h, w = (b[3] - b[1]) / ruler_bust.NEARER, (b[2] - b[0]) / ruler_bust.NEARER
-        print(f"on the bust, tilted {tilt}: {h:.1f} x {w:.1f} mm")
+        print(f"on the bust, tilted {tilt}{', a chain over the marks' if chain else ''}: {h:.1f} x {w:.1f} mm")
         assert s.bust and abs(h / CROSS[0] - 1) < 0.03 and abs(w / CROSS[1] - 1) < 0.03
+    im = cv2.copyMakeBorder(bust(0)[0], 0, 2200, 0, 0, cv2.BORDER_REPLICATE)  # a tall photograph: its foot is on the sheet too
+    assert rm.Sheet(im, ruler_bust.read(im)).size[1] > 400
     rng = np.random.default_rng(0)
     for name, im in {"a bare table": photograph(np.full((H * P, W * P, 3), 210, np.uint8), rng, 5, 5)[0],
                      "a ruler with a wrong step": photograph(drawing(rng, unit=9.0), rng, 5, 5)[0]}.items():
