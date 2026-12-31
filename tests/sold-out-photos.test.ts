@@ -64,11 +64,16 @@ describe('removeSoldOutPhotos', () => {
   })
 })
 
-it('reads stock 250 products at a time and keeps the answer beside its id', async () => {
+it('reads what can be sold, 50 products at a time, beside its id', async () => {
   const asked: number[] = []
-  const ids = Array.from({ length: 260 }, (_, i) => `gid://shopify/Product/${i}`)
-  const stock = await readProductStock({ graphql: (async (_q: string, v: { ids: string[] }) => { asked.push(v.ids.length); return { nodes: v.ids.map(id => (id.endsWith('/3') ? null : product({ status: id }))) } }) as never }, ids)
-  expect(asked).toEqual([250, 10])
+  const ids = Array.from({ length: 60 }, (_, i) => `gid://shopify/Product/${i}`)
+  const sizes: Record<string, [number | null, string?][]> = { 1: [[-3], [2]], 2: [[-3], [0]], 4: [[0, 'CONTINUE']], 5: [[null]], 6: Array.from({ length: 30 }, () => [0] as [number]) }
+  const stock = await readProductStock({ graphql: (async (_q: string, v: { ids: string[] }) => { asked.push(v.ids.length); return { nodes: v.ids.map(id => {
+    const n = id.slice(id.lastIndexOf('/') + 1)
+    return n === '3' ? null : { ...product({ status: n }), variants: { nodes: (sizes[n] ?? [[1]]).map(([inventoryQuantity, inventoryPolicy = 'DENY']) => ({ inventoryQuantity, inventoryPolicy })) } }
+  }) } }) as never }, ids)
+  expect(asked).toEqual([50, 10])
+  expect(ids.slice(1, 7).map(id => stock.get(id)?.totalInventory)).toEqual([2, 0, undefined, null, null, null])
   expect(stock.get(ids[3])).toBeNull()
-  expect(stock.get(ids[259])?.status).toBe(ids[259])
+  expect(stock.get(ids[59])?.status).toBe('59')
 })

@@ -63,16 +63,27 @@ export async function removeSoldOutPhotos(options: { days?: number; dryRun?: boo
 
 const STOCK_QUERY = /* GraphQL */ `
   query LoupeRawPhotoStock($ids: [ID!]!) {
-    nodes(ids: $ids) { ... on Product { id status totalInventory tracksInventory updatedAt } }
+    nodes(ids: $ids) { ... on Product { id status tracksInventory updatedAt variants(first: 30) { nodes { inventoryQuantity inventoryPolicy } } } }
   }
 `
+interface ProductNode extends Omit<ProductStock, 'totalInventory'> { readonly variants: { readonly nodes: readonly { readonly inventoryQuantity: number | null; readonly inventoryPolicy: string }[] } }
+
+/** What can be sold. Shopify's own total nets an oversold size (-3) against one in stock (2) and calls the product sold out. */
+function sellable({ variants: { nodes } }: ProductNode): number | null {
+  // ponytail: 30 sizes are read and the most any product has is 6; a longer list is not judged at all.
+  if (!nodes.length || nodes.length >= 30 || nodes.some(v => v.inventoryQuantity === null || v.inventoryPolicy !== 'DENY')) return null
+  return nodes.reduce((sum, v) => sum + Math.max(0, v.inventoryQuantity ?? 0), 0)
+}
 
 export async function readProductStock(client: Pick<ShopifyClient, 'graphql'>, ids: readonly string[]): Promise<Map<string, ProductStock | null>> {
   const out = new Map<string, ProductStock | null>()
-  for (let at = 0; at < ids.length; at += 250) {
-    const batch = ids.slice(at, at + 250)
-    const { nodes } = await client.graphql<{ nodes: readonly (ProductStock | null)[] }>(STOCK_QUERY, { ids: batch })
-    batch.forEach((id, i) => out.set(id, nodes[i]?.updatedAt ? nodes[i] : null))
+  for (let at = 0; at < ids.length; at += 50) {
+    const batch = ids.slice(at, at + 50)
+    const { nodes } = await client.graphql<{ nodes: readonly (ProductNode | null)[] }>(STOCK_QUERY, { ids: batch })
+    batch.forEach((id, i) => {
+      const node = nodes[i]
+      out.set(id, node?.updatedAt ? { status: node.status, tracksInventory: node.tracksInventory, updatedAt: node.updatedAt, totalInventory: sellable(node) } : null)
+    })
   }
   return out
 }
