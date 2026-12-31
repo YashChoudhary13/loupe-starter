@@ -148,6 +148,11 @@ export const serverEnv = {
     return validatedCronSecret(process.env.AGENT_SECRET)
   },
 
+  /** Shared secret Qimati Saathi presents to /api/agent/saathi: parcel state and raw product photographs, read only (D244). 64 hex. */
+  get saathiSecret(): string {
+    return validatedCronSecret(process.env.SAATHI_SECRET)
+  },
+
   /** Colour re-rank weight for identify search: 1.0 = pure cosine (off), lower gives
    * colour more say. Off by default until tuned on real photos (docs/COLOUR-RERANK.md). */
   get matchColourAlpha(): number {

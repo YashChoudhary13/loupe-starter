@@ -6229,3 +6229,12 @@ comes back it will have a raw image automatically", because every piece that arr
 - One entry per stored file, not per row: a restock decision copies the row and keeps the file. The query answers with one JSON value because PostgREST cuts a row reply at 1,000 without saying so.
 - `GET /api/agent/images` also gives `source_photo_id`. A restock's receipt names a photograph and no image, so the matcher could never learn a confirmed restock; now it does, every night.
 
+### D244 — One door for Qimati Saathi: where a parcel is, and a product's raw photograph (2026-12-31)
+
+**The owner, 31 Dec:** Saathi (the WhatsApp inbox with AI answers, on this server) should send a raw photograph when a customer asks, and tell where an order is and when it was delivered. Planned with Fable 5.2 and Astra 6.3, who agreed on this part.
+- **A door, not keys.** Saathi reads messages of strangers. The courier keys can also book and cancel, and AGENT_SECRET opens every agent route, so it gets neither: `POST /api/agent/saathi` with `SAATHI_SECRET` answers two reads and nothing else.
+- **Parcel state in eight fixed words**, the last scan's time, the delivery scan's time, the hub's name and Delhivery's expected day. The couriers' answers also name the receiver; that stays here. Whose parcel it is, Saathi checks in Shopify before it asks.
+- `return_to_branch` and `rtb_manifested` are a failed try at the delivery branch, not a return to the shop: read here as `attempted`. `trackedState` calls them returned and stays as it is, for Loupe's own alerts.
+- **DTDC is asked slowly.** It allows 30 calls in about 10 seconds on the key that books parcels. One call at a time, an answer is kept 20 minutes, and nothing is asked while fewer than 15 calls are left. D numbers, roll stickers, Tirupati and India Post have no API: `unsupported`. Digits are Delhivery's only when the shop names Delhivery, because Tirupati's numbers are digits too.
+- **Measured on 40 DTDC parcels of 15 to 25 Dec:** 30 delivered (half within 1.9 days of the pickup, 90% within 3.9), 10 with no scan at all after the Jaipur branch. The door gives the last scan's time so that Saathi never calls such a parcel "on the way".
+- **The raw photograph by the exact code only** (`find_raw_photos` searches by the first letters), of a product that was published, as an upright JPEG of at most 2,048 pixels without metadata. Parcel photographs show addresses and have no way out here.
