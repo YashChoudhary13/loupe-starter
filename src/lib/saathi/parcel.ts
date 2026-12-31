@@ -83,7 +83,7 @@ export function parcelReader({ dtdcKey, delhiveryKey, send = fetch, now = Date.n
     calls.push(now())
     const response = await call(`${DTDC_BASE}/track?reference_number=${encodeURIComponent(number)}`, { 'api-key': dtdcKey })
     const left = response?.headers.get('x-ratelimit-remaining'), reset = Date.parse(response?.headers.get('x-ratelimit-reset') ?? '')
-    if (response?.status === 429 || (left != null && Number(left) < LEFT_FOR_BOOKING)) quietUntil = Math.min(Number.isFinite(reset) ? reset : now() + 60_000, now() + 5 * 60_000)
+    if (response?.status === 429 || (left != null && Number(left) < LEFT_FOR_BOOKING)) quietUntil = Math.min(Math.max(Number.isFinite(reset) ? reset : now() + 60_000, now() + WINDOW_MS), now() + 5 * 60_000) // a reset we cannot read is no reason to go on
     if (response?.status === 429) return { parcel: null, why: 'busy' }
     const parcel = response?.ok ? dtdcParcel(await response.json().catch(() => null), number) : null
     return parcel ? { parcel } : { parcel: null, why: 'not_read' }
