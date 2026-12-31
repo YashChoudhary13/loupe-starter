@@ -27,7 +27,7 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
-## 2026-12-31 — D244: a door for Qimati Saathi (branch only, not live)
+## 2026-12-31 — D244: a door for Qimati Saathi (live since 31 Dec 2026, 16:42 IST)
 
 **Goal this session:** Saathi can tell where a parcel is and send a product's raw photograph, without a courier or storage key.
 
@@ -39,10 +39,10 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Verified:** `tests/saathi-door.test.ts` 10 of 10, types and lint clean. 18 real parcels read through the reader and 40 more through its DTDC half, from the Mac: states, delivery times and places as the couriers have them; the call limit never fell below 26.
 
 **Not finished / known broken:**
-- Not deployed: needs `SAATHI_SECRET` in the server's `.env` and the owner's word. `raw_photo` has not read a real photograph yet.
+- Live on the owner's word; `SAATHI_SECRET` is in the server's `.env`. Real parcels of both couriers and three real photographs read through the door after the deploy.
 - One DTDC X parcel in four has no scan after Jaipur; the cause is not known.
 
-**Next session should start with:** the owner's answer on going live, then one real raw photograph through the door.
+**Next session should start with:** nothing open here; payment state for Saathi is the next stage.
 
 ## 2026-12-31 — D243: raw photographs only for products in stock
 
