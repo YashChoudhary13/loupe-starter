@@ -6215,3 +6215,16 @@ meant, looks at the raw and the enhanced picture, and makes the correction.
   - While a redo waits, the same file delivered again counts as an answer ("nothing came out better"). It used to be thrown away as a duplicate, and the job ran three times.
   - The stored name carries eight characters of the file's hash, so a second try never collides with a file left by a failed first one.
 - D241 is taken by the unreleased branch `claude/ruler-sizes`.
+
+### D243 — A raw photograph is kept only while its product can be sold (2026-12-31)
+
+**The owner, 30 and 31 Dec:** no redundant data on the servers. "Just keep the find system saved for the products which are in stock, as soon as they stock out, remove them as well"; "remove the old sold out product's raw images and if it
+comes back it will have a raw image automatically", because every piece that arrives is photographed, a restock too.
+- **This ends D109 for photographs of sold-out products, and only for those.** `retention_candidates`, `mark_versions_purged` and `isProtectedKey` still refuse originals; the new rule has its own query, its own marker and its own code (`src/lib/retention/sold-out.ts`).
+- **Seven days after the stock reaches 0**, or the product is archived, for a cancelled order that puts the piece back. Loupe keeps no live stock, so the nightly retention job asks Shopify. No history is needed: an order or a stock change moves
+  `updatedAt`, so stock 0 on a product nothing touched for a week has been 0 all week. Any other edit only makes the photograph wait longer.
+- **What goes:** the phone photograph with its thumbnail and ruler twin, and the Drive original. The rows stay: a photograph becomes `status = 'removed'`, an original gets `purged_at`. Everything that shows or sends a photograph already asks for `uploaded`, so Find stops offering it.
+- **What stays:** a photograph any of whose products is in stock, sold out for less than a week, DRAFT, untracked or unknown to Shopify; one still in work or waiting for a restock decision; one behind a picture that is not published yet. If Shopify says nothing at all is in stock, nothing is deleted.
+- One entry per stored file, not per row: a restock decision copies the row and keeps the file. The query answers with one JSON value because PostgREST cuts a row reply at 1,000 without saying so.
+- `GET /api/agent/images` also gives `source_photo_id`. A restock's receipt names a photograph and no image, so the matcher could never learn a confirmed restock; now it does, every night.
+

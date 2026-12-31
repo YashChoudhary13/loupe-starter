@@ -225,20 +225,22 @@ export interface AgentBatchRow {
   readonly sku: string | null
   readonly handle: string | null
   readonly published: boolean
+  /** D243: the phone photograph behind it. The matcher learns a confirmed restock by it: its receipt names no image. */
+  readonly source_photo_id: string | null
 }
 
 export async function listAgentBatch(batch: string): Promise<readonly AgentBatchRow[]> {
   const db = supabaseServer()
   const { data, error } = await db
     .from('intake_files')
-    .select('id, filename, agent_tag, agent_note, restock_sku, status, product_draft_id, discovered_at')
+    .select('id, filename, agent_tag, agent_note, restock_sku, status, product_draft_id, discovered_at, agent_source_photo_id')
     .eq('agent_batch', batch)
     .order('discovered_at', { ascending: true })
     .limit(500)
   if (error) throw new ConsoleError('The batch could not be listed.', error.message, true)
   const rows = (data ?? []) as {
     id: string; filename: string; agent_tag: AgentTag | null; agent_note: string | null
-    restock_sku: string | null; status: string; product_draft_id: string | null; discovered_at: string
+    restock_sku: string | null; status: string; product_draft_id: string | null; discovered_at: string; agent_source_photo_id: string | null
   }[]
   // A second plain read instead of an embed: intake_files reaches product_drafts by two routes.
   const draftIds = [...new Set(rows.flatMap((r) => (r.product_draft_id ? [r.product_draft_id] : [])))]
@@ -252,7 +254,7 @@ export async function listAgentBatch(batch: string): Promise<readonly AgentBatch
     return {
       intake_id: r.id, filename: r.filename, tag: r.agent_tag, note: r.agent_note, restock_sku: r.restock_sku,
       status: r.status, draft_id: r.product_draft_id, created_at: r.discovered_at,
-      sku: draft?.reserved_sku ?? null, handle: draft?.reserved_handle ?? null, published: Boolean(draft?.published_at),
+      sku: draft?.reserved_sku ?? null, handle: draft?.reserved_handle ?? null, published: Boolean(draft?.published_at), source_photo_id: r.agent_source_photo_id,
     }
   })
 }

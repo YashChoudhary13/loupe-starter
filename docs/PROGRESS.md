@@ -27,6 +27,22 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2026-12-31 — D243: raw photographs only for products in stock
+
+**Goal this session:** Find keeps the raw photograph of what is in stock, and drops it a week after the product sells out.
+
+**Built:**
+- `supabase/migrations/20261231100000_sold_out_photos.sql` → status `removed`, `raw_photo_products()`, `mark_raw_photos_removed()`, `find_raw_photos` without purged originals
+- `src/lib/retention/sold-out.ts`, called by `/api/cron/retention` → asks Shopify for stock, deletes, marks
+- `source_photo_id` in `GET /api/agent/images` → the matcher learns confirmed restocks
+
+**Verified:** `npx tsx scripts/verify-sold-out-photos-local-db.ts` (temporary PostgreSQL) and `tests/sold-out-photos.test.ts` pass; types and lint clean. 3,513 tests pass; the 23 files that fail for want of live credentials fail on `main` as well.
+
+**Not finished / known broken:**
+- A product made from a finished picture uploaded by hand (Upload, ChatGPT pictures) has no raw photograph; nobody is asked for one.
+
+**Next session should start with:** the `soldOut` figures in the retention job's answer and the event `retention.raw_photos_removed`.
+
 ## 2026-12-29 — D241: the size picture he asked for, second on the product
 
 **Goal this session:** the owner sent an example of a size picture and, after a draft on six pieces, said "Go ahead and make it live".

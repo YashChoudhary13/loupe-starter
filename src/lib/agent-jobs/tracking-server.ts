@@ -16,6 +16,8 @@ import {
  */
 
 const THUMB_TTL_SECONDS = 6 * 60 * 60
+/** A sold-out product's photograph is gone (D243), but it was still part of its batch. */
+const IN_BATCH = ['uploaded', 'removed']
 
 function fail(message: string, error: { code?: string; message: string }): ConsoleError {
   return new ConsoleError(message, [error.code, error.message].filter(Boolean).join(' · '), error.code !== '55000' && error.code !== '22023' && error.code !== 'P0002')
@@ -26,7 +28,7 @@ export async function photoCountsFor(jobIds: readonly string[]): Promise<Readonl
   const out = new Map<string, PhotoCounts>()
   if (jobIds.length === 0) return out
   const { data, error } = await supabaseServer()
-    .from('agent_job_photos').select('job_id, work_state').in('job_id', [...jobIds]).eq('status', 'uploaded').limit(10_000)
+    .from('agent_job_photos').select('job_id, work_state').in('job_id', [...jobIds]).in('status', IN_BATCH).limit(10_000)
   if (error) throw new ConsoleError('The photographs could not be counted.', error.message, true)
   const byJob = new Map<string, PhotoState[]>()
   for (const row of (data ?? []) as { job_id: string; work_state: string }[]) {
@@ -47,7 +49,7 @@ export async function listJobPhotos(jobIds: readonly string[]): Promise<Readonly
   if (ids.length === 0) return out
   const { data, error } = await supabaseServer()
     .from('agent_job_photos').select('id, job_id, filename, work_state, attempts, last_error, thumb_key, ruler_of')
-    .in('job_id', ids).eq('status', 'uploaded').order('created_at', { ascending: true }).order('id', { ascending: true }).limit(5000)
+    .in('job_id', ids).in('status', IN_BATCH).order('created_at', { ascending: true }).order('id', { ascending: true }).limit(5000)
   if (error) throw new ConsoleError('The photographs could not be listed.', error.message, true)
   for (const id of ids) out[id] = []
   const rows = (data ?? []) as PhotoRow[]
