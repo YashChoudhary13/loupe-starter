@@ -76,6 +76,14 @@ describe('the reader leaves DTDC to the print desk', () => {
       expect(await read(W, 'Delhivery')).toEqual({ parcel: null, why: 'unsupported' }) // no Delhivery key here
     }
   })
+  it('never takes more than 15 of DTDC\'s calls in ten seconds, also when no limit header comes', async () => {
+    let clock = AT, calls = 0
+    const read = parcelReader({ dtdcKey: 'k', delhiveryKey: '', now: () => clock, send: (async (url: string) => { calls++; return Response.json(dtdc(new URL(url).searchParams.get('reference_number')!, MOVED)) }) as unknown as typeof fetch })
+    const whys: (string | undefined)[] = []
+    for (let i = 0; i < 30; i++) { const answer = await read(`X10000000${10 + i}`); whys.push(answer.parcel ? 'read' : answer.why) }
+    expect([calls, whys.filter(why => why === 'busy').length]).toEqual([15, 15])
+    clock += 10_001; expect((await read('X1000000099')).parcel?.state).toBe('moving')
+  })
   it('a courier that is down is "not read", never a state, and is asked again next time', async () => {
     let calls = 0
     const read = parcelReader({ dtdcKey: 'k', delhiveryKey: 'k', send: (async () => { calls++; throw new Error('down') }) as unknown as typeof fetch })

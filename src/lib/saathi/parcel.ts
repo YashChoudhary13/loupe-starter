@@ -64,19 +64,23 @@ export const courierOf = (number: string, company: string): CourierId | null => 
 const WAIT_MS = 8_000
 /** DTDC allows 30 calls in about 10 seconds on the key that also books parcels (`X-RateLimit-Remaining` and `-Reset`, live 31 Dec 2026). */
 const LEFT_FOR_BOOKING = 15
-const KEEP_MS = 20 * 60_000, KEEP_ENDED_MS = 24 * 60 * 60_000, KEPT = 2_000, LINE = 4
+/** Also when the answers carry no limit headers: never more than half of DTDC's 30 in any 10 seconds. */
+const OURS = 15, WINDOW_MS = 10_000
+const KEEP_MS = 20 * 60_000, KEEP_ENDED_MS = 24 * 60 * 60_000, KEPT = 2_000, LINE = 10
 
 /** One reader for the whole process: an answer is kept 20 minutes (a finished parcel a day), DTDC is asked one number at a time,
  * and not at all while fewer than 15 of its calls are left. */
 export function parcelReader({ dtdcKey, delhiveryKey, send = fetch, now = Date.now }: { dtdcKey: string; delhiveryKey: string; send?: typeof fetch; now?: () => number }) {
   const kept = new Map<string, { until: number; parcel: Parcel }>(), asked = new Map<string, Promise<ParcelAnswer>>()
-  let quietUntil = 0, waiting = 0, line: Promise<unknown> = Promise.resolve()
+  let quietUntil = 0, waiting = 0, calls: number[] = [], line: Promise<unknown> = Promise.resolve()
 
   async function call(url: string, headers: Record<string, string>): Promise<Response | null> {
     try { return await send(url, { headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(WAIT_MS) }) } catch { return null }
   }
   async function dtdc(number: string): Promise<ParcelAnswer> {
-    if (now() < quietUntil) return { parcel: null, why: 'busy' }
+    calls = calls.filter(at => now() - at < WINDOW_MS)
+    if (now() < quietUntil || calls.length >= OURS) return { parcel: null, why: 'busy' }
+    calls.push(now())
     const response = await call(`${DTDC_BASE}/track?reference_number=${encodeURIComponent(number)}`, { 'api-key': dtdcKey })
     const left = response?.headers.get('x-ratelimit-remaining'), reset = Date.parse(response?.headers.get('x-ratelimit-reset') ?? '')
     if (response?.status === 429 || (left != null && Number(left) < LEFT_FOR_BOOKING)) quietUntil = Math.min(Number.isFinite(reset) ? reset : now() + 60_000, now() + 5 * 60_000)
