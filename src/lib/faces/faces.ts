@@ -35,10 +35,10 @@ export function screenAllowed(face: Face | null, pathname: string): boolean {
 export function owningFace(pathname: string): Face | null { return FACE_KEYS.find(face => FACES[face].screens.some(screen => under(pathname, screen))) ?? null }
 export function faceHome(face: Face | null): string { return face ? FACES[face].screens[0] : '/console' }
 export function faceOrigins(): string[] { return FACE_KEYS.map(face => `https://${FACES[face].host}`) }
-/** D231: the SEO team's page signs in through Loupe but is no face of this app. Its button asks for this one fixed return address by name. */
-export const SEO_RETURN = 'seo'
+/** D231, D245: pages of ours that sign in through Loupe but are no face of this app. Their button asks for the way back by name, and only the addresses written here can be reached. A Map, so an inherited name such as `constructor` finds nothing. */
+export const SIGN_IN_RETURNS: ReadonlyMap<unknown, string> = new Map([['seo', 'https://seo.qimati-eng.site/'], ['visits', 'https://visits.qimati-eng.site/']])
 /** Where a finished sign-in returns to: the face host recorded when it started, else the configured base. Never a value the browser chose. */
-export function faceReturnUrl(face: unknown, fallbackBase: string): string { return face === SEO_RETURN ? 'https://seo.qimati-eng.site/' : isFace(face) ? `https://${FACES[face].host}/` : `${fallbackBase.replace(/\/+$/, '')}/` }
+export function faceReturnUrl(face: unknown, fallbackBase: string): string { return SIGN_IN_RETURNS.get(face) ?? (isFace(face) ? `https://${FACES[face].host}/` : `${fallbackBase.replace(/\/+$/, '')}/`) }
 
 export interface FaceRoute { face: Face | null; redirect: string | null }
 /** The proxy's decision for one request. A redirect is absolute whenever the request arrived on a real face host or the app is in production, so it can never resolve against a bind address like 127.0.0.1 behind nginx.

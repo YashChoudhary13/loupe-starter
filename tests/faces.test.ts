@@ -61,6 +61,8 @@ describe('routing one request', () => {
     expect(faceReturnUrl('qc', 'https://qimati-eng.site')).toBe('https://qc.qimati-eng.site/')
     expect(faceReturnUrl('evil.example', 'https://qimati-eng.site/')).toBe('https://qimati-eng.site/')
     expect(faceReturnUrl('seo', 'https://qimati-eng.site')).toBe('https://seo.qimati-eng.site/')
+    expect(faceReturnUrl('visits', 'https://qimati-eng.site')).toBe('https://visits.qimati-eng.site/')
+    for (const name of ['VISITS', '__proto__', 'constructor', 'https://evil.example', ['visits'], null]) expect(faceReturnUrl(name, 'https://qimati-eng.site')).toBe('https://qimati-eng.site/')
     expect(faceReturnUrl(undefined, 'http://localhost:3000')).toBe('http://localhost:3000/')
   })
 })

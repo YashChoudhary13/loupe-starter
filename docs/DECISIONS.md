@@ -6238,3 +6238,13 @@ comes back it will have a raw image automatically", because every piece that arr
 - **DTDC is asked slowly.** It allows 30 calls in about 10 seconds on the key that books parcels. One call at a time, never more than 15 in ten seconds, an answer is kept 20 minutes, and nothing is asked while fewer than 15 calls are left. D numbers, roll stickers, Tirupati and India Post have no API: `unsupported`. Digits are Delhivery's only when the shop names Delhivery, because Tirupati's numbers are digits too.
 - **Measured on 40 DTDC parcels of 15 to 25 Dec:** 30 delivered (half within 1.9 days of the pickup, 90% within 3.9), 10 with no scan at all after the Jaipur branch. The door gives the last scan's time so that Saathi never calls such a parcel "on the way".
 - **The raw photograph by the exact code only** (`find_raw_photos` searches by the first letters), of a product that was published, as an upright JPEG of at most 2,048 pixels without metadata. Parcel photographs show addresses and have no way out here.
+
+### D245 — Sign-in returns to Visits too (2027-01-02)
+
+**The owner, 1 Jan:** after signing in to Loupe he must land back on Visits. That page (`visits.qimati-eng.site`, server 3, `~/Desktop/Qimati/visit-recorder`) also
+trusts Loupe's session cookie without being a face of this app, so a finished sign-in left him on Loupe, as it did for the SEO page before D231. Its button is to open
+`/api/auth/google/start?for=visits`. The one fixed address of D231 is now a table of two, `SIGN_IN_RETURNS` in `lib/faces/faces.ts`: the link gives only a name, the
+address is always read from the table. Any other name, or more than one, counts for nothing, and the sign-in ends on the face it started from. `next` can still name a
+path, on that same address only.
+Accepted, as in D231: a sign-in that is cancelled, fails or takes over ten minutes ends on Loupe's sign-in screen, and a second try from there ends on Loupe. The part
+of an address after `#` never reaches a server, so Visits itself has to remember the tab or the recording that was open.
