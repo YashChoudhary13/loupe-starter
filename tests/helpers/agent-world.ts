@@ -68,9 +68,12 @@ export function agentWorld(orders: SlipOrder[], options: { long?: Record<number,
     },
     ask: async id => jobWord(id),
     retry: async id => { down(); s.jobs.get(id)!.retrying = true },
-    unhanded: async alive => [...s.batches].filter(([id, b]) => !b.acked && print.state.batches.find(item => item.id === id)!.finished && !agentHand(paperBatch(id)) && mayReprint(paperBatch(id), alive)).map(([id]) => id),
+    unhanded: async alive => { adopt(); return [...s.batches].filter(([id, b]) => !b.acked && settled(id) && !agentHand(paperBatch(id)) && mayReprint(paperBatch(id), alive)).map(([id]) => id) },
     again: async id => { const b = s.batches.get(id)!; return b.acked || !b.document ? { refused: '' } : { document: structuredClone(b.document) } },
-    waiting: async () => { const selection = await select(print.deps, null), due = [...print.state.pages.values()].filter(page => page.state === 'queued').length; return { waiting: selection.rows.length + due, ready: firstSlips(selection.rows, options.bufferMin ?? 0, now()).ready.length + due } },
+    waiting: async () => {
+      const selection = await select(print.deps, null), at = now().getTime(), due = [...print.state.pages.values()].filter(page => page.state === 'queued' || (page.state === 'red' && !!page.next_try_at && Date.parse(page.next_try_at) <= at) || (page.state === 'working' && Date.parse(page.claimed_at ?? '') < at - 5 * 60_000)).length // `duePageCount`
+      return { waiting: selection.rows.length + due, ready: firstSlips(selection.rows, options.bufferMin ?? 0, now()).ready.length + due }
+    },
     print: async () => {
       s.prints++
       await s.onPrint?.()
@@ -82,6 +85,17 @@ export function agentWorld(orders: SlipOrder[], options: { long?: Record<number,
     paperPdf: async () => ({ body: new Uint8Array([1]), pages: 1 }),
     duePapers: async () => s.due,
   })
+  /** `unackedBatches`: two minutes after its request finished (here: finished), or 10 minutes after it was made when a restart stopped the request. */
+  const settled = (id: string) => { const made = print.state.batches.find(item => item.id === id)!; return made.finished || (made.at ?? 0) <= now().getTime() - 10 * 60_000 }
+  /** A batch whose request a restart stopped: what it printed is in the store, so `reprintBatch` makes its document from there. */
+  const adopt = () => {
+    for (const { id } of print.state.batches) {
+      const pages = [...print.state.pages.values()].filter(page => page.batch_id === id && page.state === 'printed')
+      if (s.batches.has(id) || !pages.length || !settled(id)) continue
+      const rows = pages.map(page => ({ ...print.state.rows.get(page.order_id)!, page: { kind: page.kind, detail: page.detail, firstPrinted: null, number: page.booked_number } }))
+      keep(id, { rows, orders: print.state.open.filter(order => rows.some(row => row.order_id === order.id)), title: 't', printedBy: AGENT_ACTOR, printedAt: now().toISOString(), backHref: '' } as SlipDocument)
+    }
+  }
   function keep(id: string, document: SlipDocument) { s.batches.set(id, { hands: [], paper: null, acked: false, document }) }
 
   /** The office PC: opens each new PDF, counts its pages, and (contract) the relay submits only an equal count. `take`: it

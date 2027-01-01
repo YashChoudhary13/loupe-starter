@@ -17,6 +17,7 @@ import { firstSlips } from './auto'
 import { printLive } from './live-print'
 import { AGENT_HAND, agentHand, livePaperDeps, mayReprint, reconcilePaper, takeBack } from './paper-watch'
 import { htmlToPdf, MAX_BYTES, MAX_PAGES, PdfError, slipPdfs } from './pdf'
+import { num } from './plan'
 import { NothingToPrint, select } from './print'
 import { reprintBatch } from './reprint-batch'
 import { handBatch, loadBatch, paperBatches, printedOrderIds, record, unackedBatches } from './store'
@@ -38,6 +39,13 @@ async function duePapers(): Promise<DuePaper[]> {
     return { key: `last_check:${paper.courier}:${day}`, html: renderCourierCheck(paper.list, paper.courier), claim: () => printCourierCheck(now, AGENT_ACTOR, printCheckDeps, { auto: true }) }
   } }]
   return []
+}
+
+/** The orders that want a first slip: how many, the numbers of those that may print now, and the pages waiting beside them. */
+export async function openSlips(): Promise<{ waiting: number; ready: number[]; due: number }> {
+  const [selection, due] = await Promise.all([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), duePageCount()])
+  if (selection.truncated) throw new Error('Shopify has more open orders than Loupe reads in one go.')
+  return { waiting: selection.rows.length, ready: firstSlips(selection.rows, serverEnv.printBufferMin, new Date()).ready.map(row => num(row.order.name)), due }
 }
 
 export function liveAgentDeps(): AgentPrintDeps {
@@ -65,9 +73,8 @@ export function liveAgentDeps(): AgentPrintDeps {
       return again.refused === undefined ? { ...again, kept } : again
     },
     waiting: async () => {
-      const [selection, due] = await Promise.all([select({ listOpenOrders: () => listOpenOrders(new ShopifyClient()), store: { printedOrderIds } }, null), duePageCount()])
-      if (selection.truncated) throw new Error('Shopify has more open orders than Loupe reads in one go.')
-      return { waiting: selection.rows.length + due, ready: firstSlips(selection.rows, serverEnv.printBufferMin, new Date()).ready.length + due }
+      const { waiting, ready, due } = await openSlips()
+      return { waiting: waiting + due, ready: ready.length + due }
     },
     print: () => printLive(AGENT_ACTOR, null, { auto: true }).catch(cause => { if (cause instanceof NothingToPrint) return null; throw cause }),
     pdfs: document => slipPdfs(document),

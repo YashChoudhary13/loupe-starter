@@ -63,9 +63,11 @@ export const relayCancel = async (id: string): Promise<void> => { await call(`/s
 export interface PcWord { on: boolean; by: 'person' | 'clock'; ready: boolean; paused: boolean; age: number }
 /** What the office PC's switch shows of Loupe. `message`: at most 160 characters, no customer details. */
 export interface AgentStatus { active: boolean; state: 'idle' | 'printing' | 'problem'; message: string; waiting: number; last_batch: { slips: number; at: number } | null }
-/** Tells the relay how Loupe is doing and reads the PC's word in the same call; null while the PC has never spoken. */
-export async function relayAutoPrint(status: AgentStatus): Promise<PcWord | null> {
-  const answer = (await (await call('/system/auto-print', { method: 'POST', body: JSON.stringify(status), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8_000) })).json().catch(() => null)) as { word?: { on?: unknown; by?: unknown; paused?: unknown; printer?: { ready?: unknown } } | null; age_seconds?: unknown } | null
+/** Tells the relay how Loupe is doing and reads the PC's word in the same call; null while the PC has never spoken. Without a
+ * status it only reads the word (D246). */
+export async function relayAutoPrint(status: AgentStatus | null): Promise<PcWord | null> {
+  const said = status ? { method: 'POST', body: JSON.stringify(status), headers: { 'content-type': 'application/json' } } : {}
+  const answer = (await (await call('/system/auto-print', { ...said, signal: AbortSignal.timeout(8_000) })).json().catch(() => null)) as { word?: { on?: unknown; by?: unknown; paused?: unknown; printer?: { ready?: unknown } } | null; age_seconds?: unknown } | null
   const word = answer?.word
   if (!word || typeof answer?.age_seconds !== 'number') return null
   return { on: word.on === true, by: word.by === 'person' ? 'person' : 'clock', ready: word.printer?.ready === true, paused: word.paused !== false, age: answer.age_seconds }

@@ -6248,3 +6248,12 @@ address is always read from the table. Any other name, or more than one, counts 
 path, on that same address only.
 Accepted, as in D231: a sign-in that is cancelled, fails or takes over ten minutes ends on Loupe's sign-in screen, and a second try from there ends on Loupe. The part
 of an address after `#` never reaches a server, so Visits itself has to remember the tab or the recording that was open.
+
+### D246 — The owner hears within ten minutes when slips stop printing (2027-01-02)
+
+**The owner, 2 Jan:** auto print kept stopping since 20 Oct; find every cause, and tell him within 10 minutes when it stops in working hours, with what stopped and what to do.
+- **Why the Chrome window stopped, proven in real Chrome and in Cloudflare's log:** `dispatch/print/loading.tsx` (D171, 16 Nov) puts the page behind a Suspense boundary, and React shows such a page only on the next animation frame. A covered window has none. So when a release turned the 3-minute refresh into a full load while another window lay over it, the page never started its timer again until somebody looked at it. D239 has no window, so nothing was changed in the page.
+- **D239 was tested before anything new was built:** `tests/agent-release.test.ts` stops Loupe at every single call of a run, the call's work done or not, in the timed job and inside the print request; every order is on paper once and booked once, and an order caught while the courier was being asked stays red for a person, never booked again by itself. A release cannot do this: Next finishes its requests, and systemd waits 12 minutes and never kills.
+- **`GET /api/print-health`** says what stands still and what to do, one cause at a time, the one to fix first. It writes nothing. Its own token (`PRINT_HEALTH_TOKEN`) opens this page only; empty = closed.
+- **The alarm is not in Loupe.** It runs every minute on the Canada server (`alarm/` in the office print relay's repository), so it also speaks when Loupe or server 3 is down. A cause Loupe names is told after 4 minutes, an order that waits without one after 7; once per stop, again when the cause changes, and once when printing works again. Monday to Saturday 11:00 to 16:30 IST; on a Sunday only once the office PC has been on.
+- **Rejected:** an alert raised by Loupe's own timed job (silent when Loupe is), and a time stamp from the ?auto page (the waiting order itself shows the stop, whichever way prints).

@@ -27,6 +27,13 @@ If a domain fact turned out wrong, fix CLAUDE.md in the same session and note it
 **Next session should start with:** one concrete action.
 ```
 
+## 2027-01-02 — D246: print alarm, and the reasons auto print stopped (branch claude/print-stops, NOT pushed)
+
+**Goal this session:** find why the office auto print kept stopping since 20 Oct, prove D239 before switching to it, and tell the owner within 10 minutes when printing stops.
+- **Built:** `src/lib/slips/print-health.ts`, `GET /api/print-health`, `openSlips` in `agent-live.ts` (same read as before, now shared), `relayAutoPrint(null)` reads the PC's word without a status. Alarm and its push script: office-print-relay, branch `claude/print-alarm`, folder `alarm/`.
+- **Tests:** `tests/agent-release.test.ts` (Loupe stopped at every call; a day of troubles), `tests/print-health.test.ts`. An end-to-end run with the real relay program and a pretend office PC (off, line cut, printer offline, relay restarted, answer lost, six crashes): every order on paper once, booked once, confirmed. It is kept in `~/Backups/office-print-2027-01-02/end-to-end-test/`, with the evidence.
+- **Live state:** nothing changed. `AUTO_PRINT_VIA` is still unset, so Chrome prints. Going live needs the owner's yes: push, `PRINT_HEALTH_TOKEN`, the relay's IPv6 name (server 3 pinned to IPv4 first: it cannot reach server 1 over IPv6), `AUTO_PRINT_VIA=agent`, the alarm's timer. Way back: `AUTO_PRINT_VIA=chrome` and restart Loupe.
+
 ## 2026-12-31 — D244: a door for Qimati Saathi (branch only, not live)
 
 **Goal this session:** Saathi can tell where a parcel is and send a product's raw photograph, without a courier or storage key.

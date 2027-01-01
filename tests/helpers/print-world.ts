@@ -46,7 +46,7 @@ const mergeTracking = (old: Record<string, unknown> | undefined, add: Record<str
 export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; carriers?: Record<string, SlipCarrier | null>; delhiveryServes?: boolean | null; dtdc?: FakeScript | null; delhivery?: FakeScript | null; decide?: DecideParcel; delhiveryPhones?: string[]; delhiveryBooking?: boolean }) {
   const state = {
     now: new Date(T0), open: [...options.open], other: [...(options.other ?? [])],
-    rows: new Map<string, Row>(), pages: new Map<string, SlipPage>(), batches: [] as { id: string; by: string; count: number; finished: boolean }[],
+    rows: new Map<string, Row>(), pages: new Map<string, SlipPage>(), batches: [] as { id: string; by: string; count: number; finished: boolean; at?: number }[],
     cancels: [] as (CancelInput & { id: string })[], health: new Map<CourierId, CourierHealth>(), events: [] as { batchId: string | null; event: string; detail: Record<string, unknown> }[],
     alerts: [] as AlertInput[], slept: [] as number[], reported: [] as string[], refuseProgress: new Set<string>(), pins: [] as string[], crashOnPrint: false,
     locks: new Map<string, string>(), lockSeen: [] as string[], notOnPaper: new Set<string>(),
@@ -67,7 +67,7 @@ export function printWorld(options: { open: SlipOrder[]; other?: SlipOrder[]; ca
 
   const store: PrintStore = {
     printedOrderIds: async ids => { await tick(); return new Set(ids.filter(id => state.rows.has(id))) },
-    createBatch: async input => { await tick(); const id = next('batch'); state.batches.push({ id, by: input.by, count: 0, finished: false }); return id },
+    createBatch: async input => { await tick(); const id = next('batch'); state.batches.push({ id, by: input.by, count: 0, finished: false, at: state.now.getTime() }); return id },
     closeBatch: async id => { const batch = state.batches.find(b => b.id === id); if (batch) batch.finished = true; state.events.push({ batchId: id, event: 'closed', detail: {} }) },
     claimNew: async (batchId, rows: readonly NewPrintRow[], by) => {
       await tick()
