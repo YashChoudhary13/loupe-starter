@@ -45,11 +45,11 @@ export function printHealth(read: HealthRead): PrintHealth {
   const pc = !!word && word.age <= PC_SILENT_S
   const stop = (): PrintHealth['stop'] => {
     if (word === undefined) return { code: 'relay', what: 'The print relay on server 1 does not answer.', todo: 'Ask Claude to check the office print relay on server 1. Nothing is lost: the orders print when it is back.' }
-    if (!pc) return { code: 'pc', what: 'The office PC is off, asleep or has no internet.', todo: `Ask somebody at the office to turn the PC on and check its internet. ${agent ? 'The waiting orders then print by themselves.' : 'Then sign in to Loupe in the print window.'}` }
+    if (!pc) return { code: 'pc', what: 'The office PC is off, not signed in to Windows, or has no internet.', todo: `Ask somebody at the office to turn the PC on, sign in to Windows and check that it is on the office Wi-Fi. ${agent ? 'The waiting orders then print by themselves.' : 'Then sign in to Loupe in the print window.'}` }
     if (agent && !word.on) return { code: 'off', what: `Auto print is switched off on the office PC${word.by === 'person' ? ' (somebody clicked it)' : ''}.`, todo: 'Click the auto print button on the office PC to switch it on.' }
     if (agent && word.paused) return { code: 'paused', what: 'The print queue on the office PC is paused.', todo: 'Open Qimati Print on the office PC and press Resume.' }
     if (!word.ready) return { code: 'printer', what: 'The office printer is not ready.', todo: 'Check that the Brother printer is on, has paper, its cover is closed and its cable is in.' }
-    if (now.getTime() / 1000 - read.watchSeen > WATCH_ALIVE_S) return { code: 'watch', what: 'The printer watch on the office PC has stopped, so Loupe cannot see what comes out.', todo: 'Restart the office PC.' }
+    if (now.getTime() / 1000 - read.watchSeen > WATCH_ALIVE_S) return { code: 'watch', what: 'The printer watch on the office PC has stopped, so Loupe cannot see what comes out.', todo: 'Restart the office PC and sign in to Windows.' }
     if (!read.ready) return { code: 'shopify', what: 'Loupe cannot read the open orders from Shopify.', todo: 'If this lasts, ask Claude to check Loupe and Shopify.' }
     if (late.length) {
       const slips = late.reduce((sum, batch) => sum + batch.slips, 0), since = new Date(Math.min(...late.map(batch => batch.at))).toISOString(), many = slips === 1 ? '1 slip' : `${slips} slips`
