@@ -18,21 +18,23 @@ const papers = (w: World) => {
 }
 const booked = (w: World) => w.print.dtdc!.calls.book.length
 type Call = (...args: unknown[]) => unknown
-/** The process dies at the `at`-th call it makes, of the timed job or, `inside`, of Loupe's own print request (its store, Shopify,
+/** What the dead run had asked before it died still arrives: `over` waits for it, so that on a busy computer none of it lands in the time after.
+ * The process dies at the `at`-th call it makes, of the timed job or, `inside`, of Loupe's own print request (its store, Shopify,
  * the courier): that call's work is done or not (`done`), and nothing after it happens. `dead`: when it has died or finished. */
 function kill(w: World, at: number, done: boolean, inside = false) {
   let calls = 0, died = () => undefined as void
-  const names: string[] = [], dead = new Promise<void>(resolve => { died = resolve }), never = () => { died(); return new Promise<never>(() => undefined) }
+  const names: string[] = [], going: Promise<unknown>[] = [], dead = new Promise<void>(resolve => { died = resolve }), never = () => { died(); return new Promise<never>(() => undefined) }
   const wrap = <T extends object>(from: T, skip: readonly string[]): T => Object.fromEntries(Object.entries(from).map(([name, work]) => [name, typeof work !== 'function' || skip.includes(name) ? work : async (...args: unknown[]) => {
     const mine = ++calls; names.push(name)
     if (mine > at || (mine === at && !done)) return never()
-    const answer = await (work as Call)(...args)
+    const doing = Promise.resolve((work as Call)(...args)); going.push(doing.catch(() => undefined))
+    const answer = await doing
     return mine >= at ? never() : answer
   }])) as T
   const inner = w.print.deps
   if (inside) w.print.deps = { ...wrap(inner, ['now', 'newToken', 'canBook', 'decide', 'sleep', 'alert']), store: wrap(inner.store, []), couriers: { ...inner.couriers, DTDC: wrap(inner.couriers.DTDC!, []) } }
   const run = runAgentPrint(inside ? w.deps() : wrap(w.deps(), ['now', 'newId'])).then(died, died)
-  return { names, over: async () => { await Promise.race([dead, run]); await new Promise(resolve => setTimeout(resolve, 12)); w.print.deps = inner } }
+  return { names, over: async () => { await Promise.race([dead, run]); await new Promise(resolve => setTimeout(resolve, 12)); await Promise.all(going); w.print.deps = inner } }
 }
 /** The dead run's lock runs out after 5 minutes; the office PC and the printer went on meanwhile; then a new Loupe works on. */
 async function afterwards(w: World, runs = 16) {

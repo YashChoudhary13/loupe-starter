@@ -44,6 +44,13 @@ describe('a batch as PDFs', () => {
     const batch = { ...doc([6300, 6301]), rows: [row(6300), row(6301, { page: page('released') }), row(6301, { page: page('added') })] }
     expect((await slipPdfs(batch, make)).map(part => part.orders)).toEqual([[6300], [6301]])
   })
+  it('its page fits in what the office printer reaches of an A4 sheet, so the PC never makes it smaller, and the text stays where the browser prints it', () => {
+    const style = forPdf('<head></head>'), mm = (pattern: RegExp) => pattern.exec(style)!.slice(1).map(Number)
+    const [width, height, top] = mm(/@page\{size:([\d.]+)mm ([\d.]+)mm;margin:([\d.]+)mm 0\}/) as [number, number, number], left = (210 - width) / 2, above = (297 - height) / 2
+    expect(Math.min(left, above)).toBeGreaterThanOrEqual(4.23) // the Brother leaves 4.23 mm white on every side
+    const [slipTop, slipSide] = mm(/\.slip\{padding:([\d.]+)mm ([\d.]+)mm/) as [number, number], [listTop, listSide] = mm(/\.sheet\{padding:([\d.]+)mm ([\d.]+)mm/) as [number, number]
+    expect([above + top + slipTop, left + slipSide]).toEqual([10, 30]); expect([above + top + listTop, left + listSide]).toEqual([12, 24])
+  })
   it('an order missing from the PDF, or one Shopify did not return, stops the batch', async () => {
     await expect(slipPdfs(doc([6101, 6102]), chrome({}, [6102]).make)).rejects.toThrow('does not hold every slip: 2 expected, 1 found')
   })

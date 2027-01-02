@@ -25,9 +25,11 @@ export interface Pdf { body: Uint8Array; /** The text of each page, blanks remov
 export type MakePdf = (html: string) => Promise<Pdf>
 export interface PdfPart { body: Uint8Array; pages: number; orders: number[] }
 
-/** PDF only: 5 mm of every page's top and bottom stay white, a long slip's later pages too, taken out of the slip's own
- * margin so its first page sits where it always did. */
-const PDF_STYLE = `<style>@page{size:A4;margin:5mm 0}@media print{.slip{padding:5mm 30mm 9mm;position:relative}.sheet{padding:7mm 24mm 9mm}.pdfmark{position:absolute;top:0;left:30mm;font-size:6px;line-height:1;color:#fff}}</style></head>`
+/** The PDF's page is the part of an A4 sheet the office printer can reach (it leaves about 4.2 mm white all round), not the sheet: the PC's print
+ * program makes a full A4 page smaller to fit it in there, so every slip came out with wider borders and smaller text (2 Jan 2027). Centred on the
+ * sheet, this page lies 4.5 mm from each edge; that much is taken off the slip's own margins, so each word is where the browser prints it, full size.
+ * PDF only as well: 5 mm of every sheet's top and bottom stay white, a long slip's later pages too. */
+const PDF_STYLE = `<style>@page{size:201mm 288mm;margin:.5mm 0}@media print{.slip{padding:5mm 25.5mm 9mm;position:relative}.sheet{padding:7mm 19.5mm 9mm}.pdfmark{position:absolute;top:0;left:25.5mm;font-size:6px;line-height:1;color:#fff}}</style></head>`
 export const forPdf = (html: string): string => html.replace('</head>', PDF_STYLE).replace(/<section class="slip [^"]*" data-order="([^"]*)">/g, (section, order: string) => `${section}<div class=pdfmark>[[${order}]]</div>`)
 
 const run = promisify(execFile)
